@@ -4,14 +4,15 @@
 #include "nlohmann/json.hpp" // IWYU pragma: export
 
 #include <format>
+#include <fstream>
 #include <optional>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-namespace gargantuan::InstanceFormat {
+namespace gargantuan::InstanceSerialization {
+	enum class InstanceFormat : int { Json, Binary };
 	using json = nlohmann::json;
-	json SerializeJson(Instance::Pointer);
 
 	struct DeserializationState {
 		bool Ok = false;
@@ -33,5 +34,6 @@ namespace gargantuan::InstanceFormat {
 		}
 	};
 
-	DeserializationState DeserializeJson(json contents);
+	std::string Serialize(InstanceFormat format, Instance::Pointer);
+	DeserializationState Deserialize(InstanceFormat format, std::ifstream input);
 }

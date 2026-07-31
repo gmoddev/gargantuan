@@ -1,26 +1,43 @@
 // #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 
-#include "gargantuan/render/RenderProvider.hpp"
+#include "gargantuan/render/Renderer.hpp"
+#include "gargantuan/Log.hpp"
+#include "gargantuan/render/MeshProvider.hpp"
 #include "gargantuan/render/RenderPass.hpp"
 
 #include <SDL3/SDL.h>
+#include <SDL3/SDL_error.h>
+#include <SDL3/SDL_gpu.h>
+#include <SDL3/SDL_video.h>
+#include <format>
 #include <glm/geometric.hpp>
+#include <glm/glm.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 
+static constexpr auto WINDOW_FLAGS = SDL_WINDOW_RESIZABLE | SDL_WINDOW_MAXIMIZED;
+static constexpr auto SHADER_FORMATS = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_METALLIB |
+									   SDL_GPU_SHADERFORMAT_MSL;
+
 namespace gargantuan {
-	RenderProvider::RenderProvider(SDL_Window *window, SDL_GPUDevice *gpu) : Window(window), Gpu(gpu) {
+	SDLRenderer::SDLRenderer(Vector2 &viewportSize) : BaseRenderer(viewportSize) {
+		Gpu = SDL_CreateGPUDevice(SHADER_FORMATS, true, nullptr);
+		if (!Gpu) throw std::runtime_error(std::format("Failed to create GPU device: {}", SDL_GetError()));
+
+		int width = glm::round(viewportSize.GetX()), height = glm::round(viewportSize.GetY());
+		Window = SDL_CreateWindow("Gargantuan", width, height, WINDOW_FLAGS);
+		if (!Window) throw std::runtime_error(std::format("Failed to create window: {}", SDL_GetError()));
+
 		if (!SDL_ClaimWindowForGPUDevice(Gpu, Window)) {
-			SDL_Log("SDL_ClaimWindowForGPUDevice failed: %s", SDL_GetError());
-			std::abort();
+			throw std::runtime_error(std::format("Failed to claim window for GPU: {}", SDL_GetError()));
 		}
 
 		SwapchainFormat = SDL_GetGPUSwapchainTextureFormat(Gpu, Window);
 
-		SDL_GPUTextureCreateInfo info{
+		SDL_GPUTextureCreateInfo shadowMapInfo{
 			.type = SDL_GPU_TEXTURETYPE_2D,
 			.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
 			.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
@@ -29,7 +46,7 @@ namespace gargantuan {
 			.layer_count_or_depth = 1,
 			.num_levels = 1,
 		};
-		ShadowMapTexture = SDL_CreateGPUTexture(gpu, &info);
+		ShadowMapTexture = SDL_CreateGPUTexture(Gpu, &shadowMapInfo);
 
 		SDL_GPUSamplerCreateInfo samplerInfo{
 			.min_filter = SDL_GPU_FILTER_LINEAR,
@@ -41,21 +58,18 @@ namespace gargantuan {
 			.compare_op = SDL_GPU_COMPAREOP_LESS_OR_EQUAL,
 			.enable_compare = true,
 		};
-		ShadowSampler = SDL_CreateGPUSampler(gpu, &samplerInfo);
+		ShadowSampler = SDL_CreateGPUSampler(Gpu, &samplerInfo);
 
-		int width, height;
-		SDL_GetWindowSizeInPixels(Window, &width, &height);
 		Resize(width, height);
 
-		SDL_Log("Creating shadow pass");
 		ShadowPass = CreateShadowPass(Gpu, SwapchainFormat);
-
-		SDL_Log("Creating opaque pass");
 		OpaquePass = CreateOpaquePass(Gpu, SwapchainFormat);
 	}
 
-	void RenderProvider::Destroy() {
+	void SDLRenderer::Destroy() {
 		SDL_WaitForGPUIdle(Gpu);
+
+		MeshProvider::Destroy(Gpu);
 
 		if (DepthTexture != nullptr) {
 			SDL_ReleaseGPUTexture(Gpu, DepthTexture);
@@ -74,12 +88,16 @@ namespace gargantuan {
 
 		ShadowPass->Destroy(Gpu);
 		OpaquePass->Destroy(Gpu);
+
+		SDL_ReleaseWindowFromGPUDevice(Gpu, Window);
+		SDL_DestroyGPUDevice(Gpu);
+		SDL_DestroyWindow(Window);
 	}
 
-	void RenderProvider::Draw(DrawContext drawContext) {
-		// static uint64_t frameCount = 0;
-		// static uint64_t nullSwapchainCount = 0;
-		// frameCount++;
+	void SDLRenderer::Draw(DrawContext drawContext) {
+		MeshProvider::UploadToGpu(Gpu);
+
+		if (!DepthTexture || !ShadowMapTexture) return;
 
 		SDL_GPUCommandBuffer *commands = SDL_AcquireGPUCommandBuffer(Gpu);
 		if (!commands) {
@@ -92,39 +110,23 @@ namespace gargantuan {
 		frameContext.WorldRoot = drawContext.WorldRoot;
 		frameContext.Camera = drawContext.Camera;
 
+		frameContext.DepthTexture = DepthTexture;
 		frameContext.ShadowMapTexture = ShadowMapTexture;
 		frameContext.ShadowSampler = ShadowSampler;
 		frameContext.LightDirection = glm::normalize(glm::vec3(0.75f, 1.0f, 0.5f));
-
-		if (DepthTexture) {
-			frameContext.DepthTexture = DepthTexture;
-		} else {
-			SDL_CancelGPUCommandBuffer(frameContext.Commands);
-			return;
-		}
 
 		auto swapchainResult = SDL_AcquireGPUSwapchainTexture(
 			frameContext.Commands, Window, &frameContext.SwapchainTexture, &frameContext.Width, &frameContext.Height
 		);
 		if (!swapchainResult) {
-			SDL_Log("Failed to acquire swapchain texture: %s", SDL_GetError());
-			if (frameContext.Commands) {
-				SDL_CancelGPUCommandBuffer(frameContext.Commands);
-			};
+			G_LOG_TRACE("Failed to acquire swapchain texture: %s", SDL_GetError());
+			if (frameContext.Commands) SDL_CancelGPUCommandBuffer(frameContext.Commands);
+			return;
+		} else if (!frameContext.SwapchainTexture) {
+			G_LOG_TRACE("Acquired swapchain texture, but it is null");
+			if (frameContext.Commands) SDL_CancelGPUCommandBuffer(frameContext.Commands);
 			return;
 		}
-
-		if (!frameContext.Commands) SDL_Log("Commands is null");
-		if (!frameContext.SwapchainTexture) {
-			// nullSwapchainCount++;
-			// SDL_Log("SwapchainTexture missed on frame %llu (total: %llu)", frameCount, nullSwapchainCount);
-		}
-		if (!frameContext.DepthTexture) SDL_Log("DepthTexture is null");
-		if (!frameContext.ShadowMapTexture) SDL_Log("ShadowMapTexture is null");
-		if (!frameContext.Commands || !frameContext.SwapchainTexture || !frameContext.DepthTexture ||
-				!frameContext.ShadowMapTexture) {
-			return;
-}
 
 		SDL_GPUColorTargetInfo colorTarget = {
 			.texture = frameContext.SwapchainTexture,
@@ -148,17 +150,13 @@ namespace gargantuan {
 		SDL_SubmitGPUCommandBuffer(frameContext.Commands);
 	}
 
-	void RenderProvider::Resize(int width, int height) {
-		if (width < 1 || height < 1) {
-			return;
-		}
+	void SDLRenderer::Resize(int width, int height) {
+		if (width < 1 || height < 1) return;
+
 		// SDL_SetGPUSwapchainParameters(Gpu, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_IMMEDIATE);
 		SDL_SetGPUSwapchainParameters(Gpu, Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC);
 
-		if (DepthTexture != nullptr) {
-			SDL_ReleaseGPUTexture(Gpu, DepthTexture);
-		}
-
+		if (DepthTexture != nullptr) SDL_ReleaseGPUTexture(Gpu, DepthTexture);
 		SDL_GPUTextureCreateInfo depthInfo{
 			.type = SDL_GPU_TEXTURETYPE_2D,
 			.format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
@@ -168,7 +166,6 @@ namespace gargantuan {
 			.layer_count_or_depth = 1,
 			.num_levels = 1,
 		};
-
 		DepthTexture = SDL_CreateGPUTexture(Gpu, &depthInfo);
 	}
-} // namespace gargantuan
+}
