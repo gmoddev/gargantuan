@@ -323,7 +323,7 @@ namespace gargantuan::InstanceSerialization {
 			return std::nullopt;
 		}
 
-		state.CurrentPath.push_back(name.get<std::string_view>());
+		state.CurrentPath.push_back(name.get<std::string>());
 
 		auto properties = contents["Properties"];
 		if (!properties.is_object()) {
@@ -378,7 +378,12 @@ namespace gargantuan::InstanceSerialization {
 			auto deserialized = maybeDeserialized.value();
 
 			try {
-				property->Write(instance.get(), deserialized);
+				if (property->Validate && !property->Validate(deserialized)) {
+					instance->Destroy();
+					return state.ReturnError("Validation failed for property '{}' in {}", key, state.FormatCurrentPath());
+				}
+				const auto status = instance->ApplyPropertyMutation(key, deserialized, Enums::Permission::Engine);
+				if (status != MutationStatus::Success) throw std::runtime_error("Serialized property mutation rejected");
 			} catch (const std::bad_any_cast &e) {
 				instance->Destroy();
 				return state.ReturnError(

@@ -2,8 +2,10 @@
 
 #include "gargantuan/reflection/Enums.hpp"
 #include "gargantuan/scripting/StackValue.hpp"
+#include <any>
 #include <functional>
 #include <string>
+#include <stdexcept>
 #include <utility>
 
 namespace gargantuan {
@@ -68,11 +70,20 @@ namespace gargantuan {
 		};
 
 	  public:
+		enum class Persistence { Transient, Saved };
+		enum class Replication { None, FutureReplicated };
+		enum class Authority { Main, Any };
+
 		std::string Name{};
 		std::string ReflectedTypedef{};
 		std::any Unmodified{};
 		bool Signal{false};
 		bool Serializable{false};
+		Persistence PersistencePolicy = Persistence::Transient;
+		Replication ReplicationPolicy = Replication::None;
+		Authority WriteAuthority = Authority::Main;
+		bool Editable = true;
+		std::function<bool(const std::any &)> Validate;
 
 		Enums::Permission ReadPermission = Enums::Permission::None;
 		std::function<std::any(Instance *self)> Read;
@@ -102,6 +113,27 @@ namespace gargantuan {
 
 		InstanceProperty &SetSerializable(bool serializable = true) {
 			Serializable = serializable;
+			PersistencePolicy = serializable ? Persistence::Saved : Persistence::Transient;
+			return *this;
+		}
+
+		InstanceProperty &SetReplication(Replication replication) {
+			ReplicationPolicy = replication;
+			return *this;
+		}
+
+		InstanceProperty &SetAuthority(Authority authority) {
+			WriteAuthority = authority;
+			return *this;
+		}
+
+		InstanceProperty &SetEditable(bool editable) {
+			Editable = editable;
+			return *this;
+		}
+
+		InstanceProperty &SetValidator(std::function<bool(const std::any &)> validator) {
+			Validate = std::move(validator);
 			return *this;
 		}
 
@@ -166,7 +198,9 @@ namespace gargantuan {
 					ClassType *obj = reinterpret_cast<ClassType *>(self);
 					if (auto val = std::any_cast<ArgType>(&value)) {
 						(obj->*Pointer)(*val);
+						return;
 					}
+					throw std::invalid_argument("Reflected property value has the wrong native type");
 				};
 
 				IsStack = [](lua_State *L, int idx) { return StackValue<ArgType>::Is(L, idx); };
@@ -178,7 +212,9 @@ namespace gargantuan {
 					ClassType *obj = reinterpret_cast<ClassType *>(self);
 					if (auto val = std::any_cast<MemberType>(&value)) {
 						obj->*Pointer = *val;
+						return;
 					}
+					throw std::invalid_argument("Reflected property value has the wrong native type");
 				};
 
 				IsStack = [](lua_State *L, int idx) { return StackValue<MemberType>::Is(L, idx); };
