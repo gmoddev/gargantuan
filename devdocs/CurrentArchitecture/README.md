@@ -1,8 +1,34 @@
 # Current architecture
 
+- [Script security](ScriptSecurity.md) defines enforceable execution domains
+  and explicit native-boundary capabilities.
+- [Runtime schema](RuntimeSchema.md) defines stable native schema identity, the
+  canonical class/member registry, compatibility reflection views, and current
+  validation rules.
+- [Render extraction](RenderExtraction.md) defines the immutable frame snapshot,
+  runtime/editor extraction timing, picking identity, and renderer-owned
+  primitive resources.
+- [Instance attributes](InstanceAttributes.md) defines bounded dynamic state,
+  authority, persistence, journal, replication, and Studio contracts.
+- [Instance tags](InstanceTags.md) defines scoped indexed membership,
+  lifecycle cleanup, deterministic queries, and state-transfer contracts.
+- [Attributes + Tags evaluation](AttributesTagsEvaluation.md) records the
+  end-to-end decision gate, representative profiles, fixes, and accepted follow-up.
+
 See [Runtime foundation](./FoundationRuntime.md) for the implemented ownership,
 ObjectId, JobSystem, execution-domain, reflection-schema, and committed-change
 contracts introduced after the architecture audit.
+
+See [Snapshot baseline](./SnapshotBaseline.md) and
+[loopback replication](./LoopbackReplication.md) for the implemented versioned
+identity/value formats, snapshot cursor transition, wire journal, and separate
+in-process receiver.
+
+See [EditorHost v0](./EditorHostProtocol.md) for the implemented process boundary
+between the public MPL-2.0 engine and independently authored Studio clients.
+
+See [Editor viewport v1](./EditorViewport.md) for offscreen frame capture,
+camera commands, ObjectId picking, and the future Luau Studio UI service boundary.
 
 ## Scope and headline
 

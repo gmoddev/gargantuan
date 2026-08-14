@@ -1,0 +1,97 @@
+---
+title: Runtime Schema
+description: Gargantuan's canonical frozen class and custom-enum schema.
+---
+
+`RuntimeSchemaRegistry` is Gargantuan's one authoritative schema. Native
+classes and project enums are tagged definition kinds in the same registry;
+legacy class reflection is a class-only adapter over those frozen definitions.
+
+## Stable identity
+
+Every definition has a deterministic 128-bit `SchemaId`. Native classes and
+custom enums use separate identity domains, so IDs do not depend on pointers,
+startup randomness, hierarchy, registration order, or registry generation.
+The wire form is 32 lowercase hexadecimal characters and zero is invalid.
+
+Classes retain inheritance and reflected property/method metadata. A custom
+enum contains namespace, name, canonical name, nonzero definition version,
+`Game` provenance, and unique ordered name/numeric-value items. Enum values
+carry `{EnumSchemaId, DefinitionVersion, ItemValue}`; an integer or display
+name alone is never authoritative identity.
+
+## Registration lifecycle
+
+```text
+Bootstrap
+  -> NativeRegistration
+  -> CoreRegistration
+  -> PreRunRegistration
+  -> Validation
+  -> Frozen
+  -> Runtime
+```
+
+Registration builds a hidden mutable candidate. A project may provide
+`.gargantuan/prerun.luau`; the native bootstrap selects it and executes it
+before world construction. The dedicated `PreRun` domain is not authority by
+itself: the native registration boundary requires the explicit `DefineSchema`
+capability and the active candidate phase.
+
+PreRun exposes sandboxed base, math, string, table, UTF-8, and only this narrow
+facade:
+
+```lua
+Schema:RegisterEnum({
+    Namespace = "Game",
+    Name = "CombatState",
+    Version = 1,
+    Items = {
+        Idle = 0,
+        Attacking = 1,
+        Blocking = 2,
+    },
+})
+```
+
+It has no DataModel, filesystem, process, OS, debug, require, network, Studio,
+renderer, or registry-pointer access. Current limits are 256 KiB source, 250 ms
+execution, 16 MiB VM allocation, 64 enum definitions, 256 items per enum,
+100-byte UTF-8 identity/item names, and 64 KiB aggregate registration payload.
+
+The complete candidate validates before freeze. Any collision, malformed
+definition, script error, or budget failure aborts all project definitions and
+does not advance the active registry generation. The prior frozen registry, if
+one exists, remains coherent. Post-freeze registration fails even with the
+capability.
+
+Registry generation is a session-local unsigned 64-bit cache selector. It is
+separate from per-definition semantic version and is not part of `SchemaId`.
+
+## Wire and Studio discovery
+
+The closed `WireValue` model includes a `SchemaEnum` value with stable enum ID,
+exact definition version, and signed 32-bit item value. Materialization fails
+on malformed/missing IDs, wrong definition kind, incompatible version, or
+unknown item. General migrations are not implemented, so exact version equality
+is the current policy. Attributes still reject enum values and Tags are
+unchanged.
+
+EditorHost `GetSchema` exposes schema-discovery version 2, active registry
+generation, and deterministic class/enum definitions while retaining its old
+`Classes` DTO. Studio caches immutable definitions by `SchemaId` plus
+definition version and selects the active set by registry generation. Studio
+has read-only discovery; it cannot register or modify definitions.
+
+## Compatibility and deferred work
+
+Native class IDs, `IsA`, member lookup, construction, serialization,
+snapshots/journals, loopback replication, mutation security, rendering, and
+viewport behavior remain compatible. Built-in native `EnumItem` remains a
+compatibility system; project enums use the canonical schema and no second
+custom-enum registry exists.
+
+Core Luau registration, native-enum unification, enum globals/generated types,
+enum-valued Attributes, migrations, packages, plugins, class extensions,
+custom classes, and component composition are deferred. A bounded evaluation
+of the enum/PreRun slice should precede class extensions.

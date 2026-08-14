@@ -1,5 +1,6 @@
 #include "gargantuan/runtime/MutationGateway.hpp"
 
+#include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
@@ -42,21 +43,26 @@ namespace gargantuan {
 		ReadySignal.notify_all();
 	}
 
-	std::shared_ptr<MutationCompletion> MutationGateway::Submit(MutationCommand command) {
+	std::shared_ptr<MutationCompletion> MutationGateway::Submit(
+		MutationCommand command,
+		ScriptSecurityContext securityContext
+	) {
 		auto completion = std::make_shared<MutationCompletion>();
 		std::scoped_lock lock(Mutex);
-		Pending.push_back({std::move(command), completion});
+		Pending.push_back({std::move(command), completion, std::move(securityContext)});
 		return completion;
 	}
 
-	MutationResult MutationGateway::Apply(MutationCommand command) {
+	MutationResult MutationGateway::Apply(MutationCommand command, ScriptSecurityContext securityContext) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) {
 			return {MutationStatus::WrongExecutionDomain, std::nullopt, "Mutation application requires Main"};
 		}
+		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel))
+			return {MutationStatus::Unauthorized, std::nullopt, "Mutation requires MutateDataModel"};
 
 		try {
 			return std::visit(
-				[](auto &typedCommand) -> MutationResult {
+				[&securityContext](auto &typedCommand) -> MutationResult {
 					using Command = std::decay_t<decltype(typedCommand)>;
 					if constexpr (std::is_same_v<Command, CreateObjectCommand>) {
 						auto *definition = InstanceClassRegistry::GetDefinitionByName(typedCommand.ClassName);
@@ -78,8 +84,29 @@ namespace gargantuan {
 						auto instance = ObjectRegistry::Get().Lookup(typedCommand.Object);
 						if (!instance) return {MutationStatus::StaleObject, std::nullopt, "Object is stale or dead"};
 						if constexpr (std::is_same_v<Command, UpdatePropertyCommand>) {
-							const auto status = instance->ApplyPropertyMutation(typedCommand.PropertyName, typedCommand.Value);
+							const auto status = instance->ApplyPropertyMutation(
+								typedCommand.PropertyName,
+								typedCommand.Value,
+								Enums::Permission::None,
+								securityContext
+							);
 							return {status, typedCommand.Object, status == MutationStatus::Success ? "" : "Property mutation rejected"};
+						} else if constexpr (std::is_same_v<Command, UpdateAttributeCommand>) {
+							const auto status = instance->ApplyAttributeMutation(
+								typedCommand.AttributeName, std::move(typedCommand.Value), securityContext
+							);
+							return {status, typedCommand.Object, status == MutationStatus::Success ? "" : "Attribute mutation rejected"};
+						} else if constexpr (std::is_same_v<Command, AddTagCommand> || std::is_same_v<Command, RemoveTagCommand>) {
+							auto dataModel = instance->GetDataModel();
+							if (!dataModel) return {MutationStatus::Rejected, std::nullopt, "Tag target is not owned by a DataModel"};
+							const auto scope = dataModel->GetObjectId();
+							if (typedCommand.ExpectedScope && *typedCommand.ExpectedScope != scope)
+								return {MutationStatus::Rejected, std::nullopt, "Tag target belongs to another DataModel"};
+							if constexpr (std::is_same_v<Command, AddTagCommand>)
+								(void)dataModel->Tags.Add(scope, typedCommand.Object, typedCommand.TagName, securityContext);
+							else
+								(void)dataModel->Tags.Remove(scope, typedCommand.Object, typedCommand.TagName, securityContext);
+							return {MutationStatus::Success, typedCommand.Object, {}};
 						} else if constexpr (std::is_same_v<Command, ReparentObjectCommand>) {
 							std::shared_ptr<Instance> parent;
 							if (typedCommand.Parent) {
@@ -116,7 +143,7 @@ namespace gargantuan {
 				pending = std::move(Pending.front());
 				Pending.pop_front();
 			}
-			pending.Completion->Complete(Apply(std::move(pending.Command)));
+			pending.Completion->Complete(Apply(std::move(pending.Command), std::move(pending.SecurityContext)));
 			++count;
 		}
 		return count;

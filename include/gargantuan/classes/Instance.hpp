@@ -5,9 +5,11 @@
 #include "gargantuan/datatypes/Signal.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/runtime/WireValue.hpp"
 #include "gargantuan/scripting/Userdata.hpp"
 
 #include <memory>
+#include <map>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -16,6 +18,7 @@
 #include <vector>
 
 namespace gargantuan {
+	class DataModel;
 	G_SHARED_USERDATA_DECL(
 		Instance, I_Instance;
 
@@ -24,8 +27,13 @@ namespace gargantuan {
 
 		std::vector<std::shared_ptr<Instance>> Children;
 		std::unordered_map<std::string, std::shared_ptr<Signal<std::monostate>>> PropertyChangedSignals;
+
+	  private:
+		std::map<std::string, WireValue> Attributes;
+		std::unordered_map<std::string, std::shared_ptr<Signal<std::monostate>>> AttributeChangedSignals;
+
+	  public:
 		std::weak_ptr<Instance> ParentReference;
-		InstanceClassDefinition *CachedDefinition = nullptr;
 		mutable ObjectId Id;
 		mutable std::mutex IdentityMutex;
 		bool DestroyingState = false;
@@ -44,12 +52,32 @@ namespace gargantuan {
 		void FireAncestryChanged(std::shared_ptr<Instance> child, std::shared_ptr<Instance> parent);
 		void AssertIsAlive() const;
 		void NotifyPropertyCommitted(std::string_view propertyName);
+		[[nodiscard]] ObjectId GetReplicationScopeId() const;
+		[[nodiscard]] std::shared_ptr<DataModel> GetDataModel() const;
+		void PublishReplicationSubtree(ObjectId scope);
 		void AssertCanMutate() const;
 		void ValidatePropertyMutation(std::string_view propertyName, const std::any &value) const;
 		MutationStatus ApplyPropertyMutation(
 			std::string_view propertyName,
 			const std::any &value,
-			Enums::Permission permission = Enums::Permission::None
+			Enums::Permission permission = Enums::Permission::None,
+			const ScriptSecurityContext &securityContext = GetCurrentScriptSecurityContext()
+		);
+		[[nodiscard]] std::optional<WireValue> GetAttributeValue(
+			std::string_view name,
+			const ScriptSecurityContext &securityContext = GetCurrentScriptSecurityContext()
+		) const;
+		[[nodiscard]] std::map<std::string, WireValue> GetAttributeValues(
+			const ScriptSecurityContext &securityContext = GetCurrentScriptSecurityContext()
+		) const;
+		std::shared_ptr<Signal<std::monostate>> GetAttributeSignal(
+			std::string_view name,
+			const ScriptSecurityContext &securityContext = GetCurrentScriptSecurityContext()
+		);
+		MutationStatus ApplyAttributeMutation(
+			std::string_view name,
+			std::optional<WireValue> value,
+			const ScriptSecurityContext &securityContext = GetCurrentScriptSecurityContext()
 		);
 		[[nodiscard]] ObjectId GetObjectId() const;
 		[[nodiscard]] bool IsDestroying() const { return DestroyingState; }

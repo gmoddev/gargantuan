@@ -1,6 +1,8 @@
 #pragma once
 
 #include "gargantuan/runtime/ObjectId.hpp"
+#include "gargantuan/runtime/WireValue.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
 
 #include <any>
 #include <condition_variable>
@@ -15,9 +17,20 @@
 namespace gargantuan {
 	struct CreateObjectCommand { std::string ClassName; std::optional<ObjectId> Parent; };
 	struct UpdatePropertyCommand { ObjectId Object; std::string PropertyName; std::any Value; };
+	struct UpdateAttributeCommand { ObjectId Object; std::string AttributeName; std::optional<WireValue> Value; };
+	struct AddTagCommand { ObjectId Object; std::string TagName; std::optional<ObjectId> ExpectedScope; };
+	struct RemoveTagCommand { ObjectId Object; std::string TagName; std::optional<ObjectId> ExpectedScope; };
 	struct ReparentObjectCommand { ObjectId Object; std::optional<ObjectId> Parent; };
 	struct DestroyObjectCommand { ObjectId Object; };
-	using MutationCommand = std::variant<CreateObjectCommand, UpdatePropertyCommand, ReparentObjectCommand, DestroyObjectCommand>;
+	using MutationCommand = std::variant<
+		CreateObjectCommand,
+		UpdatePropertyCommand,
+		UpdateAttributeCommand,
+		AddTagCommand,
+		RemoveTagCommand,
+		ReparentObjectCommand,
+		DestroyObjectCommand
+	>;
 
 	enum class MutationStatus {
 		Success,
@@ -56,8 +69,14 @@ namespace gargantuan {
 	class MutationGateway {
 	  public:
 		~MutationGateway();
-		std::shared_ptr<MutationCompletion> Submit(MutationCommand command);
-		MutationResult Apply(MutationCommand command);
+		std::shared_ptr<MutationCompletion> Submit(
+			MutationCommand command,
+			ScriptSecurityContext securityContext = GetCurrentScriptSecurityContext()
+		);
+		MutationResult Apply(
+			MutationCommand command,
+			ScriptSecurityContext securityContext = GetCurrentScriptSecurityContext()
+		);
 		std::size_t Drain(std::size_t maximumCommands = static_cast<std::size_t>(-1));
 		[[nodiscard]] std::size_t GetPendingCount() const;
 
@@ -65,6 +84,7 @@ namespace gargantuan {
 		struct PendingMutation {
 			MutationCommand Command;
 			std::shared_ptr<MutationCompletion> Completion;
+			ScriptSecurityContext SecurityContext;
 		};
 		mutable std::mutex Mutex;
 		std::deque<PendingMutation> Pending;

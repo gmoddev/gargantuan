@@ -37,6 +37,22 @@ export default defineConfig({
 							slug: "developing/working-on-gargantuan",
 						},
 						{
+							label: "EditorHost and Studio Boundary",
+							slug: "developing/editor-host",
+						},
+						{
+							label: "Runtime Schema",
+							slug: "developing/runtime-schema",
+						},
+						{
+							label: "Future Architecture",
+							slug: "developing/future-architecture",
+						},
+						{
+							label: "Game Networking Architecture",
+							slug: "developing/networking-architecture",
+						},
+						{
 							label: "Roadmap",
 							slug: "developing/roadmap",
 						},
