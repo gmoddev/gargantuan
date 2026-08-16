@@ -174,6 +174,14 @@ unsupported combinations; arbitrary native ECS composition is not an initial API
 
 ## Replaceable platform systems
 
+The raw host/input foundation is implemented before the higher-level systems
+described here. SDL events are translated by a backend adapter into a closed,
+bounded Gargantuan `HostEvent` value model; engine, input service, input object,
+and camera code no longer accept SDL input structures. Likewise, SDL GPU
+resources are confined to renderer-private implementation code behind the
+existing immutable `RenderSnapshot` and `BaseRenderer` seam. These foundations
+do not implement the action system or select a replacement renderer.
+
 High-level features generally follow this layering:
 
 ```text
@@ -253,6 +261,105 @@ requesting the complete schema for every document or session.
 Studio should eventually expose where classes and extensions came from, native
 versus Core Luau behavior, components, reflected members, replication policy,
 schema version, and required capabilities.
+
+### Native script synchronization and development integrations
+
+**Status: planned direction.** Gargantuan should replace the current
+`FileLink`/Rojo-oriented workflow with Studio-owned, native two-way script
+synchronization. This section defines ownership and sequencing, not a public API
+or persisted-format commitment.
+
+The proposal fits the existing architecture when it extends the Studio and
+EditorHost boundaries instead of adding a second authority:
+
+```text
+external editor / project-confined filesystem
+    <-> Studio script-sync and development coordination core
+    <-> versioned EditorHost authoring operations
+    <-> authoritative DataModel mutation, transactions, and journal
+
+optional MCP client
+    <-> Studio DevBridge
+    <-> the same development coordination core
+```
+
+The engine continues to own script Instances, `LuaSourceContainer.Source`, live
+identity, validation, authoritative mutation, and committed history. Studio owns
+source mappings, filesystem observation, authoring revisions, synchronized-base
+content, conflicts, atomic disk writes, conflict UI, and the optional DevBridge
+lifecycle. MCP owns only protocol/session translation and never becomes an
+engine feature or a source of project authority. Player and production-server
+builds expose neither host-filesystem synchronization nor MCP.
+
+#### Comparison with the current implementation
+
+| Needed by the direction | What exists now | Required evolution |
+| --- | --- | --- |
+| Authoritative script source | `Script` and `ModuleScript` derive from `LuaSourceContainer`, whose reflected `Source` setter commits property changes | Define bounded source-edit commands and ensure they use normal authority, validation, transactions, undo, and journal semantics |
+| Stable mapping identity | Runtime `ObjectId` is generation-safe and independent of names and paths | Add a durable authoring identity or equivalent persisted mapping key; current `ObjectId` is scoped to a live source stream and is not by itself a durable project UUID |
+| Studio projection and edit path | EditorHost provides schema, snapshot, journal, and scalar mutation; Studio is explicitly non-authoritative | Version EditorHost with source read/write, expected-revision, mapping, conflict, transaction, save, and recovery operations |
+| Filesystem synchronization | `FileLink` imports a directory at engine startup, recreates owned siblings, has no watcher, and does not provide two-way or conflict-safe synchronization | Deprecate `FileLink` as the development architecture after compatibility/import needs are defined; do not grow it into the new authority model |
+| Development security | Studio has a narrow native-created capability grant without filesystem, process, or network access; project roots are confined | Add separate host-owned capabilities for source sync and the DevBridge, never ambient filesystem access for experience or plugin scripts |
+| Conflict and concurrency model | Snapshot/journal ordering and bounded failure behavior exist, but no per-source authoring revision or synchronized base exists | Persist revision, hash, and last mutually synchronized base; reject stale writes and expose generation-safe conflict identities with atomic resolution |
+| Studio Luau API | Future Studio services are planned; no `DeveloperService` contract exists | Add a Studio-only `DeveloperService` facade over the coordination core after native operations and security checks exist |
+| External/AI integration | EditorHost is a public versioned local process boundary; there is no MCP engine surface | Host an optional authenticated, project-scoped MCP DevBridge in Studio and translate its tools to the same revision-aware operations used by native UI |
+
+The existing `FileLink` behavior is useful migration evidence, not a sufficient
+foundation: it is engine-startup, directory-only, filesystem-to-DataModel
+materialization that destroys and recreates its generated siblings. Native sync
+must instead preserve authoring identity through ordinary moves and renames and
+must never silently use last-write-wins for concurrent source edits.
+
+#### Synchronization and conflict contract
+
+Each mapping conceptually relates a durable script authoring identity to one
+project-relative, root-confined path and retains the last mutually synchronized
+revision, content hash, and base source. The exact metadata location and hash
+algorithm remain implementation details until a persistence/protocol design is
+accepted. Paths are references, not identity, and the DataModel remains
+authoritative.
+
+A clean one-sided edit propagates in the other direction. If Studio and disk
+both change from the same base, synchronization creates a conflict containing
+base, authoritative Studio, and external versions. Resolution (`KeepStudio`,
+`KeepExternal`, or caller-supplied merged source) commits only if the conflict,
+mapping, script identity, and expected revisions are still current. Stale
+resolution fails without partial source, mapping, disk, journal, or undo state.
+Disk output uses same-directory temporary files plus atomic replacement where
+the platform supports it, and watcher feedback is suppressed by committed
+revision/hash rather than timing alone.
+
+Source creation, deletion, mapping changes, file or Instance moves, undo/redo,
+and recovery after interrupted writes require explicit semantics. A first slice
+should support manually mapped existing scripts and source-only edits; automatic
+hierarchy mirroring and collaborative text editing are later concerns.
+
+#### DeveloperService and MCP boundary
+
+`DeveloperService` is the intended Studio-only Luau facade for source mappings,
+sync status, conflicts, revision-aware writes, resolution, suspension, and
+manual resynchronization. It must not be a generic host-OS API, expose raw
+watcher events or absolute unrestricted paths, bypass EditorHost, or appear in
+Player/server DataModels. First-party Studio code receives only the specific
+development capabilities assigned by the native host; plugins require a
+separate permission decision and never inherit the first-party grant.
+
+The optional MCP DevBridge should call the native development coordination core
+directly rather than invoke Luau `DeveloperService` as an RPC transport. This
+keeps UI language choice separate from the integration contract and gives both
+surfaces the same bounds, expected-revision checks, conflict semantics, audit
+information, and errors. Initial tools should remain narrow: inspect scripts and
+sync state, read source with revision, write source with expected revision, list
+conflicts, resolve a current conflict, and request synchronization. Arbitrary
+filesystem, shell, process, network, raw engine, and unrestricted script
+execution tools are outside this boundary.
+
+Before implementation, accept designs for durable authoring identity, mapping
+persistence and recovery, source transaction/journal payloads and size limits,
+EditorHost protocol versioning, and the Studio/DevBridge capability grants.
+Every public boundary remains bounded, cancellation-aware, and fail-closed for
+authority while sync availability itself fails without corrupting authoritative
+source.
 
 ### Plugins
 
@@ -365,6 +472,121 @@ filesystem facilities are separate capabilities for plugins, Studio, or the
 native host and are not smuggled through normal source-linking abstractions.
 Opening a downloaded or untrusted project never grants host-level filesystem or
 process authority automatically.
+
+## Optional crash diagnostics and telemetry
+
+**Status: planned and unimplemented.** Gargantuan may eventually use a separate
+public repository or module, provisionally `gmoddev/gargantuan-telemetry`, for
+basic crash reporting and diagnostics. The name, license, distribution model,
+and integration mechanism are not commitments. This work is future
+infrastructure, not a blocker for networking validation, the platform/input
+boundary, a playable vertical slice, asset architecture, or Studio development.
+Its priority should increase as builds reach more external testers and users,
+when failures are less likely to be reproducible on a developer's machine.
+
+The principal architectural requirement is:
+
+> Telemetry is an optional observer and must never become part of Gargantuan's
+> correctness, authority, persistence, networking, or startup requirements.
+
+The engine must continue to operate when telemetry is not compiled, disabled,
+unavailable, misconfigured, broken, unable to reach an endpoint, or physically
+absent where the selected integration permits removal. Telemetry failure must
+fail open with respect to normal engine operation, and absence of the optional
+implementation must not prevent engine startup.
+
+The intended boundary follows existing backend and codec separation:
+
+```text
+Physics semantics       -> IPhysicsBackend           -> Box3D
+Transport semantics     -> IGameTransport            -> GNS
+Serialization semantics -> Gargantuan codec boundary -> nlohmann / Glaze
+
+Gargantuan diagnostic semantics
+    -> small Gargantuan-owned optional reporting boundary
+    -> default telemetry implementation / replacement / none
+```
+
+The engine-owned boundary should remain as small as actual requirements permit;
+this document does not prescribe a large virtual backend interface. The default
+implementation should be independently replaceable, omittable, and removable
+without forking core engine semantics. Possible mechanisms include optional
+runtime dynamic loading, a small stable C-compatible bridge, or compile-time
+no-op hooks. If a DLL or shared module is used, it must not create a mandatory
+loader dependency. The final mechanism and ABI remain undecided.
+
+### Build support and reporting policy
+
+Whether telemetry support is compiled into a build is separate from whether
+reporting is enabled by runtime or user policy. A future build option might be
+named `GARGANTUAN_WITH_TELEMETRY`, but that name is illustrative and is not an
+API commitment. A build containing support must still permit reporting to be
+disabled according to the eventual consent, privacy, and product policy.
+
+### Crash-reporting-first scope
+
+The first implementation, if built, should focus on bounded crash diagnostics,
+not broad behavioral or product analytics. Candidate metadata includes the
+Gargantuan version and build revision/configuration, platform and CPU
+architecture, crash or exception category, available stack or symbol data,
+loaded Gargantuan component versions, a bounded recent diagnostic or breadcrumb
+tail, and an anonymous report identifier. This is not a final crash schema.
+
+Serious native crashes can leave the process unsafe. Future crash handling
+should therefore prefer minimal bounded capture followed by termination, with
+complex reporting deferred to a separate reporter or a later launch:
+
+```text
+engine crash
+    -> minimal bounded crash capture
+    -> local crash artifact
+    -> process terminates
+
+later: separate reporter / next launch
+    -> optional upload
+```
+
+An engine-owned, versioned crash artifact could contain build and exception
+metadata, thread/stack and module information, a bounded breadcrumb or log tail,
+and an optional reference to a platform dump. Its exact format, extension, and
+version remain undecided. The artifact must remain useful when automatic upload
+is disabled so a developer or user can attach it manually to a bug report.
+
+Bounded semantic breadcrumbs are a possible diagnostic input. Events such as
+`EngineStarted`, `ProjectLoaded`, `SchemaFrozen`, `RendererInitialized`,
+`PhysicsInitialized`, `NetworkListening`, `PeerConnected`,
+`ReplicationBaselineStarted`, and `ReplicationBaselineCompleted` illustrate
+the intended level. A future breadcrumb facility must use an explicitly bounded
+ring buffer, engine-defined semantics, privacy-conscious metadata, no arbitrary
+payload logging by default, and no per-frame spam. Breadcrumbs are diagnostic
+observations and never gameplay authority. No breadcrumb API is defined here.
+
+### Privacy and failure isolation
+
+Crash reporting must apply explicit data minimization. It must not silently
+collect project or Luau source, arbitrary project files, project names,
+usernames, arbitrary filesystem paths, environment variables, RemoteEvent or
+network payloads, player data, or authentication/session secrets. Any expansion
+beyond basic diagnostic metadata requires explicit review. Telemetry must not
+silently evolve into general behavioral analytics.
+
+Future telemetry work must be best effort, bounded, non-authoritative,
+non-blocking, and fail-open. It must never:
+
+- determine whether engine startup succeeds;
+- provide runtime, networking, persistence, or authentication identity;
+- provide authentication or authority;
+- mutate the DataModel or hold engine correctness state;
+- block gameplay waiting for an upload;
+- create unbounded queues;
+- propagate telemetry exceptions into engine code;
+- require Internet connectivity; or
+- make crash-report delivery a shutdown requirement.
+
+The reporting endpoint, hosting infrastructure, exact collected fields,
+consent and default-enable policy, crash artifact format, repository/module
+name, compile option, ABI, license, and distribution details all require future
+design and review.
 
 ## Implementation scope
 

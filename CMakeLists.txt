@@ -12,7 +12,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # Shaders
 ################################################################################
 
-find_program(GLSL_COMPILER glslc REQUIRED)
+include(cmake/ShaderTools.cmake)
+GargantuanFindGlslc(GARGANTUAN_GLSLC_EXECUTABLE)
 if(APPLE)
 	find_program(SPIRV_CROSS spirv-cross)
 	find_program(XCRUN xcrun)
@@ -39,7 +40,7 @@ foreach(SHADER IN LISTS SHADER_SOURCES)
 	set(SPIRV_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/shaders/${SHADER_NAME}.spv")
 	add_custom_command(
 		OUTPUT ${SPIRV_OUTPUT}
-		COMMAND ${GLSL_COMPILER} ${SHADER} -o ${SPIRV_OUTPUT}
+		COMMAND ${GARGANTUAN_GLSLC_EXECUTABLE} ${SHADER} -o ${SPIRV_OUTPUT}
 		DEPENDS ${SHADER}
 		COMMENT "Compiling SPIR-V ${SHADER_NAME}"
 	)
@@ -83,6 +84,10 @@ set(SDL_RENDER ON CACHE BOOL "" FORCE)
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
 set(SDLIMAGE_AVIF OFF CACHE BOOL "" FORCE) #was giving me compile issues (don't wnna install nasm for no reason)
+# SDL_image's vendored zlib CMake renames its tracked source zconf.h during an
+# out-of-source configure. The stb backend already provides the PNG support the
+# engine uses, so keep that support without configuring the mutating libpng path.
+set(SDLIMAGE_PNG_LIBPNG OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
 add_subdirectory(vendor/argparse SYSTEM)
@@ -288,6 +293,12 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+	add_test(NAME gargantuan_shader_tool_validation
+		COMMAND ${CMAKE_COMMAND}
+			-DGARGANTUAN_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+			-DGARGANTUAN_GLSLC_EXECUTABLE=${GARGANTUAN_GLSLC_EXECUTABLE}
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/ShaderToolValidationTests.cmake
+	)
 	if(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE)
 		if(MSVC AND MSVC_VERSION LESS 1950)
 			message(FATAL_ERROR "The pinned Glaze prototype requires MSVC 19.50 or newer")
@@ -316,6 +327,8 @@ if(BUILD_TESTING)
 	endif()
 	add_executable(gargantuan_physics_backend_tests "tests/PhysicsBackendTests.cpp")
 	target_link_libraries(gargantuan_physics_backend_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_platform_input_boundary_tests "tests/PlatformInputBoundaryTests.cpp")
+	target_link_libraries(gargantuan_platform_input_boundary_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_prerun_bootstrap_tests "tests/PreRunBootstrapTests.cpp")
 	target_link_libraries(gargantuan_prerun_bootstrap_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_attributes_tags_profile "tests/AttributesTagsProfile.cpp")
@@ -351,6 +364,8 @@ if(BUILD_TESTING)
 	if(GARGANTUAN_BUILD_RENDERER_BENCHMARKS)
 		add_executable(gargantuan_renderer_benchmark "tests/RendererBenchmark.cpp")
 		target_link_libraries(gargantuan_renderer_benchmark PRIVATE gargantuan_core)
+		add_executable(gargantuan_editor_viewport_smoke "tests/EditorViewportSmoke.cpp")
+		target_link_libraries(gargantuan_editor_viewport_smoke PRIVATE gargantuan_core)
 	endif()
 	if(GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS)
 		add_executable(gargantuan_serialization_benchmark "tests/SerializationBenchmark.cpp")
@@ -385,6 +400,11 @@ if(BUILD_TESTING)
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different
 				"$<TARGET_FILE:SDL3::SDL3>"
 				"$<TARGET_FILE_DIR:gargantuan_physics_backend_tests>"
+		)
+		add_custom_command(TARGET gargantuan_platform_input_boundary_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_platform_input_boundary_tests>"
 		)
 		add_custom_command(TARGET gargantuan_networking_contract_tests POST_BUILD
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -475,6 +495,11 @@ if(BUILD_TESTING)
 					"$<TARGET_FILE:SDL3::SDL3>"
 					"$<TARGET_FILE_DIR:gargantuan_renderer_benchmark>"
 			)
+			add_custom_command(TARGET gargantuan_editor_viewport_smoke POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"$<TARGET_FILE:SDL3::SDL3>"
+					"$<TARGET_FILE_DIR:gargantuan_editor_viewport_smoke>"
+			)
 		endif()
 		if(GARGANTUAN_WITH_FILAMENT)
 			add_custom_command(TARGET gargantuan_filament_renderer_tests POST_BUILD
@@ -486,6 +511,7 @@ if(BUILD_TESTING)
 	endif()
 	add_test(NAME gargantuan_foundation COMMAND gargantuan_foundation_tests)
 	add_test(NAME gargantuan_physics_backend COMMAND gargantuan_physics_backend_tests)
+	add_test(NAME gargantuan_platform_input_boundary COMMAND gargantuan_platform_input_boundary_tests)
 	add_test(NAME gargantuan_prerun_bootstrap COMMAND gargantuan_prerun_bootstrap_tests)
 	add_test(NAME gargantuan_networking_contracts COMMAND gargantuan_networking_contract_tests)
 	add_test(NAME gargantuan_simulated_transport COMMAND gargantuan_simulated_transport_tests)

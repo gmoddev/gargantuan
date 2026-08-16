@@ -47,6 +47,7 @@ namespace gargantuan {
 		bool DestroyingState = false;
 
 		const InstanceProperty *FindProperty(std::string name);
+		[[nodiscard]] std::optional<WireValue> ReadPropertyWireValue(std::string_view PropertyName) const;
 		const Self::Method *FindMethod(std::string name);
 		static int LIndex(lua_State *L, Instance *instance);
 		static int LNewIndex(lua_State *L, Instance *instance);
@@ -63,6 +64,7 @@ namespace gargantuan {
 		[[nodiscard]] ObjectId GetReplicationScopeId() const;
 		[[nodiscard]] std::shared_ptr<DataModel> GetDataModel() const;
 		void PublishReplicationSubtree(ObjectId scope);
+		void MarkPersistenceSubtreeArchivable();
 		void AssertCanMutate() const;
 		void ValidatePropertyMutation(std::string_view propertyName, const std::any &value) const;
 		MutationStatus ApplyPropertyMutation(

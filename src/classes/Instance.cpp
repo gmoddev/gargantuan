@@ -331,8 +331,10 @@ namespace gargantuan {
 	void Instance::Destroy() {
 		AssertAuthoritativeMutation("Instance::Destroy");
 		if (Destroyed || DestroyingState) return;
+		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 		DestroyingState = true;
 		Destroyed = true;
+		auto dataModel = GetDataModel();
 		const auto objectId = GetObjectId();
 		const auto scope = GetReplicationScopeId();
 		if (auto dataModel = GetDataModel()) dataModel->Tags.RemoveAll(scope, objectId);
@@ -353,6 +355,7 @@ namespace gargantuan {
 
 		SetParent(nullptr);
 		ChangeJournal::Get().Commit(scope, objectId, ObjectDestroyedChange{});
+		if (dataModel) dataModel->AdvanceAuthoritativeRevision();
 	}
 
 	void Instance::AssertIsAlive() const {
@@ -374,6 +377,8 @@ namespace gargantuan {
 				replicated,
 			}
 		);
+		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved)
+			if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
 		GetPropertyChangedSignal(std::string(propertyName))->Fire({});
 	}
 
@@ -396,61 +401,71 @@ namespace gargantuan {
 
 	void Instance::PublishReplicationSubtree(ObjectId scope) {
 		if (!scope.IsValid()) return;
-		auto *definition = InstanceClassRegistry::GetDefinition(this);
-		if (!definition) throw std::runtime_error("Replicated object has no class definition");
-		const auto objectId = GetObjectId();
-		ChangeJournal::Get().Commit(scope, objectId, ObjectCreatedChange{
-			definition->ConstructionKind == SchemaClassConstructionKind::CustomData
-				? definition->CanonicalName : definition->ClassName,
-			definition->Id,
-			definition->DefinitionVersion,
-		});
-		for (const auto &[name, property] : definition->AllProperties) {
-			if (property->CustomSchemaPropertyType) continue;
-			if (property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated ||
-				!property->Read || !property->Write)
-				continue;
-			ChangeJournal::Get().Commit(
-				scope,
-				objectId,
-				PropertyUpdatedChange{
+		std::vector<std::pair<ObjectId, ChangePayload>> Changes;
+		std::function<void(Instance *)> Append = [&](Instance *Current) {
+			auto *definition = InstanceClassRegistry::GetDefinition(Current);
+			if (!definition) throw std::runtime_error("Replicated object has no class definition");
+			const auto objectId = Current->GetObjectId();
+			Changes.emplace_back(objectId, ObjectCreatedChange{
+				definition->ConstructionKind == SchemaClassConstructionKind::CustomData
+					? definition->CanonicalName : definition->ClassName,
+				definition->Id,
+				definition->DefinitionVersion,
+			});
+			for (const auto &[name, property] : definition->AllProperties) {
+				if (property->CustomSchemaPropertyType) continue;
+				if (property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated ||
+					!property->Read || !property->Write)
+					continue;
+				Changes.emplace_back(objectId, PropertyUpdatedChange{
 					name,
-					EncodeCommittedProperty(this, *property),
+					EncodeCommittedProperty(Current, *property),
 					true,
 					property->CustomSchemaPropertyType ? std::optional(property->DeclaringSchemaId) : std::nullopt,
 					property->CustomSchemaPropertyType ? property->DeclaringDefinitionVersion : 0,
-				}
-			);
-		}
-		for (const auto &[name, value] : Attributes)
-			ChangeJournal::Get().Commit(scope, objectId, AttributeUpdatedChange{name, value});
-		for (const auto &[extensionId, values] : ExtensionValues) {
-			auto *extension = GetActiveRuntimeSchemaRegistry().FindExtensionById(extensionId);
-			if (!extension) throw std::runtime_error("Instance contains state for a missing extension definition");
-			for (const auto &[name, value] : values)
-				ChangeJournal::Get().Commit(scope, objectId, ExtensionPropertyUpdatedChange{
-					extensionId, extension->DefinitionVersion, name, value
 				});
-		}
-		for (const auto &[declaringClassId, values] : CustomPropertyValues) {
-			auto *declaringClass = GetActiveRuntimeSchemaRegistry().FindClassById(declaringClassId);
-			if (!declaringClass) throw std::runtime_error("Instance contains state for a missing custom class definition");
-			for (const auto &[name, value] : values)
-				ChangeJournal::Get().Commit(scope, objectId, PropertyUpdatedChange{
-					name, value, true, declaringClassId, declaringClass->DefinitionVersion
-				});
-		}
-		auto parent = ParentReference.lock();
-		ChangeJournal::Get().Commit(
-			scope,
-			objectId,
-			ObjectReparentedChange{parent ? std::optional(parent->GetObjectId()) : std::nullopt}
-		);
-		if (auto dataModel = GetDataModel()) {
-			for (const auto &name : dataModel->Tags.GetTags(scope, objectId, ScriptSecurityContext::CoreTrusted()))
-				ChangeJournal::Get().Commit(scope, objectId, TagAddedChange{name});
-		}
-		for (const auto &child : Children) child->PublishReplicationSubtree(scope);
+			}
+			for (const auto &[name, value] : Current->Attributes)
+				Changes.emplace_back(objectId, AttributeUpdatedChange{name, value});
+			for (const auto &[extensionId, values] : Current->ExtensionValues) {
+				auto *extension = GetActiveRuntimeSchemaRegistry().FindExtensionById(extensionId);
+				if (!extension) throw std::runtime_error("Instance contains state for a missing extension definition");
+				for (const auto &[name, value] : values)
+					Changes.emplace_back(objectId, ExtensionPropertyUpdatedChange{
+						extensionId, extension->DefinitionVersion, name, value
+					});
+			}
+			for (const auto &[declaringClassId, values] : Current->CustomPropertyValues) {
+				auto *declaringClass = GetActiveRuntimeSchemaRegistry().FindClassById(declaringClassId);
+				if (!declaringClass) throw std::runtime_error("Instance contains state for a missing custom class definition");
+				for (const auto &[name, value] : values)
+					Changes.emplace_back(objectId, PropertyUpdatedChange{
+						name, value, true, declaringClassId, declaringClass->DefinitionVersion
+					});
+			}
+			auto parent = Current->ParentReference.lock();
+			Changes.emplace_back(objectId, ObjectReparentedChange{
+				parent ? std::optional(parent->GetObjectId()) : std::nullopt
+			});
+			if (auto dataModel = Current->GetDataModel()) {
+				for (const auto &name : dataModel->Tags.GetTags(scope, objectId, ScriptSecurityContext::CoreTrusted()))
+					Changes.emplace_back(objectId, TagAddedChange{name});
+			}
+			for (const auto &child : Current->Children) Append(child.get());
+		};
+		Append(this);
+		ChangeJournal::Get().CommitBatch(scope, std::move(Changes));
+	}
+
+	std::optional<WireValue> Instance::ReadPropertyWireValue(std::string_view PropertyName) const {
+		auto *Property = const_cast<Instance *>(this)->FindProperty(std::string(PropertyName));
+		if (!Property || !Property->Read) return std::nullopt;
+		return EncodeCommittedProperty(const_cast<Instance *>(this), *Property);
+	}
+
+	void Instance::MarkPersistenceSubtreeArchivable() {
+		Archivable = true;
+		for (const auto &Child : Children) Child->MarkPersistenceSubtreeArchivable();
 	}
 
 	void Instance::AssertCanMutate() const {
@@ -462,6 +477,8 @@ namespace gargantuan {
 		auto *property = const_cast<Instance *>(this)->FindProperty(std::string(propertyName));
 		if (!property) throw std::invalid_argument("Property does not exist");
 		if (property->Validate && !property->Validate(value)) throw std::invalid_argument("Property validation failed");
+		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved)
+			if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 	}
 
 	MutationStatus Instance::ApplyPropertyMutation(
@@ -503,6 +520,11 @@ namespace gargantuan {
 				),
 				securityContext
 			);
+		}
+		if (property->Read) {
+			auto current = EncodeNativeWireValue(property->Read(this));
+			auto requested = EncodeNativeWireValue(value);
+			if (current && requested && *current == *requested) return MutationStatus::Success;
 		}
 		property->Write(this, value);
 		return MutationStatus::Success;
@@ -565,6 +587,7 @@ namespace gargantuan {
 			candidate.erase(found);
 		}
 		(void)ValidateAttributeCollection(candidate);
+		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 		Attributes.swap(candidate);
 		try {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), AttributeUpdatedChange{
@@ -574,6 +597,7 @@ namespace gargantuan {
 			Attributes.swap(candidate);
 			throw;
 		}
+		if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
 		auto signal = AttributeChangedSignals.find(std::string(name));
 		if (signal != AttributeChangedSignals.end()) signal->second->Fire({});
 		return MutationStatus::Success;
@@ -650,6 +674,7 @@ namespace gargantuan {
 			candidate[extensionId][std::string(propertyName)] = value;
 		}
 		(void)ValidateExtensionOverrides(this, candidate);
+		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 		ExtensionValues.swap(candidate);
 		try {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), ExtensionPropertyUpdatedChange{
@@ -659,6 +684,7 @@ namespace gargantuan {
 			ExtensionValues.swap(candidate);
 			throw;
 		}
+		if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
 		return MutationStatus::Success;
 	}
 
@@ -725,6 +751,7 @@ namespace gargantuan {
 			}
 		} else candidate[declaringClassId][std::string(propertyName)] = value;
 		(void)ValidateCustomPropertyOverrides(this, candidate);
+		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 		CustomPropertyValues.swap(candidate);
 		try {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), PropertyUpdatedChange{
@@ -734,6 +761,7 @@ namespace gargantuan {
 			CustomPropertyValues.swap(candidate);
 			throw;
 		}
+		if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
 		GetPropertyChangedSignal(std::string(propertyName))->Fire({});
 		return MutationStatus::Success;
 	}
@@ -849,6 +877,12 @@ namespace gargantuan {
 		if (newParent) newParent->AssertIsAlive();
 		auto oldParent = ParentReference.lock();
 		if (oldParent == newParent) return;
+		auto oldDataModel = oldParent ? oldParent->GetDataModel() : nullptr;
+		auto newDataModel = newParent ? newParent->GetDataModel() : nullptr;
+		if (!DestroyingState) {
+			if (oldDataModel) oldDataModel->EnsureAuthoritativeRevisionAvailable();
+			if (newDataModel && newDataModel != oldDataModel) newDataModel->EnsureAuthoritativeRevisionAvailable();
+		}
 
 		std::shared_ptr<Instance> self = shared_from_this();
 		if (newParent == self) throw std::invalid_argument("An Instance cannot be parented to itself");
@@ -908,6 +942,10 @@ namespace gargantuan {
 		}
 
 		FireAncestryChanged(self, newParent);
+		if (!DestroyingState) {
+			if (oldDataModel) oldDataModel->AdvanceAuthoritativeRevision();
+			if (newDataModel && newDataModel != oldDataModel) newDataModel->AdvanceAuthoritativeRevision();
+		}
 	}
 
 	void Instance::ClearAllChildren() {

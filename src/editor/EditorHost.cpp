@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -98,11 +99,19 @@ namespace gargantuan {
 				case MutationStatus::StaleObject: return "StaleObject";
 				case MutationStatus::InvalidClass: return "InvalidClass";
 				case MutationStatus::InvalidProperty: return "InvalidProperty";
+				case MutationStatus::InvalidParent: return "InvalidParent";
+				case MutationStatus::ProtectedObject: return "ProtectedObject";
+				case MutationStatus::ResourceLimit: return "ResourceLimit";
+				case MutationStatus::RevisionExhausted: return "RevisionExhausted";
 				case MutationStatus::ReadOnly: return "ReadOnly";
 				case MutationStatus::Unauthorized: return "Unauthorized";
 				case MutationStatus::ValidationFailed: return "ValidationFailed";
 				case MutationStatus::Rejected: return "Rejected";
 				case MutationStatus::InternalError: return "InternalError";
+			case MutationStatus::TransactionNotFound:
+				return "TransactionNotFound";
+			case MutationStatus::TransactionLimit:
+				return "TransactionLimit";
 			}
 			return "InternalError";
 		}
@@ -148,6 +157,48 @@ namespace gargantuan {
 			return result;
 		}
 
+		Json EncodeProjectState(
+			const std::shared_ptr<DataModel> &world,
+			std::uint64_t persistedRevision,
+			const std::optional<Project> &project
+		) {
+			if (!world || !project) return {
+				{"AuthoritativeRevision", 0}, {"PersistedRevision", 0},
+				{"Dirty", false}, {"CurrentDestination", nullptr},
+				{"History", {{"CanUndo", false}, {"CanRedo", false}, {"UndoLabel", nullptr}, {"RedoLabel", nullptr}}}
+			};
+			const auto authoritativeRevision = world->GetAuthoritativeRevision();
+			const auto History = world->Transactions.GetStatus();
+			return {
+				{"AuthoritativeRevision", authoritativeRevision},
+				{"PersistedRevision", persistedRevision},
+				{"Dirty", authoritativeRevision != persistedRevision},
+				{"CurrentDestination", project->Root.generic_string()},
+				{"History", {
+					{"CanUndo", History.CanUndo}, {"CanRedo", History.CanRedo},
+					{"UndoLabel", History.UndoLabel ? Json(*History.UndoLabel) : Json(nullptr)},
+					{"RedoLabel", History.RedoLabel ? Json(*History.RedoLabel) : Json(nullptr)},
+					{"RetainedCount", History.RetainedCount}, {"SemanticBytes", History.SemanticBytes}
+				}},
+			};
+		}
+
+		std::optional<std::filesystem::path> ValidateProjectDestination(const Json &value) {
+			if (!value.is_string()) return std::nullopt;
+			const auto &encoded = value.get_ref<const std::string &>();
+			if (encoded.empty() || encoded.size() > 32768 || encoded.find('\0') != std::string::npos ||
+				encoded.find("://") != std::string::npos)
+				return std::nullopt;
+			std::filesystem::path candidate(encoded);
+			if (!candidate.is_absolute() || candidate.filename().empty()) return std::nullopt;
+			std::error_code error;
+			auto normalized = std::filesystem::weakly_canonical(candidate, error);
+			if (error || normalized.empty() || !normalized.is_absolute()) return std::nullopt;
+			if (std::filesystem::exists(normalized, error) && !std::filesystem::is_directory(normalized, error))
+				return std::nullopt;
+			return normalized;
+		}
+
 		std::optional<glm::vec3> DecodeVector3(const Json &value) {
 			if (!value.is_array() || value.size() != 3) return std::nullopt;
 			glm::vec3 result;
@@ -188,6 +239,14 @@ namespace gargantuan {
 			throw std::invalid_argument("EditorHost requires a nonempty bounded session token");
 	}
 
+	EditorHost::~EditorHost() {
+		try {
+			if (World) (void)World->Transactions.TerminateOwner(*World, TransactionOwner);
+		} catch (...) {
+			if (World) World->Transactions.Reset();
+		}
+	}
+
 	std::string EditorHost::HandleRequest(std::string_view request) {
 		Json requestId = nullptr;
 		try {
@@ -218,9 +277,26 @@ namespace gargantuan {
 			requestId = message["RequestId"];
 			if (message["SessionToken"].get<std::string>() != SessionToken)
 				return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Session token was rejected"));
+			if (World) (void)World->Transactions.ExpireOwner(*World, TransactionOwner);
 
 			const auto method = message["Method"].get<std::string>();
 			const auto &parameters = message["Params"];
+			std::optional<TransactionId> RequestTransaction;
+			if (parameters.contains("TransactionId")) {
+				if (!parameters["TransactionId"].is_string())
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "MalformedRequest", "TransactionId must be a canonical decimal string")
+					);
+				const auto &Encoded = parameters["TransactionId"].get_ref<const std::string &>();
+				std::uint64_t Value = 0;
+				const auto [End, Error] = std::from_chars(Encoded.data(), Encoded.data() + Encoded.size(), Value);
+				if (Encoded.empty() || Encoded.front() == '0' || Error != std::errc{} ||
+					End != Encoded.data() + Encoded.size() || Value == 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "TransactionId must be a canonical nonzero decimal string"
+					));
+				RequestTransaction = TransactionId{Value};
+			}
 			const bool viewportMethod = method == "OpenViewportTransport" || method == "CloseViewportTransport" ||
 				method == "ConfigureViewport" || method == "SetViewportCamera" ||
 				method == "CaptureViewport" || method == "PickViewport";
@@ -231,7 +307,12 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Handshake takes no parameters"));
 				Json capabilities = {
 					"OpenProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetAttribute", "SetExtensionProperty",
-					"AddTag", "RemoveTag",
+					"AddTag", "RemoveTag", "SaveProject", "SaveProjectAs", "AuthoritativeRevision",
+					"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance",
+					"BeginTransaction",
+					"CommitTransaction",
+					"AuthoritativeTransactions",
+					"Undo", "Redo", "AuthoritativeHistoryStatus",
 					"ConfigureViewport", "SetViewportCamera", "CaptureViewport", "PickViewport"
 				};
 				Json viewportTransports = Json::array({{
@@ -311,9 +392,13 @@ namespace gargantuan {
 				auto root = std::filesystem::weakly_canonical(std::filesystem::path(parameters["Root"].get<std::string>()));
 				if (!std::filesystem::is_directory(root))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectNotFound", "Project root is not a directory"));
-				if (World) World->Destroy();
+				if (World) {
+					(void)World->Transactions.TerminateOwner(*World, TransactionOwner); World->Destroy();
+				}
 				World.reset();
 				Filesystem.reset();
+				CurrentProject.reset();
+				PersistedRevision = 0;
 				ViewportCamera.reset();
 				LastViewportSnapshot.reset();
 				Cursor.reset();
@@ -324,17 +409,200 @@ namespace gargantuan {
 				auto filesystem = std::make_unique<DiskFilesystem>(root);
 				auto project = Project::fromExisting(filesystem.get());
 				auto world = project.DeserializeGame();
+				world->InitializeLoadedProjectRevision();
 				Filesystem = std::move(filesystem);
+				CurrentProject = std::move(project);
 				World = std::move(world);
 				World->Filesystem = Filesystem.get();
+				PersistedRevision = World->GetAuthoritativeRevision();
 				auto workspace = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
 				if (!workspace)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidProject", "Project has no valid Workspace"));
 				ViewportCamera = RenderCameraInput{};
 				return SerializeBoundedResponse(SuccessResponse(
 					requestId,
-					{{"Root", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(World->GetObjectId()))}}
+					{
+						{"Root", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(World->GetObjectId()))},
+						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+					}
 				));
+			}
+
+			if (method == "GetProjectState") {
+				if (!parameters.empty())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GetProjectState takes no parameters"));
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
+				return SerializeBoundedResponse(SuccessResponse(
+					requestId, EncodeProjectState(World, PersistedRevision, CurrentProject)
+				));
+			}
+
+			if (method == "BeginTransaction") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "Unauthorized", "Transactions require MutateDataModel")
+					);
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded")
+					);
+				if (!HasOnlyFields(parameters, {"Label"}) || !parameters.contains("Label") ||
+					!parameters["Label"].is_string())
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "MalformedRequest", "BeginTransaction requires a bounded Label")
+					);
+				auto Result = World->Transactions.Begin(
+					*World, TransactionOwner, parameters["Label"].get<std::string>(), TransactionOrigin::Studio
+				);
+				if (!Result.Succeeded())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId,
+						Result.Status == TransactionStatus::LimitExceeded ? "TransactionLimit" : "TransactionRejected",
+						Result.Message
+					));
+				return SerializeBoundedResponse(SuccessResponse(
+					requestId,
+					{
+						{"TransactionId", std::to_string(Result.Id.Value)},
+						{"Status", "Open"},
+						{"StartingRevision", Result.StartingRevision},
+					}
+				));
+			}
+
+			if (method == "CommitTransaction") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "Unauthorized", "Transactions require MutateDataModel")
+					);
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded")
+					);
+				if (!HasOnlyFields(parameters, {"TransactionId"}) || !RequestTransaction)
+					return SerializeBoundedResponse(
+						ErrorResponse(requestId, "MalformedRequest", "CommitTransaction requires TransactionId")
+					);
+				auto Result = World->Transactions.Commit(*World, *RequestTransaction, TransactionOwner);
+				if (!Result.Succeeded())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId,
+						Result.Status == TransactionStatus::NotFound			? "TransactionNotFound"
+						: Result.Status == TransactionStatus::WrongOwner		? "WrongTransactionOwner"
+						: Result.Status == TransactionStatus::RevisionExhausted ? "RevisionExhausted"
+																				: "TransactionRejected",
+						Result.Message
+					));
+				return SerializeBoundedResponse(SuccessResponse(
+					requestId,
+					{
+						{"TransactionId", std::to_string(Result.Id.Value)},
+						{"Status", Result.Status == TransactionStatus::NoChanges ? "NoChanges" : "Committed"},
+						{"StartingRevision", Result.StartingRevision},
+						{"ResultingRevision", Result.ResultingRevision},
+						{"ChangeCount", Result.ChangeCount},
+						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+					}
+				));
+			}
+
+			if (method == "Undo" || method == "Redo") {
+				if (!parameters.empty())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "Undo and Redo take no parameters"
+					));
+				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "History execution requires MutateDataModel"
+					));
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
+				if (!Cursor)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "SnapshotRequired", "GetSnapshot must establish a journal cursor"
+					));
+				auto Result = method == "Undo" ? Mutations.Undo(*World, StudioSecurity) : Mutations.Redo(*World, StudioSecurity);
+				if (!Result.Succeeded()) {
+					const char *Code = Result.Status == TransactionStatus::NothingToUndo ? "NothingToUndo" :
+						Result.Status == TransactionStatus::NothingToRedo ? "NothingToRedo" :
+						Result.Status == TransactionStatus::RevisionExhausted ? "RevisionExhausted" :
+						Result.Status == TransactionStatus::InvalidState ? "TransactionOpen" : "HistoryExecutionFailed";
+					return SerializeBoundedResponse(ErrorResponse(requestId, Code, Result.Message));
+				}
+				const auto Status = World->Transactions.GetStatus();
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"TransactionId", std::to_string(Result.Id.Value)},
+					{"Action", method}, {"ResultingRevision", Result.ResultingRevision},
+					{"CanUndo", Status.CanUndo}, {"CanRedo", Status.CanRedo},
+					{"UndoLabel", Status.UndoLabel ? Json(*Status.UndoLabel) : Json(nullptr)},
+					{"RedoLabel", Status.RedoLabel ? Json(*Status.RedoLabel) : Json(nullptr)},
+					{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+				}));
+			}
+
+			if (method == "SaveProject" || method == "SaveProjectAs") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Project persistence requires EditorCommands"));
+				if (!World || !CurrentProject || !Filesystem)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded")
+					);
+				if (World->Transactions.GetOpenCount() != 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "TransactionOpen", "Commit the open authoring transaction before saving"));
+				const bool saveAs = method == "SaveProjectAs";
+				if ((!saveAs && !parameters.empty()) ||
+					(saveAs && (!HasOnlyFields(parameters, {"Destination"}) || !parameters.contains("Destination"))))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Project persistence parameters are invalid"));
+
+				std::unique_ptr<DiskFilesystem> destinationFilesystem;
+				std::optional<Project> destinationProject;
+				if (saveAs) {
+					auto destination = ValidateProjectDestination(parameters["Destination"]);
+					if (!destination)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidDestination", "Save As destination is not a valid local project directory"));
+					destinationFilesystem = std::make_unique<DiskFilesystem>(*destination);
+					destinationProject.emplace(Project::forDestination(
+						destinationFilesystem.get(), CurrentProject->InstanceFileFormat
+					));
+				}
+				auto &project = saveAs ? *destinationProject : *CurrentProject;
+				Project::PersistenceSnapshot snapshot;
+				try {
+					snapshot = project.CaptureGame(World, World->GetAuthoritativeRevision());
+				} catch (const std::exception &) {
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "SerializationFailure", "The authoritative project could not be serialized"
+					));
+				}
+				try {
+					if (saveAs && project.Root != CurrentProject->Root) {
+						const auto sourcePreRun = CurrentProject->RootConfiguration / "prerun.luau";
+						const auto destinationPreRun = project.RootConfiguration / "prerun.luau";
+						if (std::filesystem::is_regular_file(sourcePreRun)) {
+							std::filesystem::create_directories(project.RootConfiguration);
+							std::filesystem::copy_file(
+								sourcePreRun, destinationPreRun,
+								std::filesystem::copy_options::overwrite_existing
+							);
+						}
+					}
+					project.PersistGameAtomically(snapshot, PersistenceCheckpointForTesting);
+					PersistedRevision = snapshot.Revision;
+					if (saveAs) {
+						Filesystem = std::move(destinationFilesystem);
+						CurrentProject = std::move(destinationProject);
+						World->Root = CurrentProject->Root;
+						World->Filesystem = Filesystem.get();
+					}
+					Json result = EncodeProjectState(World, PersistedRevision, CurrentProject);
+					result["PersistedRevision"] = snapshot.Revision;
+					return SerializeBoundedResponse(SuccessResponse(requestId, std::move(result)));
+				} catch (const std::filesystem::filesystem_error &) {
+					return SerializeBoundedResponse(ErrorResponse(requestId, "FilesystemFailure", "The project destination could not be written atomically"));
+				} catch (const std::exception &) {
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PersistenceFailure", "The project could not be persisted atomically"));
+				}
 			}
 
 			if (method == "GetSchema") {
@@ -342,6 +610,10 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GetSchema takes no parameters"));
 				if (!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Schema access requires ReadDataModel"));
+				auto IsEditorConstructible = [&](const InstanceClassDefinition &Definition) {
+					return InstanceClassRegistry::IsConstructible(Definition) && Definition.EditorVisible &&
+						Definition.ClassName != "DataModel" && (!World || !World->IsProtectedServiceClass(Definition.Id));
+				};
 				auto classNames = InstanceClassRegistry::GetClassNames();
 				std::ranges::sort(classNames);
 				Json classes = Json::array();
@@ -382,7 +654,7 @@ namespace gargantuan {
 							? definition->CanonicalName : definition->ClassName},
 						{"Description", definition->Description},
 						{"Superclass", definition->Superclass ? Json(*definition->Superclass) : Json(nullptr)},
-						{"Constructible", InstanceClassRegistry::IsConstructible(*definition)},
+						{"Constructible", IsEditorConstructible(*definition)},
 						{"Properties", std::move(properties)},
 					});
 				}
@@ -408,7 +680,7 @@ namespace gargantuan {
 							? "DataOnly" : "Forbidden";
 						encoded["NativeHostClassSchemaId"] = classDefinition->ConstructionKind == SchemaClassConstructionKind::CustomData
 							? Json(classDefinition->NativeHostClassId.ToString()) : Json(nullptr);
-						encoded["Constructible"] = InstanceClassRegistry::IsConstructible(*classDefinition);
+					encoded["Constructible"] = IsEditorConstructible(*classDefinition);
 						Json properties = Json::array();
 						for (const auto &property : classDefinition->DeclaredCustomProperties) {
 							properties.push_back({
@@ -465,6 +737,11 @@ namespace gargantuan {
 
 			if (!World)
 				return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectRequired", "OpenProject must succeed first"));
+			auto StudioMutationAuthority = [&] {
+				return MutationAuthorityContext::Studio(
+					StudioSecurity, World->GetObjectId(), RequestTransaction, TransactionOwner
+				);
+			};
 
 			auto workspace = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
 			if (!workspace || !ViewportCamera)
@@ -593,11 +870,15 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GetSnapshot takes no parameters"));
 				if (!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Snapshot access requires ReadDataModel"));
+				if (!World) return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
 				auto snapshot = CaptureSnapshot(World);
 				Cursor = snapshot.Cursor;
 				return SerializeBoundedResponse(SuccessResponse(
 					requestId,
-					{{"Snapshot", ParseGeneratedJson(SerializeSnapshot(snapshot), "Snapshot response")}}
+					{
+						{"Snapshot", ParseGeneratedJson(SerializeSnapshot(snapshot), "Snapshot response")},
+						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+					}
 				));
 			}
 
@@ -626,7 +907,11 @@ namespace gargantuan {
 				auto wire = ParseGeneratedJson(SerializeWireJournalRecords(records), "Journal response");
 				return SerializeBoundedResponse(SuccessResponse(
 					requestId,
-					{{"Records", std::move(wire["Records"])}, {"Cursor", EncodeCursor(*Cursor)}}
+					{
+						{"Records", std::move(wire["Records"])},
+						{"Cursor", EncodeCursor(*Cursor)},
+						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+					}
 				));
 			}
 
@@ -635,7 +920,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "SetProperty requires MutateDataModel"));
 				if (!Cursor)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
-				if (!HasOnlyFields(parameters, {"Object", "Property", "Value"}) ||
+				if (!HasOnlyFields(parameters, {"Object", "Property", "Value", "TransactionId"}) ||
 					!parameters.contains("Object") || !parameters.contains("Property") ||
 					!parameters["Property"].is_string() || parameters["Property"].get_ref<const std::string &>().empty() ||
 					parameters["Property"].get_ref<const std::string &>().size() > 256 || !parameters.contains("Value"))
@@ -652,7 +937,8 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "UnsupportedValue", "EditorHost v0 accepts closed value properties only"));
 				auto mutation = Mutations.Apply(UpdatePropertyCommand{
 					object->ToObjectId(), parameters["Property"].get<std::string>(), std::move(*native)
-				}, MutationAuthorityContext::Studio(StudioSecurity, World->GetObjectId()));
+				},
+					StudioMutationAuthority());
 				Json result{
 					{"Status", MutationStatusName(mutation.Status)},
 					{"Message", mutation.Message},
@@ -669,7 +955,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "SetAttribute requires MutateDataModel"));
 				if (!Cursor)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
-				if (!HasOnlyFields(parameters, {"Object", "Attribute", "Value"}) ||
+				if (!HasOnlyFields(parameters, {"Object", "Attribute", "Value", "TransactionId"}) ||
 					!parameters.contains("Object") || !parameters.contains("Attribute") ||
 					!parameters["Attribute"].is_string() || !parameters.contains("Value"))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetAttribute fields are invalid"));
@@ -684,7 +970,8 @@ namespace gargantuan {
 				if (std::holds_alternative<std::monostate>(*attributeValue)) attributeValue.reset();
 				auto mutation = Mutations.Apply(UpdateAttributeCommand{
 					object->ToObjectId(), parameters["Attribute"].get<std::string>(), std::move(attributeValue)
-				}, MutationAuthorityContext::Studio(StudioSecurity, World->GetObjectId()));
+				},
+					StudioMutationAuthority());
 				Json result{{"Status", MutationStatusName(mutation.Status)}, {"Message", mutation.Message}};
 				if (mutation.Object) result["Object"] = JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(*mutation.Object));
 				return SerializeBoundedResponse(
@@ -703,7 +990,7 @@ namespace gargantuan {
 						requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"
 					));
 				if (!HasOnlyFields(parameters, {
-						"Object", "ExtensionSchemaId", "DefinitionVersion", "Property", "Value"
+						"Object", "ExtensionSchemaId", "DefinitionVersion", "Property", "Value", "TransactionId"
 					}) || !parameters.contains("Object") || !parameters.contains("ExtensionSchemaId") ||
 					!parameters["ExtensionSchemaId"].is_string() || !parameters.contains("DefinitionVersion") ||
 					!parameters["DefinitionVersion"].is_number_unsigned() || !parameters.contains("Property") ||
@@ -747,7 +1034,8 @@ namespace gargantuan {
 					*version,
 					parameters["Property"].get<std::string>(),
 					std::move(*value),
-				}, MutationAuthorityContext::Studio(StudioSecurity, World->GetObjectId()));
+				},
+					StudioMutationAuthority());
 				Json result{{"Status", MutationStatusName(mutation.Status)}, {"Message", mutation.Message}};
 				if (mutation.Object) result["Object"] = JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(*mutation.Object));
 				return SerializeBoundedResponse(
@@ -766,7 +1054,7 @@ namespace gargantuan {
 						requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"
 					));
 				if (!HasOnlyFields(parameters, {
-						"Object", "DeclaringClassSchemaId", "DefinitionVersion", "Property", "Value"
+						"Object", "DeclaringClassSchemaId", "DefinitionVersion", "Property", "Value", "TransactionId"
 					}) || !parameters.contains("Object") || !parameters.contains("DeclaringClassSchemaId") ||
 					!parameters["DeclaringClassSchemaId"].is_string() || !parameters.contains("DefinitionVersion") ||
 					!parameters["DefinitionVersion"].is_number_unsigned() || !parameters.contains("Property") ||
@@ -814,7 +1102,8 @@ namespace gargantuan {
 					));
 				auto mutation = Mutations.Apply(UpdatePropertyCommand{
 					object->ToObjectId(), parameters["Property"].get<std::string>(), std::move(*native)
-				}, MutationAuthorityContext::Studio(StudioSecurity, World->GetObjectId()));
+				},
+					StudioMutationAuthority());
 				Json result{{"Status", MutationStatusName(mutation.Status)}, {"Message", mutation.Message}};
 				if (mutation.Object) result["Object"] = JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(*mutation.Object));
 				return SerializeBoundedResponse(
@@ -823,12 +1112,58 @@ namespace gargantuan {
 				);
 			}
 
+			if (method == "CreateInstance" || method == "DestroyInstance" ||
+				method == "DuplicateInstance" || method == "ReparentInstance") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Structural editing requires MutateDataModel"));
+				if (!Cursor)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
+				MutationResult Mutation;
+				if (method == "CreateInstance") {
+					if (!HasOnlyFields(parameters, {"ClassSchemaId", "DefinitionVersion", "Parent", "Name", "TransactionId"}) ||
+						!parameters.contains("ClassSchemaId") || !parameters["ClassSchemaId"].is_string() ||
+						!parameters.contains("DefinitionVersion") || !parameters["DefinitionVersion"].is_number_unsigned() ||
+						!parameters.contains("Parent") || (parameters.contains("Name") && !parameters["Name"].is_string()))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "CreateInstance fields are invalid"));
+					const auto EncodedId = parameters["ClassSchemaId"].get<std::string>();
+					auto ClassId = SchemaId::Parse(EncodedId);
+					auto Version = JsonCodec::DecodeUnsigned32(parameters["DefinitionVersion"]);
+					auto Parent = JsonCodec::DecodeObjectId(parameters["Parent"]);
+					if (!ClassId || ClassId->ToString() != EncodedId || !Version || *Version == 0 || !Parent)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "CreateInstance identity is invalid"));
+					std::optional<std::string> Name;
+					if (parameters.contains("Name")) Name = parameters["Name"].get<std::string>();
+					Mutation = Mutations.Apply(CreateObjectCommand{*ClassId, *Version, Parent->ToObjectId(), std::move(Name)},
+						StudioMutationAuthority());
+				} else {
+					const bool Reparent = method == "ReparentInstance";
+					if (!HasOnlyFields(parameters, Reparent ? std::initializer_list<std::string_view>{"Object", "Parent", "TransactionId"}
+						: std::initializer_list<std::string_view>{"Object", "TransactionId"}) || !parameters.contains("Object") ||
+						(Reparent && !parameters.contains("Parent")))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Structural identity fields are invalid"));
+					auto Object = JsonCodec::DecodeObjectId(parameters["Object"]);
+					auto Parent = Reparent ? JsonCodec::DecodeObjectId(parameters["Parent"]) : std::optional<WireObjectId>{};
+					if (!Object || (Reparent && !Parent))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Structural ObjectId is invalid"));
+					if (method == "DestroyInstance")
+						Mutation = Mutations.Apply(DestroyObjectCommand{Object->ToObjectId()}, StudioMutationAuthority());
+					else if (method == "DuplicateInstance")
+						Mutation = Mutations.Apply(DuplicateObjectCommand{Object->ToObjectId()}, StudioMutationAuthority());
+					else Mutation = Mutations.Apply(ReparentObjectCommand{Object->ToObjectId(), Parent->ToObjectId()}, StudioMutationAuthority());
+				}
+				Json Result{{"Status", MutationStatusName(Mutation.Status)}, {"Message", Mutation.Message},
+					{"AuthoritativeRevision", World->GetAuthoritativeRevision()}};
+				if (Mutation.Object) Result["Object"] = JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(*Mutation.Object));
+				return SerializeBoundedResponse(Mutation.Succeeded() ? SuccessResponse(requestId, std::move(Result))
+					: ErrorResponse(requestId, MutationStatusName(Mutation.Status), Mutation.Message));
+			}
+
 			if (method == "AddTag" || method == "RemoveTag") {
 				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Tag mutation requires MutateDataModel"));
 				if (!Cursor)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
-				if (!HasOnlyFields(parameters, {"Object", "Tag"}) || !parameters.contains("Object") ||
+				if (!HasOnlyFields(parameters, {"Object", "Tag", "TransactionId"}) || !parameters.contains("Object") ||
 					!parameters.contains("Tag") || !parameters["Tag"].is_string())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Tag mutation fields are invalid"));
 				auto object = JsonCodec::DecodeObjectId(parameters["Object"]);
@@ -839,9 +1174,9 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "StaleObject", "Object is not live in the open project"));
 				MutationResult mutation = method == "AddTag"
 					? Mutations.Apply(AddTagCommand{object->ToObjectId(), parameters["Tag"].get<std::string>(), World->GetObjectId()},
-						MutationAuthorityContext::Studio(StudioSecurity, World->GetObjectId()))
+							  StudioMutationAuthority())
 					: Mutations.Apply(RemoveTagCommand{object->ToObjectId(), parameters["Tag"].get<std::string>(), World->GetObjectId()},
-						MutationAuthorityContext::Studio(StudioSecurity, World->GetObjectId()));
+							  StudioMutationAuthority());
 				Json result{{"Status", MutationStatusName(mutation.Status)}, {"Message", mutation.Message}};
 				if (mutation.Object) result["Object"] = JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(*mutation.Object));
 				return SerializeBoundedResponse(

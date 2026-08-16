@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gargantuan/runtime/AuthoritativeTransactions.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/WireValue.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
@@ -24,7 +25,9 @@ namespace gargantuan {
 		[[nodiscard]] static MutationAuthorityContext Local(ScriptSecurityContext SecurityContext);
 		[[nodiscard]] static MutationAuthorityContext Studio(
 			ScriptSecurityContext SecurityContext,
-			ObjectId Scope
+			ObjectId Scope,
+			std::optional<TransactionId> Transaction = std::nullopt,
+			std::uint64_t TransactionOwner = 1
 		);
 		[[nodiscard]] static MutationAuthorityContext AuthenticatedPeer(
 			ScriptSecurityContext SecurityContext,
@@ -34,20 +37,31 @@ namespace gargantuan {
 		[[nodiscard]] const ScriptSecurityContext &GetSecurityContext() const { return SecurityContext; }
 		[[nodiscard]] MutationCommandOrigin GetOrigin() const { return Origin; }
 		[[nodiscard]] std::optional<ObjectId> GetScope() const { return Scope; }
+		[[nodiscard]] std::optional<TransactionId> GetTransactionId() const { return Transaction; }
+		[[nodiscard]] std::uint64_t GetTransactionOwner() const { return TransactionOwner; }
 
 	  private:
 		MutationAuthorityContext(
 			MutationCommandOrigin OriginValue,
 			ScriptSecurityContext SecurityContextValue,
-			std::optional<ObjectId> ScopeValue
+			std::optional<ObjectId> ScopeValue,
+			std::optional<TransactionId> TransactionValue = std::nullopt,
+			std::uint64_t TransactionOwnerValue = 0
 		);
 
 		MutationCommandOrigin Origin;
 		ScriptSecurityContext SecurityContext;
 		std::optional<ObjectId> Scope;
+		std::optional<TransactionId> Transaction;
+		std::uint64_t TransactionOwner = 0;
 	};
 
-	struct CreateObjectCommand { std::string ClassName; std::optional<ObjectId> Parent; };
+	struct CreateObjectCommand {
+		SchemaId ClassSchemaId;
+		std::uint32_t DefinitionVersion = 0;
+		ObjectId Parent;
+		std::optional<std::string> Name;
+	};
 	struct UpdatePropertyCommand { ObjectId Object; std::string PropertyName; std::any Value; };
 	struct UpdateAttributeCommand { ObjectId Object; std::string AttributeName; std::optional<WireValue> Value; };
 	struct UpdateExtensionPropertyCommand {
@@ -61,6 +75,12 @@ namespace gargantuan {
 	struct RemoveTagCommand { ObjectId Object; std::string TagName; std::optional<ObjectId> ExpectedScope; };
 	struct ReparentObjectCommand { ObjectId Object; std::optional<ObjectId> Parent; };
 	struct DestroyObjectCommand { ObjectId Object; };
+	struct DuplicateObjectCommand { ObjectId Object; };
+	struct RestoreSubtreeCommand {
+		std::string PersistentSnapshot;
+		ObjectId Parent;
+		std::size_t ExpectedObjectCount = 0;
+	};
 	using MutationCommand = std::variant<
 		CreateObjectCommand,
 		UpdatePropertyCommand,
@@ -69,7 +89,9 @@ namespace gargantuan {
 		AddTagCommand,
 		RemoveTagCommand,
 		ReparentObjectCommand,
-		DestroyObjectCommand
+		DestroyObjectCommand,
+		DuplicateObjectCommand,
+		RestoreSubtreeCommand
 	>;
 
 	enum class MutationStatus {
@@ -78,11 +100,17 @@ namespace gargantuan {
 		StaleObject,
 		InvalidClass,
 		InvalidProperty,
+		InvalidParent,
+		ProtectedObject,
+		ResourceLimit,
+		RevisionExhausted,
 		ReadOnly,
 		Unauthorized,
 		ValidationFailed,
 		Rejected,
 		InternalError,
+		TransactionNotFound,
+		TransactionLimit,
 	};
 
 	struct MutationResult {
@@ -122,6 +150,8 @@ namespace gargantuan {
 			ScriptSecurityContext securityContext = GetCurrentScriptSecurityContext()
 		);
 		MutationResult Apply(MutationCommand Command, MutationAuthorityContext Authority);
+		TransactionResult Undo(DataModel &World, ScriptSecurityContext SecurityContext);
+		TransactionResult Redo(DataModel &World, ScriptSecurityContext SecurityContext);
 		std::size_t Drain(std::size_t maximumCommands = static_cast<std::size_t>(-1));
 		[[nodiscard]] std::size_t GetPendingCount() const;
 

@@ -1802,19 +1802,26 @@ namespace {
 		Check(bypass.Status == MutationStatus::WrongExecutionDomain, "worker direct apply is unauthorized");
 		Check(journal.ReadSince(0).empty(), "unauthorized worker apply emits no record");
 
+		auto ProjectRoot = std::make_shared<DataModel>();
 		auto parent = std::make_shared<Folder>();
+		parent->SetParent(ProjectRoot);
 		const auto parentId = parent->GetObjectId();
 		journal.Clear();
-		auto created = gateway.Apply(CreateObjectCommand{"Folder", parentId});
+		auto created = gateway.Apply(CreateObjectCommand{
+			SchemaId::FromNativeName("Engine", "Folder"), 1, parentId, std::nullopt
+		});
 		Check(created.Succeeded() && created.Object.has_value(), "create command constructs an owned object");
 		auto createdObject = ObjectRegistry::Get().Lookup(*created.Object);
 		Check(createdObject && createdObject->GetParent() == parent, "created object is attached to its authoritative parent");
 		auto otherParent = std::make_shared<Folder>();
+		otherParent->SetParent(ProjectRoot);
 		const auto otherParentId = otherParent->GetObjectId();
 		journal.Clear();
+		const auto ReparentCursor = journal.CreateCursor(ProjectRoot->GetObjectId());
 		auto reparented = gateway.Apply(ReparentObjectCommand{*created.Object, otherParentId});
 		Check(reparented.Succeeded() && createdObject->GetParent() == otherParent, "reparent command applies on Main");
-		Check(journal.ReadSince(0).size() == 1, "reparent command emits one committed record");
+		Check(journal.Read(ReparentCursor).Records.size() == 1,
+			"reparent command emits one committed record");
 		journal.Clear();
 		auto destroyed = gateway.Apply(DestroyObjectCommand{*created.Object});
 		Check(destroyed.Succeeded() && createdObject->GetDestroyed(), "destroy command applies on Main");
@@ -3201,7 +3208,9 @@ namespace {
 		OversizedJournalVersion["Records"][0]["DefinitionVersion"] = std::uint64_t{4294967297};
 		Check(!DeserializeWireJournalRecords(OversizedJournalVersion.dump()).Succeeded(),
 			"custom property journal records reject oversized definition versions before uint32 narrowing");
-		auto Created = Gateway.Apply(CreateObjectCommand{"Game.CombatFolder", Game->GetObjectId()},
+		auto Created = Gateway.Apply(CreateObjectCommand{
+			SchemaId::FromCustomClassName("Game", "CombatFolder"), 1, Game->GetObjectId(), std::nullopt
+		},
 			ScriptSecurityContext::CoreTrusted());
 		Check(Created.Succeeded() && Created.Object && Gateway.Apply(UpdatePropertyCommand{
 			*Created.Object, "Name", std::string("ReplicatedCustom")
@@ -3398,6 +3407,504 @@ namespace {
 		}
 	}
 
+	void TestAuthoritativeTransactions() {
+		using namespace gargantuan;
+		auto World = std::make_shared<DataModel>();
+		World->SetArchivable(true);
+		auto FirstParent = std::make_shared<Folder>();
+		FirstParent->SetArchivable(true);
+		FirstParent->SetParent(World);
+		auto SecondParent = std::make_shared<Folder>();
+		SecondParent->SetArchivable(true);
+		SecondParent->SetParent(World);
+		auto Target = std::make_shared<Part>();
+		Target->SetArchivable(true);
+		Target->SetName("Before");
+		Target->SetParent(FirstParent);
+		const auto Scope = World->GetObjectId();
+		const auto TargetId = Target->GetObjectId();
+		auto &Journal = ChangeJournal::Get();
+		auto Cursor = Journal.CreateCursor(Scope);
+		MutationGateway Gateway;
+		const auto StartingRevision = World->GetAuthoritativeRevision();
+
+		auto Began = World->Transactions.Begin(*World, 41, "Grouped Edit", TransactionOrigin::Studio);
+		Check(
+			Began.Succeeded() && Began.Id.IsValid() && Began.StartingRevision == StartingRevision,
+			"engine issues a nonzero project-local transaction identity"
+		);
+		auto Authority = MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, Began.Id, 41);
+		Check(
+			Gateway.Apply(UpdatePropertyCommand{TargetId, "Name", std::string("After")}, Authority).Succeeded() &&
+				Gateway.Apply(UpdateAttributeCommand{TargetId, "Grouped", WireValue(7)}, Authority).Succeeded() &&
+				Gateway.Apply(ReparentObjectCommand{TargetId, SecondParent->GetObjectId()}, Authority).Succeeded(),
+			"current scalar, Attribute, and structural mutations participate in one explicit transaction"
+		);
+		Check(
+			World->GetAuthoritativeRevision() == StartingRevision && Journal.Read(Cursor).Records.empty(),
+			"open explicit transaction defers project revision and committed journal publication"
+		);
+		auto Committed = World->Transactions.Commit(*World, Began.Id, 41);
+		Check(
+			Committed.Succeeded() && Committed.ChangeCount == 3 &&
+				World->GetAuthoritativeRevision() == StartingRevision + 1,
+			"one grouped transaction advances the project revision exactly once"
+		);
+		auto Records = Journal.Read(Cursor);
+		Check(
+			Records.Records.size() == 3 && World->Transactions.GetCommitted().size() == 1 &&
+				World->Transactions.GetCommitted().back().Changes.size() == 3,
+			"transaction commit publishes all journal records and one semantic history entry"
+		);
+		Check(
+			World->Transactions.Commit(*World, Began.Id, 41).Status == TransactionStatus::NotFound,
+			"committed transaction identity cannot be committed twice"
+		);
+		auto CreatedForIdentity = Gateway.Apply(
+			CreateObjectCommand{SchemaId::FromNativeName("Engine", "Folder"), 1, FirstParent->GetObjectId(), "IdentityHistory"},
+			MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+		);
+		Check(CreatedForIdentity.Succeeded() && CreatedForIdentity.Object,
+			"ObjectId restoration fixture creates an authoritative object");
+		const auto HistoricalCreatedId = *CreatedForIdentity.Object;
+		Check(Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded() &&
+			!ObjectRegistry::Get().Lookup(HistoricalCreatedId),
+			"Undo Create destroys the historical generation");
+		auto ReusedSlotObject = std::make_shared<Folder>();
+		ReusedSlotObject->SetArchivable(true);
+		ReusedSlotObject->SetParent(FirstParent);
+		Check(Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+			"Redo Create restores the captured semantic object");
+		const auto RestoredCreatedId = World->Transactions.ResolveIdentity(HistoricalCreatedId);
+		Check(RestoredCreatedId != HistoricalCreatedId && ObjectRegistry::Get().Lookup(RestoredCreatedId) &&
+			!Gateway.Apply(DestroyObjectCommand{HistoricalCreatedId}, ScriptSecurityContext::CoreTrusted()).Succeeded(),
+			"Redo Create allocates a fresh identity and the stale generation cannot affect it after slot reuse");
+		Check(Gateway.Apply(DestroyObjectCommand{RestoredCreatedId},
+			MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)).Succeeded() &&
+			Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+			"identity alias chain fixture restores a later Delete of a previously restored Create");
+		const auto TwiceRestoredCreatedId = World->Transactions.ResolveIdentity(HistoricalCreatedId);
+		Check(TwiceRestoredCreatedId != RestoredCreatedId &&
+			Gateway.Apply(UpdatePropertyCommand{TwiceRestoredCreatedId, "Name", std::string("AliasBranch")},
+				MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)).Succeeded() &&
+			World->Transactions.ResolveIdentity(HistoricalCreatedId) == TwiceRestoredCreatedId,
+			"redo-branch truncation flattens retained identity aliases onto the current generation");
+
+		const auto NoOpRevision = World->GetAuthoritativeRevision();
+		const auto HistoryBeforeNoOp = World->Transactions.GetCommitted().size();
+		auto NoOp = World->Transactions.Begin(*World, 41, "No-op", TransactionOrigin::Studio);
+		auto NoOpAuthority = MutationAuthorityContext::Studio(
+			ScriptSecurityContext::StudioCoreUi(), Scope, NoOp.Id, 41
+		);
+		Check(
+			Gateway.Apply(UpdatePropertyCommand{TargetId, "Name", std::string("After")}, NoOpAuthority).Succeeded(),
+			"explicit transaction accepts a validated no-op mutation"
+		);
+		auto NoOpCommit = World->Transactions.Commit(*World, NoOp.Id, 41);
+		Check(
+			NoOpCommit.Status == TransactionStatus::NoChanges && World->GetAuthoritativeRevision() == NoOpRevision &&
+				World->Transactions.GetCommitted().size() == HistoryBeforeNoOp,
+			"no-op transaction creates no history and advances no revision"
+		);
+
+		auto Owned = World->Transactions.Begin(*World, 41, "Owner Guard", TransactionOrigin::Studio);
+		Check(
+			World->Transactions.Commit(*World, Owned.Id, 99).Status == TransactionStatus::WrongOwner &&
+				World->Transactions.Commit(*World, Owned.Id, 41).Status == TransactionStatus::NoChanges,
+			"another session cannot commit an engine-issued transaction identity"
+		);
+		auto Expiring = World->Transactions.Begin(*World, 41, "Lifetime Guard", TransactionOrigin::Studio);
+		Check(
+			World->Transactions
+						.ExpireOwner(*World, 41, std::chrono::steady_clock::now() + MaximumOpenTransactionLifetime)
+						.Status == TransactionStatus::NoChanges &&
+				!World->Transactions.IsOpen(Expiring.Id, 41),
+			"bounded transaction lifetime terminates an abandoned empty group"
+		);
+		const auto ExpiringRevision = World->GetAuthoritativeRevision();
+		auto ChangedExpiry = World->Transactions.Begin(*World, 41, "Changed Lifetime Guard", TransactionOrigin::Studio);
+		auto ChangedExpiryAuthority = MutationAuthorityContext::Studio(
+			ScriptSecurityContext::StudioCoreUi(), Scope, ChangedExpiry.Id, 41
+		);
+		Check(
+			Gateway
+				.Apply(UpdatePropertyCommand{TargetId, "Name", std::string("Expired Change")}, ChangedExpiryAuthority)
+				.Succeeded(),
+			"changed lifetime setup mutation succeeds"
+		);
+		auto ExpiredCommit = World->Transactions.ExpireOwner(
+			*World, 41, std::chrono::steady_clock::now() + MaximumOpenTransactionLifetime
+		);
+		Check(
+			ExpiredCommit.Status == TransactionStatus::Success &&
+				World->GetAuthoritativeRevision() == ExpiringRevision + 1 &&
+				!World->Transactions.IsOpen(ChangedExpiry.Id, 41),
+			"expired commit-only grouping commits already-applied changes instead of implying rollback"
+		);
+
+		const auto RejectedRevision = World->GetAuthoritativeRevision();
+		auto RejectedGroup = World->Transactions.Begin(*World, 41, "Rejected Later Change", TransactionOrigin::Studio);
+		auto RejectedAuthority = MutationAuthorityContext::Studio(
+			ScriptSecurityContext::StudioCoreUi(), Scope, RejectedGroup.Id, 41
+		);
+		Check(
+			Gateway.Apply(
+					   UpdatePropertyCommand{TargetId, "Name", std::string("Valid Before Rejection")}, RejectedAuthority
+			)
+					.Succeeded() &&
+				!Gateway
+					 .Apply(
+						 UpdatePropertyCommand{TargetId, "MissingProperty", std::string("Rejected")}, RejectedAuthority
+					 )
+					 .Succeeded(),
+			"a rejected later mutation leaves the explicit commit-only group open and deterministic"
+		);
+		auto RejectedCommit = World->Transactions.Commit(*World, RejectedGroup.Id, 41);
+		Check(
+			RejectedCommit.Status == TransactionStatus::Success && RejectedCommit.ChangeCount == 1 &&
+				World->GetAuthoritativeRevision() == RejectedRevision + 1,
+			"only successful changes enter and advance a commit-only transaction"
+		);
+
+		const auto ImplicitStart = World->GetAuthoritativeRevision();
+		Check(
+			Gateway.Apply(
+					   UpdatePropertyCommand{TargetId, "Name", std::string("Implicit")},
+					   MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+			)
+					.Succeeded() &&
+				World->GetAuthoritativeRevision() == ImplicitStart + 1 &&
+				World->Transactions.GetCommitted().back().Label == "Set Name",
+			"one-shot Studio mutation creates and commits one implicit transaction"
+		);
+		const auto BeforeHistoryExecution = World->GetAuthoritativeRevision();
+		auto UndoImplicit = Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi());
+		auto RedoImplicit = Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi());
+		Check(UndoImplicit.Succeeded() && RedoImplicit.Succeeded() && Target->GetName() == "Implicit" &&
+			World->GetAuthoritativeRevision() == BeforeHistoryExecution + 2 &&
+			World->Transactions.GetStatus().CanUndo && !World->Transactions.GetStatus().CanRedo,
+			"authoritative property Undo and Redo move the cursor and each advance monotonic revision once");
+		Check(Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+			"branch-invalidation fixture moves behind the newest transaction");
+		Check(Gateway.Apply(
+			UpdatePropertyCommand{TargetId, "Name", std::string("Divergent")},
+			MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+		).Succeeded() && !World->Transactions.GetStatus().CanRedo &&
+			Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi()).Status == TransactionStatus::NothingToRedo,
+			"new persistent authoring after Undo deterministically truncates the redo branch");
+
+		for (std::size_t Index = 0; Index < MaximumRetainedTransactions + 4; ++Index)
+			Check(
+				Gateway
+					.Apply(
+						UpdatePropertyCommand{TargetId, "Name", std::string("Eviction-") + std::to_string(Index)},
+						MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+					)
+					.Succeeded(),
+				"bounded history setup mutation succeeds"
+			);
+		Check(
+			World->Transactions.GetCommitted().size() == MaximumRetainedTransactions &&
+				World->Transactions.GetRetainedBytes() <= MaximumRetainedTransactionBytes,
+			"history evicts oldest entries deterministically at the exact count bound"
+		);
+		for (std::size_t Index = 0; Index < 50; ++Index)
+			Check(Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+				"bounded cursor stress Undo succeeds");
+		for (std::size_t Index = 0; Index < 25; ++Index)
+			Check(Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+				"bounded cursor stress Redo succeeds");
+		Check(Gateway.Apply(
+			UpdatePropertyCommand{TargetId, "Name", std::string("Stress-Divergence")},
+			MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+		).Succeeded() && !World->Transactions.GetStatus().CanRedo &&
+			World->Transactions.GetStatus().Cursor == World->Transactions.GetStatus().RetainedCount,
+			"100-plus transaction stress preserves the cursor through Undo, Redo, branch truncation, and eviction");
+
+		PropertyTransactionChange AggregatePrototype{
+			TargetId,
+			SchemaId::FromNativeName("Engine", "Instance"),
+			1,
+			"Name",
+			WireValue(std::string(192, 'a')),
+			WireValue(std::string(192, 'b')),
+		};
+		const auto AggregateChangeBytes = EstimateTransactionChangeBytes(AggregatePrototype);
+		AuthoritativeTransactionHistory AggregateHistory(16, AggregateChangeBytes * 2);
+		TransactionId FirstAggregateId;
+		for (std::size_t Index = 0; Index < 3; ++Index) {
+			auto Aggregate = AggregateHistory.Begin(
+				*World, 73, "Aggregate Bound", TransactionOrigin::InternalAuthoring
+			);
+			if (Index == 0) FirstAggregateId = Aggregate.Id;
+			AggregateHistory.RecordMutation(Aggregate.Id, 73, AggregatePrototype, {});
+			Check(
+				AggregateHistory.Commit(*World, Aggregate.Id, 73).Succeeded(),
+				"aggregate history fixture commits a bounded semantic record"
+			);
+		}
+		Check(
+			AggregateHistory.GetCommitted().size() == 2 &&
+				AggregateHistory.GetCommitted().front().Id != FirstAggregateId &&
+				AggregateHistory.GetRetainedBytes() == AggregateChangeBytes * 2,
+			"aggregate byte bound independently evicts the oldest transaction exactly"
+		);
+
+		auto DeleteRoot = std::make_shared<Folder>();
+		DeleteRoot->SetArchivable(true);
+		DeleteRoot->SetParent(FirstParent);
+		auto DeleteChild = std::make_shared<Folder>();
+		DeleteChild->SetArchivable(true);
+		DeleteChild->SetParent(DeleteRoot);
+		DeleteChild->ApplyAttributeMutation(
+			"State", WireValue(std::string("retained")), ScriptSecurityContext::CoreTrusted()
+		);
+		World->Tags.Add(Scope, DeleteChild->GetObjectId(), "HistoryTag", ScriptSecurityContext::CoreTrusted());
+		const auto DeleteStarted = std::chrono::steady_clock::now();
+		Check(
+			Gateway
+				.Apply(
+					DestroyObjectCommand{DeleteRoot->GetObjectId()},
+					MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+				)
+				.Succeeded(),
+			"bounded subtree delete commits through an implicit transaction"
+		);
+		const auto DeleteElapsed =
+			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - DeleteStarted).count();
+		const auto &DeleteRecord = World->Transactions.GetCommitted().back();
+		const auto *DeleteChange = std::get_if<SubtreeTransactionChange>(&DeleteRecord.Changes.front());
+		Check(
+			DeleteChange && DeleteChange->Kind == SubtreeTransactionKind::Destroy &&
+				DeleteChange->Objects.size() == 2 &&
+				DeleteChange->PersistentSnapshot.find("HistoryTag") != std::string::npos &&
+				DeleteChange->PersistentSnapshot.find("retained") != std::string::npos,
+			"delete history owns a bounded persistent subtree snapshot and stable destroyed identities"
+		);
+
+		const auto CustomClassId = SchemaId::FromCustomClassName("Game", "CombatFolder");
+		const auto ExtensionId = SchemaId::FromExtensionName("Game.Data", "FolderProperties");
+		double UndoDuplicateElapsed = 0.0;
+		double RedoDuplicateElapsed = 0.0;
+		double UndoDeleteElapsed = 0.0;
+		double RedoDeleteElapsed = 0.0;
+		auto CustomSource = InstanceClassRegistry::ConstructByName("Game.CombatFolder");
+		Check(CustomSource != nullptr, "transaction duplicate fixture constructs the active custom class");
+		if (CustomSource) {
+			CustomSource->SetArchivable(true);
+			CustomSource->SetName("TransactionCustomSource");
+			CustomSource->SetParent(FirstParent);
+			Check(
+				CustomSource->ApplyPropertyMutation(
+					"Health", 73, Enums::Permission::None, ScriptSecurityContext::CoreTrusted()
+				) == MutationStatus::Success &&
+					CustomSource->ApplyAttributeMutation(
+						"HistoryAttribute",
+						WireValue(std::string("attribute-state")),
+						ScriptSecurityContext::CoreTrusted()
+					) == MutationStatus::Success &&
+					CustomSource->ApplyExtensionPropertyMutation(
+						ExtensionId,
+						1,
+						"Label",
+						WireValue(std::string("extension-state")),
+						ScriptSecurityContext::CoreTrusted()
+					) == MutationStatus::Success,
+				"transaction duplicate fixture establishes custom, Attribute, and extension state"
+			);
+			World->Tags.Add(
+				Scope, CustomSource->GetObjectId(), "transaction-tag", ScriptSecurityContext::CoreTrusted()
+			);
+			auto CustomChild = std::make_shared<Folder>();
+			CustomChild->SetArchivable(true);
+			CustomChild->SetName("TransactionCustomChild");
+			CustomChild->SetParent(CustomSource);
+			const auto SourceId = CustomSource->GetObjectId();
+			const auto ChildId = CustomChild->GetObjectId();
+			auto Duplicated = Gateway.Apply(
+				DuplicateObjectCommand{SourceId},
+				MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
+			);
+			const auto &DuplicateRecord = World->Transactions.GetCommitted().back();
+			const auto *DuplicateChange = std::get_if<SubtreeTransactionChange>(&DuplicateRecord.Changes.front());
+			Check(
+				Duplicated.Succeeded() && Duplicated.Object && *Duplicated.Object != SourceId && DuplicateChange &&
+					DuplicateChange->Kind == SubtreeTransactionKind::Duplicate &&
+					DuplicateChange->Objects.size() == 2 &&
+					std::ranges::none_of(
+						DuplicateChange->Objects, [&](ObjectId Id) { return Id == SourceId || Id == ChildId; }
+					) &&
+					DuplicateChange->PersistentSnapshot.find(CustomClassId.ToString()) != std::string::npos &&
+					DuplicateChange->PersistentSnapshot.find("attribute-state") != std::string::npos &&
+					DuplicateChange->PersistentSnapshot.find("transaction-tag") != std::string::npos &&
+					DuplicateChange->PersistentSnapshot.find("extension-state") != std::string::npos &&
+					DuplicateChange->PersistentSnapshot.find("TransactionCustomChild") != std::string::npos,
+				"duplicate history captures fresh subtree identities plus custom, extension, Attribute, Tag, and "
+				"descendant state"
+			);
+			if (DuplicateChange && Duplicated.Object) {
+				const auto HistoricalDuplicate = *Duplicated.Object;
+				const auto UndoDuplicateStarted = std::chrono::steady_clock::now();
+				const auto UndoDuplicateResult = Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi());
+				UndoDuplicateElapsed = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - UndoDuplicateStarted).count();
+				Check(UndoDuplicateResult.Succeeded() &&
+					!ObjectRegistry::Get().Lookup(HistoricalDuplicate),
+					"Undo Duplicate destroys the captured duplicate generation");
+				CustomSource->Destroy();
+				const auto RedoDuplicateStarted = std::chrono::steady_clock::now();
+				const auto RedoDuplicateResult = Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi());
+				RedoDuplicateElapsed = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - RedoDuplicateStarted).count();
+				Check(RedoDuplicateResult.Succeeded(),
+					"Redo Duplicate restores captured state without depending on the source object");
+				const auto RestoredId = World->Transactions.ResolveIdentity(HistoricalDuplicate);
+				auto Restored = ObjectRegistry::Get().Lookup(RestoredId);
+				Check(Restored && RestoredId != HistoricalDuplicate && Restored->FindFirstChild("TransactionCustomChild", false) &&
+					Restored->ReadPropertyWireValue("Health") == std::optional<WireValue>(73) &&
+					Restored->GetAttributeValue("HistoryAttribute", ScriptSecurityContext::CoreTrusted()) ==
+						std::optional<WireValue>(std::string("attribute-state")) &&
+					World->Tags.Has(Scope, RestoredId, "transaction-tag", ScriptSecurityContext::CoreTrusted()) &&
+					Restored->GetExtensionPropertyValue(ExtensionId, "Label", ScriptSecurityContext::CoreTrusted()) ==
+						WireValue(std::string("extension-state")),
+					"Redo Duplicate allocates fresh identities and restores descendants, Attributes, Tags, extensions, and custom state");
+				Check(Gateway.Apply(DestroyObjectCommand{RestoredId},
+					MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)).Succeeded(),
+					"Delete restoration performance fixture destroys the restored custom subtree");
+				const auto UndoDeleteStarted = std::chrono::steady_clock::now();
+				const auto UndoDeleteResult = Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi());
+				UndoDeleteElapsed = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - UndoDeleteStarted).count();
+				const auto RedoDeleteStarted = std::chrono::steady_clock::now();
+				const auto RedoDeleteResult = Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi());
+				RedoDeleteElapsed = std::chrono::duration<double, std::milli>(
+					std::chrono::steady_clock::now() - RedoDeleteStarted).count();
+				Check(UndoDeleteResult.Succeeded() && RedoDeleteResult.Succeeded(),
+					"small custom subtree Delete Undo/Redo performance cycle succeeds");
+			}
+		}
+
+		auto MissingParent = std::make_shared<Folder>();
+		MissingParent->SetArchivable(true);
+		MissingParent->SetParent(World);
+		auto StableParent = std::make_shared<Folder>();
+		StableParent->SetArchivable(true);
+		StableParent->SetParent(World);
+		auto AtomicTarget = std::make_shared<Folder>();
+		AtomicTarget->SetArchivable(true);
+		AtomicTarget->SetParent(MissingParent);
+		Check(Gateway.Apply(ReparentObjectCommand{AtomicTarget->GetObjectId(), StableParent->GetObjectId()},
+			MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)).Succeeded(),
+			"failed-history atomicity fixture commits a reparent transaction");
+		MissingParent->Destroy();
+		const auto FailedUndoRevision = World->GetAuthoritativeRevision();
+		const auto FailedUndoStatus = World->Transactions.GetStatus();
+		auto FailedUndo = Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi());
+		Check(FailedUndo.Status == TransactionStatus::ExecutionFailed &&
+			World->GetAuthoritativeRevision() == FailedUndoRevision &&
+			World->Transactions.GetStatus().Cursor == FailedUndoStatus.Cursor &&
+			AtomicTarget->GetParent() && *AtomicTarget->GetParent() == StableParent,
+			"incompatible Reparent Undo fails before mutation with cursor, revision, and hierarchy unchanged");
+
+		auto MeasurePropertyEdits = [&](std::size_t Count, bool Explicit) {
+			const auto Started = std::chrono::steady_clock::now();
+			std::optional<TransactionResult> Group;
+			if (Explicit)
+				Group = World->Transactions.Begin(*World, 41, "Performance Sanity", TransactionOrigin::Studio);
+			for (std::size_t Index = 0; Index < Count; ++Index) {
+				auto PerformanceAuthority = MutationAuthorityContext::Studio(
+					ScriptSecurityContext::StudioCoreUi(), Scope, Group ? std::optional(Group->Id) : std::nullopt, 41
+				);
+				Check(
+					Gateway
+						.Apply(
+							UpdatePropertyCommand{
+								TargetId,
+								"Name",
+								std::string("Performance-") + std::to_string(Count) + "-" + std::to_string(Index)
+							},
+							PerformanceAuthority
+						)
+						.Succeeded(),
+					"transaction performance sanity mutation succeeds"
+				);
+			}
+			if (Group)
+				Check(
+					World->Transactions.Commit(*World, Group->Id, 41).Succeeded(),
+					"transaction performance sanity group commits"
+				);
+			return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Started).count();
+		};
+		const auto SinglePropertyElapsed = MeasurePropertyEdits(1, false);
+		const auto TenPropertyElapsed = MeasurePropertyEdits(10, true);
+		const auto HundredPropertyElapsed = MeasurePropertyEdits(100, true);
+		const auto UndoHundredStarted = std::chrono::steady_clock::now();
+		Check(Gateway.Undo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+			"100-change transaction performance Undo succeeds");
+		const auto UndoHundredElapsed = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - UndoHundredStarted).count();
+		const auto RedoHundredStarted = std::chrono::steady_clock::now();
+		Check(Gateway.Redo(*World, ScriptSecurityContext::StudioCoreUi()).Succeeded(),
+			"100-change transaction performance Redo succeeds");
+		const auto RedoHundredElapsed = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - RedoHundredStarted).count();
+		std::cout << "METRIC transaction_single_property_ms " << SinglePropertyElapsed << '\n'
+				  << "METRIC transaction_explicit_10_ms " << TenPropertyElapsed << '\n'
+				  << "METRIC transaction_explicit_100_ms " << HundredPropertyElapsed << '\n'
+				  << "METRIC transaction_delete_subtree_2_ms " << DeleteElapsed << '\n'
+				  << "METRIC undo_property_transaction_100_ms " << UndoHundredElapsed << '\n'
+				  << "METRIC redo_property_transaction_100_ms " << RedoHundredElapsed << '\n';
+		std::cout << "METRIC undo_duplicate_subtree_2_ms " << UndoDuplicateElapsed << '\n'
+				  << "METRIC redo_duplicate_subtree_2_ms " << RedoDuplicateElapsed << '\n'
+				  << "METRIC undo_delete_subtree_2_ms " << UndoDeleteElapsed << '\n'
+				  << "METRIC redo_delete_subtree_2_ms " << RedoDeleteElapsed << '\n';
+	}
+
+	void TestProjectRevisionPersistence() {
+		using namespace gargantuan;
+		const auto TemporaryRoot = std::filesystem::temp_directory_path() /
+			("gargantuan-project-revision-" + std::to_string(
+				std::chrono::steady_clock::now().time_since_epoch().count()
+			));
+		struct TemporaryProjectCleanup {
+			std::filesystem::path Root;
+			~TemporaryProjectCleanup() { std::filesystem::remove_all(Root); }
+		} Cleanup{TemporaryRoot};
+		std::filesystem::create_directories(TemporaryRoot);
+		DiskFilesystem Filesystem(TemporaryRoot);
+		auto ProjectState = Project::fromInit(&Filesystem, "RevisionWorld");
+		auto World = ProjectState.DeserializeGame();
+		World->InitializeLoadedProjectRevision();
+		Check(World->GetAuthoritativeRevision() == DataModel::InitialProjectRevision,
+			"loaded projects initialize the explicit authoritative revision");
+
+		for (int Revision = 2; Revision <= 10; ++Revision)
+			World->SetName("Revision" + std::to_string(Revision));
+		Check(World->GetAuthoritativeRevision() == 10,
+			"saved reflected mutations advance the project revision monotonically");
+		auto Captured = ProjectState.CaptureGame(World, World->GetAuthoritativeRevision());
+		ProjectState.PersistGameAtomically(Captured, [&] { World->SetName("Revision11"); });
+		Check(Captured.Revision == 10 && World->GetAuthoritativeRevision() == 11,
+			"mutation during persistence leaves the exact saved revision behind the authoritative revision");
+		auto PersistedWorld = ProjectState.DeserializeGame();
+		Check(PersistedWorld->GetName() == "Revision10" && World->GetName() == "Revision11",
+			"the persistence snapshot is coherent and excludes a later mutation");
+
+		const auto Original = Filesystem.ReadFileToString(ProjectState.InstanceFilePath);
+		bool FailedBeforeReplace = false;
+		try {
+			auto FailureSnapshot = ProjectState.CaptureGame(World, World->GetAuthoritativeRevision());
+			ProjectState.PersistGameAtomically(FailureSnapshot, [] {
+				throw std::runtime_error("deterministic pre-replacement failure");
+			});
+		} catch (const std::runtime_error &) {
+			FailedBeforeReplace = true;
+		}
+		Check(FailedBeforeReplace && Filesystem.ReadFileToString(ProjectState.InstanceFilePath) == Original,
+			"failure before atomic replacement preserves the prior valid project file");
+	}
+
 	void TestEditorHostProtocol() {
 		using Json = nlohmann::ordered_json;
 		using namespace gargantuan;
@@ -3491,6 +3998,25 @@ namespace {
 				}),
 			"EditorHost exposes the narrow Studio-domain capability grant"
 		);
+		Check(
+			std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProject") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProjectAs") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "AuthoritativeRevision") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "CreateInstance") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "DestroyInstance") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "DuplicateInstance") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "ReparentInstance") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "BeginTransaction") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "CommitTransaction") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "Undo") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "Redo") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "AuthoritativeHistoryStatus") &&
+				!std::ranges::contains(handshake["Result"]["Capabilities"], "AbortTransaction"),
+			"EditorHost advertises persistence, structural authoring, and honest commit-only transaction capabilities"
+		);
+		auto SaveWithoutProject = call("SaveProject", Json::object(), "test-token");
+		Check(!SaveWithoutProject["Ok"].get<bool>() && SaveWithoutProject["Error"]["Code"] == "NoProjectLoaded",
+			"EditorHost returns a structured error when Save has no loaded project");
 		EditorHost restrictedHost("restricted-token", {
 			ScriptExecutionDomain::Studio,
 			{ScriptCapability::ReadDataModel},
@@ -3511,6 +4037,13 @@ namespace {
 				!restrictedViewport["Ok"].get<bool>() && restrictedViewport["Error"]["Code"] == "Unauthorized",
 				"EditorHost enforces ViewportControl for every viewport method"
 			);
+		}
+		for (const auto Method : {"Undo", "Redo"}) {
+			Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", Method},
+				{"SessionToken", "restricted-token"}, {"Method", Method}, {"Params", Json::object()}};
+			auto RestrictedHistory = Json::parse(restrictedHost.HandleRequest(RestrictedRequest.dump()));
+			Check(!RestrictedHistory["Ok"].get<bool>() && RestrictedHistory["Error"]["Code"] == "Unauthorized",
+				"EditorHost history execution requires trusted authoring mutation capability");
 		}
 		auto sharedTransport = std::find_if(
 			handshake["Result"]["ViewportTransports"].begin(),
@@ -3552,7 +4085,11 @@ namespace {
 		);
 
 		auto opened = call("OpenProject", {{"Root", temporaryRoot.string()}}, "test-token");
-		Check(opened["Ok"].get<bool>(), "EditorHost opens a project without starting the engine loop");
+		Check(opened["Ok"].get<bool>() &&
+			opened["Result"]["ProjectState"]["AuthoritativeRevision"] == DataModel::InitialProjectRevision &&
+			opened["Result"]["ProjectState"]["PersistedRevision"] == DataModel::InitialProjectRevision &&
+			!opened["Result"]["ProjectState"]["Dirty"].get<bool>(),
+			"EditorHost opens a project clean with coherent authoritative and persisted revisions");
 		auto projectSchema = call("GetSchema", Json::object(), "test-token");
 		auto discoveredEnum = std::find_if(
 			projectSchema["Result"]["Definitions"].begin(), projectSchema["Result"]["Definitions"].end(),
@@ -3622,11 +4159,244 @@ namespace {
 		auto CustomEditable = std::find_if(objects.begin(), objects.end(), [](const Json &Object) {
 			return Object["Name"] == "CustomEditable";
 		});
+		auto WorkspaceObject = std::find_if(objects.begin(), objects.end(), [](const Json &Object) {
+			return Object["Name"] == "Workspace";
+		});
 		Check(editable != objects.end(), "EditorHost snapshot contains the project hierarchy");
 		Check(CustomEditable != objects.end() && (*CustomEditable)["ClassName"] == "Game.StudioFolder" &&
 			(*CustomEditable)["ClassSchemaId"] == SchemaId::FromCustomClassName("Game", "StudioFolder").ToString(),
 			"EditorHost snapshot carries stable custom class identity/version");
+		Check(WorkspaceObject != objects.end(), "EditorHost snapshot contains the protected Workspace service");
+		Json StructuralDestinationId;
+		Json StructuralDuplicateId;
+		if (WorkspaceObject != objects.end() && DiscoveredCustomClass != projectSchema["Result"]["Definitions"].end()) {
+			auto BeforeCreate = call("GetProjectState", Json::object(), "test-token");
+			auto Created = call("CreateInstance", {
+				{"ClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 1}, {"Parent", (*WorkspaceObject)["Id"]}, {"Name", "StructuralSource"},
+			}, "test-token");
+			Check(Created["Ok"].get<bool>() &&
+				Created["Result"]["AuthoritativeRevision"] ==
+					BeforeCreate["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1,
+				"CreateInstance allocates authoritative identity and advances one project revision");
+			const auto CreatedId = Created["Result"]["Object"];
+			auto CreateChanges = call("PollChanges", Json::object(), "test-token");
+			Check(std::ranges::any_of(CreateChanges["Result"]["Records"], [&](const Json &Record) {
+				return Record["Operation"] == "Create" && Record["ObjectId"] == CreatedId &&
+					Record["ClassSchemaId"] == (*DiscoveredCustomClass)["SchemaId"];
+			}), "CreateInstance publishes stable identity and exact custom schema through the journal");
+
+			Check(call("SetAttribute", {
+				{"Object", CreatedId}, {"Attribute", "Health"}, {"Value", {{"Type", "Int"}, {"Value", 42}}},
+			}, "test-token")["Ok"].get<bool>(), "structural source accepts persistent attribute state");
+			Check(call("AddTag", {{"Object", CreatedId}, {"Tag", "StructuralTag"}}, "test-token")["Ok"].get<bool>(),
+				"structural source accepts persistent tag state");
+			Check(call("SetCustomProperty", {
+				{"Object", CreatedId}, {"DeclaringClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 1}, {"Property", "Score"},
+				{"Value", {{"Type", "Int"}, {"Value", 77}}},
+			}, "test-token")["Ok"].get<bool>(), "structural source accepts custom class state");
+			(void)call("PollChanges", Json::object(), "test-token");
+			auto Child = call("CreateInstance", {
+				{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Folder").ToString()},
+				{"DefinitionVersion", 1}, {"Parent", CreatedId}, {"Name", "StructuralChild"},
+			}, "test-token");
+			Check(Child["Ok"].get<bool>(), "CreateInstance supports an ordinary nested child");
+			(void)call("PollChanges", Json::object(), "test-token");
+
+			auto BeforeDuplicate = call("GetProjectState", Json::object(), "test-token");
+			auto Duplicate = call("DuplicateInstance", {{"Object", CreatedId}}, "test-token");
+			Check(Duplicate["Ok"].get<bool>() && Duplicate["Result"]["Object"] != CreatedId &&
+				Duplicate["Result"]["AuthoritativeRevision"] ==
+					BeforeDuplicate["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1,
+				"DuplicateInstance clones a subtree with fresh root identity as one project revision");
+			StructuralDuplicateId = Duplicate["Result"]["Object"];
+			auto DuplicateChanges = call("PollChanges", Json::object(), "test-token");
+			Check(std::ranges::count_if(DuplicateChanges["Result"]["Records"], [](const Json &Record) {
+				return Record["Operation"] == "Create";
+			}) == 2 && std::ranges::any_of(DuplicateChanges["Result"]["Records"], [&](const Json &Record) {
+				return Record["ObjectId"] == StructuralDuplicateId && Record["Operation"] == "TagAdded";
+			}) && std::ranges::any_of(DuplicateChanges["Result"]["Records"], [&](const Json &Record) {
+				return Record["ObjectId"] == StructuralDuplicateId && Record["Operation"] == "AttributeUpdate";
+			}) && std::ranges::any_of(DuplicateChanges["Result"]["Records"], [&](const Json &Record) {
+				return Record["ObjectId"] == StructuralDuplicateId && Record["Operation"] == "PropertyUpdate" &&
+					Record.value("DeclaringClassSchemaId", "") == (*DiscoveredCustomClass)["SchemaId"];
+			}), "DuplicateInstance journals its subtree, attributes, tags, and custom state atomically");
+
+			auto Destination = call("CreateInstance", {
+				{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Folder").ToString()},
+				{"DefinitionVersion", 1}, {"Parent", (*WorkspaceObject)["Id"]}, {"Name", "StructuralDestination"},
+			}, "test-token");
+			Check(Destination["Ok"].get<bool>(), "structural workflow creates a reparent destination");
+			StructuralDestinationId = Destination["Result"]["Object"];
+			(void)call("PollChanges", Json::object(), "test-token");
+			auto BeforeReparent = call("GetProjectState", Json::object(), "test-token");
+			Check(call("ReparentInstance", {
+				{"Object", StructuralDuplicateId}, {"Parent", StructuralDestinationId},
+			}, "test-token")["Ok"].get<bool>(), "ReparentInstance accepts a valid identity-based move");
+			auto ReparentChanges = call("PollChanges", Json::object(), "test-token");
+			Check(ReparentChanges["Result"]["Records"].size() == 1 &&
+				ReparentChanges["Result"]["Records"][0]["Operation"] == "Reparent" &&
+				ReparentChanges["Result"]["ProjectState"]["AuthoritativeRevision"] ==
+					BeforeReparent["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1,
+				"ReparentInstance journals one committed move and advances one revision");
+
+			auto BeforeCycle = call("GetProjectState", Json::object(), "test-token");
+			Check(!call("ReparentInstance", {
+				{"Object", StructuralDestinationId}, {"Parent", StructuralDuplicateId},
+			}, "test-token")["Ok"].get<bool>() &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty() &&
+				call("GetProjectState", Json::object(), "test-token")["Result"] == BeforeCycle["Result"],
+				"cycle rejection leaves hierarchy, revision, and journal unchanged");
+
+			auto BeforeDelete = call("GetProjectState", Json::object(), "test-token");
+			Check(call("DestroyInstance", {{"Object", CreatedId}}, "test-token")["Ok"].get<bool>(),
+				"DestroyInstance recursively destroys the authoritative subtree");
+			auto DeleteChanges = call("PollChanges", Json::object(), "test-token");
+			Check(DeleteChanges["Result"]["ProjectState"]["AuthoritativeRevision"] ==
+				BeforeDelete["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1 &&
+				std::ranges::any_of(DeleteChanges["Result"]["Records"], [&](const Json &Record) {
+					return Record["Operation"] == "Destroy" && Record["ObjectId"] == CreatedId;
+				}), "recursive DestroyInstance is one logical revision with destruction records");
+
+			const auto DeletedRevision = DeleteChanges["Result"]["ProjectState"]["AuthoritativeRevision"].get<std::uint64_t>();
+			auto UndoDelete = call("Undo", Json::object(), "test-token");
+			auto UndoDeleteChanges = call("PollChanges", Json::object(), "test-token");
+			auto RestoredRoot = std::find_if(
+				UndoDeleteChanges["Result"]["Records"].begin(), UndoDeleteChanges["Result"]["Records"].end(),
+				[&](const Json &Record) {
+					return Record["Operation"] == "Create" &&
+						Record.value("ClassSchemaId", "") == (*DiscoveredCustomClass)["SchemaId"];
+				}
+			);
+			Check(UndoDelete["Ok"].get<bool>() && UndoDelete["Result"]["ResultingRevision"] == DeletedRevision + 1 &&
+				UndoDelete["Result"]["CanRedo"].get<bool>() &&
+				RestoredRoot != UndoDeleteChanges["Result"]["Records"].end() && (*RestoredRoot)["ObjectId"] != CreatedId,
+				"Undo Delete restores the semantic subtree with fresh authoritative identities and one revision");
+			auto RedoDelete = call("Redo", Json::object(), "test-token");
+			auto RedoDeleteChanges = call("PollChanges", Json::object(), "test-token");
+			Check(RedoDelete["Ok"].get<bool>() && RedoDelete["Result"]["ResultingRevision"] == DeletedRevision + 2 &&
+				std::ranges::any_of(RedoDeleteChanges["Result"]["Records"], [&](const Json &Record) {
+					return Record["Operation"] == "Destroy" && Record["ObjectId"] == (*RestoredRoot)["ObjectId"];
+				}), "Redo Delete destroys the currently restored generation rather than the stale historical identity");
+
+			auto BeforeRejected = call("GetProjectState", Json::object(), "test-token");
+			Check(!call("DestroyInstance", {{"Object", CreatedId}}, "test-token")["Ok"].get<bool>() &&
+				!call("DuplicateInstance", {{"Object", CreatedId}}, "test-token")["Ok"].get<bool>() &&
+				!call("ReparentInstance", {{"Object", CreatedId}, {"Parent", StructuralDestinationId}}, "test-token")["Ok"].get<bool>() &&
+				!call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Folder").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", CreatedId},
+				}, "test-token")["Ok"].get<bool>() &&
+				!call("DestroyInstance", {{"Object", (*WorkspaceObject)["Id"]}}, "test-token")["Ok"].get<bool>() &&
+				!call("DuplicateInstance", {{"Object", (*WorkspaceObject)["Id"]}}, "test-token")["Ok"].get<bool>() &&
+				!call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "DataModel").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", (*WorkspaceObject)["Id"]},
+				}, "test-token")["Ok"].get<bool>() &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty() &&
+				call("GetProjectState", Json::object(), "test-token")["Result"] == BeforeRejected["Result"],
+				"stale and protected structural requests fail atomically without revision or journal changes");
+		}
 		if (editable != objects.end()) {
+			if (!StructuralDestinationId.is_null()) {
+				auto BeforeTransaction = call("GetProjectState", Json::object(), "test-token");
+				auto OversizedLabel = call("BeginTransaction", {{"Label", std::string(129, 'x')}}, "test-token");
+				auto SpoofedTransaction = call(
+					"SetProperty",
+					{
+						{"Object", (*editable)["Id"]},
+						{"Property", "Name"},
+						{"Value", {{"Type", "String"}, {"Value", "Spoofed"}}},
+						{"TransactionId", "18446744073709551615"},
+					},
+					"test-token"
+				);
+				Check(
+					!OversizedLabel["Ok"].get<bool>() && OversizedLabel["Error"]["Code"] == "TransactionLimit" &&
+						!SpoofedTransaction["Ok"].get<bool>() &&
+						SpoofedTransaction["Error"]["Code"] == "TransactionNotFound" &&
+						call("GetProjectState", Json::object(), "test-token")["Result"] == BeforeTransaction["Result"],
+					"bounded labels and invented transaction identities fail without mutation authority"
+				);
+				auto BeganTransaction = call("BeginTransaction", {{"Label", "Protocol Group"}}, "test-token");
+				auto UndoWhileOpen = call("Undo", Json::object(), "test-token");
+				Check(
+					BeganTransaction["Ok"].get<bool>() && BeganTransaction["Result"]["Status"] == "Open" &&
+						!UndoWhileOpen["Ok"].get<bool>() && UndoWhileOpen["Error"]["Code"] == "TransactionOpen",
+					"EditorHost issues an engine-owned explicit transaction identity"
+				);
+				const auto Transaction = BeganTransaction["Result"]["TransactionId"];
+				auto SaveWhileOpen = call("SaveProject", Json::object(), "test-token");
+				Check(
+					!SaveWhileOpen["Ok"].get<bool>() && SaveWhileOpen["Error"]["Code"] == "TransactionOpen",
+					"Save cannot persist an intermediate commit-only transaction state"
+				);
+				Check(
+					call(
+						"SetProperty",
+						{
+							{"Object", (*editable)["Id"]},
+							{"Property", "Name"},
+							{"Value", {{"Type", "String"}, {"Value", "GroupedThroughProtocol"}}},
+							{"TransactionId", Transaction},
+						},
+						"test-token"
+					)["Ok"]
+							.get<bool>() &&
+						call(
+							"SetAttribute",
+							{
+								{"Object", (*editable)["Id"]},
+								{"Attribute", "Grouped"},
+								{"Value", {{"Type", "Int"}, {"Value", 9}}},
+								{"TransactionId", Transaction},
+							},
+							"test-token"
+						)["Ok"]
+							.get<bool>() &&
+						call(
+							"ReparentInstance",
+							{
+								{"Object", (*editable)["Id"]},
+								{"Parent", StructuralDestinationId},
+								{"TransactionId", Transaction},
+							},
+							"test-token"
+						)["Ok"]
+							.get<bool>(),
+					"EditorHost routes property, Attribute, and reparent requests into one explicit transaction"
+				);
+				Check(
+					call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty() &&
+						call("GetProjectState", Json::object(), "test-token")["Result"]["AuthoritativeRevision"] ==
+							BeforeTransaction["Result"]["AuthoritativeRevision"],
+					"open protocol transaction publishes neither journal records nor a project revision"
+				);
+				auto CommittedTransaction = call("CommitTransaction", {{"TransactionId", Transaction}}, "test-token");
+				auto GroupedChanges = call("PollChanges", Json::object(), "test-token");
+				Check(
+					CommittedTransaction["Ok"].get<bool>() && CommittedTransaction["Result"]["ChangeCount"] == 3 &&
+						CommittedTransaction["Result"]["ResultingRevision"] ==
+							BeforeTransaction["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1 &&
+						GroupedChanges["Result"]["Records"].size() == 3,
+					"CommitTransaction advances one revision and releases the grouped authoritative journal batch"
+				);
+				auto UndoGroup = call("Undo", Json::object(), "test-token");
+				auto UndoGroupChanges = call("PollChanges", Json::object(), "test-token");
+				auto RedoGroup = call("Redo", Json::object(), "test-token");
+				auto RedoGroupChanges = call("PollChanges", Json::object(), "test-token");
+				Check(UndoGroup["Ok"].get<bool>() && RedoGroup["Ok"].get<bool>() &&
+					UndoGroupChanges["Result"]["Records"].size() == 3 &&
+					RedoGroupChanges["Result"]["Records"].size() == 3 &&
+					RedoGroup["Result"]["ResultingRevision"] ==
+						CommittedTransaction["Result"]["ResultingRevision"].get<std::uint64_t>() + 2,
+					"Undo and Redo execute a grouped property, Attribute, and reparent transaction as ordinary journal batches");
+				Check(
+					!call("CommitTransaction", {{"TransactionId", Transaction}}, "test-token")["Ok"].get<bool>(),
+					"EditorHost rejects duplicate transaction commit"
+				);
+			}
 			auto mutation = call("SetProperty", {
 				{"Object", (*editable)["Id"]},
 				{"Property", "Name"},
@@ -3636,9 +4406,25 @@ namespace {
 			auto changes = call("PollChanges", Json::object(), "test-token");
 			Check(
 				changes["Ok"].get<bool>() && changes["Result"]["Records"].size() == 1 &&
-					changes["Result"]["Records"][0]["Operation"] == "PropertyUpdate",
+					changes["Result"]["Records"][0]["Operation"] == "PropertyUpdate" &&
+					changes["Result"]["ProjectState"]["Dirty"].get<bool>() &&
+					changes["Result"]["ProjectState"]["AuthoritativeRevision"] >
+						changes["Result"]["ProjectState"]["PersistedRevision"],
 				"EditorHost publishes the committed mutation as one journal record"
 			);
+			auto UndoProperty = call("Undo", Json::object(), "test-token");
+			(void)call("PollChanges", Json::object(), "test-token");
+			Check(UndoProperty["Ok"].get<bool>() && UndoProperty["Result"]["CanRedo"].get<bool>(),
+				"property Undo moves the authoritative cursor without decrementing project revision");
+			Check(call("SetProperty", {
+				{"Object", (*editable)["Id"]}, {"Property", "Name"},
+				{"Value", {{"Type", "String"}, {"Value", "DivergentPropertyEdit"}}},
+			}, "test-token")["Ok"].get<bool>(), "a divergent property edit commits after Undo");
+			(void)call("PollChanges", Json::object(), "test-token");
+			auto InvalidatedRedo = call("Redo", Json::object(), "test-token");
+			Check(!InvalidatedRedo["Ok"].get<bool>() && InvalidatedRedo["Error"]["Code"] == "NothingToRedo" &&
+				!call("GetProjectState", Json::object(), "test-token")["Result"]["History"]["CanRedo"].get<bool>(),
+				"a new persistent transaction after Undo truncates the redo branch");
 			auto attributeMutation = call("SetAttribute", {
 				{"Object", (*editable)["Id"]},
 				{"Attribute", "Health"},
@@ -3693,6 +4479,19 @@ namespace {
 				extensionChanges["Result"]["Records"][0]["ExtensionSchemaId"] ==
 					(*discoveredExtension)["SchemaId"],
 				"EditorHost publishes one identity- and version-bearing extension journal record");
+			auto ExtensionDuplicate = call("DuplicateInstance", {{"Object", (*extensionTarget)["Id"]}}, "test-token");
+			Check(ExtensionDuplicate["Ok"].get<bool>(),
+				"DuplicateInstance accepts an Instance with extension state");
+			auto ExtensionDuplicateId = ExtensionDuplicate["Result"]["Object"];
+			auto ExtensionDuplicateChanges = call("PollChanges", Json::object(), "test-token");
+			Check(std::ranges::any_of(ExtensionDuplicateChanges["Result"]["Records"], [&](const Json &Record) {
+				return Record["ObjectId"] == ExtensionDuplicateId &&
+					Record["Operation"] == "ExtensionPropertyUpdate" &&
+					Record["ExtensionSchemaId"] == (*discoveredExtension)["SchemaId"];
+			}), "DuplicateInstance independently clones persistent Class Extension overrides");
+			Check(call("DestroyInstance", {{"Object", ExtensionDuplicateId}}, "test-token")["Ok"].get<bool>(),
+				"extension duplicate cleanup uses authoritative DestroyInstance");
+			(void)call("PollChanges", Json::object(), "test-token");
 			auto wrongVersion = call("SetExtensionProperty", {
 				{"Object", (*extensionTarget)["Id"]},
 				{"ExtensionSchemaId", (*discoveredExtension)["SchemaId"]},
@@ -3752,6 +4551,108 @@ namespace {
 				"EditorHost rejects custom definition versions outside uint32 without mutation or journaling");
 		}
 
+		auto Save = call("SaveProject", Json::object(), "test-token");
+		Check(Save["Ok"].get<bool>() && !Save["Result"]["Dirty"].get<bool>() &&
+			Save["Result"]["PersistedRevision"] == Save["Result"]["AuthoritativeRevision"],
+			"Save records the exact persisted revision and leaves an unchanged project clean");
+		const auto SavedRevision = Save["Result"]["PersistedRevision"].get<std::uint64_t>();
+		Check(Save["Result"]["History"]["CanUndo"].get<bool>(),
+			"Save preserves authoritative Undo history");
+		auto UndoAfterSave = call("Undo", Json::object(), "test-token");
+		auto UndoAfterSaveChanges = call("PollChanges", Json::object(), "test-token");
+		Check(UndoAfterSave["Ok"].get<bool>() &&
+			UndoAfterSaveChanges["Result"]["ProjectState"]["AuthoritativeRevision"] == SavedRevision + 1 &&
+			UndoAfterSaveChanges["Result"]["ProjectState"]["PersistedRevision"] == SavedRevision &&
+			UndoAfterSaveChanges["Result"]["ProjectState"]["Dirty"].get<bool>(),
+			"Undo after Save advances monotonic revision, preserves PersistedRevision, and becomes dirty");
+		auto RedoAfterSave = call("Redo", Json::object(), "test-token");
+		auto RedoAfterSaveChanges = call("PollChanges", Json::object(), "test-token");
+		Check(RedoAfterSave["Ok"].get<bool>() &&
+			RedoAfterSaveChanges["Result"]["ProjectState"]["AuthoritativeRevision"] == SavedRevision + 2 &&
+			RedoAfterSaveChanges["Result"]["ProjectState"]["PersistedRevision"] == SavedRevision &&
+			RedoAfterSaveChanges["Result"]["ProjectState"]["Dirty"].get<bool>(),
+			"Redo after Save independently advances revision without changing the persistence checkpoint");
+		Save = call("SaveProject", Json::object(), "test-token");
+		Check(Save["Ok"].get<bool>() && !Save["Result"]["Dirty"].get<bool>(),
+			"Save after Undo/Redo persists the final authoritative state without clearing history");
+		{
+			std::ifstream SavedProject(temporaryRoot / ".gargantuan" / "project.instance.json", std::ios::binary);
+			Json SavedDocument;
+			SavedProject >> SavedDocument;
+			Check(SavedDocument["Version"] == 4,
+				"Save preserves the current project instance format version");
+		}
+		{
+			DiskFilesystem ReopenFilesystem(temporaryRoot);
+			auto ReopenProject = Project::fromExisting(&ReopenFilesystem);
+			auto ReopenedWorld = ReopenProject.DeserializeGame();
+			auto Destination = ReopenedWorld->FindFirstDescendant("StructuralDestination");
+			auto SurvivingDuplicate = Destination ? Destination->FindFirstChild("StructuralSource", false) : nullptr;
+			Check(Destination && SurvivingDuplicate &&
+				SurvivingDuplicate->GetAttributeValue("Health", ScriptSecurityContext::CoreTrusted()) ==
+					std::optional<WireValue>(std::int32_t{42}) &&
+				ReopenedWorld->Tags.Has(ReopenedWorld->GetObjectId(), SurvivingDuplicate->GetObjectId(),
+					"StructuralTag", ScriptSecurityContext::CoreTrusted()) &&
+				SurvivingDuplicate->FindFirstChild("StructuralChild", false),
+				"Save/reopen preserves duplicate subtree, reparent, state, and prior deletion");
+			ReopenedWorld->Destroy();
+		}
+		const auto SaveAsRoot = temporaryRoot.parent_path() /
+			(temporaryRoot.filename().string() + "-save-as");
+		struct SaveAsCleanup {
+			std::filesystem::path Root;
+			~SaveAsCleanup() { std::filesystem::remove_all(Root); }
+		} SaveAsCleanupState{SaveAsRoot};
+		auto SaveAs = call("SaveProjectAs", {{"Destination", SaveAsRoot.string()}}, "test-token");
+		Check(SaveAs["Ok"].get<bool>() && SaveAs["Result"]["CurrentDestination"] == SaveAsRoot.generic_string() &&
+			std::filesystem::is_regular_file(SaveAsRoot / ".gargantuan" / "project.instance.json") &&
+			std::filesystem::is_regular_file(SaveAsRoot / ".gargantuan" / "prerun.luau"),
+			"Save As persists the existing project format and adopts the destination only after success");
+		if (editable != objects.end()) {
+			Check(call("SetProperty", {
+				{"Object", (*editable)["Id"]}, {"Property", "Name"},
+				{"Value", {{"Type", "String"}, {"Value", "DirtyAfterSaveAs"}}},
+			}, "test-token")["Ok"].get<bool>(), "post-Save-As mutation succeeds");
+			(void)call("PollChanges", Json::object(), "test-token");
+		}
+		auto StateBeforeFailedSaveAs = call("GetProjectState", Json::object(), "test-token");
+		const auto InvalidSaveAsDestination = SaveAsRoot / "not-a-directory";
+		{
+			std::ofstream InvalidDestinationFile(InvalidSaveAsDestination);
+			InvalidDestinationFile << "occupied";
+		}
+		auto FailedSaveAs = call("SaveProjectAs", {{"Destination", InvalidSaveAsDestination.string()}}, "test-token");
+		auto StateAfterFailedSaveAs = call("GetProjectState", Json::object(), "test-token");
+		Check(!FailedSaveAs["Ok"].get<bool>() && FailedSaveAs["Error"]["Code"] == "InvalidDestination" &&
+			StateAfterFailedSaveAs["Result"]["CurrentDestination"] == SaveAsRoot.generic_string() &&
+			StateAfterFailedSaveAs["Result"] == StateBeforeFailedSaveAs["Result"] &&
+			StateAfterFailedSaveAs["Result"]["Dirty"].get<bool>(),
+			"failed Save As preserves the prior destination, persisted revision, and dirty state");
+		if (editable != objects.end()) {
+			auto BeforeRaceState = call("GetProjectState", Json::object(), "test-token");
+			host.SetPersistenceCheckpointForTesting([&] {
+				auto DuringSaveMutation = call("SetProperty", {
+					{"Object", (*editable)["Id"]}, {"Property", "Name"},
+					{"Value", {{"Type", "String"}, {"Value", "MutationDuringSave"}}},
+				}, "test-token");
+				Check(DuringSaveMutation["Ok"].get<bool>(),
+					"deterministic mutation commits while the captured save is before replacement");
+			});
+			auto RacedSave = call("SaveProject", Json::object(), "test-token");
+			host.SetPersistenceCheckpointForTesting({});
+			const auto CapturedRevision = BeforeRaceState["Result"]["AuthoritativeRevision"].get<std::uint64_t>();
+			Check(RacedSave["Ok"].get<bool>() && RacedSave["Result"]["PersistedRevision"] == CapturedRevision &&
+				RacedSave["Result"]["AuthoritativeRevision"] == CapturedRevision + 1 &&
+				RacedSave["Result"]["Dirty"].get<bool>(),
+				"Save reports persisted revision N and remains dirty when a mutation commits at N+1");
+			std::ifstream RacedFile(SaveAsRoot / ".gargantuan" / "project.instance.json", std::ios::binary);
+			std::stringstream RacedContents;
+			RacedContents << RacedFile.rdbuf();
+			Check(RacedContents.str().find("MutationDuringSave") == std::string::npos,
+				"raced Save file contains exactly the captured revision rather than later state");
+			(void)call("PollChanges", Json::object(), "test-token");
+		}
+
 		auto captureBeforeConfiguration = call("CaptureViewport", Json::object(), "test-token");
 		Check(
 			!captureBeforeConfiguration["Ok"].get<bool>() &&
@@ -3792,6 +4693,18 @@ namespace {
 			picked["Ok"].get<bool>() && pickTarget != objects.end() &&
 				picked["Result"]["Object"] == (*pickTarget)["Id"],
 			"viewport picking returns the selected Part ObjectId"
+		);
+
+		auto Abandoned = call("BeginTransaction", {{"Label", "Replaced Session"}}, "test-token");
+		const auto AbandonedId = Abandoned["Result"]["TransactionId"];
+		auto ReplacedProject = call("OpenProject", {{"Root", SaveAsRoot.string()}}, "test-token");
+		Check(
+			Abandoned["Ok"].get<bool>() &&
+				ReplacedProject["Ok"].get<bool>() &&
+				!ReplacedProject["Result"]["ProjectState"]["History"]["CanUndo"].get<bool>() &&
+				!ReplacedProject["Result"]["ProjectState"]["History"]["CanRedo"].get<bool>() &&
+				!call("CommitTransaction", {{"TransactionId", AbandonedId}}, "test-token")["Ok"].get<bool>(),
+			"project replacement clears history/cursor and old transaction identity cannot affect the new project"
 		);
 
 		auto malformed = Json::parse(host.HandleRequest(std::string(EditorHostMaximumRequestBytes + 1, 'x')));
@@ -4016,6 +4929,8 @@ int main() {
 	TestCustomClassRuntime();
 	TestSerializationGoldenFixtures();
 	TestProjectCreationJsonNames();
+	TestAuthoritativeTransactions();
+	TestProjectRevisionPersistence();
 	TestEditorHostProtocol();
 	TestLuauExceptionBoundary();
 	TestLuauEmbeddingCompatibility();
