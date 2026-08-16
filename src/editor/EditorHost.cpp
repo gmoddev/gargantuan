@@ -6,6 +6,7 @@
 #include "gargantuan/editor/EditorHost.hpp"
 
 #include "gargantuan/InstanceProperty.hpp"
+#include "gargantuan/classes/LuaSourceContainer.hpp"
 #include "gargantuan/filesystem/Project.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
@@ -18,11 +19,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <charconv>
 #include <chrono>
+#include <cctype>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
+#include <magic_enum/magic_enum.hpp>
 #include <stdexcept>
 #include <vector>
 
@@ -106,6 +111,7 @@ namespace gargantuan {
 				case MutationStatus::ReadOnly: return "ReadOnly";
 				case MutationStatus::Unauthorized: return "Unauthorized";
 				case MutationStatus::ValidationFailed: return "ValidationFailed";
+				case MutationStatus::Conflict: return "SourceConflict";
 				case MutationStatus::Rejected: return "Rejected";
 				case MutationStatus::InternalError: return "InternalError";
 			case MutationStatus::TransactionNotFound:
@@ -157,6 +163,36 @@ namespace gargantuan {
 			return result;
 		}
 
+		bool IsAuthoringMethodWhilePlaying(std::string_view Method) {
+			return Method == "OpenProject" || Method == "CreateProject" || Method == "SaveProject" ||
+				Method == "SaveProjectAs" || Method == "BeginTransaction" || Method == "CommitTransaction" ||
+				Method == "Undo" || Method == "Redo" || Method == "SetScriptSource" ||
+				Method == "SetProperty" || Method == "SetAttribute" || Method == "SetExtensionProperty" ||
+				Method == "SetCustomProperty" || Method == "AddTag" || Method == "RemoveTag" ||
+				Method == "CreateInstance" || Method == "DestroyInstance" ||
+				Method == "DuplicateInstance" || Method == "ReparentInstance";
+		}
+
+		std::optional<PlaySessionId> DecodePlaySessionId(const Json &Value) {
+			if (!Value.is_string()) return std::nullopt;
+			const auto &Encoded = Value.get_ref<const std::string &>();
+			std::uint64_t Parsed = 0;
+			const auto [End, Error] = std::from_chars(Encoded.data(), Encoded.data() + Encoded.size(), Parsed);
+			if (Encoded.empty() || Encoded.front() == '0' || Error != std::errc{} ||
+				End != Encoded.data() + Encoded.size() || Parsed == 0) return std::nullopt;
+			return PlaySessionId{Parsed};
+		}
+
+		Json EncodePlayDiagnostics(std::vector<PlayDiagnostic> Diagnostics) {
+			Json Result = Json::array();
+			for (auto &Diagnostic : Diagnostics) Result.push_back({
+				{"Sequence", Diagnostic.Sequence}, {"TimestampMilliseconds", Diagnostic.TimestampMilliseconds},
+				{"Severity", std::move(Diagnostic.Severity)}, {"Category", std::move(Diagnostic.Category)},
+				{"Message", std::move(Diagnostic.Message)},
+			});
+			return Result;
+		}
+
 		Json EncodeProjectState(
 			const std::shared_ptr<DataModel> &world,
 			std::uint64_t persistedRevision,
@@ -197,6 +233,36 @@ namespace gargantuan {
 			if (std::filesystem::exists(normalized, error) && !std::filesystem::is_directory(normalized, error))
 				return std::nullopt;
 			return normalized;
+		}
+
+		bool IsValidProjectName(std::string_view Name) {
+			if (Name.empty() || Name.size() > 100 || !IsValidProtocolUtf8(Name) ||
+				Name.find('\0') != std::string_view::npos)
+				return false;
+			bool HasVisibleCharacter = false;
+			for (const auto Character : Name) {
+				const auto Byte = static_cast<unsigned char>(Character);
+				if (Byte < 0x20 || Byte == 0x7f) return false;
+				if (Byte >= 0x80 || !std::isspace(Byte)) HasVisibleCharacter = true;
+			}
+			return HasVisibleCharacter;
+		}
+
+		std::filesystem::path CreateOwnedStagingDirectory(const std::filesystem::path &Destination) {
+			static std::atomic_uint64_t Counter = 1;
+			for (std::size_t Attempt = 0; Attempt < 32; ++Attempt) {
+				const auto Candidate = Destination.parent_path() / std::format(
+					".{}.creating-{}-{}", Destination.filename().string(),
+					std::chrono::steady_clock::now().time_since_epoch().count(),
+					Counter.fetch_add(1, std::memory_order_relaxed)
+				);
+				std::error_code Error;
+				if (std::filesystem::create_directory(Candidate, Error)) return Candidate;
+				if (Error && Error != std::errc::file_exists) throw std::filesystem::filesystem_error(
+					"Could not create project staging directory", Candidate, Error
+				);
+			}
+			throw std::runtime_error("Could not allocate a unique project staging directory");
 		}
 
 		std::optional<glm::vec3> DecodeVector3(const Json &value) {
@@ -240,6 +306,10 @@ namespace gargantuan {
 	}
 
 	EditorHost::~EditorHost() {
+		if (ActivePlaySession) {
+			ActivePlaySession->Stop();
+			ActivePlaySession.reset();
+		}
 		try {
 			if (World) (void)World->Transactions.TerminateOwner(*World, TransactionOwner);
 		} catch (...) {
@@ -281,6 +351,10 @@ namespace gargantuan {
 
 			const auto method = message["Method"].get<std::string>();
 			const auto &parameters = message["Params"];
+			if (ActivePlaySession && IsAuthoringMethodWhilePlaying(method))
+				return SerializeBoundedResponse(ErrorResponse(
+					requestId, "PlaySessionActive", "Stop Play before changing the authoritative project"
+				));
 			std::optional<TransactionId> RequestTransaction;
 			if (parameters.contains("TransactionId")) {
 				if (!parameters["TransactionId"].is_string())
@@ -306,13 +380,15 @@ namespace gargantuan {
 				if (!parameters.empty())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Handshake takes no parameters"));
 				Json capabilities = {
-					"OpenProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetAttribute", "SetExtensionProperty",
+					"OpenProject", "CreateProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetAttribute", "SetExtensionProperty",
 					"AddTag", "RemoveTag", "SaveProject", "SaveProjectAs", "AuthoritativeRevision",
 					"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance",
 					"BeginTransaction",
 					"CommitTransaction",
 					"AuthoritativeTransactions",
 					"Undo", "Redo", "AuthoritativeHistoryStatus",
+					"ReadScriptSource", "WriteScriptSource",
+					"PlaySession", "DiagnosticStream", "SendPlayInput",
 					"ConfigureViewport", "SetViewportCamera", "CaptureViewport", "PickViewport"
 				};
 				Json viewportTransports = Json::array({{
@@ -340,6 +416,139 @@ namespace gargantuan {
 						{"StudioCapabilities", EncodeCapabilities(StudioSecurity.Capabilities)},
 					}
 				));
+			}
+
+			if (method == "StartPlaySession") {
+				if (!parameters.empty())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "StartPlaySession takes no parameters"));
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands) ||
+					!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Play requires EditorCommands and ReadDataModel"));
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectRequired", "OpenProject must succeed first"));
+				if (World->Transactions.GetOpenCount() != 0)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "TransactionOpen", "Commit the open authoring transaction before Play"));
+				if (ActivePlaySession)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionActive", "One local Play session is already active"));
+				if (NextPlaySessionId == 0)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionExhausted", "Play session identity is exhausted"));
+				const auto Id = PlaySessionId{NextPlaySessionId++};
+				try {
+					auto Snapshot = CurrentProject->CaptureGame(World, World->GetAuthoritativeRevision());
+					ActivePlaySession = std::make_unique<PlaySession>(
+						Id, std::move(Snapshot.Contents), CurrentProject->InstanceFileFormat,
+						CurrentProject->Root, ViewportWidth == 0 ? 720 : ViewportWidth,
+						ViewportHeight == 0 ? 540 : ViewportHeight, Snapshot.Revision
+					);
+					LastPlaySessionId = Id;
+					LastPlaySessionState = ActivePlaySession->GetState();
+					LastViewportSnapshot.reset();
+					return SerializeBoundedResponse(SuccessResponse(requestId, {
+						{"PlaySessionId", std::to_string(Id.Value)},
+						{"State", GetPlaySessionStateName(LastPlaySessionState)},
+						{"LaunchAuthoritativeRevision", Snapshot.Revision},
+						{"Diagnostics", EncodePlayDiagnostics(ActivePlaySession->DrainDiagnostics())},
+					}));
+				} catch (const std::exception &Error) {
+					ActivePlaySession.reset();
+					LastPlaySessionId = Id;
+					LastPlaySessionState = PlaySessionState::Failed;
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlayStartFailed", Error.what()));
+				}
+			}
+
+			if (method == "StopPlaySession") {
+				if (!HasOnlyFields(parameters, {"PlaySessionId"}) || !parameters.contains("PlaySessionId"))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "StopPlaySession requires PlaySessionId"));
+				auto Id = DecodePlaySessionId(parameters["PlaySessionId"]);
+				if (!Id)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PlaySessionId is invalid"));
+				if (!ActivePlaySession || ActivePlaySession->GetId().Value != Id->Value)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "StalePlaySession", "PlaySessionId is not the active owned session"));
+				ActivePlaySession->Stop();
+				auto Diagnostics = ActivePlaySession->DrainDiagnostics();
+				LastPlaySessionId = *Id;
+				LastPlaySessionState = PlaySessionState::Stopped;
+				ActivePlaySession.reset();
+				LastViewportSnapshot.reset();
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"PlaySessionId", std::to_string(Id->Value)}, {"State", "Stopped"},
+					{"Diagnostics", EncodePlayDiagnostics(std::move(Diagnostics))},
+				}));
+			}
+
+			if (method == "GetPlaySessionState") {
+				if (!parameters.empty())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GetPlaySessionState takes no parameters"));
+				auto State = ActivePlaySession ? ActivePlaySession->GetState() : LastPlaySessionState;
+				auto Id = ActivePlaySession ? ActivePlaySession->GetId() : LastPlaySessionId;
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"PlaySessionId", Id.Value == 0 ? Json(nullptr) : Json(std::to_string(Id.Value))},
+					{"State", GetPlaySessionStateName(State)}, {"Active", ActivePlaySession != nullptr},
+				}));
+			}
+
+			if (method == "PollPlayDiagnostics") {
+				if (!HasOnlyFields(parameters, {"PlaySessionId"}) || !parameters.contains("PlaySessionId"))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PollPlayDiagnostics requires PlaySessionId"));
+				auto Id = DecodePlaySessionId(parameters["PlaySessionId"]);
+				if (!Id || !ActivePlaySession || ActivePlaySession->GetId().Value != Id->Value)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "StalePlaySession", "PlaySessionId is not active"));
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"PlaySessionId", std::to_string(Id->Value)},
+					{"State", GetPlaySessionStateName(ActivePlaySession->GetState())},
+					{"Diagnostics", EncodePlayDiagnostics(ActivePlaySession->DrainDiagnostics())},
+				}));
+			}
+
+			if (method == "SendPlayInput") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::ViewportControl))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Play input requires ViewportControl"));
+				if (!HasOnlyFields(parameters, {"PlaySessionId", "Type", "Focused", "Physical", "Logical", "State", "Repeat", "Modifiers", "X", "Y", "DeltaX", "DeltaY"}) ||
+					!parameters.contains("PlaySessionId") || !parameters.contains("Type") || !parameters["Type"].is_string())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SendPlayInput fields are malformed"));
+				auto Id = DecodePlaySessionId(parameters["PlaySessionId"]);
+				if (!Id || !ActivePlaySession || ActivePlaySession->GetId().Value != Id->Value)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "StalePlaySession", "PlaySessionId is not active"));
+				const auto Type = parameters["Type"].get<std::string>();
+				if (Type == "Focus") {
+					if (!parameters.contains("Focused") || !parameters["Focused"].is_boolean())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Focus input requires Focused"));
+					ActivePlaySession->ProcessEvent(FocusEvent{parameters["Focused"].get<bool>()});
+				} else if (Type == "Key") {
+					if (!parameters.contains("Physical") || !parameters["Physical"].is_number_unsigned() ||
+						!parameters.contains("Logical") || !parameters["Logical"].is_number_unsigned() ||
+						!parameters.contains("State") || !parameters["State"].is_string())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Key input fields are malformed"));
+					auto PhysicalValue = JsonCodec::DecodeUnsigned32(parameters["Physical"]);
+					auto LogicalValue = JsonCodec::DecodeUnsigned32(parameters["Logical"]);
+					auto ModifierValue = parameters.contains("Modifiers") ? JsonCodec::DecodeUnsigned32(parameters["Modifiers"]) : std::optional<std::uint32_t>{0};
+					const auto StateName = parameters["State"].get<std::string>();
+					if (!PhysicalValue || !LogicalValue || !ModifierValue || *ModifierValue > 63 ||
+						!magic_enum::enum_contains<PhysicalKey>(static_cast<std::uint16_t>(*PhysicalValue)) ||
+						!magic_enum::enum_contains<LogicalKey>(static_cast<std::uint16_t>(*LogicalValue)) ||
+						(StateName != "Pressed" && StateName != "Released"))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Key input is outside the closed HostEvent vocabulary"));
+					ActivePlaySession->ProcessEvent(KeyEvent{
+						{1}, static_cast<PhysicalKey>(*PhysicalValue), static_cast<LogicalKey>(*LogicalValue),
+						static_cast<KeyModifier>(*ModifierValue),
+						StateName == "Pressed" ? ButtonState::Pressed : ButtonState::Released,
+						parameters.value("Repeat", false),
+					});
+				} else if (Type == "PointerMove") {
+					for (const auto Field : {"X", "Y", "DeltaX", "DeltaY"})
+						if (!parameters.contains(Field) || !parameters[Field].is_number() || !std::isfinite(parameters[Field].get<float>()))
+							return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Pointer input must be finite"));
+					ActivePlaySession->ProcessEvent(PointerMoveEvent{
+						{1}, {parameters["X"].get<float>(), parameters["Y"].get<float>()},
+						{parameters["DeltaX"].get<float>(), parameters["DeltaY"].get<float>()},
+					});
+				} else {
+					return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Input Type is unsupported"));
+				}
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"PlaySessionId", std::to_string(Id->Value)}, {"Accepted", true},
+				}));
 			}
 
 			if (method == "OpenViewportTransport") {
@@ -426,6 +635,138 @@ namespace gargantuan {
 						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
 					}
 				));
+			}
+
+			if (method == "CreateProject") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Project creation requires EditorCommands"
+					));
+				if (!HasOnlyFields(parameters, {"Destination", "Name"}) ||
+					!parameters.contains("Destination") || !parameters.contains("Name") ||
+					!parameters["Name"].is_string())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "CreateProject requires Destination and Name"
+					));
+				const auto Name = parameters["Name"].get<std::string>();
+				if (!IsValidProjectName(Name))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "InvalidProjectName", "Project Name must be valid visible UTF-8 within 100 bytes"
+					));
+				auto Destination = ValidateProjectDestination(parameters["Destination"]);
+				if (!Destination)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "InvalidDestination", "Project destination is not a normalized absolute local directory path"
+					));
+				std::error_code FilesystemError;
+				if (std::filesystem::exists(*Destination, FilesystemError)) {
+					const auto ProjectConfiguration = *Destination / ".gargantuan";
+					const bool ExistingProject =
+						std::filesystem::is_regular_file(ProjectConfiguration / "project.instance.json", FilesystemError) ||
+						std::filesystem::is_regular_file(ProjectConfiguration / "project.instance.bin", FilesystemError);
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId,
+						ExistingProject ? "ExistingProject" : "DestinationExists",
+						"New Project requires a destination that does not already exist"
+					));
+				}
+				if (FilesystemError || !std::filesystem::is_directory(Destination->parent_path(), FilesystemError))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "InvalidDestination", "Project destination parent is not an accessible directory"
+					));
+				if (World && World->Transactions.GetOpenCount() != 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "TransactionOpen", "Commit the open authoring transaction before creating a project"
+					));
+
+				std::filesystem::path Staging;
+				bool StagingOwned = false;
+				try {
+					Staging = CreateOwnedStagingDirectory(*Destination);
+					StagingOwned = true;
+					auto StagingFilesystem = std::make_unique<DiskFilesystem>(Staging);
+					auto StagingProject = Project::forDestination(
+						StagingFilesystem.get(), InstanceSerialization::InstanceFormat::Json
+					);
+					auto NewWorld = std::make_shared<DataModel>();
+					NewWorld->SetName(Name);
+					if (!std::dynamic_pointer_cast<Workspace>(NewWorld->GetService("Workspace")))
+						throw std::runtime_error("The canonical new project could not create Workspace");
+					NewWorld->MarkPersistenceSubtreeArchivable();
+					NewWorld->Root = Staging;
+					NewWorld->Filesystem = StagingFilesystem.get();
+					NewWorld->InitializeLoadedProjectRevision();
+					auto Snapshot = StagingProject.CaptureGame(NewWorld, NewWorld->GetAuthoritativeRevision());
+					StagingProject.PersistGameAtomically(Snapshot, PersistenceCheckpointForTesting);
+					NewWorld->Destroy();
+					NewWorld.reset();
+					std::filesystem::rename(Staging, *Destination);
+					StagingOwned = false;
+				} catch (const std::filesystem::filesystem_error &) {
+					if (StagingOwned) {
+						std::error_code Ignored;
+						std::filesystem::remove_all(Staging, Ignored);
+					}
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "FilesystemFailure", "The new project could not be established atomically"
+					));
+				} catch (const std::exception &) {
+					if (StagingOwned) {
+						std::error_code Ignored;
+						std::filesystem::remove_all(Staging, Ignored);
+					}
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "PersistenceFailure", "The new project could not be serialized and persisted"
+					));
+				}
+
+				try {
+					if (World) {
+						(void)World->Transactions.TerminateOwner(*World, TransactionOwner);
+						World->Destroy();
+					}
+					World.reset();
+					Filesystem.reset();
+					CurrentProject.reset();
+					PersistedRevision = 0;
+					ViewportCamera.reset();
+					LastViewportSnapshot.reset();
+					Cursor.reset();
+					ViewportWidth = 0;
+					ViewportHeight = 0;
+					ViewportFrameNumber = 0;
+					BootstrapProjectRuntimeSchema(*Destination);
+					auto NewFilesystem = std::make_unique<DiskFilesystem>(*Destination);
+					auto NewProject = Project::fromExisting(NewFilesystem.get());
+					auto LoadedWorld = NewProject.DeserializeGame();
+					LoadedWorld->InitializeLoadedProjectRevision();
+					Filesystem = std::move(NewFilesystem);
+					CurrentProject = std::move(NewProject);
+					World = std::move(LoadedWorld);
+					World->Filesystem = Filesystem.get();
+					PersistedRevision = World->GetAuthoritativeRevision();
+					if (!std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace")))
+						throw std::runtime_error("New project has no valid Workspace");
+					ViewportCamera = RenderCameraInput{};
+				} catch (const std::exception &) {
+					if (World) {
+						try { World->Destroy(); }
+						catch (...) {}
+					}
+					World.reset();
+					Filesystem.reset();
+					CurrentProject.reset();
+					PersistedRevision = 0;
+					ViewportCamera.reset();
+					Cursor.reset();
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "ProjectActivationFailure", "The persisted new project could not be activated"
+					));
+				}
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Root", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(World->GetObjectId()))},
+					{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+				}));
 			}
 
 			if (method == "GetProjectState") {
@@ -735,6 +1076,18 @@ namespace gargantuan {
 				}));
 			}
 
+			if (method == "GetScriptSource" &&
+				(!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel) ||
+					!StudioSecurity.HasCapability(ScriptCapability::EditorCommands)))
+				return SerializeBoundedResponse(ErrorResponse(
+					requestId, "Unauthorized", "Script source access requires EditorCommands and ReadDataModel"
+				));
+			if (method == "SetScriptSource" &&
+				(!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel) ||
+					!StudioSecurity.HasCapability(ScriptCapability::EditorCommands)))
+				return SerializeBoundedResponse(ErrorResponse(
+					requestId, "Unauthorized", "Script source mutation requires EditorCommands and MutateDataModel"
+				));
 			if (!World)
 				return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectRequired", "OpenProject must succeed first"));
 			auto StudioMutationAuthority = [&] {
@@ -778,6 +1131,7 @@ namespace gargantuan {
 						return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportUnavailable", error.what()));
 					}
 				}
+				if (ActivePlaySession) ActivePlaySession->Resize(*width, *height);
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"ViewportVersion", 1}, {"Width", *width}, {"Height", *height}, {"Format", "RGB8"}
 				}));
@@ -816,9 +1170,24 @@ namespace gargantuan {
 				try {
 					if (!ViewportRenderer)
 						ViewportRenderer = std::make_unique<EditorViewportRenderer>(ViewportWidth, ViewportHeight);
-					LastViewportSnapshot = ViewportExtractor.Extract(
-						*workspace, camera, ViewportWidth, ViewportHeight
-					);
+					Json PlayIdentity = nullptr;
+					const char *Mode = "Edit";
+					if (ActivePlaySession && ActivePlaySession->GetState() == PlaySessionState::Running) {
+						ActivePlaySession->Step();
+						if (ActivePlaySession->GetState() != PlaySessionState::Running)
+							return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionExited", "Runtime exited while capturing the viewport"));
+						auto RuntimeWorld = ActivePlaySession->GetWorld();
+						auto RuntimeWorkspace = RuntimeWorld ? std::dynamic_pointer_cast<Workspace>(RuntimeWorld->GetService("Workspace")) : nullptr;
+						if (!RuntimeWorkspace || !RuntimeWorkspace->GetCurrentCamera())
+							return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionFailed", "Runtime has no valid Workspace camera"));
+						LastViewportSnapshot = ViewportExtractor.Extract(
+							*RuntimeWorkspace, MakeRenderCameraInput(*RuntimeWorkspace->GetCurrentCamera()), ViewportWidth, ViewportHeight
+						);
+						PlayIdentity = std::to_string(ActivePlaySession->GetId().Value);
+						Mode = "Play";
+					} else {
+						LastViewportSnapshot = ViewportExtractor.Extract(*workspace, camera, ViewportWidth, ViewportHeight);
+					}
 					auto frame = ViewportRenderer->Capture(LastViewportSnapshot);
 					if (ViewportFrameRing) {
 						const auto timestamp = static_cast<std::uint64_t>(
@@ -834,19 +1203,28 @@ namespace gargantuan {
 							{"ViewportVersion", 1}, {"FrameNumber", sequence},
 							{"Width", frame.Width}, {"Height", frame.Height}, {"Format", "RGB8"},
 							{"Transport", "SharedMemoryRing"}, {"TransportVersion", SharedFrameRingLayout::Version},
+							{"Mode", Mode}, {"PlaySessionId", PlayIdentity},
 						}));
 					}
 					return SerializeBoundedResponse(SuccessResponse(requestId, {
 						{"ViewportVersion", 1}, {"FrameNumber", ++ViewportFrameNumber},
 						{"Width", frame.Width}, {"Height", frame.Height}, {"Format", "RGB8"},
 						{"Transport", "Base64"}, {"Encoding", "Base64"}, {"Pixels", EncodeBase64(frame.RgbPixels)},
+						{"Mode", Mode}, {"PlaySessionId", PlayIdentity},
 					}));
 				} catch (const std::exception &error) {
+					if (ActivePlaySession) {
+						ActivePlaySession->Stop();
+						LastPlaySessionState = PlaySessionState::Failed;
+						return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionExited", error.what()));
+					}
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportUnavailable", error.what()));
 				}
 			}
 
 			if (method == "PickViewport") {
+				if (ActivePlaySession)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionActive", "Runtime object selection is not available during Play"));
 				if (!HasOnlyFields(parameters, {"X", "Y"}) || !parameters.contains("X") ||
 					!parameters["X"].is_number() || !parameters.contains("Y") || !parameters["Y"].is_number())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PickViewport requires numeric X and Y"));
@@ -913,6 +1291,87 @@ namespace gargantuan {
 						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
 					}
 				));
+			}
+
+			if (method == "GetScriptSource") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel) ||
+					!StudioSecurity.HasCapability(ScriptCapability::EditorCommands))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Script source access requires EditorCommands and ReadDataModel"
+					));
+				if (!HasOnlyFields(parameters, {"Object"}) || !parameters.contains("Object"))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "GetScriptSource requires an Object"
+					));
+				auto Object = JsonCodec::DecodeObjectId(parameters["Object"]);
+				if (!Object)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "ObjectId is invalid"));
+				auto Target = ObjectRegistry::Get().Lookup(Object->ToObjectId());
+				if (!Target || Target->GetReplicationScopeId() != World->GetObjectId())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "StaleObject", "Script identity is not live in the open project"
+					));
+				auto ScriptValue = std::dynamic_pointer_cast<LuaSourceContainer>(Target);
+				if (!ScriptValue)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NotScript", "Object is not a supported script"));
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Object", JsonCodec::EncodeObjectId(*Object)},
+					{"Source", ScriptValue->GetSource()},
+					{"SourceVersion", ScriptValue->GetSourceVersion()},
+					{"AuthoritativeRevision", World->GetAuthoritativeRevision()},
+				}));
+			}
+
+			if (method == "SetScriptSource") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel) ||
+					!StudioSecurity.HasCapability(ScriptCapability::EditorCommands))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Script source mutation requires EditorCommands and MutateDataModel"
+					));
+				if (!Cursor)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"
+					));
+				if (!HasOnlyFields(parameters, {"Object", "ExpectedSourceVersion", "Source", "TransactionId"}) ||
+					!parameters.contains("Object") || !parameters.contains("ExpectedSourceVersion") ||
+					!parameters["ExpectedSourceVersion"].is_number_unsigned() ||
+					!parameters.contains("Source") || !parameters["Source"].is_string())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "SetScriptSource fields are invalid"
+					));
+				auto Object = JsonCodec::DecodeObjectId(parameters["Object"]);
+				const auto EncodedVersion = parameters["ExpectedSourceVersion"].get<std::uint64_t>();
+				const auto &Source = parameters["Source"].get_ref<const std::string &>();
+				if (!Object || EncodedVersion == 0 || EncodedVersion > static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "ObjectId or expected source version is invalid"
+					));
+				try {
+					ValidateProtocolString(Source, MaximumScriptSourceBytes, "Script source");
+				} catch (const std::invalid_argument &Error) {
+					return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidSource", Error.what()));
+				}
+				auto Target = ObjectRegistry::Get().Lookup(Object->ToObjectId());
+				if (!Target || Target->GetReplicationScopeId() != World->GetObjectId())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "StaleObject", "Script identity is not live in the open project"
+					));
+				auto ScriptValue = std::dynamic_pointer_cast<LuaSourceContainer>(Target);
+				if (!ScriptValue)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NotScript", "Object is not a supported script"));
+				auto Mutation = Mutations.Apply(UpdateScriptSourceCommand{
+					Object->ToObjectId(), static_cast<int>(EncodedVersion), Source
+				}, StudioMutationAuthority());
+				if (!Mutation.Succeeded())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, MutationStatusName(Mutation.Status), Mutation.Message
+					));
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Status", MutationStatusName(Mutation.Status)},
+					{"Object", JsonCodec::EncodeObjectId(*Object)},
+					{"SourceVersion", ScriptValue->GetSourceVersion()},
+					{"AuthoritativeRevision", World->GetAuthoritativeRevision()},
+				}));
 			}
 
 			if (method == "SetProperty") {

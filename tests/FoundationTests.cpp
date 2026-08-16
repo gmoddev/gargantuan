@@ -1827,6 +1827,16 @@ namespace {
 		Check(destroyed.Succeeded() && createdObject->GetDestroyed(), "destroy command applies on Main");
 		Check(!ObjectRegistry::Get().Lookup(*created.Object), "destroy command invalidates lookup");
 
+		auto ScriptValue = std::make_shared<ModuleScript>();
+		ScriptValue->SetParent(ProjectRoot);
+		const auto RevisionBeforeInvalidSource = ProjectRoot->GetAuthoritativeRevision();
+		bool InvalidUtf8Rejected = false;
+		try { ScriptValue->SetSource(std::string("\xC0", 1)); }
+		catch (const std::invalid_argument &) { InvalidUtf8Rejected = true; }
+		Check(InvalidUtf8Rejected && ScriptValue->GetSource().empty() &&
+			ProjectRoot->GetAuthoritativeRevision() == RevisionBeforeInvalidSource,
+			"script source rejects malformed UTF-8 without changing authoritative state");
+
 		folder->Destroy();
 		journal.Clear();
 		auto dead = gateway.Apply(UpdatePropertyCommand{id, "Name", std::string("Dead")});
@@ -3999,7 +4009,8 @@ namespace {
 			"EditorHost exposes the narrow Studio-domain capability grant"
 		);
 		Check(
-			std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProject") &&
+			std::ranges::contains(handshake["Result"]["Capabilities"], "CreateProject") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProject") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProjectAs") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "AuthoritativeRevision") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "CreateInstance") &&
@@ -4011,6 +4022,11 @@ namespace {
 				std::ranges::contains(handshake["Result"]["Capabilities"], "Undo") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "Redo") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "AuthoritativeHistoryStatus") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "ReadScriptSource") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "WriteScriptSource") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "PlaySession") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "DiagnosticStream") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "SendPlayInput") &&
 				!std::ranges::contains(handshake["Result"]["Capabilities"], "AbortTransaction"),
 			"EditorHost advertises persistence, structural authoring, and honest commit-only transaction capabilities"
 		);
@@ -4045,6 +4061,28 @@ namespace {
 			Check(!RestrictedHistory["Ok"].get<bool>() && RestrictedHistory["Error"]["Code"] == "Unauthorized",
 				"EditorHost history execution requires trusted authoring mutation capability");
 		}
+		for (const auto Method : {"GetScriptSource", "SetScriptSource"}) {
+			Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", Method},
+				{"SessionToken", "restricted-token"}, {"Method", Method}, {"Params", Json::object()}};
+			auto RestrictedSource = Json::parse(restrictedHost.HandleRequest(RestrictedRequest.dump()));
+			Check(!RestrictedSource["Ok"].get<bool>() && RestrictedSource["Error"]["Code"] == "Unauthorized",
+				"EditorHost script source access requires trusted editor authority");
+		}
+		{
+			Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", "StartPlaySession"},
+				{"SessionToken", "restricted-token"}, {"Method", "StartPlaySession"}, {"Params", Json::object()}};
+			auto RestrictedPlay = Json::parse(restrictedHost.HandleRequest(RestrictedRequest.dump()));
+			Check(!RestrictedPlay["Ok"].get<bool>() && RestrictedPlay["Error"]["Code"] == "Unauthorized",
+				"EditorHost Play requires trusted editor authority");
+		}
+		{
+			Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", "CreateProject"},
+				{"SessionToken", "restricted-token"}, {"Method", "CreateProject"},
+				{"Params", {{"Destination", (temporaryRoot / "restricted-new").string()}, {"Name", "Restricted"}}}};
+			auto RestrictedCreate = Json::parse(restrictedHost.HandleRequest(RestrictedRequest.dump()));
+			Check(!RestrictedCreate["Ok"].get<bool>() && RestrictedCreate["Error"]["Code"] == "Unauthorized",
+				"EditorHost project creation requires trusted EditorCommands authority");
+		}
 		auto sharedTransport = std::find_if(
 			handshake["Result"]["ViewportTransports"].begin(),
 			handshake["Result"]["ViewportTransports"].end(),
@@ -4076,6 +4114,321 @@ namespace {
 			);
 			auto closedTransport = call("CloseViewportTransport", Json::object(), "test-token");
 			Check(closedTransport["Ok"].get<bool>(), "EditorHost closes the shared-memory viewport ring explicitly");
+		}
+
+		auto InvalidCreatePath = call("CreateProject", {
+			{"Destination", "relative-project"}, {"Name", "Relative"}
+		}, "test-token");
+		Check(!InvalidCreatePath["Ok"].get<bool>() && InvalidCreatePath["Error"]["Code"] == "InvalidDestination",
+			"CreateProject rejects non-absolute destinations");
+		auto InvalidCreateName = call("CreateProject", {
+			{"Destination", (temporaryRoot / "invalid-name").string()}, {"Name", "   "}
+		}, "test-token");
+		Check(!InvalidCreateName["Ok"].get<bool>() && InvalidCreateName["Error"]["Code"] == "InvalidProjectName",
+			"CreateProject rejects non-visible project names");
+		auto SpoofedCreateState = call("CreateProject", {
+			{"Destination", (temporaryRoot / "spoofed-state").string()}, {"Name", "Spoofed"},
+			{"AuthoritativeRevision", 99}
+		}, "test-token");
+		Check(!SpoofedCreateState["Ok"].get<bool>() && SpoofedCreateState["Error"]["Code"] == "MalformedRequest",
+			"CreateProject rejects request-supplied revision authority");
+		auto MissingParentCreate = call("CreateProject", {
+			{"Destination", (temporaryRoot / "missing-parent" / "project").string()}, {"Name", "Missing Parent"}
+		}, "test-token");
+		Check(!MissingParentCreate["Ok"].get<bool>() && MissingParentCreate["Error"]["Code"] == "InvalidDestination",
+			"CreateProject rejects a destination whose parent is absent");
+
+		const auto EmptyDestination = temporaryRoot / "existing-empty";
+		std::filesystem::create_directory(EmptyDestination);
+		auto ExistingEmpty = call("CreateProject", {
+			{"Destination", EmptyDestination.string()}, {"Name", "Existing Empty"}
+		}, "test-token");
+		Check(!ExistingEmpty["Ok"].get<bool>() && ExistingEmpty["Error"]["Code"] == "DestinationExists" &&
+			std::filesystem::is_empty(EmptyDestination),
+			"CreateProject conservatively preserves and rejects an existing empty directory");
+
+		const auto NonemptyDestination = temporaryRoot / "existing-nonempty";
+		std::filesystem::create_directory(NonemptyDestination);
+		std::ofstream(NonemptyDestination / "user-file.txt") << "preserve";
+		auto ExistingNonempty = call("CreateProject", {
+			{"Destination", NonemptyDestination.string()}, {"Name", "Existing Nonempty"}
+		}, "test-token");
+		Check(!ExistingNonempty["Ok"].get<bool>() && ExistingNonempty["Error"]["Code"] == "DestinationExists" &&
+			std::filesystem::is_regular_file(NonemptyDestination / "user-file.txt"),
+			"CreateProject rejects an existing nonempty directory without touching user content");
+
+		const auto FailedCreateDestination = temporaryRoot / "failed-create";
+		host.SetPersistenceCheckpointForTesting([] { throw std::runtime_error("injected create failure"); });
+		auto FailedCreate = call("CreateProject", {
+			{"Destination", FailedCreateDestination.string()}, {"Name", "Failed Project"}
+		}, "test-token");
+		host.SetPersistenceCheckpointForTesting({});
+		Check(!FailedCreate["Ok"].get<bool>() && FailedCreate["Error"]["Code"] == "PersistenceFailure" &&
+			!std::filesystem::exists(FailedCreateDestination),
+			"CreateProject removes only its owned staging artifacts after persistence failure");
+
+		const auto CreatedRoot = temporaryRoot / "created-project";
+		auto CreatedProject = call("CreateProject", {
+			{"Destination", CreatedRoot.string()}, {"Name", "Created Project"}
+		}, "test-token");
+		Check(CreatedProject["Ok"].get<bool>() &&
+			CreatedProject["Result"]["ProjectState"]["AuthoritativeRevision"] == DataModel::InitialProjectRevision &&
+			CreatedProject["Result"]["ProjectState"]["PersistedRevision"] == DataModel::InitialProjectRevision &&
+			!CreatedProject["Result"]["ProjectState"]["Dirty"].get<bool>() &&
+			!CreatedProject["Result"]["ProjectState"]["History"]["CanUndo"].get<bool>() &&
+			!CreatedProject["Result"]["ProjectState"]["History"]["CanRedo"].get<bool>(),
+			"CreateProject activates a clean revision-one session with empty history");
+		const auto CreatedProjectPath = CreatedRoot / ".gargantuan" / "project.instance.json";
+		std::ifstream CreatedProjectStream(CreatedProjectPath, std::ios::binary);
+		const auto CreatedProjectDocument = Json::parse(CreatedProjectStream);
+		CreatedProjectStream.close();
+		Check(CreatedProjectDocument["Version"] == 4 && CreatedProjectDocument["Name"] == "Created Project" &&
+			CreatedProjectDocument["Children"].size() == 1 &&
+			CreatedProjectDocument["Children"][0]["ClassName"] == "Workspace",
+			"CreateProject immediately persists the minimal DataModel plus Workspace in project format v4");
+		auto ExistingProjectCreate = call("CreateProject", {
+			{"Destination", CreatedRoot.string()}, {"Name", "Overwrite Attempt"}
+		}, "test-token");
+		Check(!ExistingProjectCreate["Ok"].get<bool>() && ExistingProjectCreate["Error"]["Code"] == "ExistingProject",
+			"CreateProject never overwrites an existing Gargantuan project");
+		auto CreatedSnapshot = call("GetSnapshot", Json::object(), "test-token");
+		Check(CreatedSnapshot["Ok"].get<bool>() && CreatedSnapshot["Result"]["Snapshot"]["Objects"].size() == 2,
+			"the minimum new project is immediately available through the normal authoritative snapshot path");
+		auto CreatedWorkspace = std::find_if(
+			CreatedSnapshot["Result"]["Snapshot"]["Objects"].begin(),
+			CreatedSnapshot["Result"]["Snapshot"]["Objects"].end(),
+			[](const Json &Object) { return Object["ClassName"] == "Workspace"; }
+		);
+		Check(CreatedWorkspace != CreatedSnapshot["Result"]["Snapshot"]["Objects"].end(),
+			"the minimum new project exposes its canonical Workspace");
+		if (CreatedWorkspace != CreatedSnapshot["Result"]["Snapshot"]["Objects"].end()) {
+			auto NewFolder = call("CreateInstance", {
+				{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Folder").ToString()},
+				{"DefinitionVersion", 1}, {"Parent", (*CreatedWorkspace)["Id"]}, {"Name", "First Folder"}
+			}, "test-token");
+			auto EditedCreatedState = call("GetProjectState", Json::object(), "test-token");
+			Check(NewFolder["Ok"].get<bool>() &&
+				EditedCreatedState["Result"]["AuthoritativeRevision"] == DataModel::InitialProjectRevision + 1 &&
+				EditedCreatedState["Result"]["PersistedRevision"] == DataModel::InitialProjectRevision &&
+				EditedCreatedState["Result"]["Dirty"].get<bool>() &&
+				EditedCreatedState["Result"]["History"]["CanUndo"].get<bool>(),
+				"a new project immediately supports normal structural authoring, revision, and history semantics");
+			auto SavedCreatedProject = call("SaveProject", Json::object(), "test-token");
+			Check(SavedCreatedProject["Ok"].get<bool>() &&
+				!SavedCreatedProject["Result"]["Dirty"].get<bool>() &&
+				SavedCreatedProject["Result"]["History"]["CanUndo"].get<bool>(),
+				"saving a new project makes it clean without clearing authoritative history");
+			auto ReopenedCreatedProject = call("OpenProject", {{"Root", CreatedRoot.string()}}, "test-token");
+			auto ReopenedCreatedSnapshot = call("GetSnapshot", Json::object(), "test-token");
+			Check(ReopenedCreatedProject["Ok"].get<bool>() &&
+				!ReopenedCreatedProject["Result"]["ProjectState"]["Dirty"].get<bool>() &&
+				!ReopenedCreatedProject["Result"]["ProjectState"]["History"]["CanUndo"].get<bool>() &&
+				std::ranges::any_of(ReopenedCreatedSnapshot["Result"]["Snapshot"]["Objects"],
+					[](const Json &Object) { return Object["Name"] == "First Folder"; }),
+				"a saved new project reopens clean with persisted hierarchy and session-local history cleared");
+			const auto FailedReplacementRoot = temporaryRoot / "failed-replacement";
+			host.SetPersistenceCheckpointForTesting([] { throw std::runtime_error("injected replacement failure"); });
+			auto FailedReplacement = call("CreateProject", {
+				{"Destination", FailedReplacementRoot.string()}, {"Name", "Failed Replacement"}
+			}, "test-token");
+			host.SetPersistenceCheckpointForTesting({});
+			auto StateAfterFailedReplacement = call("GetProjectState", Json::object(), "test-token");
+			auto SnapshotAfterFailedReplacement = call("GetSnapshot", Json::object(), "test-token");
+			Check(!FailedReplacement["Ok"].get<bool>() &&
+				FailedReplacement["Error"]["Code"] == "PersistenceFailure" &&
+				!std::filesystem::exists(FailedReplacementRoot) &&
+				StateAfterFailedReplacement["Result"] == ReopenedCreatedProject["Result"]["ProjectState"] &&
+				std::ranges::any_of(SnapshotAfterFailedReplacement["Result"]["Snapshot"]["Objects"],
+					[](const Json &Object) { return Object["Name"] == "First Folder"; }),
+				"failed CreateProject staging preserves the prior active session and removes no user destination");
+
+			auto ScriptSnapshot = call("GetSnapshot", Json::object(), "test-token");
+			auto ScriptWorkspace = std::find_if(
+				ScriptSnapshot["Result"]["Snapshot"]["Objects"].begin(),
+				ScriptSnapshot["Result"]["Snapshot"]["Objects"].end(),
+				[](const Json &Object) { return Object["ClassName"] == "Workspace"; }
+			);
+			Check(ScriptWorkspace != ScriptSnapshot["Result"]["Snapshot"]["Objects"].end(),
+				"script authoring fixture resolves the authoritative Workspace");
+			if (ScriptWorkspace != ScriptSnapshot["Result"]["Snapshot"]["Objects"].end()) {
+				auto CreatedScript = call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Script").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", (*ScriptWorkspace)["Id"]}, {"Name", "AuthoringScript"}
+				}, "test-token");
+				Check(CreatedScript["Ok"].get<bool>(), "Script is constructible through normal structural authoring");
+				(void)call("PollChanges", Json::object(), "test-token");
+				const auto ScriptId = CreatedScript["Result"]["Object"];
+				auto InitialSource = call("GetScriptSource", {{"Object", ScriptId}}, "test-token");
+				Check(InitialSource["Ok"].get<bool>() && InitialSource["Result"]["Source"] == "" &&
+					InitialSource["Result"]["SourceVersion"].get<int>() > 0,
+					"new Script has empty authoritative source and a bounded conflict token");
+				const auto InitialVersion = InitialSource["Result"]["SourceVersion"].get<int>();
+				auto SourcePrivacySnapshot = call("GetSnapshot", Json::object(), "test-token");
+				auto SourcePrivacyObject = std::find_if(
+					SourcePrivacySnapshot["Result"]["Snapshot"]["Objects"].begin(),
+					SourcePrivacySnapshot["Result"]["Snapshot"]["Objects"].end(),
+					[&](const Json &Object) { return Object["Id"] == ScriptId; }
+				);
+				Check(SourcePrivacyObject != SourcePrivacySnapshot["Result"]["Snapshot"]["Objects"].end() &&
+					!(*SourcePrivacyObject)["Properties"].contains("Source") &&
+					(*SourcePrivacyObject)["Properties"].contains("SourceVersion"),
+					"gameplay/editor snapshots expose only source invalidation state, never source text");
+				auto GenericSourceWrite = call("SetProperty", {
+					{"Object", ScriptId}, {"Property", "Source"},
+					{"Value", {{"Type", "String"}, {"Value", "bypass"}}}
+				}, "test-token");
+				Check(!GenericSourceWrite["Ok"].get<bool>() && GenericSourceWrite["Error"]["Code"] == "Unauthorized",
+					"generic property mutation cannot bypass source conflict semantics");
+				const std::string SourceA = "-- unicode: \xF0\x9F\x9A\x80\nlocal =\nlocal Value = [[exact\ntext]]\n";
+				auto BeforeSourceState = call("GetProjectState", Json::object(), "test-token");
+				auto SetSourceA = call("SetScriptSource", {
+					{"Object", ScriptId}, {"ExpectedSourceVersion", InitialVersion}, {"Source", SourceA}
+				}, "test-token");
+				auto AfterSourceState = call("GetProjectState", Json::object(), "test-token");
+				Check(SetSourceA["Ok"].get<bool>() &&
+					SetSourceA["Result"]["AuthoritativeRevision"] ==
+						BeforeSourceState["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1 &&
+					AfterSourceState["Result"]["History"]["UndoLabel"] == "Edit Script" &&
+					AfterSourceState["Result"]["History"]["SemanticBytes"].get<std::uint64_t>() > 0,
+					"one source commit advances the project revision exactly once");
+				auto SourceChanges = call("PollChanges", Json::object(), "test-token");
+				Check(SourceChanges["Ok"].get<bool>() && SourceChanges["Result"]["Records"].size() == 1 &&
+					SourceChanges["Result"]["Records"][0]["Operation"] == "PropertyUpdate" &&
+					SourceChanges["Result"]["Records"][0]["PropertyName"] == "SourceVersion" &&
+					SourceChanges["Result"]["Records"][0].dump().find(SourceA) == std::string::npos,
+					"source commit journals only its invalidation token, never source text");
+				const auto SourceAVersion = SetSourceA["Result"]["SourceVersion"].get<int>();
+				auto StaleWrite = call("SetScriptSource", {
+					{"Object", ScriptId}, {"ExpectedSourceVersion", InitialVersion}, {"Source", "stale overwrite"}
+				}, "test-token");
+				auto AfterStale = call("GetScriptSource", {{"Object", ScriptId}}, "test-token");
+				Check(!StaleWrite["Ok"].get<bool>() && StaleWrite["Error"]["Code"] == "SourceConflict" &&
+					AfterStale["Result"]["Source"] == SourceA &&
+					call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+					"stale source token rejects without mutation, revision, or journal publication");
+				auto StateBeforePlay = call("GetProjectState", Json::object(), "test-token")["Result"];
+				auto StartPlay = call("StartPlaySession", Json::object(), "test-token");
+				Check(StartPlay["Ok"].get<bool>() && StartPlay["Result"]["State"] == "Running" &&
+					StartPlay["Result"]["LaunchAuthoritativeRevision"] == StateBeforePlay["AuthoritativeRevision"],
+					"Play starts an isolated runtime from the current authoritative in-memory revision");
+				const auto PlayId = StartPlay["Result"]["PlaySessionId"];
+				Check(call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "Focus"}, {"Focused", true}
+				}, "test-token")["Ok"].get<bool>(), "focused viewport input reaches the exact active Play session");
+				Check(!call("StartPlaySession", Json::object(), "test-token")["Ok"].get<bool>(),
+					"a second Play request cannot start another local session");
+				auto RejectedPlayMutation = call("SetScriptSource", {
+					{"Object", ScriptId}, {"ExpectedSourceVersion", SourceAVersion}, {"Source", "return 1"}
+				}, "test-token");
+				Check(!RejectedPlayMutation["Ok"].get<bool>() && RejectedPlayMutation["Error"]["Code"] == "PlaySessionActive",
+					"authoritative source mutation is disabled during Play");
+				auto PlayDiagnostics = call("PollPlayDiagnostics", {{"PlaySessionId", PlayId}}, "test-token");
+				const auto HasLuauError = [](const Json &Diagnostics) {
+					return std::ranges::any_of(Diagnostics, [](const Json &Diagnostic) {
+						return Diagnostic["Category"] == "Luau" && Diagnostic["Severity"] == "Error";
+					});
+				};
+				Check(PlayDiagnostics["Ok"].get<bool>() &&
+					(HasLuauError(StartPlay["Result"]["Diagnostics"]) ||
+						HasLuauError(PlayDiagnostics["Result"]["Diagnostics"])),
+					"invalid runtime Script source is contained and reported through bounded diagnostics");
+				auto StaleStop = call("StopPlaySession", {{"PlaySessionId", "999999"}}, "test-token");
+				Check(!StaleStop["Ok"].get<bool>() && StaleStop["Error"]["Code"] == "StalePlaySession",
+					"stale PlaySessionId cannot stop the owned runtime");
+				auto StopPlay = call("StopPlaySession", {{"PlaySessionId", PlayId}}, "test-token");
+				Check(StopPlay["Ok"].get<bool>() && StopPlay["Result"]["State"] == "Stopped" &&
+					call("GetProjectState", Json::object(), "test-token")["Result"] == StateBeforePlay,
+					"Stop destroys runtime state without changing authoring revision, dirty state, or history");
+				for (int Cycle = 0; Cycle < 10; ++Cycle) {
+					auto RepeatedStart = call("StartPlaySession", Json::object(), "test-token");
+					Check(RepeatedStart["Ok"].get<bool>(), "repeated Play starts successfully");
+					Check(call("StopPlaySession", {{"PlaySessionId", RepeatedStart["Result"]["PlaySessionId"]}}, "test-token")["Ok"].get<bool>(),
+						"repeated Stop destroys the exact session");
+				}
+				Check(call("GetProjectState", Json::object(), "test-token")["Result"] == StateBeforePlay,
+					"ten Play/Stop cycles preserve authoring state and history");
+				auto NonScriptSource = call("GetScriptSource", {{"Object", (*ScriptWorkspace)["Id"]}}, "test-token");
+				Check(!NonScriptSource["Ok"].get<bool>() && NonScriptSource["Error"]["Code"] == "NotScript",
+					"source reads reject non-script objects");
+				auto MaximumSource = std::string(MaximumScriptSourceBytes, 'x');
+				auto MaximumWrite = call("SetScriptSource", {
+					{"Object", ScriptId}, {"ExpectedSourceVersion", SourceAVersion}, {"Source", MaximumSource}
+				}, "test-token");
+				Check(MaximumWrite["Ok"].get<bool>(), "script source accepts the exact 64 KiB UTF-8 bound");
+				auto OversizedWrite = call("SetScriptSource", {
+					{"Object", ScriptId}, {"ExpectedSourceVersion", MaximumWrite["Result"]["SourceVersion"]},
+					{"Source", std::string(MaximumScriptSourceBytes + 1, 'x')}
+				}, "test-token");
+				Check(!OversizedWrite["Ok"].get<bool>(), "script source rejects input above the UTF-8 byte bound");
+				(void)call("PollChanges", Json::object(), "test-token");
+				const auto BeforeSourceUndoRevision = call("GetProjectState", Json::object(), "test-token")
+					["Result"]["AuthoritativeRevision"].get<std::uint64_t>();
+				auto UndoSource = call("Undo", Json::object(), "test-token");
+				(void)call("PollChanges", Json::object(), "test-token");
+				auto AfterUndoSource = call("GetScriptSource", {{"Object", ScriptId}}, "test-token");
+				auto RedoSource = call("Redo", Json::object(), "test-token");
+				(void)call("PollChanges", Json::object(), "test-token");
+				auto AfterRedoSource = call("GetScriptSource", {{"Object", ScriptId}}, "test-token");
+				Check(UndoSource["Ok"].get<bool>() &&
+					UndoSource["Result"]["ResultingRevision"] == BeforeSourceUndoRevision + 1 &&
+					AfterUndoSource["Result"]["Source"] == SourceA &&
+					RedoSource["Ok"].get<bool>() &&
+					RedoSource["Result"]["ResultingRevision"] == BeforeSourceUndoRevision + 2 &&
+					AfterRedoSource["Result"]["Source"] == MaximumSource,
+					"authoritative Undo and Redo restore exact script source state");
+				auto RestoreA = call("SetScriptSource", {
+					{"Object", ScriptId},
+					{"ExpectedSourceVersion", AfterRedoSource["Result"]["SourceVersion"]}, {"Source", SourceA}
+				}, "test-token");
+				Check(RestoreA["Ok"].get<bool>(), "representative source is restored before duplicate persistence proof");
+				(void)call("PollChanges", Json::object(), "test-token");
+				auto DuplicateScript = call("DuplicateInstance", {{"Object", ScriptId}}, "test-token");
+				Check(DuplicateScript["Ok"].get<bool>(), "script Duplicate captures authoritative source state");
+				(void)call("PollChanges", Json::object(), "test-token");
+				auto DuplicateSource = call("GetScriptSource", {{"Object", DuplicateScript["Result"]["Object"]}}, "test-token");
+				Check(call("SetProperty", {
+					{"Object", DuplicateScript["Result"]["Object"]}, {"Property", "Name"},
+					{"Value", {{"Type", "String"}, {"Value", "AuthoringScriptCopy"}}}
+				}, "test-token")["Ok"].get<bool>(), "duplicated script can be renamed independently");
+				const std::string SourceB = "local Duplicate = true\n";
+				auto EditDuplicate = call("SetScriptSource", {
+					{"Object", DuplicateScript["Result"]["Object"]},
+					{"ExpectedSourceVersion", DuplicateSource["Result"]["SourceVersion"]}, {"Source", SourceB}
+				}, "test-token");
+				Check(DuplicateSource["Result"]["Source"] == SourceA && EditDuplicate["Ok"].get<bool>() &&
+					call("GetScriptSource", {{"Object", ScriptId}}, "test-token")["Result"]["Source"] == SourceA,
+					"duplicated script source is independent from its original");
+				(void)call("PollChanges", Json::object(), "test-token");
+				Check(call("SaveProject", Json::object(), "test-token")["Ok"].get<bool>(),
+					"script source persists through normal project Save");
+				Check(call("OpenProject", {{"Root", CreatedRoot.string()}}, "test-token")["Ok"].get<bool>(),
+					"saved script project reopens");
+				auto ReopenedScriptSnapshot = call("GetSnapshot", Json::object(), "test-token");
+				auto OriginalReopened = std::find_if(
+					ReopenedScriptSnapshot["Result"]["Snapshot"]["Objects"].begin(),
+					ReopenedScriptSnapshot["Result"]["Snapshot"]["Objects"].end(),
+					[](const Json &Object) { return Object["Name"] == "AuthoringScript"; }
+				);
+				Check(OriginalReopened != ReopenedScriptSnapshot["Result"]["Snapshot"]["Objects"].end() &&
+					call("GetScriptSource", {{"Object", (*OriginalReopened)["Id"]}}, "test-token")["Result"]["Source"] == SourceA,
+					"project v4 Save/reopen preserves exact invalid Unicode, multiline, and trailing-newline source");
+				if (OriginalReopened != ReopenedScriptSnapshot["Result"]["Snapshot"]["Objects"].end()) {
+					const auto ReopenedId = (*OriginalReopened)["Id"];
+					const auto ReopenedSource = call("GetScriptSource", {{"Object", ReopenedId}}, "test-token");
+					Check(call("DestroyInstance", {{"Object", ReopenedId}}, "test-token")["Ok"].get<bool>(),
+						"script destruction succeeds before stale-generation source proof");
+					(void)call("PollChanges", Json::object(), "test-token");
+					const auto StaleRead = call("GetScriptSource", {{"Object", ReopenedId}}, "test-token");
+					const auto StaleMutation = call("SetScriptSource", {
+						{"Object", ReopenedId},
+						{"ExpectedSourceVersion", ReopenedSource["Result"]["SourceVersion"]},
+						{"Source", "must not target a reused slot"}
+					}, "test-token");
+					Check(!StaleRead["Ok"].get<bool>() && StaleRead["Error"]["Code"] == "StaleObject" &&
+						!StaleMutation["Ok"].get<bool>() && StaleMutation["Error"]["Code"] == "StaleObject",
+						"destroyed script generations cannot read or mutate a later slot occupant");
+				}
+			}
 		}
 		auto schema = call("GetSchema", Json::object(), "test-token");
 		Check(
@@ -4328,9 +4681,11 @@ namespace {
 				);
 				const auto Transaction = BeganTransaction["Result"]["TransactionId"];
 				auto SaveWhileOpen = call("SaveProject", Json::object(), "test-token");
+				auto PlayWhileOpen = call("StartPlaySession", Json::object(), "test-token");
 				Check(
-					!SaveWhileOpen["Ok"].get<bool>() && SaveWhileOpen["Error"]["Code"] == "TransactionOpen",
-					"Save cannot persist an intermediate commit-only transaction state"
+					!SaveWhileOpen["Ok"].get<bool>() && SaveWhileOpen["Error"]["Code"] == "TransactionOpen" &&
+					!PlayWhileOpen["Ok"].get<bool>() && PlayWhileOpen["Error"]["Code"] == "TransactionOpen",
+					"Save and Play cannot observe an intermediate commit-only transaction state"
 				);
 				Check(
 					call(
