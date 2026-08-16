@@ -45,12 +45,14 @@ limited to 256 records.
 | Method | Contract |
 | --- | --- |
 | `Handshake` | Returns engine identity, protocol version, and capabilities. |
-| `OpenProject` | Canonicalizes and loads a project root without executing it. |
-| `GetSchema` | Returns class compatibility metadata plus schema-discovery v2 definitions and registry generation. |
-| `GetSnapshot` | Returns snapshot v4 and establishes the session cursor. |
-| `PollChanges` | Returns scoped wire-journal v4 records after that cursor. |
+| `OpenProject` | Canonicalizes and loads a project root without executing gameplay scripts. |
+| `GetSchema` | Returns class compatibility metadata plus schema-discovery v4 definitions and registry generation. |
+| `GetSnapshot` | Returns snapshot v6 and establishes the session cursor. |
+| `PollChanges` | Returns scoped wire-journal v6 records after that cursor. |
 | `SetProperty` | Applies a closed non-reference `WireValue` through `MutationGateway`. |
 | `SetAttribute` | Applies or removes a bounded attribute through `MutationGateway`. |
+| `SetExtensionProperty` | Applies a schema-resolved extension property through `MutationGateway`. |
+| `SetCustomProperty` | Applies a schema-resolved custom class property through `MutationGateway`. |
 | `AddTag` / `RemoveTag` | Applies bounded tag membership through `MutationGateway`. |
 | `ConfigureViewport` | Negotiates a bounded engine-owned RGB8 viewport. |
 | `SetViewportCamera` | Applies a finite absolute editor-camera pose and field of view. |
@@ -61,7 +63,9 @@ limited to 256 records.
 
 `SetProperty` accepts only live objects whose replication scope is the open
 DataModel. The committed setter path remains responsible for journal emission.
-`SetAttribute` uses the same live-object and `MutateDataModel` checks. Attribute
+`SetAttribute` uses the same live-object and `MutateDataModel` checks. Every
+mutation carries a host-created Studio authority context scoped to the open
+DataModel; decoded request data never supplies capabilities or scope. Attribute
 state is delivered by snapshot and dedicated `AttributeUpdate` records rather
 than a second polling path. `AddTag` and `RemoveTag` use that same authority;
 snapshot membership and `TagAdded`/`TagRemoved` carry committed tag state.
@@ -82,11 +86,18 @@ mutation gateway check it at their native boundaries. Every viewport method
 also checks `ViewportControl`. It does not grant
 process, filesystem, network, or arbitrary engine-native access.
 
-Schema discovery is read-only. Version 2 returns stable class/enum identity,
-definition kind and version, provenance, and ordered custom-enum items. Studio
+Schema discovery is read-only. Version 4 returns stable class/enum/extension
+identity, definition kind and version, provenance, class-base and extension-target
+IDs, class construction/subclass policy and native host identity, ordered
+custom-enum items, and ordered declarative schema properties. Studio
 does not receive `DefineSchema`, the PreRun facade, candidate registry access,
 or mutable native metadata. The top-level EditorHost protocol remains version
 1; schema discovery is independently versioned.
+
+Replacing an open project closes and releases the prior live DataModel and
+viewport snapshot before entering the next schema candidate lifecycle. If the
+replacement PreRun or project load fails, no old world remains live against the
+new or prior registry; a later `OpenProject` may construct a fresh document.
 
 ## Licensing and repository contract
 
@@ -103,6 +114,6 @@ or mutable native metadata. The top-level EditorHost protocol remains version
 The bounded shared-memory viewport transport is implemented in
 [EditorViewport.md](./EditorViewport.md). The smallest viewport follow-up is a
 continuous native presentation loop with measured frame pacing; the request
-path currently renders one frame per `CaptureViewport`. Before accepting broader
-mutation types, add same-scope reference validation, transaction IDs, editor
-command authority, and bounded enum/reference decoding through the gateway.
+path currently renders one frame per `CaptureViewport`. Same-scope mutation
+authority and bounded enum/value decoding are implemented; broader mutation
+types still require explicit editor transaction semantics and protocol review.

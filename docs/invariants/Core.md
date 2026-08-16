@@ -1,7 +1,7 @@
 ---
 status: current
 owner: engine
-last_verified: 2026-08-14
+last_verified: 2026-08-15
 related_code:
   - include/gargantuan/
   - src/
@@ -69,6 +69,19 @@ Tests should enforce them where practical.
    privilege based on namespace, provenance, class name, script name, path, or parentage.
 7. Persistence, replication selection, reflection, Studio discovery, and generated
    typing derive from the same canonical definitions rather than parallel policy tables.
+8. A class extension has its own kind-separated identity and targets a stable
+   class identity. It never replaces that class, changes `IsA`, or grants runtime
+   authority from its namespace, provenance, or target.
+9. Extension property meaning is frozen schema; per-Instance extension values are
+   bounded runtime state mutated only through authoritative capability-checked paths.
+   They remain distinct from Attributes and do not mutate registry generation.
+10. A project custom class is a canonical class definition with stable identity,
+    a stable class base, and a native-owned construction policy. Its C++ host type
+    never replaces its public schema identity, and missing/incompatible persisted
+    identity must not fall back to a native base.
+11. Custom class properties are frozen declarative schema with bounded sparse
+    per-Instance state. They remain distinct from Attributes and extensions, and
+    project registration can never supply native callbacks or behavior hooks.
 
 ## Security and execution
 
@@ -104,6 +117,19 @@ Tests should enforce them where practical.
 4. Picking uses stable identity from the displayed snapshot and validates it
    against the live registry before authoritative use.
 5. GPU resources are renderer/backend-owned and never stored in or exposed by Instances.
+
+## Physics
+
+1. Engine systems depend on Gargantuan physics semantics; backend-native types,
+   handles, callbacks, and ownership primitives remain inside the backend adapter.
+2. Physics body and constraint IDs are generation-safe engine values independent
+   of `ObjectId`, native pointers, and backend handles.
+3. Committed authoritative Part changes become physics intents and are applied on
+   Main at an explicit non-stepping safe point.
+4. Backend events are copied into engine-owned values and validated against live
+   physics and object identities before they reach Instances.
+5. Backend-internal body or shape reconstruction does not unexpectedly change
+   Gargantuan physics identity or leave dangling constraint identity.
 
 ## EditorHost and Studio
 

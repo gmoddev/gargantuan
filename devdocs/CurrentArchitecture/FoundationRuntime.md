@@ -53,8 +53,8 @@ than a borrowed pointer.
 - `Destroy` invalidates lookup before destruction callbacks run.
 - A slot may be reused after invalidation, but its generation is incremented.
 - A stale ID never resolves to the replacement object in that slot.
-- Generation wrap skips zero. Avoiding practical 32-bit generation exhaustion
-  remains a future protocol concern.
+- A slot is permanently retired at maximum generation rather than wrapping to
+  an identity that could collide with historical input.
 
 IDs are native-only from Luau's perspective. `WireObjectId` serializes the same
 slot/generation pair for snapshots, references, journal targets, and DataModel
@@ -95,11 +95,19 @@ incremental replication now consume `FutureReplicated` explicitly; persistence
 consumes that same canonical property policy. Main-domain authority,
 read-only state, and validation are checked on wired mutation paths.
 
+Project custom classes reuse this canonical class model. Their actual runtime
+schema identity is stored separately from the native C++ implementation host,
+so `ClassName`, `IsA`, reflection, persistence, and replication see the custom
+class while native ownership and destruction continue through an engine-owned
+host. The initial `DataOnly` host policy permits only `Engine.Folder`; project
+code cannot register constructors, callbacks, methods, or lifecycle hooks.
+
 ## Ordered committed changes
 
 `ChangeJournal` assigns monotonic sequence numbers per DataModel scope while
 holding its journal lock. Its payload model represents object creation,
-property update, reparent, and destroy. Moving a subtree between scopes removes
+reflected/extension/attribute updates, tag changes, reparenting, and destruction.
+Moving a subtree between scopes removes
 it from the old stream and republishes its current baseline into the new stream.
 
 Records remain an in-process prototype. Retention is bounded per scope and cursor reads
@@ -116,15 +124,18 @@ parented under a new DataModel's Workspace. Retained deserialization paths own
 their strings.
 
 Native userdata dispatch catches C++ exceptions at the Luau callback boundary
-and converts them into ordinary Luau errors. Direct library callbacks that do
-not pass through userdata dispatch still need a complete boundary inventory in
-a later hardening pass.
+and converts them into ordinary Luau errors. Generic dispatch rejects missing or
+wrong-tag receivers before invoking native methods. `Vector2` remains a
+`glm::vec2` value stored in tagged userdata; its binary arithmetic validates both
+operands explicitly, permits scalar-left multiplication only, and does not
+define ordering. Its library constants are readonly value userdata. Direct
+library callbacks that do not pass through userdata dispatch still need a
+complete boundary inventory in a later hardening pass.
 
 ## Remaining blockers before network replication
 
-Snapshot baseline, serialized references, scoped journal records, and isolated
-in-process receiver apply are implemented. Before a network prototype, the
-smallest remaining blockers are pre-commit same-scope reference validation,
-hostile-input byte/count/depth limits and fuzzing, authenticated command-origin
-policy, and explicit transaction/notification safe points. Durable world IDs,
-schema migration, and transport negotiation remain later work.
+Snapshot baseline, serialized references, scoped journal records, isolated
+in-process receiver apply, and the reusable protocol-input hardening boundary
+are implemented. See `ProtocolInputHardening.md`. Durable world IDs, schema
+migration, peer authentication, networking contracts, and transport negotiation
+remain later work.

@@ -86,6 +86,7 @@ them in scope rather than silently selecting one source.
 | Replication | State projection and transfer to a receiver or peer | Authoritative gameplay decisions, direct unvalidated mutation |
 | Scripting | Luau VMs, execution contexts, native bindings, scheduling | Ambient host authority not explicitly granted |
 | Rendering | Immutable extracted render state, renderer-owned GPU resources | DataModel traversal or mutation, retained Instance pointers |
+| Physics | Neutral rigid-body semantics, safe-point updates, backend identity and events | Backend-native handles outside the adapter |
 | EditorHost | Versioned editor-facing engine boundary, commands, snapshots, journals, viewport transport | First-party Studio UX state, private engine pointer exposure |
 | Studio | Editor UX and non-authoritative document projections | Authoritative DataModel state, raw engine/GPU ownership |
 | Game networking | Connection, scheduling, delivery, remotes, peer-specific replication intent | Authoritative source history or platform-service policy |
@@ -97,6 +98,7 @@ The following documents describe recently implemented, source-verified slices:
 
 - [Runtime schema](../src/content/docs/developing/runtime-schema.mdx)
 - [Render extraction](../src/content/docs/developing/render-extraction.mdx)
+- [Physics backend](../../devdocs/CurrentArchitecture/PhysicsBackend.md)
 - [Instance attributes](../src/content/docs/developing/instance-attributes.mdx)
 - [Instance tags](../src/content/docs/developing/instance-tags.mdx)
 - [EditorHost and Studio boundary](../src/content/docs/developing/editor-host.mdx)
@@ -104,6 +106,12 @@ The following documents describe recently implemented, source-verified slices:
 - [Mutation gateway](../../devdocs/CurrentArchitecture/MutationGateway.md)
 - [Snapshot baseline](../../devdocs/CurrentArchitecture/SnapshotBaseline.md)
 - [Loopback replication](../../devdocs/CurrentArchitecture/LoopbackReplication.md)
+- [Networking contracts](../../devdocs/CurrentArchitecture/NetworkingContracts.md)
+- [Deterministic simulated transport](../../devdocs/CurrentArchitecture/SimulatedTransport.md)
+- [Network scheduler contract](../../devdocs/CurrentArchitecture/NetworkSchedulerContract.md)
+- [Networking foundation validation](../../devdocs/CurrentArchitecture/NetworkingFoundationValidation.md)
+- [Real game transport](../../devdocs/CurrentArchitecture/RealGameTransport.md)
+- [Serialization codec boundary](../../devdocs/CurrentArchitecture/SerializationCodecBoundary.md)
 - [Script security](../../devdocs/CurrentArchitecture/ScriptSecurity.md)
 - [EditorHost protocol](../../devdocs/CurrentArchitecture/EditorHostProtocol.md)
 - [Editor viewport](../../devdocs/CurrentArchitecture/EditorViewport.md)
@@ -117,8 +125,8 @@ a goal; each migration must verify claims against current code and tests.
 - [Future architecture](../src/content/docs/developing/future-architecture.mdx)
   is the broad accepted direction, with implementation status stated per section.
 - [Game networking architecture](../src/content/docs/developing/networking-architecture.mdx)
-  records accepted boundaries and deferred transport/API choices; no real game
-  transport exists yet.
+  records accepted boundaries and the evidence-backed GNS transport selection;
+  gameplay networking layers remain deferred.
 - [Roadmap](../src/content/docs/developing/roadmap.mdx) is non-normative ordering.
 - Files under `devdocs/FutureArchitecture/` are design input and must be
   reconciled with newer accepted documents before implementation.

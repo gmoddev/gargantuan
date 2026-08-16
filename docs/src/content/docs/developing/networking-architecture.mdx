@@ -8,9 +8,26 @@ networking. It refines the [future architecture](./future-architecture/) without
 declaring an unfinished transport backend or public API spelling to be final.
 
 **Status:** The boundaries and invariants in this document are accepted design
-direction. Names marked as candidates, binary layouts, transport selection, and
-tuning values remain provisional until they are tested against a deterministic
-simulated transport.
+direction. Deterministic simulator validation confirmed the semantic delivery,
+lifecycle, boundedness, and scheduler/transport split. GameNetworkingSockets is
+now the selected first real adapter; public API names, gameplay binary layouts,
+and tuning values remain provisional pending their respective implementation
+evidence.
+
+**Implementation status:** The Attributes and Tags prerequisite, native
+protocol-input hardening, backend-neutral pure contracts, deterministic
+in-memory transport, simulator validation, and the scheduler semantic contract
+are complete. The simulator exercises delivery and lifecycle semantics without
+sockets. The production scheduler implements the validated admission,
+precedence, budgets, supersession, and flush behavior. An optional pinned
+GameNetworkingSockets adapter proves real localhost connection, message, limit,
+failure, teardown, and basic-replication behavior. Reliable basic client
+replication now provides a per-peer coordinator, versioned bounded binary codec,
+schema-compatible baseline, incremental application, and replica applicator.
+Bounded Luau remotes now provide four schema-backed application primitives, a
+versioned binary codec, visibility-checked Object references, finite requests,
+Luau coroutine suspension, deterministic simulator coverage, and real localhost
+GNS coverage. Realtime replication remains unfinished.
 
 ## Context
 
@@ -135,15 +152,19 @@ unsafe or underspecified behavior. The required semantic primitives are:
 | Remote request | Reliable request/response | Correlated by request ID and always terminates |
 
 `RemoteEvent`, `UnreliableRemoteEvent`,
-`UnreliableSequencedRemoteEvent`, and `RemoteFunction` are preferred candidate
-public names because they are understandable to Roblox developers. The exact
-class surface remains provisional until the contracts are prototyped.
+`UnreliableSequencedRemoteEvent`, and `RemoteFunction` are the implemented
+public class names. Peer slot/generation arguments and RemoteFunction handler
+setter spelling remain provisional until the complete `Players` service exists;
+the delivery and boundedness contracts are implemented.
 
 A remote request suspends only its calling Luau coroutine. Every request has a
 finite deadline and terminates with a response, timeout, cancellation,
 disconnect, or structured error. Server-to-client requests never wait
 indefinitely on an untrusted client. The runtime enforces per-peer and per-remote
-concurrency, byte, call-rate, decode-cost, and handler-cost budgets.
+concurrency, byte, call-rate, decode-cost, and handler-cost budgets. Request
+continuations restore their original script security context, terminal requests
+discard every unsent materialization-dependent frame, and a fair aggregate
+dispatch ceiling prevents one peer from monopolizing the runtime safe point.
 
 No implicit causal ordering is promised between a remote and replicated state
 on another channel. When a remote requires a newly published object reference,
@@ -225,11 +246,11 @@ itself authenticate a Gargantuan player or server; the handshake consumes a
 short-lived session ticket or equivalent proof issued by the hosting/control
 plane.
 
-**Current preferred initial real-game transport candidate:** Valve
-GameNetworkingSockets, because its message model, reliable/unreliable delivery,
-prioritized lanes, diagnostics, and network simulation align with games. Final
-backend selection is deferred until the simulated-transport contracts are
-proven.
+**Selected initial real-game transport:** Valve GameNetworkingSockets 1.6.0 at
+source revision `2cb93a06350bb065db53abdb0d87cf297e0bfd34`. Its message model,
+reliable/unreliable delivery, diagnostics, congestion behavior, and statistics
+fit the proven `IGameTransport` boundary. GNS handles and lanes remain adapter
+details and cannot dictate scheduler or replication semantics.
 
 QUIC remains a serious candidate when standards interoperability, connection
 migration, direct Go compatibility, or browser-adjacent deployment matters.
@@ -281,8 +302,42 @@ At minimum, tests must prove:
 - a journal sequence gap is never treated as packet loss.
 
 The fake transport must test protocol behavior, not reproduce a chosen real
-backend's API. Only after these contracts pass should a GNS or QUIC adapter be
-selected and implemented.
+backend's API. The pre-backend validation checkpoint covers transport delivery,
+lifecycle, bounds, statistics, and scheduler policy. The requirements that need
+a `ReplicationCoordinator`—irrelevant journal filtering/coalescing and
+publish/unpublish execution—are now exercised through the production scheduler
+and simulator. Remote request termination remains a mandatory validation gate
+for the later `RemoteManager`; it is not claimed by the transport or replication
+layer.
+
+### Validation checkpoint result
+
+The simulator confirmed the accepted transport semantics without requiring an
+architectural invariant change. It also established the boundary needed before
+a real adapter:
+
+```text
+NetworkScheduler
+    owns semantic admission, queues, selection, supersession, per-tick budgets,
+    batching opportunities, transport submission, and scheduler statistics
+
+IGameTransport
+    owns delivery mechanics, transport resource limits, lifecycle, terminal
+    outcomes, datagram availability, and transport statistics
+```
+
+`Submit` queues a validated `NetworkMessageIntent`; it does not immediately
+send a packet. `Flush` is an explicit per-connection scheduling boundary that
+makes eligible work available to the transport within a validated budget. It is
+not a delivery acknowledgement. Reliable `WouldBlock` is observable temporary
+backpressure, while hard reliable backlog exhaustion is structured and terminal.
+Unreliable work may be dropped before submission, and newer unsent sequenced
+state supersedes older state in the same existing channel.
+
+The validation matrix and deterministic evidence are recorded in
+`devdocs/CurrentArchitecture/NetworkSchedulerContract.md`. Real-backend evidence
+is still required for backend-specific congestion behavior, diagnostics,
+handshake integration, and tuning.
 
 ## Security and resource limits
 
@@ -304,31 +359,43 @@ port.
 
 ## Implementation order
 
-This ADR can be maintained while the current Attributes and Tags vertical slice
-finishes. Networking implementation should not interrupt that slice.
+This checklist records implementation progress without changing the authority
+of the accepted decisions above.
 
-1. **Finish and review Attributes and Tags.** Confirm frozen-schema,
+- [x] **Finish and review Attributes and Tags.** Confirm frozen-schema,
    serialization, journaling, Studio, and capability behavior.
-2. **Harden protocol inputs.** Complete same-scope reference validation,
+- [x] **Harden protocol inputs.** Complete same-scope reference validation,
    hostile-input bounds and fuzzing, authenticated command-origin policy, and
    transaction/notification safe points.
-3. **Define pure contracts.** Add backend-neutral delivery modes, connection
+- [x] **Define pure contracts.** Add backend-neutral delivery modes, connection
    state, traffic intent, limits, statistics, replication views/operations, and
    remote request outcomes without selecting GNS or opening sockets.
-4. **Implement deterministic simulated transport.** Prove delivery, scheduling,
+- [x] **Implement deterministic simulated transport.** Prove delivery, scheduling,
    backpressure, cancellation, and sequence-domain behavior under hostile
    conditions.
-5. **Stop and validate.** Exercise the contracts, inspect metrics and failure
+- [x] **Stop and validate.** Exercise the contracts, inspect metrics and failure
    behavior, and revise this ADR before committing to a real backend.
-6. **Select and implement one real transport adapter.** Add handshake,
-   authentication hook, connection lifecycle, negotiated limits, and stats.
-7. **Add bounded Luau remotes.** Preserve familiar event/request ergonomics over
+- [x] **Select and implement one real transport adapter.** The pinned GNS adapter
+  provides real connection lifecycle, delivery, locally enforced limits,
+  compatible statistics, and a host-owned authentication hook boundary.
+  Authentication tickets and negotiated-limit exchange remain explicit later
+  protocol work rather than being simulated by attacker-controlled payload.
+- [x] **Add basic client replication.** A server-owned coordinator now produces
+  versioned, bounded reliable baseline, publish, update, reparent, Attribute,
+  Tag, extension/custom-class, unpublish, and destroy operations. The production
+  scheduler feeds both simulator and localhost GNS paths, and the client applies
+  validated groups without an upstream authority path.
+- [x] **Add bounded Luau remotes.** Preserve familiar event/request ergonomics over
    the tested scheduler and transport semantics.
-8. **Add basic client replication.** Implement baseline plus reliable publish,
-   update, reparent, attributes, and unpublish operations.
-9. **Add realtime replication when gameplay requires it.** Introduce sequenced
+- [x] **Independently validate Networking Foundations 1–7.** Mixed simulator and
+   localhost GNS proofs now exercise replication and Remote traffic through one
+   scheduler/session. The validation corrected coroutine security-context
+   restoration, reentrant peer teardown, Remote publication lifetimes,
+   manager-wide resource ceilings, scheduler terminal propagation, aggregate
+   reliable queueing, and bounded replication/application fairness.
+- [ ] **Add realtime replication when gameplay requires it.** Introduce sequenced
    transforms/physics, ownership leases, interpolation, and correction.
-10. **Add interest and streaming when world scale requires it.** Expand
+- [ ] **Add interest and streaming when world scale requires it.** Expand
     per-client views, priorities, relevance, and bandwidth policy.
 
 Node integration for discovery and join tickets can proceed independently once
@@ -338,7 +405,7 @@ the handshake contract exists. Collaborative editing remains later work.
 
 The following are intentionally not fixed by this ADR:
 
-- GNS versus QUIC or another mature real transport;
+- whether later evidence warrants a second QUIC or other transport adapter;
 - exact public Instance class names and method spelling for remotes;
 - exact binary field layout, compression, quantization, and varint scheme;
 - sequence widths, wrap rules, acknowledgement layout, and channel granularity;
@@ -362,9 +429,9 @@ while exploring them.
   [ByteNet](https://ffrostfall.github.io/ByteNet/), and
   [Blink](https://1axen.github.io/blink/) demonstrate batching, typed schemas,
   compact buffer codecs, reliability selection, and generated protocols above Roblox.
-- [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets)
-  provides a game-oriented candidate with message delivery, lanes, encryption,
-  diagnostics, and network-condition simulation.
+- [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets/tree/2cb93a06350bb065db53abdb0d87cf297e0bfd34)
+  is the pinned first real adapter and provides message delivery, encryption,
+  congestion control, diagnostics, and transport statistics.
 - [RFC 9000](https://www.rfc-editor.org/rfc/rfc9000) and
   [RFC 9221](https://www.rfc-editor.org/rfc/rfc9221) define QUIC streams and QUIC
   unreliable datagrams as a standards-based alternative.

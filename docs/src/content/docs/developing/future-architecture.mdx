@@ -286,6 +286,62 @@ properties, forward-reference resolution, bounded parsing, and safe failure. It
 never serializes native pointers or uses memory addresses as identity. Custom
 classes, enums, and components participate through the frozen registry.
 
+### Serialization and codec boundary
+
+**Status: implemented. Yes, this boundary is feasible, and it was separated
+before the remaining gameplay-networking surfaces are built.** Replacing
+nlohmann JSON with Glaze is not part of this implementation.
+
+The current implementation already has the semantic types needed for an
+incremental boundary: `Snapshot`, `SnapshotObject`, `WireJournalRecord`,
+`WireValue`, stable wire object identity, and versioned EditorHost requests.
+Before Serialization Foundation 1, nlohmann types escaped through public engine
+headers such as `WireCodec.hpp`, `ProtocolInput.hpp`, and
+`InstanceSerialization.hpp`. Those leaks are now removed. Adding remotes,
+replication messages, bootstrap messages, and session protocols can build on
+Gargantuan-owned types rather than a JSON DOM.
+
+Gargantuan therefore owns three distinct layers:
+
+```text
+Semantic types
+    -> explicit format contracts, validation, limits, and versions
+    -> JSON, binary, or diagnostic codec implementations
+```
+
+Serialization libraries implement the final layer; they do not define engine
+semantics or durable formats. Public semantic and protocol-facing headers should
+not expose nlohmann, Glaze, or another codec library unless the API is explicitly
+a third-party integration surface. Codec entry points should be typed and
+format-specific, such as snapshot, journal, project, or EditorHost encode/decode
+operations. Gargantuan should not introduce a universal type-erased serializer
+or an engine-owned generic JSON DOM merely to hide nlohmann.
+
+The first implementation slice preserves current JSON bytes and compatibility
+semantics. It inventories nlohmann use, moves JSON-specific `WireValue` encoding
+behind private codec modules, removes third-party JSON types from public headers,
+and adds canonical fixtures for project, snapshot, journal, and EditorHost
+formats. Parser budgets, schema validation, version rejection, and normalized
+errors remain engine-owned regardless of backend. Deterministic field order is
+specified per format rather than inherited accidentally from `ordered_json`.
+The verified current boundary and detailed format policies are documented in
+`devdocs/CurrentArchitecture/SerializationCodecBoundary.md`.
+
+Serialization Foundation 2 evaluated the pinned Glaze revision in private typed
+Snapshot v6 and WireJournal v6 prototypes. Existing golden JSON and all current
+`WireValue` alternatives retain canonical-compatible output, while Release
+benchmarks show material encode and decode gains. The resulting decision is
+**hybrid JSON backends**: Glaze is a justified future backend for strongly typed,
+high-volume codecs; nlohmann remains private and appropriate for dynamic,
+debugging, Project, and EditorHost paths until a specific path has its own
+evidence. No production backend selection changed in the evaluation milestone.
+The pinned Glaze revision also requires the newer verified MSVC 19.50 toolchain,
+which must be resolved as a supported compiler baseline before production
+adoption. Detailed evidence is recorded in
+`devdocs/CurrentArchitecture/SerializationBackendEvaluation.md`. The optimized
+multiplayer codec remains a separate versioned binary design, as specified by
+the game networking architecture.
+
 Saved projects eventually require explicit migrations when a custom class or
 enum definition version changes. A migration is selected by stable `SchemaId`
 and a declared version path, runs in a bounded registration or load context, and
@@ -340,10 +396,15 @@ The work divides into the following dependency-ordered packages:
    without introducing new class identity.
 5. **Add custom enums.** Establish namespaced definition identity, versioning,
    wire representation, reflection, and collision behavior.
-6. **Add class extensions.** Add namespaced members to existing identities while
-   protecting native members and detecting extension conflicts.
-7. **Add custom classes.** Introduce distinct stable class identity, inheritance,
-   persistence, replication metadata, Studio representation, and migrations.
+6. **Add class extensions.** The bounded declarative scalar-property slice is
+   implemented: namespaced extension identity targets existing class IDs,
+   protects native members, follows inheritance, and carries sparse state through
+   persistence/replication/Studio. Methods, enum/reference values, and hooks remain deferred.
+7. **Add custom classes.** The bounded data-only slice is implemented: custom
+   classes have distinct stable identity, validated native/custom inheritance,
+   scalar declarative properties, Folder-hosted construction, exact-version
+   persistence/replication, and Studio representation. Migrations, behavior,
+   richer property types, and additional native hosts remain deferred.
 8. **Add native component composition.** Permit custom classes to request only
    curated, validated engine-owned component combinations.
 9. **Make Studio schema-driven.** Extend the existing snapshot/journal document
@@ -358,22 +419,29 @@ The work divides into the following dependency-ordered packages:
    property, enum, attribute, identity, and authority metadata for persistence,
    replication, Studio, generated Luau types, diagnostics, and compatibility
    adapters.
+12. **Separate codec implementations before gameplay networking expands.** This
+    slice is implemented: existing JSON formats remain stable, third-party
+    serialization types are absent from semantic and protocol-facing headers,
+    canonical fixtures lock compatibility, and JSON-specific conversion is
+    behind typed codec entry points. Benchmark Glaze only as a later milestone;
+    do not make Glaze or a generic serializer part of the architecture.
 
 The first practical milestone is narrower than the full vision: freeze a native
 plus Core registry; expose attributes and tags; serialize and journal them; let
 Studio discover and edit them through EditorHost; and prove capability denial in
 tests.
 
-The bounded custom-enum milestone now implements one namespaced definition
-through capability-scoped PreRun, stable wire identity, Studio inspection,
-collision failure, and post-freeze rejection. A focused evaluation of that
-slice is the next checkpoint.
+The bounded custom-enum milestone and its security evaluation are complete. The
+first class-extension slice now adds only declarative Boolean, Integer, Number,
+and String properties through the same transactional PreRun lifecycle. It keeps
+the target class identity unchanged, stores sparse values separately from
+Attributes, and proves exact-version persistence/replication and Studio discovery.
 
-Class extensions follow once enum and schema identity are proven. Custom classes
-follow extensions and must additionally prove stable class identity, inheritance,
-persistence, replication, Studio representation, and migration behavior.
-Higher-level systems should not depend on extensibility semantics until those
-slices are reliable.
+The bounded custom-class milestone now proves stable identity, native/custom
+inheritance, data-only construction, sparse scalar state, exact-version
+persistence/replication, and Studio representation. Migrations and native
+component composition remain separate milestones. Higher-level systems should
+not depend on those deferred semantics until their slices are reliable.
 
 Every slice is complete only when its public contract, native enforcement,
 serialization, replication declaration, Studio representation, diagnostics,

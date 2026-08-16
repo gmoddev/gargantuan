@@ -2,16 +2,17 @@
 
 ## Implemented now
 
-`WireJournalRecord` version 4 is the incremental companion to snapshot version
-4. Every record carries a nonzero per-scope sequence, a generation-checked
+`WireJournalRecord` version 6 is the incremental companion to snapshot version
+6. Every record carries a nonzero per-scope sequence, a generation-checked
 scope/world `WireObjectId`, an object `WireObjectId`, and exactly one operation
 shape:
 
 | Operation | Required payload |
 | --- | --- |
-| `Create` | class name |
-| `PropertyUpdate` | property name and `WireValue` |
+| `Create` | stable class `SchemaId`, exact definition version, and compatibility/canonical class name |
+| `PropertyUpdate` | property name and `WireValue`; custom properties also carry declaring class `SchemaId` and exact version |
 | `AttributeUpdate` | attribute name and `WireValue`; `Null` removes |
+| `ExtensionPropertyUpdate` | extension `SchemaId`, exact definition version, property name, and typed `WireValue` |
 | `TagAdded` / `TagRemoved` | bounded tag name |
 | `Reparent` | nullable parent `WireObjectId` |
 | `Destroy` | no additional payload |
@@ -43,7 +44,7 @@ in the old stream and a complete publication in the new stream.
 ```text
 authoritative source hierarchy
   -> capture snapshot and cursor N
-  -> serialize and parse snapshot version 4
+  -> serialize and parse snapshot version 6
   -> materialize separate receiver objects
   -> consume source records N, N+1, ...
   -> encode, serialize, parse, and apply wire journal records
@@ -64,6 +65,14 @@ older than retained journal history returns `ResnapshotRequired`. The cursor
 advances only after a record is validated and applied. There is no implicit
 sorting or gap filling.
 
+Before a batch mutates receiver state, its complete sequence/scope envelope and
+semantic effect are preflighted against simulated class, hierarchy, Attribute,
+Tag, extension, and custom-property state. References must resolve within the
+receiving session, hierarchy changes must remain acyclic, and aggregate bounds
+are checked across the complete candidate batch. A rejected later record cannot
+commit an earlier prefix. Observable signals are deferred until the valid batch
+has completely committed.
+
 Creates are materialized as unparented candidate objects before later property
 or reference records are applied. Reparenting beneath a tracked receiver object
 promotes the candidate into the replicated hierarchy. This proves
@@ -73,17 +82,17 @@ which still requires an owning parent for external create commands.
 ## Deliberate limits
 
 This is an in-process architectural proof, not a network protocol. It does not
-provide transport framing, authentication, peer authority, compression,
-bandwidth budgets, schema negotiation, rollback, or multi-object transactions.
+provide transport framing, authentication, compression, negotiated bandwidth
+budgets, schema negotiation, or a generalized transaction subsystem.
 The DataModel-derived scope is runtime-lifetime identity, not a durable world
-UUID. Cross-scope object references are not yet a supported wire contract and
-must be rejected by a future pre-commit validator. Scope authorization and
-client-specific visibility/filtering are also not implemented.
+UUID. Native cross-scope references are rejected, but future per-peer visibility
+and interest authorization are not implemented. Shared hostile-input ceilings,
+authority context, transactional preflight, and notification safe points are
+documented in `ProtocolInputHardening.md`.
 
-Wire parsers currently fail closed but do not yet impose hostile-input byte,
-record-count, string-length, or nesting limits. These limits and fuzzing are
-required before accepting documents from an untrusted transport.
-
-The smallest recommended next task is a pre-commit reference/scope validator
-plus bounded hostile-input limits and fuzz tests. That closes the remaining
-local protocol holes before adding a loopback command/ack policy or sockets.
+Pure backend-neutral networking contracts now exist separately under
+`include/gargantuan/network/`; they do not consume or reinterpret this
+debug/session journal. The deterministic simulated transport is also separate
+and does not consume this journal. The validated scheduler contract likewise
+accepts `NetworkMessageIntent`, never journal records or journal sequence, and
+must not turn this journal into a packet protocol.

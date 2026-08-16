@@ -2,6 +2,7 @@
 // AI claude slop
 
 #include "gargantuan/datatypes/Signal.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
 #include "gargantuan/scripting/StackGuard.hpp"
 #include "gargantuan/scripting/Userdata.hpp"
 #include "gargantuan/scripting/UserdataTag.hpp"
@@ -9,11 +10,48 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_log.h>
 #include <algorithm>
+#include <exception>
 #include <lua.h>
 #include <lualib.h>
 #include <memory>
+#include <utility>
 
 namespace gargantuan {
+	namespace {
+		thread_local std::size_t SignalDeferralDepth = 0;
+		thread_local bool SignalDeferralCanceled = false;
+		thread_local std::vector<std::pair<std::shared_ptr<BaseSignal>, BaseSignal::CallbackArgument>> DeferredSignals;
+	}
+
+	ScopedSignalDeferral::ScopedSignalDeferral() {
+		++SignalDeferralDepth;
+	}
+
+	ScopedSignalDeferral::~ScopedSignalDeferral() {
+		if (!Active) return;
+		Active = false;
+		SignalDeferralCanceled = true;
+		if (--SignalDeferralDepth == 0) {
+			DeferredSignals.clear();
+			SignalDeferralCanceled = false;
+		}
+	}
+
+	void ScopedSignalDeferral::Commit() {
+		if (!Active) return;
+		Active = false;
+		if (--SignalDeferralDepth != 0) return;
+		if (SignalDeferralCanceled) {
+			DeferredSignals.clear();
+			SignalDeferralCanceled = false;
+			return;
+		}
+		auto Pending = std::move(DeferredSignals);
+		DeferredSignals.clear();
+		for (auto &[Signal, Value] : Pending)
+			if (Signal) Signal->Fire(std::move(Value));
+	}
+
 	G_USERDATA_IMPL(
 		SignalConnection,
 		.Tag = UserdataTag::SignalConnection,
@@ -92,6 +130,10 @@ namespace gargantuan {
 	};
 
 	void BaseSignal::Fire(CallbackArgument value) {
+		if (SignalDeferralDepth != 0) {
+			DeferredSignals.emplace_back(shared_from_this(), std::move(value));
+			return;
+		}
 		// A handler may connect, disconnect or fire this signal again, so run
 		// over a snapshot rather than the live list. The snapshot holds owning
 		// pointers, so a handler that clears Connections outright -- which
@@ -99,10 +141,17 @@ namespace gargantuan {
 		auto connections = Connections;
 		FiringDepth++;
 
-		for (auto &connection : connections) {
-			if (connection && connection->Connected && connection->Callback) {
-				connection->Callback(value);
+		try {
+			for (auto &connection : connections) {
+				if (connection && connection->Connected && connection->Callback) connection->Callback(value);
 			}
+		} catch (...) {
+			FiringDepth--;
+			if (FiringDepth == 0)
+				std::erase_if(Connections, [](const SignalConnection::Pointer &connection) {
+					return !connection || !connection->Connected;
+				});
+			throw;
 		}
 
 		FiringDepth--;
@@ -156,14 +205,20 @@ namespace gargantuan {
 		int threadReference = lua_ref(L, -1);
 		lua_pop(L, 1);
 
+		const auto SecurityContext = GetCurrentScriptSecurityContext();
 		signal->Once(
-			[L, mainState, threadReference, signal](CallbackArgument value) {
-				int argumentCount = signal->LPushArgument(L, value);
-				int status = lua_resume(L, mainState, argumentCount);
-				if (status != LUA_OK && status != LUA_YIELD) {
-					SDL_Log("Failed to resume thread after signal: %s", lua_tostring(L, -1));
-					lua_pop(L, 1);
-				};
+			[L, mainState, threadReference, signal, SecurityContext](CallbackArgument value) {
+				ScriptSecurityScope SecurityScope(SecurityContext);
+				try {
+					int argumentCount = signal->LPushArgument(L, value);
+					int status = lua_resume(L, mainState, argumentCount);
+					if (status != LUA_OK && status != LUA_YIELD) {
+						SDL_Log("Failed to resume thread after signal: %s", lua_tostring(L, -1));
+						lua_pop(L, 1);
+					}
+				} catch (const std::exception &Error) {
+					SDL_Log("Failed to materialize signal arguments: %s", Error.what());
+				}
 
 				lua_unref(mainState, threadReference);
 			},
@@ -275,11 +330,13 @@ namespace gargantuan {
 		// }
 		// G_PROFILE_NAMED("Script", label.data(), label.size());
 
-		int arguments = signal->LPushArgument(thread, value);
-		int status = lua_resume(thread, mainState, arguments);
+		try {
+			int arguments = signal->LPushArgument(thread, value);
+			int status = lua_resume(thread, mainState, arguments);
 
-		if (status != LUA_OK && status != LUA_YIELD) {
-			SDL_Log("Signal error: %s", lua_tostring(thread, -1));
+			if (status != LUA_OK && status != LUA_YIELD) SDL_Log("Signal error: %s", lua_tostring(thread, -1));
+		} catch (const std::exception &Error) {
+			SDL_Log("Signal argument error: %s", Error.what());
 		}
 
 		lua_unref(mainState, threadReference);

@@ -7,12 +7,17 @@ of authoritative `Instance` state. It is separate from the asset model
 serializer; both reuse `WireValue` for attributes, while retaining distinct
 document envelopes and purposes.
 
-A version 4 snapshot contains:
+A version 6 snapshot contains:
 
 - an ordered list of objects in hierarchy traversal order;
-- each object's source `ObjectId`, class, name, and optional parent ID;
+- each object's source `ObjectId`, stable class `SchemaId`, exact class
+  definition version, compatibility class name, name, and optional parent ID;
 - reflected properties explicitly marked `FutureReplicated`, sorted by name;
 - bounded dynamic attributes sorted by name;
+- sparse extension overrides grouped by extension `SchemaId` and exact
+  definition version, with properties sorted by name;
+- sparse custom class overrides grouped by declaring class `SchemaId` and exact
+  definition version, with properties sorted by name;
 - bounded dynamic tag membership sorted by name;
 - explicit object-reference values;
 - the scoped `ChangeCursor` immediately after the captured baseline.
@@ -39,8 +44,9 @@ or destroyed ID cannot resolve. Local receiver objects retain their own runtime
 
 Consequently, `WireObjectId` is stable within the source object's lifetime and
 within the snapshot/change stream that names it. It is not yet a durable UUID
-that survives independently authored save histories. Generation exhaustion and
-long-term identity migration remain future protocol concerns.
+that survives independently authored save histories. Exhausted registry slots
+are retired rather than wrapping; long-term durable identity migration remains
+a future protocol concern.
 
 ## Closed wire value schema
 
@@ -48,7 +54,7 @@ long-term identity migration remain future protocol concerns.
 
 - null, boolean, integer, float, double, and owned string;
 - `Vector2`, `Vector3`, `Color3`, `UDim`, `UDim2`, and `CFrame`;
-- enum type/item pairs;
+- enum type/item pairs and schema-enum identity/version/item values;
 - `WireObjectReference`.
 
 `std::any` exists only behind reflection while converting native property
@@ -60,7 +66,14 @@ Reference read/write hooks are extensions of `InstanceProperty`, not a second
 metadata registry. The existing `UseRead` and `UseWrite` templates populate
 those hooks for `shared_ptr<Instance-derived>` and optional shared references.
 Materialization constructs and maps every object before applying hierarchy,
-properties, and references, so forward references are valid.
+properties, references, extension overrides, and custom class overrides, so forward references are
+valid. Extension state requires a frozen definition of kind Extension, exact
+version, target applicability, a known property, and an exact value type.
+Default-valued overrides are rejected because canonical sparse state omits them.
+Custom class objects require an active constructible class definition with exact
+identity/version; missing definitions never fall back to the native host or base.
+Custom property state likewise requires an applicable custom declaring class,
+exact version, known property, and exact scalar value type.
 
 ## Determinism and cursor transition
 
@@ -94,6 +107,7 @@ Persistence selection remains independent: `Saved` does not
 implicitly put a property into a snapshot. The generated reflection schema is
 the single source of truth for both policies.
 
-Authentication, transport, durable world identity, hostile-input resource
-limits, and schema migration remain unimplemented. These are required before
-accepting snapshot or journal documents from an untrusted network peer.
+Hostile-input resource limits and complete snapshot semantic preflight are now
+implemented in `ProtocolInputHardening.md`. Authentication, transport, durable
+world identity, negotiated session policy, and schema migration remain
+unimplemented.

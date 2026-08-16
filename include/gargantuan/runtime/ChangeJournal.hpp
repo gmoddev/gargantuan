@@ -17,16 +17,29 @@
 
 namespace gargantuan {
 	class InProcessReplicationSession;
+	namespace network { class ReplicaApplier; }
 
-	struct ObjectCreatedChange { std::string ClassName; };
+	struct ObjectCreatedChange {
+		std::string ClassName;
+		SchemaId ClassSchemaId{};
+		std::uint32_t DefinitionVersion = 0;
+	};
 	struct PropertyUpdatedChange {
 		std::string PropertyName;
 		WireValue Value;
 		bool Replicated = false;
+		std::optional<SchemaId> DeclaringClassSchemaId{};
+		std::uint32_t DefinitionVersion = 0;
 	};
 	struct AttributeUpdatedChange {
 		std::string AttributeName;
 		std::optional<WireValue> Value;
+	};
+	struct ExtensionPropertyUpdatedChange {
+		SchemaId ExtensionSchemaId;
+		std::uint32_t DefinitionVersion = 0;
+		std::string PropertyName;
+		WireValue Value;
 	};
 	struct TagAddedChange { std::string TagName; };
 	struct TagRemovedChange { std::string TagName; };
@@ -36,6 +49,7 @@ namespace gargantuan {
 		ObjectCreatedChange,
 		PropertyUpdatedChange,
 		AttributeUpdatedChange,
+		ExtensionPropertyUpdatedChange,
 		TagAddedChange,
 		TagRemovedChange,
 		ObjectReparentedChange,
@@ -87,6 +101,7 @@ namespace gargantuan {
 	  private:
 		friend class EditorHost;
 		friend class InProcessReplicationSession;
+		friend class network::ReplicaApplier;
 		ScopedChangeJournalSuppression();
 		~ScopedChangeJournalSuppression();
 		ScopedChangeJournalSuppression(const ScopedChangeJournalSuppression &) = delete;

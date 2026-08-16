@@ -10,9 +10,18 @@
 #include <vector>
 
 namespace gargantuan {
-	inline constexpr std::uint32_t WireJournalFormatVersion = 4;
+	inline constexpr std::uint32_t WireJournalFormatVersion = 6;
 
-	enum class WireJournalOperation { Create, PropertyUpdate, AttributeUpdate, TagAdded, TagRemoved, Reparent, Destroy };
+	enum class WireJournalOperation {
+		Create,
+		PropertyUpdate,
+		AttributeUpdate,
+		ExtensionPropertyUpdate,
+		TagAdded,
+		TagRemoved,
+		Reparent,
+		Destroy
+	};
 
 	struct WireJournalRecord {
 		std::uint32_t Version = WireJournalFormatVersion;
@@ -22,8 +31,13 @@ namespace gargantuan {
 		WireObjectId Object;
 		std::optional<WireObjectId> Parent;
 		std::optional<std::string> ClassName;
+		std::optional<SchemaId> ClassSchemaId;
 		std::optional<std::string> PropertyName;
+		std::optional<SchemaId> DeclaringClassSchemaId;
 		std::optional<std::string> AttributeName;
+		std::optional<SchemaId> ExtensionSchemaId;
+		std::optional<std::uint32_t> DefinitionVersion;
+		std::optional<std::string> ExtensionPropertyName;
 		std::optional<std::string> TagName;
 		std::optional<WireValue> Value;
 	};

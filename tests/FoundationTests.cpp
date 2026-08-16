@@ -5,9 +5,16 @@
 #include "gargantuan/classes/ModuleScript.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/WeldConstraint.hpp"
+#include "gargantuan/datatypes/Vector2.hpp"
 #include "gargantuan/editor/EditorHost.hpp"
 #include "gargantuan/editor/EditorViewport.hpp"
+#include "gargantuan/filesystem/DiskFilesystem.hpp"
+#include "gargantuan/filesystem/Project.hpp"
+#include "gargantuan/network/ReplicaApplier.hpp"
+#include "gargantuan/network/ReplicationCoordinator.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
+#include "gargantuan/render/RenderProjection.hpp"
+#include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/AttributeValidation.hpp"
 #include "gargantuan/runtime/DataModelRoot.hpp"
@@ -16,25 +23,33 @@
 #include "gargantuan/runtime/InProcessReplicationSession.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
+#include "gargantuan/runtime/ProtocolInput.hpp"
 #include "gargantuan/runtime/Snapshot.hpp"
 #include "gargantuan/runtime/TagIndex.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/runtime/WireJournal.hpp"
+#ifdef GARGANTUAN_WITH_GLAZE_SERIALIZATION_PROTOTYPE
+#include "serialization/GlazePrototype.hpp"
+#endif
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchema.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/scripting/ModuleResolution.hpp"
 #include "gargantuan/scripting/NativeCallback.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/Workspace.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <lua.h>
+#include <luacode.h>
 #include <lualib.h>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
@@ -69,6 +84,7 @@ namespace {
 		gargantuan::RenderSnapshotPtr,
 		std::shared_ptr<const gargantuan::RenderSnapshot>
 	>);
+	static_assert(std::is_abstract_v<gargantuan::BaseRenderer>);
 
 	int Failures = 0;
 
@@ -131,6 +147,65 @@ namespace {
 		definition.OriginDetail = ".gargantuan/prerun.luau";
 		definition.Items = std::move(items);
 		return definition;
+	}
+
+	gargantuan::SchemaExtensionDefinition MakeSchemaExtensionDefinition(
+		std::string schemaNamespace,
+		std::string name,
+		std::vector<gargantuan::SchemaExtensionProperty> properties = {
+			{.Name = "Damage", .Type = gargantuan::SchemaExtensionPropertyType::Integer, .DefaultValue = 0},
+		}
+	) {
+		using namespace gargantuan;
+		return {
+			.Id = SchemaId::FromExtensionName(schemaNamespace, name),
+			.Namespace = std::move(schemaNamespace),
+			.Name = std::move(name),
+			.DefinitionVersion = 1,
+			.Provenance = SchemaProvenance::Game,
+			.OriginDetail = ".gargantuan/prerun.luau",
+			.Properties = std::move(properties),
+		};
+	}
+
+	std::string ReadSerializationFixture(std::string_view Name) {
+		const auto Path = std::filesystem::path(__FILE__).parent_path() / "fixtures" / "serialization" / Name;
+		std::ifstream Input(Path, std::ios::binary);
+		if (!Input) throw std::runtime_error("Unable to open serialization fixture: " + Path.string());
+		std::string Contents((std::istreambuf_iterator<char>(Input)), std::istreambuf_iterator<char>());
+		while (!Contents.empty() && (Contents.back() == '\n' || Contents.back() == '\r')) Contents.pop_back();
+		return Contents;
+	}
+
+	gargantuan::SchemaClassDefinition MakeCustomClassDefinition(
+		std::string schemaNamespace,
+		std::string name,
+		std::vector<gargantuan::SchemaClassProperty> properties = {
+			{.Name = "Health", .Type = gargantuan::SchemaExtensionPropertyType::Integer, .DefaultValue = 100},
+		}
+	) {
+		using namespace gargantuan;
+		return {
+			.Id = SchemaId::FromCustomClassName(schemaNamespace, name),
+			.Namespace = std::move(schemaNamespace),
+			.ClassName = std::move(name),
+			.DefinitionVersion = 1,
+			.Provenance = SchemaProvenance::Game,
+			.ConstructionKind = SchemaClassConstructionKind::CustomData,
+			.ProjectSubclassPolicy = CustomSubclassPolicy::DataOnly,
+			.Constructor = nullptr,
+			.DeclaredCustomProperties = std::move(properties),
+			.OriginDetail = ".gargantuan/prerun.luau",
+		};
+	}
+
+	gargantuan::SchemaClassDefinition MakeCustomSubclassableHost(std::string name) {
+		auto Definition = MakeSchemaDefinition(std::move(name));
+		Definition.ProjectSubclassPolicy = gargantuan::CustomSubclassPolicy::DataOnly;
+		Definition.Constructor = []() -> std::shared_ptr<gargantuan::Instance> {
+			return std::make_shared<gargantuan::Folder>();
+		};
+		return Definition;
 	}
 
 	gargantuan::InstanceProperty MakeReadOnlySchemaProperty(std::string name, std::string type = "string") {
@@ -716,10 +791,29 @@ namespace {
 			[&] { invalidUtf8.RegisterEnum(std::move(malformedName)); },
 			"custom enum registration rejects malformed UTF-8"
 		);
+		RuntimeSchemaRegistry AggregatePayload;
+		auto LargeItems = [] {
+			std::vector<SchemaEnumItem> Items;
+			for (std::size_t Index = 0; Index < MaximumCustomEnumItems; ++Index) {
+				auto Suffix = std::to_string(Index);
+				Items.push_back({std::string(MaximumCustomEnumItemNameBytes - Suffix.size(), 'x') + Suffix,
+					static_cast<std::int32_t>(Index)});
+			}
+			return Items;
+		};
+		AggregatePayload.RegisterEnum(MakeSchemaEnumDefinition("Game", "LargeA", 1, LargeItems()));
+		AggregatePayload.RegisterEnum(MakeSchemaEnumDefinition("Game", "LargeB", 1, LargeItems()));
+		CheckThrows<std::invalid_argument>(
+			[&] { AggregatePayload.RegisterEnum(MakeSchemaEnumDefinition("Game", "LargeC", 1, LargeItems())); },
+			"canonical registry enforces the aggregate custom schema payload limit"
+		);
 
 		const WireSchemaEnumValue value{enumId, 1, 1};
-		const auto encoded = EncodeWireValue(WireValue(value));
-		const auto decoded = DecodeWireValue(encoded);
+		using Json = nlohmann::ordered_json;
+		const auto encodedText = EncodeWireValueJson(WireValue(value));
+		Check(encodedText.has_value(), "custom enum WireValue JSON encodes through the public codec boundary");
+		auto encoded = Json::parse(*encodedText);
+		const auto decoded = DecodeWireValueJson(encoded.dump());
 		Check(
 			decoded && std::get_if<WireSchemaEnumValue>(&*decoded) &&
 				*std::get_if<WireSchemaEnumValue>(&*decoded) == value,
@@ -727,7 +821,19 @@ namespace {
 		);
 		auto malformedWire = encoded;
 		malformedWire["SchemaId"] = "not-a-schema-id";
-		Check(!DecodeWireValue(malformedWire), "malformed custom enum wire identity is rejected");
+		Check(!DecodeWireValueJson(malformedWire.dump()), "malformed custom enum wire identity is rejected");
+		auto OversizedUnsignedWire = encoded;
+		OversizedUnsignedWire["Value"] = std::numeric_limits<std::uint64_t>::max();
+		Check(!DecodeWireValueJson(OversizedUnsignedWire.dump()), "oversized unsigned custom enum wire values are rejected before narrowing");
+		Check(DecodeWireObjectIdJson(Json{{"Slot", std::numeric_limits<std::uint32_t>::max()}, {"Generation", 1}}.dump()) &&
+			!DecodeWireObjectIdJson(Json{{"Slot", std::uint64_t{4294967296}}, {"Generation", 1}}.dump()),
+			"wire uint32 decoding accepts the exact maximum and rejects maximum plus one before narrowing");
+		auto MaximumWire = encoded;
+		MaximumWire["Value"] = std::numeric_limits<std::int32_t>::max();
+		Check(DecodeWireValueJson(MaximumWire.dump()).has_value(), "signed 32-bit maximum custom enum wire value is accepted");
+		auto MinimumWire = encoded;
+		MinimumWire["Value"] = std::numeric_limits<std::int32_t>::min();
+		Check(DecodeWireValueJson(MinimumWire.dump()).has_value(), "signed 32-bit minimum custom enum wire value is accepted");
 		Check(FormatSchemaEnumValue(value, registry) == "Game.CombatState.Attacking",
 			"custom enum values format deterministically through the frozen registry");
 		WireJournalRecord replicatedValue{
@@ -803,6 +909,13 @@ namespace {
 			!ScriptSecurityContext::PreRunRegistration().HasCapability(ScriptCapability::MutateDataModel),
 			"PreRun definition capability does not grant DataModel mutation authority"
 		);
+		auto MutationTarget = std::make_shared<Folder>();
+		Check(
+			MutationTarget->ApplyPropertyMutation(
+				"Name", std::string("Denied"), Enums::Permission::None, ScriptSecurityContext::PreRunRegistration()
+			) == MutationStatus::Unauthorized,
+			"DefineSchema alone cannot cross the DataModel mutation boundary"
+		);
 		CheckThrows<std::logic_error>(
 			[&] { successful.RegisterEnum(authority, MakeSchemaEnumDefinition("Game", "Late"), ScriptSecurityContext::PreRunRegistration()); },
 			"post-freeze schema registration fails even with DefineSchema capability"
@@ -857,16 +970,35 @@ namespace {
 			Check(error.GetDiagnostic().Code == PreRunDiagnosticCode::SourceTooLarge,
 				"oversized PreRun source reports a structured source-limit diagnostic");
 		}
+		RuntimeSchemaLifecycle ExactSourceLimit;
+		PreparePreRun(ExactSourceLimit);
+		ExecutePreRunRegistration(
+			ExactSourceLimit, authority, std::string(MaximumPreRunSourceBytes, ' '), "exact-source-limit"
+		);
+		Check(ExactSourceLimit.HasCandidate(), "PreRun source exactly at its byte limit is accepted");
+		ExactSourceLimit.AbortCandidate(authority);
 
-		std::string tooManyDefinitions;
-		for (std::size_t index = 0; index <= MaximumCustomEnumDefinitions; ++index) {
-			tooManyDefinitions += "Schema:RegisterEnum({Namespace='Game',Name='Limit" +
-				std::to_string(index) + "',Version=1,Items={Value=0}})\n";
-		}
+		auto BuildDefinitionLimitSource = [](std::size_t Count) {
+			std::string Source;
+			for (std::size_t Index = 0; Index < Count; ++Index) {
+				Source += "Schema:RegisterEnum({Namespace='Game',Name='Limit" +
+					std::to_string(Index) + "',Version=1,Items={Value=0}})\n";
+			}
+			return Source;
+		};
+		RuntimeSchemaLifecycle ExactDefinitionLimit;
+		PreparePreRun(ExactDefinitionLimit);
+		ExecutePreRunRegistration(
+			ExactDefinitionLimit, authority, BuildDefinitionLimitSource(MaximumCustomEnumDefinitions), "exact-definition-limit"
+		);
+		Check(ExactDefinitionLimit.HasCandidate(), "PreRun enum count exactly at its limit is accepted");
+		ExactDefinitionLimit.AbortCandidate(authority);
+
+		const auto TooManyDefinitions = BuildDefinitionLimitSource(MaximumCustomEnumDefinitions + 1);
 		RuntimeSchemaLifecycle definitionLimit;
 		PreparePreRun(definitionLimit);
 		CheckThrows<PreRunRegistrationError>(
-			[&] { ExecutePreRunRegistration(definitionLimit, authority, tooManyDefinitions, "definition-limit"); },
+			[&] { ExecutePreRunRegistration(definitionLimit, authority, TooManyDefinitions, "definition-limit"); },
 			"PreRun definition-count overflow aborts registration"
 		);
 		Check(!definitionLimit.HasCandidate(), "definition-count overflow leaks no earlier definitions");
@@ -882,6 +1014,53 @@ namespace {
 			"PreRun enum-item overflow aborts registration"
 		);
 		Check(!itemLimit.HasCandidate(), "enum-item overflow publishes no partial definition");
+		RuntimeSchemaLifecycle ExactItemLimit;
+		PreparePreRun(ExactItemLimit);
+		const auto ExactItems = "local items = {}\nfor index = 1, " +
+			std::to_string(MaximumCustomEnumItems) +
+			" do items['Item' .. index] = index end\nSchema:RegisterEnum({Namespace='Game',Name='ExactItems',Version=1,Items=items})";
+		ExecutePreRunRegistration(ExactItemLimit, authority, ExactItems, "exact-item-limit");
+		Check(ExactItemLimit.HasCandidate(), "PreRun enum item count exactly at its limit is accepted");
+		ExactItemLimit.AbortCandidate(authority);
+
+		auto BuildAggregatePayloadSource = [](std::size_t ShortItemCount) {
+			return "local global = 0\nfor definition = 0, 15 do\n"
+				"local items = {}\nfor item = 0, 255 do\nlocal itemName\n"
+				"if global < " + std::to_string(ShortItemCount) +
+				" then itemName = string.format('Item%07d', item) else itemName = string.format('Item%08d', item) end\n"
+				"items[itemName] = item\nglobal += 1\nend\n"
+				"Schema:RegisterEnum({Namespace='Game',Name='Payload' .. definition,Version=1,Items=items})\nend";
+		};
+		RuntimeSchemaLifecycle ExactAggregatePayload;
+		PreparePreRun(ExactAggregatePayload);
+		ExecutePreRunRegistration(
+			ExactAggregatePayload, authority, BuildAggregatePayloadSource(198), "exact-aggregate-payload"
+		);
+		Check(ExactAggregatePayload.HasCandidate(), "PreRun aggregate payload exactly at its byte limit is accepted");
+		ExactAggregatePayload.AbortCandidate(authority);
+		RuntimeSchemaLifecycle OversizedAggregatePayload;
+		PreparePreRun(OversizedAggregatePayload);
+		CheckThrows<PreRunRegistrationError>(
+			[&] {
+				ExecutePreRunRegistration(
+					OversizedAggregatePayload, authority, BuildAggregatePayloadSource(197), "oversized-aggregate-payload"
+				);
+			},
+			"PreRun aggregate payload one byte over its limit is rejected"
+		);
+
+		for (const auto Source : {
+			"Schema:RegisterEnum({Namespace='Game',Name='StringVersion',Version='1',Items={Value=1}})",
+			"Schema:RegisterEnum({Namespace='Game',Name='StringItem',Version=1,Items={Value='1'}})",
+		}) {
+			RuntimeSchemaLifecycle StrictTypes;
+			PreparePreRun(StrictTypes);
+			CheckThrows<PreRunRegistrationError>(
+				[&] { ExecutePreRunRegistration(StrictTypes, authority, Source, "strict-registration-types"); },
+				"PreRun registration rejects numeric strings without coercion"
+			);
+			Check(!StrictTypes.HasCandidate(), "type rejection aborts the complete candidate");
+		}
 
 		RuntimeSchemaLifecycle transactional;
 		PreparePreRun(transactional);
@@ -908,6 +1087,463 @@ namespace {
 				previous->FindEnumByName("Game.A") == nullptr && previous->FindEnumByName("Game.B") == nullptr,
 			"failed replacement leaks no definitions and does not advance registry generation"
 		);
+		PreparePreRun(transactional);
+		const std::string RuntimeFailureBatch = R"(
+			Schema:RegisterEnum({ Namespace="Game", Name="RuntimeA", Version=1, Items={ One=1 } })
+			Schema:RegisterEnum({ Namespace="Game", Name="RuntimeB", Version=1, Items={ Two=2 } })
+			error("abort after valid registrations")
+		)";
+		CheckThrows<PreRunRegistrationError>(
+			[&] { ExecutePreRunRegistration(transactional, authority, RuntimeFailureBatch, "runtime-failure-batch"); },
+			"a runtime failure after valid registrations aborts the complete PreRun transaction"
+		);
+		Check(
+			transactional.GetActiveRegistry() == previous &&
+				transactional.GetActiveGeneration() == previousGeneration &&
+				previous->FindEnumByName("Game.RuntimeA") == nullptr && previous->FindEnumByName("Game.RuntimeB") == nullptr,
+			"runtime failure leaks no registered definitions and does not advance generation"
+		);
+	}
+
+	void TestClassExtensionSchema() {
+		using namespace gargantuan;
+		const auto extensionId = SchemaId::FromExtensionName("Game.Combat", "CombatProperties");
+		Check(extensionId == SchemaId::FromExtensionName("Game.Combat", "CombatProperties"),
+			"extension SchemaId is deterministic");
+		Check(extensionId != SchemaId::FromNativeName("Game.Combat", "CombatProperties") &&
+			extensionId != SchemaId::FromEnumName("Game.Combat", "CombatProperties"),
+			"class, enum, and extension SchemaIds use distinct identity domains");
+
+		RuntimeSchemaRegistry registry;
+		registry.RegisterNative<SchemaTestTypeA>(MakeSchemaDefinition("Host"));
+		registry.RegisterNative<SchemaTestTypeB>(MakeSchemaDefinition("Derived", "Host"));
+		registry.RegisterNative<SchemaTestTypeC>(MakeSchemaDefinition("Unrelated"));
+		registry.RegisterExtension(MakeSchemaExtensionDefinition(
+			"Game.Combat", "CombatProperties", {
+				{.Name = "Team", .Type = SchemaExtensionPropertyType::String, .DefaultValue = std::string()},
+				{.Name = "Damage", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 0},
+			}
+		), "Test.Host");
+		registry.RegisterExtension(MakeSchemaExtensionDefinition(
+			"Package.Vehicle", "VehicleProperties", {
+				{.Name = "Fuel", .Type = SchemaExtensionPropertyType::Number, .DefaultValue = 1.0},
+			}
+		), "Test.Host");
+		FreezeSchemaRegistry(registry);
+		auto *extension = registry.FindExtensionById(extensionId);
+		Check(extension && extension->TargetClassId == SchemaId::FromNativeName("Test", "Host") &&
+			extension->Properties[0].Name == "Damage" && extension->Properties[1].Name == "Team",
+			"extension target identity and property order are canonicalized in the frozen registry");
+		Check(registry.IsExtensionApplicableToClass(extensionId, SchemaId::FromNativeName("Test", "Host")) &&
+			registry.IsExtensionApplicableToClass(extensionId, SchemaId::FromNativeName("Test", "Derived")) &&
+			!registry.IsExtensionApplicableToClass(extensionId, SchemaId::FromNativeName("Test", "Unrelated")),
+			"extension applicability follows class inheritance without changing extension identity");
+		Check(registry.FindApplicableExtensions(SchemaId::FromNativeName("Test", "Derived")).size() == 2,
+			"multiple independent extensions apply deterministically to one derived class");
+		Check(registry.FindClassById(extensionId) == nullptr && registry.FindEnumById(extensionId) == nullptr,
+			"typed class and enum lookup reject extension definitions");
+
+		RuntimeSchemaRegistry missingTarget;
+		missingTarget.RegisterNative<SchemaTestTypeA>(MakeSchemaDefinition("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			missingTarget.RegisterExtension(MakeSchemaExtensionDefinition("Game", "Missing"), "Test.Absent");
+		}, "extension registration rejects a nonexistent target");
+
+		RuntimeSchemaRegistry wrongTarget;
+		wrongTarget.RegisterNative<SchemaTestTypeA>(MakeSchemaDefinition("Host"));
+		wrongTarget.RegisterEnum(MakeSchemaEnumDefinition("Game", "State"));
+		CheckThrows<std::invalid_argument>([&] {
+			wrongTarget.RegisterExtension(MakeSchemaExtensionDefinition("Game", "WrongKind"), "Game.State");
+		}, "extension registration rejects an enum target");
+		wrongTarget.RegisterExtension(MakeSchemaExtensionDefinition("Game", "First"), "Test.Host");
+		CheckThrows<std::invalid_argument>([&] {
+			wrongTarget.RegisterExtension(MakeSchemaExtensionDefinition("Game", "Second"), "Game.First");
+		}, "extension registration rejects an extension target");
+
+		RuntimeSchemaRegistry duplicateProperty;
+		duplicateProperty.RegisterNative<SchemaTestTypeA>(MakeSchemaDefinition("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			duplicateProperty.RegisterExtension(MakeSchemaExtensionDefinition("Game", "DuplicateProperty", {
+				{.Name = "Damage", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 0},
+				{.Name = "Damage", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 1},
+			}), "Test.Host");
+		}, "duplicate extension property names are rejected");
+
+		RuntimeSchemaRegistry invalidDefault;
+		invalidDefault.RegisterNative<SchemaTestTypeA>(MakeSchemaDefinition("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			invalidDefault.RegisterExtension(MakeSchemaExtensionDefinition("Game", "InvalidDefault", {
+				{.Name = "Damage", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = std::string("0")},
+			}), "Test.Host");
+		}, "extension property defaults must exactly match their declared type");
+
+		RuntimeSchemaRegistry nativeCollision;
+		auto protectedTarget = MakeSchemaDefinition("Host");
+		protectedTarget.Properties.emplace("Name", MakeReadOnlySchemaProperty("Name"));
+		nativeCollision.RegisterNative<SchemaTestTypeA>(std::move(protectedTarget));
+		nativeCollision.RegisterExtension(MakeSchemaExtensionDefinition("Game", "Collision", {
+			{.Name = "Name", .Type = SchemaExtensionPropertyType::String, .DefaultValue = std::string()},
+		}), "Test.Host");
+		CheckThrows<std::invalid_argument>([&] { nativeCollision.Validate(); },
+			"extension validation rejects shadowing a protected native member");
+
+		const auto &authority = GetRuntimeSchemaBootstrapAuthority();
+		auto Prepare = [&](RuntimeSchemaLifecycle &lifecycle) {
+			lifecycle.BeginCandidate(authority);
+			lifecycle.RegisterNative<SchemaTestTypeA>(authority, MakeSchemaDefinition("PreRunHost"));
+			lifecycle.AdvanceRegistrationPhase(authority, RuntimeSchemaLifecyclePhase::CoreRegistration);
+			lifecycle.AdvanceRegistrationPhase(authority, RuntimeSchemaLifecyclePhase::PreRunRegistration);
+		};
+		RuntimeSchemaLifecycle atomic;
+		Prepare(atomic);
+		CheckThrows<PreRunRegistrationError>([&] {
+			ExecutePreRunRegistration(atomic, authority, R"(
+				Schema:RegisterEnum({ Namespace="Game", Name="PublishedNever", Version=1, Items={ A=1 } })
+				Schema:RegisterExtension({ Namespace="Game", Name="ValidNever", Version=1, Target="Test.PreRunHost",
+					Properties={ Damage={ Type="Integer", Default=0 } } })
+				Schema:RegisterExtension({ Namespace="Game", Name="Invalid", Version=1, Target="Test.Missing",
+					Properties={ Damage={ Type="Integer", Default=0 } } })
+			)", "extension-atomicity");
+		}, "one invalid extension aborts enum and extension registration together");
+		Check(!atomic.HasCandidate() && !atomic.HasActiveRegistry(),
+			"failed mixed PreRun registration publishes no partial candidate");
+
+		RuntimeSchemaLifecycle denied;
+		Prepare(denied);
+		CheckThrows<PreRunRegistrationError>([&] {
+			ExecutePreRunRegistration(denied, authority, R"(
+				Schema:RegisterExtension({ Namespace="Game", Name="Denied", Version=1, Target="Test.PreRunHost",
+					Properties={ Damage={ Type="Integer", Default=0 } } })
+			)", "extension-capability", {ScriptExecutionDomain::PreRun, {}});
+		}, "PreRun domain without DefineSchema cannot register an extension");
+
+		RuntimeSchemaLifecycle Malformed;
+		Prepare(Malformed);
+		try {
+			ExecutePreRunRegistration(Malformed, authority, R"(
+				Schema:RegisterExtension({ Namespace="Game", Name="BadDefault", Version=1, Target="Test.PreRunHost",
+					Properties={ Damage={ Type="Integer", Default="0" } } })
+			)", "extension-malformed-diagnostic");
+			Check(false, "malformed extension registration is rejected");
+		} catch (const PreRunRegistrationError &Error) {
+			Check(Error.GetDiagnostic().Code == PreRunDiagnosticCode::SchemaRegistrationError &&
+				Error.GetDiagnostic().Definition == "Game.BadDefault",
+				"malformed extension registration reports its schema failure class and definition context");
+		}
+
+		RuntimeSchemaLifecycle LaterRuntimeFailure;
+		Prepare(LaterRuntimeFailure);
+		try {
+			ExecutePreRunRegistration(LaterRuntimeFailure, authority, R"(
+				Schema:RegisterExtension({ Namespace="Game", Name="ValidThenAbort", Version=1, Target="Test.PreRunHost",
+					Properties={ Damage={ Type="Integer", Default=0 } } })
+				error("abort after extension registration")
+			)", "extension-runtime-diagnostic");
+			Check(false, "runtime failure after extension registration is rejected");
+		} catch (const PreRunRegistrationError &Error) {
+			Check(Error.GetDiagnostic().Code == PreRunDiagnosticCode::RuntimeError &&
+				Error.GetDiagnostic().Definition.empty(),
+				"a later script failure is not misclassified as an extension registration failure");
+		}
+	}
+
+	void TestCustomClassSchema() {
+		using namespace gargantuan;
+		const auto ClassId = SchemaId::FromCustomClassName("Game", "DamageableFolder");
+		Check(ClassId == SchemaId::FromCustomClassName("Game", "DamageableFolder") &&
+			ClassId != SchemaId::FromCustomClassName("Package", "DamageableFolder") &&
+			ClassId != SchemaId::FromCustomClassName("Game", "OtherFolder"),
+			"custom class identity is deterministic and namespace/name sensitive");
+		Check(ClassId != SchemaId::FromNativeName("Game", "DamageableFolder") &&
+			ClassId != SchemaId::FromEnumName("Game", "DamageableFolder") &&
+			ClassId != SchemaId::FromExtensionName("Game", "DamageableFolder"),
+			"native class, custom class, enum, and extension identities are domain separated");
+
+		RuntimeSchemaRegistry Registry;
+		Registry.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		Registry.RegisterClass(MakeCustomClassDefinition("Game", "Child", {
+			{.Name = "Faction", .Type = SchemaExtensionPropertyType::String, .DefaultValue = std::string()},
+		}), "Game.Parent");
+		Registry.RegisterClass(MakeCustomClassDefinition("Game", "Parent", {
+			{.Name = "Health", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 100},
+			{.Name = "Enabled", .Type = SchemaExtensionPropertyType::Boolean, .DefaultValue = true},
+		}), "Test.Host");
+		FreezeSchemaRegistry(Registry);
+		const auto *Parent = Registry.FindClassByName("Game.Parent");
+		const auto *Child = Registry.FindClassByName("Game.Child");
+		Check(Parent && Child && Parent->ConstructionKind == SchemaClassConstructionKind::CustomData &&
+			Child->BaseSchemaId == Parent->Id && Child->NativeHostClassId == SchemaId::FromNativeName("Test", "Host") &&
+			Child->InheritedClassIds.contains(Parent->Id) && Child->InheritedClassIds.contains(Child->Id),
+			"whole-candidate validation resolves ordered custom inheritance to one approved native host");
+		Check(Child && Child->AllProperties.contains("Health") && Child->AllProperties.contains("Faction") &&
+			Child->AllProperties.at("Health")->DeclaringSchemaId == Parent->Id &&
+			Registry.IsClassConstructible(*Child),
+			"custom classes inherit bounded declarative properties without changing their declaring identity");
+
+		RuntimeSchemaRegistry MissingBase;
+		MissingBase.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		MissingBase.RegisterClass(MakeCustomClassDefinition("Game", "MissingBase"), "Game.Absent");
+		CheckThrows<std::invalid_argument>([&] { MissingBase.Validate(); },
+			"custom class validation rejects a missing base");
+
+		RuntimeSchemaRegistry ForbiddenBase;
+		ForbiddenBase.RegisterNative<SchemaTestTypeA>(MakeSchemaDefinition("Forbidden"));
+		ForbiddenBase.RegisterClass(MakeCustomClassDefinition("Game", "Denied"), "Test.Forbidden");
+		CheckThrows<std::invalid_argument>([&] { ForbiddenBase.Validate(); },
+			"custom class validation rejects a native base without data-only subclass policy");
+
+		RuntimeSchemaRegistry Cycle;
+		Cycle.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		Cycle.RegisterClass(MakeCustomClassDefinition("Game", "A"), "Game.B");
+		Cycle.RegisterClass(MakeCustomClassDefinition("Game", "B", {
+			{.Name = "Other", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 0},
+		}), "Game.A");
+		CheckThrows<std::invalid_argument>([&] { Cycle.Validate(); },
+			"custom-on-custom inheritance cycles reject the complete candidate");
+
+		RuntimeSchemaRegistry DuplicateProperty;
+		DuplicateProperty.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			DuplicateProperty.RegisterClass(MakeCustomClassDefinition("Game", "Duplicate", {
+				{.Name = "Value", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 0},
+				{.Name = "Value", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 1},
+			}), "Test.Host");
+		}, "custom class registration rejects duplicate property identities");
+
+		RuntimeSchemaRegistry InvalidDefault;
+		InvalidDefault.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			InvalidDefault.RegisterClass(MakeCustomClassDefinition("Game", "InvalidDefault", {
+				{.Name = "Value", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = std::string("0")},
+			}), "Test.Host");
+		}, "custom class defaults must exactly match their declared scalar type");
+
+		RuntimeSchemaRegistry ProtectedNamespace;
+		ProtectedNamespace.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			ProtectedNamespace.RegisterClass(MakeCustomClassDefinition("Engine", "Impostor"), "Test.Host");
+		}, "project classes cannot impersonate the protected Engine namespace");
+
+		RuntimeSchemaRegistry NativeCollision;
+		auto NativeHost = MakeCustomSubclassableHost("Host");
+		NativeHost.Properties.emplace("Name", MakeReadOnlySchemaProperty("Name"));
+		NativeCollision.RegisterNative<SchemaTestTypeA>(std::move(NativeHost));
+		NativeCollision.RegisterClass(MakeCustomClassDefinition("Game", "Collision", {
+			{.Name = "Name", .Type = SchemaExtensionPropertyType::String, .DefaultValue = std::string()},
+		}), "Test.Host");
+		CheckThrows<std::invalid_argument>([&] { NativeCollision.Validate(); },
+			"custom classes cannot shadow inherited protected native members");
+
+		RuntimeSchemaRegistry InheritedCollision;
+		InheritedCollision.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		InheritedCollision.RegisterClass(MakeCustomClassDefinition("Game", "Base", {
+			{.Name = "Value", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 0},
+		}), "Test.Host");
+		InheritedCollision.RegisterClass(MakeCustomClassDefinition("Game", "Derived", {
+			{.Name = "Value", .Type = SchemaExtensionPropertyType::Integer, .DefaultValue = 1},
+		}), "Game.Base");
+		CheckThrows<std::invalid_argument>([&] { InheritedCollision.Validate(); },
+			"custom classes cannot shadow inherited custom properties");
+
+		RuntimeSchemaRegistry CanonicalCollision;
+		CanonicalCollision.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		CanonicalCollision.RegisterEnum(MakeSchemaEnumDefinition("Game", "SharedIdentity"));
+		CheckThrows<std::invalid_argument>([&] {
+			CanonicalCollision.RegisterClass(
+				MakeCustomClassDefinition("Game", "SharedIdentity"), "Test.Host"
+			);
+		}, "custom class and enum canonical-name collisions fail independently of their separated SchemaIds");
+
+		auto MakeProperties = [](std::size_t Count) {
+			std::vector<SchemaClassProperty> Properties;
+			Properties.reserve(Count);
+			for (std::size_t Index = 0; Index < Count; ++Index)
+				Properties.push_back({
+					.Name = "Value" + std::to_string(Index),
+					.Type = SchemaExtensionPropertyType::Integer,
+					.DefaultValue = static_cast<int>(Index),
+				});
+			return Properties;
+		};
+		RuntimeSchemaRegistry ExactPropertyLimit;
+		ExactPropertyLimit.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		ExactPropertyLimit.RegisterClass(MakeCustomClassDefinition(
+			"Game", "ExactProperties", MakeProperties(MaximumCustomClassProperties)
+		), "Test.Host");
+		FreezeSchemaRegistry(ExactPropertyLimit);
+		Check(
+			ExactPropertyLimit.FindClassByName("Game.ExactProperties")->DeclaredCustomProperties.size() ==
+				MaximumCustomClassProperties,
+			"custom class property count exactly at its canonical limit is accepted"
+		);
+		RuntimeSchemaRegistry PropertyOverflow;
+		PropertyOverflow.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			PropertyOverflow.RegisterClass(MakeCustomClassDefinition(
+				"Game", "TooManyProperties", MakeProperties(MaximumCustomClassProperties + 1)
+			), "Test.Host");
+		}, "custom class property count over its canonical limit is rejected");
+
+		RuntimeSchemaRegistry ExactClassLimit;
+		ExactClassLimit.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		for (std::size_t Index = 0; Index < MaximumCustomClassDefinitions; ++Index)
+			ExactClassLimit.RegisterClass(
+				MakeCustomClassDefinition("Game", "Limit" + std::to_string(Index)), "Test.Host"
+			);
+		FreezeSchemaRegistry(ExactClassLimit);
+		Check(
+			ExactClassLimit.EnumerateClasses().size() == MaximumCustomClassDefinitions + 1,
+			"custom class definition count exactly at its canonical limit is accepted"
+		);
+		RuntimeSchemaRegistry ClassOverflow;
+		ClassOverflow.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		for (std::size_t Index = 0; Index < MaximumCustomClassDefinitions; ++Index)
+			ClassOverflow.RegisterClass(
+				MakeCustomClassDefinition("Game", "Limit" + std::to_string(Index)), "Test.Host"
+			);
+		CheckThrows<std::invalid_argument>([&] {
+			ClassOverflow.RegisterClass(MakeCustomClassDefinition("Game", "Overflow"), "Test.Host");
+		}, "custom class definition count over its canonical limit is rejected");
+
+		RuntimeSchemaRegistry ExactDepth;
+		ExactDepth.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		std::string BaseName = "Test.Host";
+		for (std::size_t Index = 0; Index < MaximumCustomClassInheritanceDepth - 1; ++Index) {
+			const auto Name = "Depth" + std::to_string(Index);
+			ExactDepth.RegisterClass(MakeCustomClassDefinition("Game", Name, {{
+				.Name = "Value" + std::to_string(Index),
+				.Type = SchemaExtensionPropertyType::Integer,
+				.DefaultValue = 0,
+			}}), BaseName);
+			BaseName = "Game." + Name;
+		}
+		FreezeSchemaRegistry(ExactDepth);
+		Check(
+			ExactDepth.FindClassByName(BaseName) != nullptr,
+			"custom inheritance depth exactly at its canonical limit is accepted"
+		);
+		RuntimeSchemaRegistry DepthOverflow;
+		DepthOverflow.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		BaseName = "Test.Host";
+		for (std::size_t Index = 0; Index < MaximumCustomClassInheritanceDepth; ++Index) {
+			const auto Name = "Depth" + std::to_string(Index);
+			DepthOverflow.RegisterClass(MakeCustomClassDefinition("Game", Name, {{
+				.Name = "Value" + std::to_string(Index),
+				.Type = SchemaExtensionPropertyType::Integer,
+				.DefaultValue = 0,
+			}}), BaseName);
+			BaseName = "Game." + Name;
+		}
+		CheckThrows<std::invalid_argument>([&] { DepthOverflow.Validate(); },
+			"custom inheritance depth over its canonical limit is rejected");
+
+		RuntimeSchemaRegistry EmbeddedNull;
+		EmbeddedNull.RegisterNative<SchemaTestTypeA>(MakeCustomSubclassableHost("Host"));
+		CheckThrows<std::invalid_argument>([&] {
+			EmbeddedNull.RegisterClass(MakeCustomClassDefinition("Game", "EmbeddedNull", {{
+				.Name = std::string("Bad\0Name", 8),
+				.Type = SchemaExtensionPropertyType::Integer,
+				.DefaultValue = 0,
+			}}), "Test.Host");
+		}, "custom class property names reject embedded nulls");
+
+		const auto &Authority = GetRuntimeSchemaBootstrapAuthority();
+		auto Prepare = [&](RuntimeSchemaLifecycle &Lifecycle) {
+			Lifecycle.BeginCandidate(Authority);
+			Lifecycle.RegisterNative<SchemaTestTypeA>(Authority, MakeCustomSubclassableHost("Host"));
+			Lifecycle.AdvanceRegistrationPhase(Authority, RuntimeSchemaLifecyclePhase::CoreRegistration);
+			Lifecycle.AdvanceRegistrationPhase(Authority, RuntimeSchemaLifecyclePhase::PreRunRegistration);
+		};
+		RuntimeSchemaLifecycle Denied;
+		Prepare(Denied);
+		CheckThrows<std::runtime_error>([&] {
+			Denied.RegisterClass(Authority, MakeCustomClassDefinition("Game", "Denied"), "Test.Host",
+				{ScriptExecutionDomain::PreRun, {}});
+		}, "PreRun domain without DefineSchema cannot register a custom class");
+		Check(!Denied.HasCandidate(), "capability-denied custom registration discards the hidden candidate");
+
+		RuntimeSchemaLifecycle Atomic;
+		Prepare(Atomic);
+		ExecutePreRunRegistration(Atomic, Authority, R"(
+			Schema:RegisterEnum({ Namespace="Game", Name="NeverPublished", Version=1, Items={ Value=0 } })
+			Schema:RegisterClass({ Namespace="Game", Name="A", Version=1, Base="Game.B",
+				Properties={ Value={ Type="Integer", Default=0 } } })
+			Schema:RegisterClass({ Namespace="Game", Name="B", Version=1, Base="Game.A",
+				Properties={ Other={ Type="Integer", Default=0 } } })
+		)", "custom-class-cycle");
+		Atomic.AdvanceRegistrationPhase(Authority, RuntimeSchemaLifecyclePhase::Validation);
+		CheckThrows<std::runtime_error>([&] { Atomic.ValidateCandidate(Authority); },
+			"late custom inheritance validation failure aborts the complete mixed candidate");
+		Check(!Atomic.HasCandidate() && !Atomic.HasActiveRegistry(),
+			"failed custom class candidate publishes no enum, class, generation, or partial state");
+
+		auto BuildClassLimitSource = [](std::size_t Count) {
+			return "for index = 1, " + std::to_string(Count) + " do "
+				"Schema:RegisterClass({Namespace='Game',Name='Class' .. index,Version=1,Base='Test.Host',"
+				"Properties={Value={Type='Integer',Default=0}}}) end";
+		};
+		RuntimeSchemaLifecycle ExactPreRunClassLimit;
+		Prepare(ExactPreRunClassLimit);
+		ExecutePreRunRegistration(
+			ExactPreRunClassLimit, Authority,
+			BuildClassLimitSource(MaximumCustomClassDefinitions), "exact-custom-class-limit"
+		);
+		Check(ExactPreRunClassLimit.HasCandidate(),
+			"PreRun custom class count exactly at its facade limit is accepted");
+		ExactPreRunClassLimit.AbortCandidate(Authority);
+
+		RuntimeSchemaLifecycle PreRunClassOverflow;
+		Prepare(PreRunClassOverflow);
+		CheckThrows<PreRunRegistrationError>([&] {
+			ExecutePreRunRegistration(
+				PreRunClassOverflow, Authority,
+				BuildClassLimitSource(MaximumCustomClassDefinitions + 1), "custom-class-limit-overflow"
+			);
+		}, "PreRun custom class count over its facade limit aborts registration");
+		Check(!PreRunClassOverflow.HasCandidate(),
+			"PreRun custom class count overflow leaks no earlier definitions");
+
+		auto BuildPropertyLimitSource = [](std::size_t Count) {
+			return "local properties = {} for index = 1, " + std::to_string(Count) + " do "
+				"properties['Value' .. index] = {Type='Integer',Default=0} end "
+				"Schema:RegisterClass({Namespace='Game',Name='PropertyLimit',Version=1,Base='Test.Host',"
+				"Properties=properties})";
+		};
+		RuntimeSchemaLifecycle ExactPreRunPropertyLimit;
+		Prepare(ExactPreRunPropertyLimit);
+		ExecutePreRunRegistration(
+			ExactPreRunPropertyLimit, Authority,
+			BuildPropertyLimitSource(MaximumCustomClassProperties), "exact-custom-property-limit"
+		);
+		Check(ExactPreRunPropertyLimit.HasCandidate(),
+			"PreRun custom property count exactly at its facade limit is accepted");
+		ExactPreRunPropertyLimit.AbortCandidate(Authority);
+
+		RuntimeSchemaLifecycle PreRunPropertyOverflow;
+		Prepare(PreRunPropertyOverflow);
+		CheckThrows<PreRunRegistrationError>([&] {
+			ExecutePreRunRegistration(
+				PreRunPropertyOverflow, Authority,
+				BuildPropertyLimitSource(MaximumCustomClassProperties + 1), "custom-property-limit-overflow"
+			);
+		}, "PreRun custom property count over its facade limit aborts registration");
+		Check(!PreRunPropertyOverflow.HasCandidate(),
+			"PreRun custom property count overflow publishes no partial class");
+
+		for (const auto Source : {
+			"Schema:RegisterClass({Namespace='Game',Name='StringVersion',Version='1',Base='Test.Host',Properties={Value={Type='Integer',Default=0}}})",
+			"Schema:RegisterClass({Namespace='Game',Name='Callback',Version=1,Base='Test.Host',Properties={Value={Type='Integer',Default=0}},Callback=function() end})",
+		}) {
+			RuntimeSchemaLifecycle StrictClassPayload;
+			Prepare(StrictClassPayload);
+			CheckThrows<PreRunRegistrationError>([&] {
+				ExecutePreRunRegistration(
+					StrictClassPayload, Authority, Source, "strict-custom-class-payload"
+				);
+			}, "PreRun custom class registration rejects wrong types and behavior fields");
+			Check(!StrictClassPayload.HasCandidate(),
+				"strict custom class payload rejection aborts the complete candidate");
+		}
 	}
 
 	void TestRenderSnapshotExtraction() {
@@ -1590,6 +2226,21 @@ namespace {
 
 		Check(gateway.Apply(UpdateAttributeCommand{id, "Persisted", WireValue(std::string("value"))}).Succeeded(),
 			"persistence test attribute is accepted");
+		const WireVector2 Offset{10.0f, 20.0f};
+		Check(gateway.Apply(UpdateAttributeCommand{id, "Offset", WireValue(Offset)}).Succeeded() &&
+			part->GetAttributeValue("Offset") == std::optional<WireValue>(Offset),
+			"Vector2 attribute mutation retains its closed WireValue representation");
+		const auto EncodedOffset = EncodeWireValueJson(WireValue(Offset));
+		const auto DecodedOffset = EncodedOffset ? DecodeWireValueJson(*EncodedOffset) : SerializationResult<WireValue>(
+			SerializationFailure(SerializationErrorCode::InternalFailure, "encode failed")
+		);
+		Check(DecodedOffset && *DecodedOffset == WireValue(Offset),
+			"Vector2 WireValue encoding round-trips without a format change");
+		const auto NativeOffset = DecodeNativeWireValue(WireValue(Offset));
+		const auto *DecodedNativeOffset = NativeOffset ? std::any_cast<Vector2>(&*NativeOffset) : nullptr;
+		Check(DecodedNativeOffset && DecodedNativeOffset->GetX() == 10.0f && DecodedNativeOffset->GetY() == 20.0f &&
+			EncodeNativeWireValue(std::any(*DecodedNativeOffset)) == std::optional<WireValue>(Offset),
+			"Vector2 tagged userdata materializes through the existing WireValue codec");
 		std::shared_ptr<Instance> persistenceRoot = game;
 		auto serialized = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, persistenceRoot);
 		Check(serialized == InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, persistenceRoot),
@@ -1600,6 +2251,8 @@ namespace {
 		auto deserializedPart = deserialized.Instance ? deserialized.Instance->FindFirstChild("AttributedPart", false) : nullptr;
 		Check(deserializedPart && deserializedPart->GetAttributeValue("Persisted") == std::optional<WireValue>(std::string("value")),
 			"deserialized Instance restores attributes");
+		Check(deserializedPart && deserializedPart->GetAttributeValue("Offset") == std::optional<WireValue>(Offset),
+			"Vector2 attributes persist without changing their wire meaning");
 		auto versionOne = nlohmann::ordered_json::parse(serialized);
 		versionOne["Version"] = 1;
 		std::function<void(nlohmann::ordered_json &)> RemoveTags = [&](nlohmann::ordered_json &node) {
@@ -1642,6 +2295,8 @@ namespace {
 		});
 		Check(snapshotPart != snapshot.Objects.end() && snapshotPart->Attributes.at("Persisted") == WireValue(std::string("value")),
 			"snapshot contains initial attribute state");
+		Check(snapshotPart != snapshot.Objects.end() && snapshotPart->Attributes.at("Offset") == WireValue(Offset),
+			"snapshot contains Vector2 attribute state");
 		auto parsedSnapshot = DeserializeSnapshot(SerializeSnapshot(snapshot));
 		Check(parsedSnapshot.Succeeded() && LoadSnapshot(*parsedSnapshot.Value).Succeeded(), "attribute snapshot parses and loads");
 
@@ -1651,10 +2306,17 @@ namespace {
 		auto receiverPart = session ? session->GetReceiverRoot()->FindFirstChild("AttributedPart", false) : nullptr;
 		Check(receiverPart && receiverPart->GetAttributeValue("Persisted") == std::optional<WireValue>(std::string("value")),
 			"initial attribute state replicates");
+		Check(receiverPart && receiverPart->GetAttributeValue("Offset") == std::optional<WireValue>(Offset),
+			"initial Vector2 attribute state replicates");
 		Check(gateway.Apply(UpdateAttributeCommand{id, "Persisted", WireValue(std::string("updated"))}).Succeeded() &&
 			session->ApplyAvailable().Succeeded(), "attribute update replicates through ordered journal");
 		Check(receiverPart->GetAttributeValue("Persisted") == std::optional<WireValue>(std::string("updated")),
 			"receiver observes replicated attribute update");
+		const WireVector2 UpdatedOffset{-5.0f, 4.0f};
+		Check(gateway.Apply(UpdateAttributeCommand{id, "Offset", WireValue(UpdatedOffset)}).Succeeded() &&
+			session->ApplyAvailable().Succeeded() &&
+			receiverPart->GetAttributeValue("Offset") == std::optional<WireValue>(UpdatedOffset),
+			"Vector2 attribute journal updates replicate without coercion");
 		Check(gateway.Apply(UpdateAttributeCommand{id, "Persisted", std::nullopt}).Succeeded() &&
 			session->ApplyAvailable().Succeeded() && !receiverPart->GetAttributeValue("Persisted"),
 			"attribute removal replicates");
@@ -1882,6 +2544,860 @@ namespace {
 			"semantically duplicate tag replication is rejected without advancing the cursor");
 	}
 
+	void TestClassExtensionRuntime() {
+		using namespace gargantuan;
+		const auto temporaryRoot = std::filesystem::temp_directory_path() /
+			("gargantuan-extension-runtime-" + std::to_string(
+				std::chrono::steady_clock::now().time_since_epoch().count()
+			));
+		struct TemporaryExtensionCleanup {
+			std::filesystem::path Root;
+			~TemporaryExtensionCleanup() { std::filesystem::remove_all(Root); }
+		} cleanup{temporaryRoot};
+		std::filesystem::create_directories(temporaryRoot / ".gargantuan");
+		std::ofstream preRun(temporaryRoot / ".gargantuan" / "prerun.luau", std::ios::binary);
+		preRun << R"(
+			Schema:RegisterExtension({
+				Namespace = "Game.Combat",
+				Name = "CombatProperties",
+				Version = 1,
+				Target = "Engine.BasePart",
+				Properties = {
+					Team = { Type = "String", Default = "" },
+					Damage = { Type = "Integer", Default = 0 },
+				},
+			})
+			Schema:RegisterExtension({
+				Namespace = "Game.Data",
+				Name = "FolderProperties",
+				Version = 1,
+				Target = "Engine.Folder",
+				Properties = { Label = { Type = "String", Default = "" } },
+			})
+			Schema:RegisterClass({
+				Namespace = "Game",
+				Name = "CombatFolder",
+				Version = 1,
+				Base = "Game.DamageableFolder",
+				Properties = { Faction = { Type = "String", Default = "Neutral" } },
+			})
+			Schema:RegisterClass({
+				Namespace = "Game",
+				Name = "DamageableFolder",
+				Version = 1,
+				Base = "Engine.Folder",
+				Properties = {
+					Enabled = { Type = "Boolean", Default = true },
+					Health = { Type = "Integer", Default = 100 },
+					Rating = { Type = "Number", Default = 1.5 },
+					Title = { Type = "String", Default = "Unit" },
+				},
+			})
+		)";
+		for (std::size_t ExtensionIndex = 0; ExtensionIndex < 3; ++ExtensionIndex) {
+			preRun << "Schema:RegisterExtension({ Namespace='Game.Bounds', Name='Dense" << ExtensionIndex <<
+				"', Version=1, Target='Engine.BasePart', Properties={";
+			const auto PropertyCount = ExtensionIndex < 2 ? MaximumExtensionProperties : 1;
+			for (std::size_t PropertyIndex = 0; PropertyIndex < PropertyCount; ++PropertyIndex)
+				preRun << "Value" << PropertyIndex << "={ Type='Integer', Default=0 },";
+			preRun << "} })\n";
+		}
+		preRun.close();
+		BootstrapProjectRuntimeSchema(temporaryRoot);
+		const auto extensionId = SchemaId::FromExtensionName("Game.Combat", "CombatProperties");
+		auto *extension = GetActiveRuntimeSchemaRegistry().FindExtensionById(extensionId);
+		Check(extension && extension->TargetClassId == SchemaId::FromNativeName("Engine", "BasePart"),
+			"project PreRun publishes one canonical extension targeting stable class identity");
+
+		auto game = std::make_shared<DataModel>();
+		game->SetArchivable(true);
+		auto part = std::make_shared<Part>();
+		part->SetName("ExtendedPart");
+		part->SetParent(game);
+		auto unrelated = std::make_shared<Folder>();
+		unrelated->SetParent(game);
+		auto BoundedPart = std::make_shared<Part>();
+		for (std::size_t ExtensionIndex = 0; ExtensionIndex < 2; ++ExtensionIndex) {
+			const auto BoundedExtensionId = SchemaId::FromExtensionName(
+				"Game.Bounds", "Dense" + std::to_string(ExtensionIndex)
+			);
+			for (std::size_t PropertyIndex = 0; PropertyIndex < MaximumExtensionProperties; ++PropertyIndex)
+				Check(BoundedPart->ApplyExtensionPropertyMutation(
+					BoundedExtensionId,
+					1,
+					"Value" + std::to_string(PropertyIndex),
+					1,
+					ScriptSecurityContext::CoreTrusted()
+				) == MutationStatus::Success, "extension runtime accepts its exact per-Instance override count limit");
+		}
+		Check(BoundedPart->GetExtensionPropertyOverrides().size() == 2,
+			"exactly bounded extension overrides remain grouped by canonical extension identity");
+		MutationGateway BoundedGateway;
+		Check(BoundedGateway.Apply(UpdateExtensionPropertyCommand{
+			BoundedPart->GetObjectId(), SchemaId::FromExtensionName("Game.Bounds", "Dense2"), 1, "Value0", 1
+		}, ScriptSecurityContext::CoreTrusted()).Status == MutationStatus::ValidationFailed,
+			"extension runtime rejects one override beyond its per-Instance count limit");
+		BoundedPart->Destroy();
+		Check(std::get<int>(part->GetExtensionPropertyValue(extensionId, "Damage")) == 0,
+			"missing extension override reads the immutable schema default");
+		CheckThrows<std::invalid_argument>([&] {
+			static_cast<void>(unrelated->GetExtensionPropertyValue(extensionId, "Damage"));
+		}, "unrelated class cannot read an inapplicable extension property");
+		CheckThrows<std::runtime_error>([&] {
+			static_cast<void>(part->GetExtensionPropertyValue(
+				extensionId, "Damage", {ScriptExecutionDomain::Server, {}}
+			));
+		}, "extension property reads require explicit DataModel read authority");
+
+		auto &journal = ChangeJournal::Get();
+		journal.Clear();
+		const auto scope = game->GetObjectId();
+		auto cursor = journal.CreateCursor(scope);
+		MutationGateway gateway;
+		const auto defineOnly = ScriptSecurityContext::PreRunRegistration();
+		Check(gateway.Apply(UpdateExtensionPropertyCommand{
+			part->GetObjectId(), extensionId, 1, "Damage", 5
+		}, defineOnly).Status == MutationStatus::Unauthorized,
+			"DefineSchema does not imply extension-value mutation authority");
+		Check(journal.Read(cursor).Records.empty(), "unauthorized extension mutation emits no journal record");
+		Check(gateway.Apply(UpdateExtensionPropertyCommand{
+			part->GetObjectId(), extensionId, 2, "Damage", 5
+		}, ScriptSecurityContext::CoreTrusted()).Status == MutationStatus::InvalidProperty,
+			"extension mutation rejects an incompatible definition version");
+		Check(gateway.Apply(UpdateExtensionPropertyCommand{
+			unrelated->GetObjectId(), extensionId, 1, "Damage", 5
+		}, ScriptSecurityContext::CoreTrusted()).Status == MutationStatus::InvalidProperty,
+			"extension mutation rejects a target-class mismatch");
+		Check(gateway.Apply(UpdateExtensionPropertyCommand{
+			part->GetObjectId(), extensionId, 1, "Damage", std::string("5")
+		}, ScriptSecurityContext::CoreTrusted()).Status == MutationStatus::ValidationFailed,
+			"extension mutation rejects a WireValue with the wrong declared type");
+		auto mutation = gateway.Apply(UpdateExtensionPropertyCommand{
+			part->GetObjectId(), extensionId, 1, "Damage", 5
+		}, ScriptSecurityContext::CoreTrusted());
+		Check(mutation.Succeeded() && std::get<int>(part->GetExtensionPropertyValue(extensionId, "Damage")) == 5,
+			"authorized extension mutation commits authoritative Instance state");
+		auto changes = journal.Read(cursor);
+		Check(changes.Records.size() == 1 &&
+			std::holds_alternative<ExtensionPropertyUpdatedChange>(changes.Records[0].Payload),
+			"extension mutation emits one dedicated semantic journal record");
+
+		auto snapshot = CaptureSnapshot(game);
+		auto snapshotPart = std::find_if(snapshot.Objects.begin(), snapshot.Objects.end(), [](const auto &object) {
+			return object.Name == "ExtendedPart";
+		});
+		Check(snapshotPart != snapshot.Objects.end() && snapshotPart->Extensions.size() == 1 &&
+			std::get<int>(snapshotPart->Extensions[0].Properties.at("Damage")) == 5,
+			"snapshot v5 carries sparse extension overrides with stable identity and version");
+		auto parsedSnapshot = DeserializeSnapshot(SerializeSnapshot(snapshot));
+		Check(parsedSnapshot.Succeeded(), "extension snapshot state round-trips through the bounded wire format");
+		auto OversizedSnapshot = snapshot;
+		auto OversizedPart = std::find_if(OversizedSnapshot.Objects.begin(), OversizedSnapshot.Objects.end(), [](const auto &Object) {
+			return Object.Name == "ExtendedPart";
+		});
+		for (std::size_t ExtensionIndex = 0; ExtensionIndex < 2; ++ExtensionIndex) {
+			SnapshotExtensionState State{
+				SchemaId::FromExtensionName("Game.Bounds", "Dense" + std::to_string(ExtensionIndex)), 1, {}
+			};
+			for (std::size_t PropertyIndex = 0; PropertyIndex < MaximumExtensionProperties; ++PropertyIndex)
+				State.Properties.emplace("Value" + std::to_string(PropertyIndex), 1);
+			OversizedPart->Extensions.push_back(std::move(State));
+		}
+		std::sort(OversizedPart->Extensions.begin(), OversizedPart->Extensions.end(), [](const auto &Left, const auto &Right) {
+			return Left.ExtensionSchemaId < Right.ExtensionSchemaId;
+		});
+		Check(!DeserializeSnapshot(SerializeSnapshot(OversizedSnapshot)).Succeeded(),
+			"snapshot parsing rejects extension state beyond the canonical per-Instance override limit");
+
+		auto started = InProcessReplicationSession::Start(game);
+		Check(started.Succeeded(), "loopback replication materializes extension state from the initial snapshot");
+		part->ApplyExtensionPropertyMutation(
+			extensionId, 1, "Damage", 9, ScriptSecurityContext::CoreTrusted()
+		);
+		Check(started.Session->ApplyAvailable().Succeeded(), "extension property delta replicates through journal v6");
+		auto receiverPart = started.Session->GetReceiverRoot()->FindFirstChild("ExtendedPart", false);
+		Check(receiverPart && std::get<int>(receiverPart->GetExtensionPropertyValue(extensionId, "Damage")) == 9,
+			"replicated receiver resolves extension meaning through the frozen schema");
+
+		std::shared_ptr<Instance> serializableRoot = game;
+		const auto serialized = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, serializableRoot);
+		Check(serialized.find(extensionId.ToString()) != std::string::npos &&
+			serialized.find("\"Version\":4") != std::string::npos,
+			"persistence stores extension SchemaId, version, property identity, and WireValue");
+		std::istringstream persistedStream(serialized);
+		auto loaded = InstanceSerialization::Deserialize(
+			InstanceSerialization::InstanceFormat::Json, persistedStream
+		);
+		auto loadedPart = loaded.Instance ? loaded.Instance->FindFirstChild("ExtendedPart", false) : nullptr;
+		Check(loaded.Ok && loadedPart &&
+			std::get<int>(loadedPart->GetExtensionPropertyValue(extensionId, "Damage")) == 9,
+			"persistence reconstructs extension state under exact-version and target validation");
+
+		part->ApplyExtensionPropertyMutation(
+			extensionId, 1, "Damage", 0, ScriptSecurityContext::CoreTrusted()
+		);
+		Check(part->GetExtensionPropertyOverrides().empty(),
+			"writing the schema default removes the physical override deterministically");
+		const auto sparseSerialized = InstanceSerialization::Serialize(
+			InstanceSerialization::InstanceFormat::Json, serializableRoot
+		);
+		Check(sparseSerialized.find(extensionId.ToString()) == std::string::npos,
+			"default-valued extension state is omitted from canonical persistence");
+		journal.Clear();
+	}
+
+	void TestProtocolInputHardening() {
+		using namespace gargantuan;
+		using namespace gargantuan::InstanceSerialization;
+		using Json = nlohmann::ordered_json;
+
+		Check(
+			!DecodeWireObjectIdJson(Json{{"Slot", 1}, {"Generation", 1}, {"Extra", true}}.dump()),
+			"wire ObjectIds reject unknown fields"
+		);
+		Check(!DecodeWireObjectIdJson(Json{{"Slot", 0}, {"Generation", 1}}.dump()), "wire ObjectIds reject zero slots");
+		Check(
+			!DecodeWireObjectIdJson(Json{{"Slot", std::uint64_t{1} << 32}, {"Generation", 1}}.dump()),
+			"wire ObjectIds reject narrowing overflow"
+		);
+		Check(
+			!DecodeWireValueJson(Json{{"Type", "Vector3"}, {"Value", Json::array({1.0, 2.0})}}.dump()),
+			"WireValue rejects truncated compound values"
+		);
+		Check(
+			!DecodeWireValueJson(Json{{"Type", "Bool"}, {"Value", true}, {"Capabilities", "all"}}.dump()),
+			"WireValue rejects packet-supplied extra metadata"
+		);
+		Check(
+			!DecodeWireValueJson(Json{{"Type", "Int"}, {"Value", std::uint64_t{1} << 32}}.dump()),
+			"WireValue rejects signed integer narrowing overflow"
+		);
+		Check(
+			!DecodeWireValueJson(Json{{"Type", "String"}, {"Value", std::string(MaximumProtocolStringBytes + 1, 'x')}}.dump()),
+			"WireValue rejects oversized strings"
+		);
+		Check(
+			!EncodeWireValueJson(WireFloat{std::numeric_limits<float>::infinity()}),
+			"structured WireValue rejects non-finite numerics"
+		);
+		const auto TruncatedWireValue = DecodeWireValueJson("{");
+		Check(
+			!TruncatedWireValue && TruncatedWireValue.error().Code == SerializationErrorCode::TruncatedInput,
+			"serializer-specific truncated-input exceptions normalize to Gargantuan errors"
+		);
+		const auto DuplicateWireValue = DecodeWireValueJson(R"({"Type":"Bool","Value":false,"Value":true})");
+		Check(
+			DuplicateWireValue && std::get_if<bool>(&*DuplicateWireValue) && *std::get_if<bool>(&*DuplicateWireValue),
+			"the existing last-value-wins duplicate-field behavior is compatibility-locked explicitly"
+		);
+
+		Json Deep = nullptr;
+		for (std::size_t Index = 0; Index <= MaximumProtocolJsonDepth; ++Index) Deep = Json::array({std::move(Deep)});
+		Check(
+			!DecodeWireValueJson(Deep.dump()),
+			"protocol JSON rejects excessive nesting"
+		);
+		std::string DeepDocument(MaximumProtocolJsonDepth + 1, '[');
+		DeepDocument += "null";
+		DeepDocument.append(MaximumProtocolJsonDepth + 1, ']');
+		Check(
+			!DeserializeWireJournalRecords(DeepDocument).Succeeded(),
+			"wire decoder rejects excessive nesting before JSON parsing"
+		);
+		Check(
+			!DeserializeSnapshot(std::string(MaximumProtocolDocumentBytes + 1, ' ')).Succeeded(),
+			"snapshot decoder rejects oversized documents before parsing"
+		);
+		Json OversizedJournal{{"Version", WireJournalFormatVersion}, {"Records", Json::array()}};
+		for (std::size_t Index = 0; Index <= MaximumWireJournalRecords; ++Index)
+			OversizedJournal["Records"].push_back(Json::object());
+		Check(
+			!DeserializeWireJournalRecords(OversizedJournal.dump()).Succeeded(),
+			"wire journal decoder rejects oversized record batches"
+		);
+
+		auto PersistedPart = std::make_shared<Part>();
+		std::shared_ptr<Instance> PersistedRoot = PersistedPart;
+		auto PersistedDocument = Json::parse(Serialize(InstanceFormat::Json, PersistedRoot));
+		PersistedDocument["Properties"]["Size"] = Json{{"Vector3", Json::array({1.0, 2.0})}};
+		std::istringstream TruncatedPersistence(PersistedDocument.dump());
+		auto TruncatedResult = Deserialize(InstanceFormat::Json, TruncatedPersistence);
+		Check(!TruncatedResult.Ok, "persistence decoder rejects truncated compound values without throwing");
+
+		auto FirstWorld = std::make_shared<DataModel>();
+		auto FirstPart = std::make_shared<Part>();
+		FirstPart->SetParent(FirstWorld);
+		auto FirstWeld = std::make_shared<WeldConstraint>();
+		FirstWeld->SetParent(FirstWorld);
+		auto SecondWorld = std::make_shared<DataModel>();
+		auto SecondPart = std::make_shared<Part>();
+		SecondPart->SetParent(SecondWorld);
+		std::optional<std::shared_ptr<BasePart>> ForeignReference = SecondPart;
+		Check(
+			FirstWeld->ApplyPropertyMutation(
+				"Part0", ForeignReference, Enums::Permission::Engine, ScriptSecurityContext::CoreTrusted()
+			) == MutationStatus::ValidationFailed,
+			"authoritative object-reference mutation rejects another DataModel scope"
+		);
+		Check(!FirstWeld->GetPart0(), "rejected cross-scope reference does not commit");
+
+		ScriptSecurityContext PeerSecurity{
+			ScriptExecutionDomain::Client,
+			{ScriptCapability::MutateDataModel},
+		};
+		auto PeerAuthority = MutationAuthorityContext::AuthenticatedPeer(PeerSecurity, FirstWorld->GetObjectId());
+		MutationGateway Gateway;
+		Check(
+			Gateway.Apply(
+				UpdatePropertyCommand{SecondPart->GetObjectId(), "Name", std::string("CrossScope")}, PeerAuthority
+			).Status == MutationStatus::Rejected,
+			"host-owned peer authority cannot mutate outside its assigned DataModel scope"
+		);
+		Check(
+			Gateway.Apply(
+				UpdatePropertyCommand{FirstPart->GetObjectId(), "Name", std::string("InScope")}, PeerAuthority
+			).Succeeded(),
+			"host-owned peer authority can carry an explicitly assigned in-scope capability context"
+		);
+
+		auto Source = std::make_shared<DataModel>();
+		auto SourcePart = std::make_shared<Part>();
+		SourcePart->SetParent(Source);
+		auto CycleParent = std::make_shared<Folder>();
+		CycleParent->SetParent(Source);
+		auto CycleChild = std::make_shared<Folder>();
+		CycleChild->SetParent(CycleParent);
+		auto ReferenceWeld = std::make_shared<WeldConstraint>();
+		ReferenceWeld->SetName("ReferenceWeld");
+		ReferenceWeld->SetParent(Source);
+		auto Started = InProcessReplicationSession::Start(Source);
+		Check(Started.Succeeded(), "hostile batch test starts from a valid baseline");
+		auto Session = Started.Session;
+		auto ReceiverPart = std::dynamic_pointer_cast<Part>(Session->GetReceiverRoot()->Children.front());
+		auto Cursor = Session->GetCursor();
+		const auto Scope = WireObjectId::FromObjectId(Source->GetObjectId());
+		const auto PartId = WireObjectId::FromObjectId(SourcePart->GetObjectId());
+		std::vector<WireJournalRecord> RejectedBatch{
+			{
+				.Sequence = Cursor.NextSequence,
+				.Scope = Scope,
+				.Operation = WireJournalOperation::AttributeUpdate,
+				.Object = PartId,
+				.AttributeName = "Prefix",
+				.Value = std::string("must-not-commit"),
+			},
+			{
+				.Sequence = Cursor.NextSequence + 1,
+				.Scope = Scope,
+				.Operation = WireJournalOperation::TagRemoved,
+				.Object = PartId,
+				.TagName = "Absent",
+			},
+		};
+		auto Rejected = Session->ApplyWireRecords(RejectedBatch);
+		Check(
+			Rejected.Status == ReplicationApplyStatus::ApplyRejected && Rejected.AppliedRecords == 0 &&
+				Session->GetCursor().NextSequence == Cursor.NextSequence &&
+				!ReceiverPart->GetAttributeValue("Prefix", ScriptSecurityContext::CoreTrusted()),
+			"semantic rejection after a valid batch prefix commits no state or cursor prefix"
+		);
+
+		auto ReferenceCursor = Session->GetCursor();
+		bool RejectedPrefixNotified = false;
+		auto RejectedPrefixConnection = ReceiverPart->GetAttributeSignal(
+			"ReferencePrefix", ScriptSecurityContext::CoreTrusted()
+		)->Connect([&](std::monostate) { RejectedPrefixNotified = true; });
+		std::vector<WireJournalRecord> WrongReferenceClassBatch{
+			{
+				.Sequence = ReferenceCursor.NextSequence,
+				.Scope = Scope,
+				.Operation = WireJournalOperation::AttributeUpdate,
+				.Object = PartId,
+				.AttributeName = "ReferencePrefix",
+				.Value = 1,
+			},
+			{
+				.Sequence = ReferenceCursor.NextSequence + 1,
+				.Scope = Scope,
+				.Operation = WireJournalOperation::PropertyUpdate,
+				.Object = WireObjectId::FromObjectId(ReferenceWeld->GetObjectId()),
+				.PropertyName = "Part0",
+				.Value = WireObjectReference{WireObjectId::FromObjectId(CycleParent->GetObjectId())},
+			},
+		};
+		auto WrongReferenceClass = Session->ApplyWireRecords(WrongReferenceClassBatch);
+		Check(
+			WrongReferenceClass.Status == ReplicationApplyStatus::ApplyRejected &&
+				WrongReferenceClass.AppliedRecords == 0 &&
+				Session->GetCursor().NextSequence == ReferenceCursor.NextSequence &&
+				!ReceiverPart->GetAttributeValue("ReferencePrefix", ScriptSecurityContext::CoreTrusted()) &&
+				!RejectedPrefixNotified,
+			"reference class compatibility is preflighted before batch state, cursor, or notifications commit"
+		);
+		RejectedPrefixConnection->Disconnect();
+
+		bool NotificationSawCommittedBatch = false;
+		auto Connection = ReceiverPart->GetAttributeSignal(
+			"First", ScriptSecurityContext::CoreTrusted()
+		)->Connect([&](std::monostate) {
+			NotificationSawCommittedBatch = ReceiverPart->GetAttributeValue(
+				"Second", ScriptSecurityContext::CoreTrusted()
+			).has_value();
+		});
+		std::vector<WireJournalRecord> ValidBatch{
+			{
+				.Sequence = Cursor.NextSequence,
+				.Scope = Scope,
+				.Operation = WireJournalOperation::AttributeUpdate,
+				.Object = PartId,
+				.AttributeName = "First",
+				.Value = 1,
+			},
+			{
+				.Sequence = Cursor.NextSequence + 1,
+				.Scope = Scope,
+				.Operation = WireJournalOperation::AttributeUpdate,
+				.Object = PartId,
+				.AttributeName = "Second",
+				.Value = 2,
+			},
+		};
+		Check(Session->ApplyWireRecords(ValidBatch).Succeeded(), "fully preflighted hostile-shaped batch commits");
+		Check(NotificationSawCommittedBatch, "batch notifications observe the complete committed batch state");
+		Connection->Disconnect();
+
+		Cursor = Session->GetCursor();
+		WireJournalRecord Cycle{
+			.Sequence = Cursor.NextSequence,
+			.Scope = Scope,
+			.Operation = WireJournalOperation::Reparent,
+			.Object = WireObjectId::FromObjectId(CycleParent->GetObjectId()),
+			.Parent = WireObjectId::FromObjectId(CycleChild->GetObjectId()),
+		};
+		Check(
+			Session->ApplyWireRecords({Cycle}).Status == ReplicationApplyStatus::ApplyRejected,
+			"wire reparent preflight rejects hierarchy cycles"
+		);
+
+		auto SnapshotValue = CaptureSnapshot(Source);
+		auto SnapshotCycle = SnapshotValue;
+		auto ParentPosition = std::find_if(
+			SnapshotCycle.Objects.begin(), SnapshotCycle.Objects.end(),
+			[&](const SnapshotObject &Object) { return Object.Id == WireObjectId::FromObjectId(CycleParent->GetObjectId()); }
+		);
+		ParentPosition->Parent = WireObjectId::FromObjectId(CycleChild->GetObjectId());
+		auto SnapshotRejected = LoadSnapshot(SnapshotCycle);
+		Check(
+			!SnapshotRejected.Succeeded() && !SnapshotRejected.Root && SnapshotRejected.Objects.empty(),
+			"snapshot semantic preflight rejects cycles before publishing candidate state"
+		);
+
+		MutationGateway BoundedGateway;
+		std::shared_ptr<MutationCompletion> OverflowCompletion;
+		for (std::size_t Index = 0; Index <= MaximumPendingMutations; ++Index)
+			OverflowCompletion = BoundedGateway.Submit(
+				UpdatePropertyCommand{FirstPart->GetObjectId(), "Name", std::string("Queued")}
+			);
+		Check(
+			OverflowCompletion->IsReady() && OverflowCompletion->Wait().Status == MutationStatus::Rejected,
+			"mutation gateway rejects work beyond its fixed pending-command ceiling"
+		);
+	}
+
+	void TestRenderBackendBoundary() {
+		using namespace gargantuan;
+		class RecordingRenderer final : public BaseRenderer {
+		  public:
+			void Draw(RenderSnapshotPtr Snapshot) override { LastSnapshot = std::move(Snapshot); }
+			void Resize(int WidthValue, int HeightValue) override {
+				Width = WidthValue;
+				Height = HeightValue;
+			}
+			void Destroy() override { Destroyed = true; }
+			[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> GetViewportSize() const override {
+				return {static_cast<std::uint32_t>(Width), static_cast<std::uint32_t>(Height)};
+			}
+
+			RenderSnapshotPtr LastSnapshot;
+			int Width = 0;
+			int Height = 0;
+			bool Destroyed = false;
+		};
+
+		auto Published = std::make_shared<RenderSnapshot>();
+		Published->Id = 1;
+		Published->ViewportWidth = 320;
+		Published->ViewportHeight = 200;
+		RenderSnapshotPtr Immutable = Published;
+		RecordingRenderer Renderer;
+		Renderer.Resize(320, 200);
+		Renderer.Draw(Immutable);
+		Renderer.Destroy();
+		Check(
+			Renderer.LastSnapshot == Immutable && Renderer.GetViewportSize() == std::pair<std::uint32_t, std::uint32_t>{320, 200} &&
+				Renderer.Destroyed,
+			"backend-neutral renderer receives immutable snapshots and owns resize/shutdown behavior"
+		);
+
+		RenderProjection Projection;
+		RenderSnapshot First;
+		First.Id = 1;
+		First.Items = {
+			{.Object = {10, 1}, .Geometry = RenderGeometry::Block},
+			{.Object = {11, 1}, .Geometry = RenderGeometry::Ball},
+		};
+		auto FirstChanges = Projection.Apply(First);
+		Check(
+			FirstChanges.Created == 2 && FirstChanges.Updated == 0 && FirstChanges.Removed == 0 &&
+				Projection.GetSize() == 2,
+			"render projection creates one disposable entry per ObjectId"
+		);
+		auto Unchanged = Projection.Apply(First);
+		Check(
+			Unchanged.Unchanged == 2 && Unchanged.Created == 0 && Unchanged.Updated == 0 && Unchanged.Removed == 0,
+			"render projection preserves unchanged renderer-side objects"
+		);
+
+		RenderSnapshot Second;
+		Second.Id = 2;
+		Second.Items = {
+			{.Object = {10, 1}, .Geometry = RenderGeometry::Cylinder, .Color = {0.5f, 0.25f, 0.75f, 1.0f}},
+			{.Object = {11, 2}, .Geometry = RenderGeometry::Ball},
+		};
+		auto SecondChanges = Projection.Apply(Second);
+		Check(
+			SecondChanges.Created == 1 && SecondChanges.Updated == 1 && SecondChanges.Removed == 1 &&
+				Projection.GetItem({11, 1}) == nullptr && Projection.GetItem({11, 2}) != nullptr,
+			"generation reuse removes the stale ObjectId projection before retaining its replacement"
+		);
+
+		RenderSnapshot Duplicate = Second;
+		Duplicate.Id = 3;
+		Duplicate.Items.push_back(Duplicate.Items.front());
+		CheckThrows<std::invalid_argument>(
+			[&] { static_cast<void>(Projection.Apply(Duplicate)); },
+			"render projection rejects duplicate ObjectIds"
+		);
+		Check(
+			Projection.GetSize() == 2 && Projection.GetItem({10, 1}) != nullptr && Projection.GetItem({11, 2}) != nullptr,
+			"invalid projection publication does not partially replace the previous projection"
+		);
+		Projection.Clear();
+		Check(Projection.GetSize() == 0, "render projection shutdown releases every disposable entry");
+	}
+
+	void TestCustomClassRuntime() {
+		using namespace gargantuan;
+		const auto ParentId = SchemaId::FromCustomClassName("Game", "DamageableFolder");
+		const auto ChildId = SchemaId::FromCustomClassName("Game", "CombatFolder");
+		const auto FolderExtensionId = SchemaId::FromExtensionName("Game.Data", "FolderProperties");
+		const auto *ParentDefinition = GetActiveRuntimeSchemaRegistry().FindClassById(ParentId);
+		const auto *ChildDefinition = GetActiveRuntimeSchemaRegistry().FindClassById(ChildId);
+		Check(ParentDefinition && ChildDefinition && ChildDefinition->BaseSchemaId == ParentId &&
+			ChildDefinition->NativeHostClassId == SchemaId::FromNativeName("Engine", "Folder"),
+			"published custom class identities resolve to their custom base and approved Folder host");
+
+		auto Game = std::make_shared<DataModel>();
+		Game->SetArchivable(true);
+		auto Custom = InstanceClassRegistry::ConstructByName("Game.CombatFolder");
+		Check(Custom && std::dynamic_pointer_cast<Folder>(Custom) &&
+			Custom->GetClassName() == "Game.CombatFolder" &&
+			Custom->IsA("Game.CombatFolder") && Custom->IsA("Game.DamageableFolder") &&
+			Custom->IsA("Folder") && Custom->IsA("Instance") && !Custom->IsA("Part"),
+			"custom construction preserves real schema identity, host behavior, and ID-based IsA ancestry");
+		if (!Custom) return;
+		Custom->SetName("CustomCombatFolder");
+		Custom->SetParent(Game);
+		Check(std::get<int>(Custom->GetCustomClassPropertyValue(ParentId, "Health")) == 100 &&
+			std::get<std::string>(Custom->GetCustomClassPropertyValue(ChildId, "Faction")) == "Neutral",
+			"custom properties read immutable sparse defaults across custom inheritance");
+		Check(std::get<std::string>(Custom->GetExtensionPropertyValue(FolderExtensionId, "Label")).empty(),
+			"class extensions targeting a native ancestor apply to a custom class without copying definitions");
+
+		auto &Journal = ChangeJournal::Get();
+		Journal.Clear();
+		auto Cursor = Journal.CreateCursor(Game->GetObjectId());
+		MutationGateway Gateway;
+		Check(Gateway.Apply(UpdatePropertyCommand{Custom->GetObjectId(), "Health", 75},
+			ScriptSecurityContext::PreRunRegistration()).Status == MutationStatus::Unauthorized,
+			"DefineSchema does not imply custom class runtime mutation authority");
+		Check(Journal.Read(Cursor).Records.empty(), "unauthorized custom property mutation emits no journal record");
+		Check(Gateway.Apply(UpdatePropertyCommand{Custom->GetObjectId(), "Health", std::string("75")},
+			ScriptSecurityContext::CoreTrusted()).Status == MutationStatus::ValidationFailed,
+			"custom property mutation rejects values outside its declared type");
+		Check(Gateway.Apply(UpdatePropertyCommand{Custom->GetObjectId(), "Health", 75},
+			ScriptSecurityContext::CoreTrusted()).Succeeded(),
+			"MutationGateway commits an authorized custom property update");
+		auto Changes = Journal.Read(Cursor);
+		Check(Changes.Records.size() == 1 && std::holds_alternative<PropertyUpdatedChange>(Changes.Records[0].Payload) &&
+			std::get<PropertyUpdatedChange>(Changes.Records[0].Payload).DeclaringClassSchemaId == ParentId,
+			"custom property updates use the normal property journal with stable declaring identity");
+		Check(Custom->ApplyAttributeMutation("Health", WireValue(12), ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success && Custom->GetAttributeValue("Health") == WireValue(12),
+			"same-named Attributes remain independent dynamic state on custom Instances");
+		Check(Gateway.Apply(AddTagCommand{Custom->GetObjectId(), "CustomEnemy"},
+			ScriptSecurityContext::CoreTrusted()).Succeeded(),
+			"custom Instances participate in the existing indexed tag architecture");
+
+		auto Snapshot = CaptureSnapshot(Game);
+		auto SnapshotCustom = std::find_if(Snapshot.Objects.begin(), Snapshot.Objects.end(), [](const auto &Object) {
+			return Object.Name == "CustomCombatFolder";
+		});
+		Check(SnapshotCustom != Snapshot.Objects.end() && SnapshotCustom->ClassSchemaId == ChildId &&
+			SnapshotCustom->ClassDefinitionVersion == 1 && SnapshotCustom->CustomProperties.size() == 1 &&
+			std::get<int>(SnapshotCustom->CustomProperties[0].Properties.at("Health")) == 75,
+			"snapshot v6 carries custom class and sparse property identity/version independently from Attributes");
+		auto ParsedSnapshot = DeserializeSnapshot(SerializeSnapshot(Snapshot));
+		Check(ParsedSnapshot.Succeeded() && LoadSnapshot(*ParsedSnapshot.Value).Succeeded(),
+			"custom class snapshots validate and materialize against the active frozen schema");
+		auto OversizedSnapshotVersion = nlohmann::ordered_json::parse(SerializeSnapshot(Snapshot));
+		for (auto &Object : OversizedSnapshotVersion["Objects"])
+			if (Object["Name"] == "CustomCombatFolder")
+				Object["ClassDefinitionVersion"] = std::uint64_t{4294967297};
+		Check(!DeserializeSnapshot(OversizedSnapshotVersion.dump()).Succeeded(),
+			"custom class snapshots reject oversized definition versions before uint32 narrowing");
+
+		auto Started = InProcessReplicationSession::Start(Game);
+		Check(Started.Succeeded(), "loopback replication materializes custom class state from the initial snapshot");
+		Check(Gateway.Apply(UpdatePropertyCommand{Custom->GetObjectId(), "Health", 60},
+			ScriptSecurityContext::CoreTrusted()).Succeeded() && Started.Session->ApplyAvailable().Succeeded(),
+			"custom class property deltas replicate through the canonical property journal");
+		auto Receiver = Started.Session->GetReceiverRoot()->FindFirstChild("CustomCombatFolder", false);
+		Check(Receiver && Receiver->GetClassName() == "Game.CombatFolder" &&
+			std::get<int>(Receiver->GetCustomClassPropertyValue(ParentId, "Health")) == 60 &&
+			Receiver->GetAttributeValue("Health") == WireValue(12),
+			"replication reconstructs exact custom schema identity plus distinct custom and dynamic state");
+		const auto AtomicCursor = Started.Session->GetCursor();
+		const auto ReceiverCustomId = SnapshotCustom->Id;
+		WireJournalRecord ValidThenRejected{
+			.Sequence = AtomicCursor.NextSequence,
+			.Scope = WireObjectId::FromObjectId(AtomicCursor.Scope),
+			.Operation = WireJournalOperation::PropertyUpdate,
+			.Object = ReceiverCustomId,
+			.PropertyName = "Health",
+			.DeclaringClassSchemaId = ParentId,
+			.DefinitionVersion = 1,
+			.Value = 59,
+		};
+		auto InvalidAfterValid = ValidThenRejected;
+		InvalidAfterValid.Sequence++;
+		InvalidAfterValid.DefinitionVersion = 2;
+		InvalidAfterValid.Value = 58;
+		Check(Started.Session->ApplyWireRecords({ValidThenRejected, InvalidAfterValid}).Status ==
+			ReplicationApplyStatus::ApplyRejected &&
+			Started.Session->GetCursor().NextSequence == AtomicCursor.NextSequence && Receiver &&
+			std::get<int>(Receiver->GetCustomClassPropertyValue(ParentId, "Health")) == 60,
+			"custom replication preflights a batch so malformed later schema state cannot partially mutate the receiver");
+		auto DuplicateAfterValid = ValidThenRejected;
+		DuplicateAfterValid.Sequence++;
+		Check(Started.Session->ApplyWireRecords({ValidThenRejected, DuplicateAfterValid}).Status ==
+			ReplicationApplyStatus::ApplyRejected &&
+			Started.Session->GetCursor().NextSequence == AtomicCursor.NextSequence && Receiver &&
+			std::get<int>(Receiver->GetCustomClassPropertyValue(ParentId, "Health")) == 60,
+			"custom replication simulates effective values so a later semantic no-op cannot commit a batch prefix");
+		auto OversizedJournalVersion = nlohmann::ordered_json::parse(
+			SerializeWireJournalRecords({ValidThenRejected})
+		);
+		OversizedJournalVersion["Records"][0]["DefinitionVersion"] = std::uint64_t{4294967297};
+		Check(!DeserializeWireJournalRecords(OversizedJournalVersion.dump()).Succeeded(),
+			"custom property journal records reject oversized definition versions before uint32 narrowing");
+		auto Created = Gateway.Apply(CreateObjectCommand{"Game.CombatFolder", Game->GetObjectId()},
+			ScriptSecurityContext::CoreTrusted());
+		Check(Created.Succeeded() && Created.Object && Gateway.Apply(UpdatePropertyCommand{
+			*Created.Object, "Name", std::string("ReplicatedCustom")
+		}, ScriptSecurityContext::CoreTrusted()).Succeeded() && Started.Session->ApplyAvailable().Succeeded(),
+			"runtime construction and create journal accept a canonical custom class name under mutation authority");
+		auto ReceiverCreated = Started.Session->GetReceiverRoot()->FindFirstChild("ReplicatedCustom", false);
+		Check(ReceiverCreated && ReceiverCreated->GetClassName() == "Game.CombatFolder" &&
+			std::get<int>(ReceiverCreated->GetCustomClassPropertyValue(ParentId, "Health")) == 100,
+			"journal Create carries stable custom class identity/version and preserves sparse defaults");
+		const auto ReceiverCursor = Started.Session->GetCursor();
+		WireJournalRecord WrongKindCreate{
+			.Sequence = ReceiverCursor.NextSequence,
+			.Scope = WireObjectId::FromObjectId(ReceiverCursor.Scope),
+			.Operation = WireJournalOperation::Create,
+			.Object = {999999, 1},
+			.ClassName = "Game.CombatFolder",
+			.ClassSchemaId = SchemaId::FromEnumName("Game", "CombatState"),
+			.DefinitionVersion = 1,
+		};
+		Check(Started.Session->ApplyWireRecords({WrongKindCreate}).Status == ReplicationApplyStatus::ApplyRejected &&
+			Started.Session->GetCursor().NextSequence == ReceiverCursor.NextSequence,
+			"replication rejects wrong-kind custom class identity without advancing receiver state");
+
+		std::shared_ptr<Instance> Serializable = Game;
+		const auto Serialized = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Serializable);
+		Check(Serialized.find(ChildId.ToString()) != std::string::npos &&
+			Serialized.find(ParentId.ToString()) != std::string::npos && Serialized.find("\"Version\":4") != std::string::npos,
+			"persistence v4 stores custom class, declaring property identity, and exact definition versions");
+		auto OversizedPersistedVersion = nlohmann::ordered_json::parse(Serialized);
+		for (auto &Child : OversizedPersistedVersion["Children"])
+			if (Child["Name"] == "CustomCombatFolder")
+				Child["ClassDefinitionVersion"] = std::uint64_t{4294967297};
+		std::istringstream OversizedPersistedStream(OversizedPersistedVersion.dump());
+		Check(!InstanceSerialization::Deserialize(
+			InstanceSerialization::InstanceFormat::Json, OversizedPersistedStream
+		).Ok, "custom class persistence rejects oversized definition versions before uint32 narrowing");
+		std::istringstream Persisted(Serialized);
+		auto Loaded = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Persisted);
+		auto LoadedCustom = Loaded.Instance ? Loaded.Instance->FindFirstChild("CustomCombatFolder", false) : nullptr;
+		Check(Loaded.Ok && LoadedCustom && LoadedCustom->GetClassName() == "Game.CombatFolder" &&
+			std::get<int>(LoadedCustom->GetCustomClassPropertyValue(ParentId, "Health")) == 60,
+			"persistence reconstructs the exact constructible custom class without base-class fallback");
+
+		Check(Custom->ApplyExtensionPropertyMutation(FolderExtensionId, 1, "Label", WireValue(std::string("Network")),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"custom-class replication fixture commits extension state");
+		network::ReplicationCoordinator NetworkCoordinator(Game);
+		auto NetworkBaseline = NetworkCoordinator.AddPeer({701, 1}, network::ReplicationEpoch(1));
+		network::ReplicaApplier NetworkReplica;
+		Check(NetworkBaseline.Succeeded() && NetworkReplica.ApplyFrame(*NetworkBaseline.Frame).Succeeded(),
+			"game replication baseline materializes custom classes against exact schema compatibility");
+		auto NetworkCustom = NetworkReplica.GetReplicaRoot()
+			? NetworkReplica.GetReplicaRoot()->FindFirstChild("CustomCombatFolder", false) : nullptr;
+		Check(NetworkCustom && NetworkCustom->GetClassName() == "Game.CombatFolder" &&
+			std::get<int>(NetworkCustom->GetCustomClassPropertyValue(ParentId, "Health")) == 60 &&
+			std::get<std::string>(NetworkCustom->GetExtensionPropertyValue(FolderExtensionId, "Label")) == "Network",
+			"game replication preserves custom identity, sparse custom properties, and Class Extension state");
+		Check(Gateway.Apply(UpdatePropertyCommand{Custom->GetObjectId(), "Health", 59},
+			ScriptSecurityContext::CoreTrusted()).Succeeded() &&
+			Custom->ApplyExtensionPropertyMutation(FolderExtensionId, 1, "Label", WireValue(std::string("Network2")),
+				ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"custom and extension incremental replication fixture mutates authoritative state");
+		auto NetworkDelta = NetworkCoordinator.ProduceIncremental({701, 1});
+		Check(NetworkDelta.Succeeded() && NetworkReplica.ApplyFrame(*NetworkDelta.Frame).Succeeded(),
+			"game replication applies custom and extension changes through typed replication operations");
+		NetworkCustom = NetworkReplica.GetReplicaRoot()
+			? NetworkReplica.GetReplicaRoot()->FindFirstChild("CustomCombatFolder", false) : nullptr;
+		Check(NetworkCustom && std::get<int>(NetworkCustom->GetCustomClassPropertyValue(ParentId, "Health")) == 59 &&
+			std::get<std::string>(NetworkCustom->GetExtensionPropertyValue(FolderExtensionId, "Label")) == "Network2",
+			"incremental game replication preserves exact custom and extension definition versions");
+
+		Check(Gateway.Apply(UpdatePropertyCommand{Custom->GetObjectId(), "Health", 100},
+			ScriptSecurityContext::CoreTrusted()).Succeeded() &&
+			Custom->GetCustomClassPropertyOverrides().empty(),
+			"writing a custom property default removes its physical override deterministically");
+		Journal.Clear();
+	}
+
+	void TestSerializationGoldenFixtures() {
+		using namespace gargantuan;
+		using namespace gargantuan::InstanceSerialization;
+
+		const auto ProjectMinimal = ReadSerializationFixture("project_v4_minimal.json");
+		auto MinimalRoot = std::make_shared<DataModel>();
+		MinimalRoot->SetName("FixtureProject");
+		MinimalRoot->SetArchivable(true);
+		std::shared_ptr<Instance> MinimalSerializable = MinimalRoot;
+		Check(
+			Serialize(InstanceFormat::Json, MinimalSerializable) == ProjectMinimal,
+			"minimal project fixture locks deterministic persistence v4 output"
+		);
+		std::istringstream MinimalInput(ProjectMinimal);
+		auto MinimalDecoded = Deserialize(InstanceFormat::Json, MinimalInput);
+		std::shared_ptr<Instance> MinimalDecodedRoot = MinimalDecoded.Instance;
+		Check(
+			MinimalDecoded.Ok && MinimalDecodedRoot &&
+				Serialize(InstanceFormat::Json, MinimalDecodedRoot) == ProjectMinimal,
+			"minimal project fixture decodes to semantic state and re-encodes canonically"
+		);
+
+		const auto ProjectComplex = ReadSerializationFixture("project_v4_complex.json");
+		std::istringstream ProjectInput(ProjectComplex);
+		auto ProjectDecoded = Deserialize(InstanceFormat::Json, ProjectInput);
+		std::shared_ptr<Instance> ProjectRoot = ProjectDecoded.Instance;
+		const auto ProjectChild = ProjectRoot && ProjectRoot->Children.size() == 1
+			? ProjectRoot->Children.front() : std::shared_ptr<Instance>{};
+		Check(
+			ProjectDecoded.Ok && ProjectChild && ProjectChild->GetName() == "FixtureCustom" &&
+				ProjectChild->GetAttributeValue("Health") == std::optional<WireValue>(12),
+			"complex project fixture decodes its child and Attribute semantic state"
+		);
+		// Project v4 child emission is gated by the root's non-persisted runtime Archivable flag.
+		// Reapply that existing serializer precondition without changing the durable format.
+		if (ProjectRoot) ProjectRoot->SetArchivable(true);
+		const auto ProjectReencoded = ProjectRoot ? Serialize(InstanceFormat::Json, ProjectRoot) : std::string{};
+		Check(
+			ProjectDecoded.Ok && ProjectRoot && ProjectReencoded == ProjectComplex,
+			"complex project fixture preserves Attributes, Tags, extensions, custom classes, and sparse state"
+		);
+
+		for (const auto Name : {"snapshot_v6_minimal.json", "snapshot_v6_complex.json"}) {
+			const auto Fixture = ReadSerializationFixture(Name);
+			auto Decoded = DeserializeSnapshot(Fixture);
+			Check(
+				Decoded.Succeeded() && SerializeSnapshot(*Decoded.Value) == Fixture,
+				"snapshot fixtures decode to semantic state and re-encode canonically"
+			);
+			#ifdef GARGANTUAN_WITH_GLAZE_SERIALIZATION_PROTOTYPE
+			auto GlazeDecoded = GlazePrototype::DecodeSnapshot(Fixture);
+			auto GlazeEncoded = GlazeDecoded ? GlazePrototype::EncodeSnapshot(*GlazeDecoded) :
+				SerializationResult<std::string>(std::unexpected(GlazeDecoded.error()));
+			Check(
+				GlazeDecoded.has_value() && GlazeEncoded.has_value() && *GlazeEncoded == Fixture,
+				"Glaze Snapshot prototype preserves golden canonical bytes"
+			);
+			#endif
+		}
+
+		const auto JournalFixture = ReadSerializationFixture("journal_v6_representative.json");
+		auto JournalDecoded = DeserializeWireJournalRecords(JournalFixture);
+		Check(
+			JournalDecoded.Succeeded() && SerializeWireJournalRecords(*JournalDecoded.Value) == JournalFixture,
+			"journal fixture preserves custom, extension, enum, and Tag wire semantics"
+		);
+		#ifdef GARGANTUAN_WITH_GLAZE_SERIALIZATION_PROTOTYPE
+		auto GlazeJournalDecoded = GlazePrototype::DecodeJournal(JournalFixture);
+		auto GlazeJournalEncoded = GlazeJournalDecoded ? GlazePrototype::EncodeJournal(*GlazeJournalDecoded) :
+			SerializationResult<std::string>(std::unexpected(GlazeJournalDecoded.error()));
+		Check(
+			GlazeJournalDecoded.has_value() && GlazeJournalEncoded.has_value() && *GlazeJournalEncoded == JournalFixture,
+			"Glaze Journal prototype preserves golden canonical bytes"
+		);
+		#endif
+
+		EditorHost Host("fixture-token");
+		Check(
+			Host.HandleRequest(ReadSerializationFixture("editorhost_v1_request.json")) ==
+				ReadSerializationFixture("editorhost_v1_response.json"),
+			"EditorHost request and response fixtures preserve the versioned JSON envelope"
+		);
+	}
+
+	void TestProjectCreationJsonNames() {
+		using Json = nlohmann::ordered_json;
+		using namespace gargantuan;
+		const auto TemporaryRoot = std::filesystem::temp_directory_path() /
+			("gargantuan-project-name-" + std::to_string(
+				std::chrono::steady_clock::now().time_since_epoch().count()
+			));
+		struct TemporaryProjectCleanup {
+			std::filesystem::path Root;
+			~TemporaryProjectCleanup() { std::filesystem::remove_all(Root); }
+		} Cleanup{TemporaryRoot};
+
+		const std::vector<std::string> Names{
+			"Ordinary Project",
+			"Quoted \"Project\"",
+			R"(Backslash\Project)",
+			"Unicode \xE2\x98\x83",
+			"Line\nTab\tControl\x01",
+		};
+		for (std::size_t Index = 0; Index < Names.size(); ++Index) {
+			const auto CaseRoot = TemporaryRoot / std::to_string(Index);
+			std::filesystem::create_directories(CaseRoot);
+			DiskFilesystem Filesystem(CaseRoot);
+			auto Created = Project::fromInit(&Filesystem, Names[Index]);
+			const auto Contents = Filesystem.ReadFileToString(Created.InstanceFilePath);
+			const auto Document = Json::parse(Contents, nullptr, false);
+			Check(
+				!Document.is_discarded() && Document.is_object() &&
+					Document.value("Name", std::string{}) == Names[Index],
+				"project creation JSON round-trips names through the canonical encoder"
+			);
+		}
+	}
+
 	void TestEditorHostProtocol() {
 		using Json = nlohmann::ordered_json;
 		using namespace gargantuan;
@@ -1895,7 +3411,30 @@ namespace {
 		} cleanup{temporaryRoot};
 		std::filesystem::create_directories(temporaryRoot / ".gargantuan");
 		std::ofstream project(temporaryRoot / ".gargantuan" / "project.instance.json", std::ios::binary);
-		project << R"({"Version":0,"Name":"EditorWorld","ClassName":"DataModel","Properties":{},"Children":[{"Name":"Editable","ClassName":"Folder","Properties":{},"Children":[]},{"Name":"Workspace","ClassName":"Workspace","Properties":{},"Children":[{"Name":"PickTarget","ClassName":"Part","Properties":{},"Children":[]}]}]})";
+		auto PersistedNode = [](std::string Name, std::string ClassName, SchemaId ClassId, Json Children) {
+			return Json{
+				{"Name", std::move(Name)}, {"ClassName", std::move(ClassName)},
+				{"ClassSchemaId", ClassId.ToString()}, {"ClassDefinitionVersion", 1},
+				{"Properties", Json::object()}, {"Attributes", Json::object()},
+				{"Extensions", Json::array()}, {"CustomProperties", Json::array()},
+				{"Tags", Json::array()}, {"Children", std::move(Children)},
+			};
+		};
+		Json WorkspaceChildren = Json::array({PersistedNode(
+			"PickTarget", "Part", SchemaId::FromNativeName("Engine", "Part"), Json::array()
+		)});
+		Json ProjectChildren = Json::array({
+			PersistedNode("Editable", "Folder", SchemaId::FromNativeName("Engine", "Folder"), Json::array()),
+			PersistedNode("CustomEditable", "Game.StudioFolder",
+				SchemaId::FromCustomClassName("Game", "StudioFolder"), Json::array()),
+			PersistedNode("Workspace", "Workspace", SchemaId::FromNativeName("Engine", "Workspace"),
+				std::move(WorkspaceChildren)),
+		});
+		auto ProjectDocument = PersistedNode(
+			"EditorWorld", "DataModel", SchemaId::FromNativeName("Engine", "DataModel"), std::move(ProjectChildren)
+		);
+		ProjectDocument["Version"] = 4;
+		project << ProjectDocument.dump();
 		project.close();
 		std::ofstream preRun(temporaryRoot / ".gargantuan" / "prerun.luau", std::ios::binary);
 		preRun << R"(Schema:RegisterEnum({
@@ -1903,6 +3442,20 @@ namespace {
 			Name = "CombatState",
 			Version = 1,
 			Items = { Idle = 0, Attacking = 1, Blocking = 2 },
+		})
+		Schema:RegisterExtension({
+			Namespace = "Game.Combat",
+			Name = "CombatProperties",
+			Version = 1,
+			Target = "Engine.BasePart",
+			Properties = { Damage = { Type = "Integer", Default = 0 } },
+		})
+		Schema:RegisterClass({
+			Namespace = "Game",
+			Name = "StudioFolder",
+			Version = 1,
+			Base = "Engine.Folder",
+			Properties = { Score = { Type = "Integer", Default = 10 } },
 		}))";
 		preRun.close();
 		const auto rejectedRoot = temporaryRoot / "rejected";
@@ -1993,7 +3546,7 @@ namespace {
 		}
 		auto schema = call("GetSchema", Json::object(), "test-token");
 		Check(
-			schema["Ok"].get<bool>() && schema["Result"]["SchemaDiscoveryVersion"] == 2 &&
+			schema["Ok"].get<bool>() && schema["Result"]["SchemaDiscoveryVersion"] == 4 &&
 				!schema["Result"]["Classes"].empty() && !schema["Result"]["Definitions"].empty(),
 			"EditorHost exposes versioned frozen schema discovery without removing the class adapter"
 		);
@@ -2005,12 +3558,36 @@ namespace {
 			projectSchema["Result"]["Definitions"].begin(), projectSchema["Result"]["Definitions"].end(),
 			[](const Json &definition) { return definition["CanonicalName"] == "Game.CombatState"; }
 		);
+		auto discoveredExtension = std::find_if(
+			projectSchema["Result"]["Definitions"].begin(), projectSchema["Result"]["Definitions"].end(),
+			[](const Json &definition) { return definition["CanonicalName"] == "Game.Combat.CombatProperties"; }
+		);
+		auto DiscoveredCustomClass = std::find_if(
+			projectSchema["Result"]["Definitions"].begin(), projectSchema["Result"]["Definitions"].end(),
+			[](const Json &Definition) { return Definition["CanonicalName"] == "Game.StudioFolder"; }
+		);
 		Check(
 			projectSchema["Ok"].get<bool>() && discoveredEnum != projectSchema["Result"]["Definitions"].end() &&
 				(*discoveredEnum)["Kind"] == "Enum" && (*discoveredEnum)["Provenance"] == "Game" &&
 				(*discoveredEnum)["Items"].size() == 3,
 			"EditorHost exposes immutable project enum metadata after PreRun publication"
 		);
+		Check(
+			discoveredExtension != projectSchema["Result"]["Definitions"].end() &&
+				(*discoveredExtension)["Kind"] == "Extension" &&
+				(*discoveredExtension)["TargetClassSchemaId"] ==
+					SchemaId::FromNativeName("Engine", "BasePart").ToString() &&
+				(*discoveredExtension)["Properties"].size() == 1 &&
+				(*discoveredExtension)["Properties"][0]["Default"]["Type"] == "Int",
+			"EditorHost schema discovery v4 exposes immutable bounded extension metadata"
+		);
+		Check(DiscoveredCustomClass != projectSchema["Result"]["Definitions"].end() &&
+			(*DiscoveredCustomClass)["Kind"] == "Class" &&
+			(*DiscoveredCustomClass)["ConstructionKind"] == "CustomData" &&
+			(*DiscoveredCustomClass)["NativeHostClassSchemaId"] ==
+				SchemaId::FromNativeName("Engine", "Folder").ToString() &&
+			(*DiscoveredCustomClass)["Properties"].size() == 1,
+			"EditorHost schema discovery exposes immutable custom class construction and property metadata");
 		const auto publishedGeneration = projectSchema["Result"]["RegistryGeneration"];
 		auto rejectedOpen = call("OpenProject", {{"Root", rejectedRoot.string()}}, "test-token");
 		Check(
@@ -2026,13 +3603,29 @@ namespace {
 				),
 			"failed project PreRun preserves the prior frozen schema and generation"
 		);
+		auto ClosedSnapshot = call("GetSnapshot", Json::object(), "test-token");
+		Check(
+			!ClosedSnapshot["Ok"].get<bool>() && ClosedSnapshot["Error"]["Code"] == "ProjectRequired",
+			"schema replacement closes the previous live world before running project PreRun"
+		);
+		auto Reopened = call("OpenProject", {{"Root", temporaryRoot.string()}}, "test-token");
+		Check(Reopened["Ok"].get<bool>(), "EditorHost can construct a fresh world after a rejected replacement");
 		auto snapshot = call("GetSnapshot", Json::object(), "test-token");
 		Check(snapshot["Ok"].get<bool>(), "EditorHost returns a cursor-paired snapshot");
 		auto &objects = snapshot["Result"]["Snapshot"]["Objects"];
 		auto editable = std::find_if(objects.begin(), objects.end(), [](const Json &object) {
 			return object["Name"] == "Editable";
 		});
+		auto extensionTarget = std::find_if(objects.begin(), objects.end(), [](const Json &object) {
+			return object["Name"] == "PickTarget";
+		});
+		auto CustomEditable = std::find_if(objects.begin(), objects.end(), [](const Json &Object) {
+			return Object["Name"] == "CustomEditable";
+		});
 		Check(editable != objects.end(), "EditorHost snapshot contains the project hierarchy");
+		Check(CustomEditable != objects.end() && (*CustomEditable)["ClassName"] == "Game.StudioFolder" &&
+			(*CustomEditable)["ClassSchemaId"] == SchemaId::FromCustomClassName("Game", "StudioFolder").ToString(),
+			"EditorHost snapshot carries stable custom class identity/version");
 		if (editable != objects.end()) {
 			auto mutation = call("SetProperty", {
 				{"Object", (*editable)["Id"]},
@@ -2081,6 +3674,82 @@ namespace {
 			Check(tagRemoved["Ok"].get<bool>() && tagRemoved["Result"]["Records"].size() == 1 &&
 				tagRemoved["Result"]["Records"][0]["Operation"] == "TagRemoved",
 				"EditorHost publishes one semantic TagRemoved record");
+		}
+		if (extensionTarget != objects.end() &&
+			discoveredExtension != projectSchema["Result"]["Definitions"].end()) {
+			auto extensionMutation = call("SetExtensionProperty", {
+				{"Object", (*extensionTarget)["Id"]},
+				{"ExtensionSchemaId", (*discoveredExtension)["SchemaId"]},
+				{"DefinitionVersion", 1},
+				{"Property", "Damage"},
+				{"Value", {{"Type", "Int"}, {"Value", 12}}},
+			}, "test-token");
+			Check(extensionMutation["Ok"].get<bool>(),
+				"EditorHost applies extension edits through the authoritative mutation gateway");
+			auto extensionChanges = call("PollChanges", Json::object(), "test-token");
+			Check(extensionChanges["Ok"].get<bool>() &&
+				extensionChanges["Result"]["Records"].size() == 1 &&
+				extensionChanges["Result"]["Records"][0]["Operation"] == "ExtensionPropertyUpdate" &&
+				extensionChanges["Result"]["Records"][0]["ExtensionSchemaId"] ==
+					(*discoveredExtension)["SchemaId"],
+				"EditorHost publishes one identity- and version-bearing extension journal record");
+			auto wrongVersion = call("SetExtensionProperty", {
+				{"Object", (*extensionTarget)["Id"]},
+				{"ExtensionSchemaId", (*discoveredExtension)["SchemaId"]},
+				{"DefinitionVersion", 2},
+				{"Property", "Damage"},
+				{"Value", {{"Type", "Int"}, {"Value", 13}}},
+			}, "test-token");
+			Check(!wrongVersion["Ok"].get<bool>(),
+				"EditorHost rejects extension definition-version mismatch");
+			auto OversizedExtensionVersion = call("SetExtensionProperty", {
+				{"Object", (*extensionTarget)["Id"]},
+				{"ExtensionSchemaId", (*discoveredExtension)["SchemaId"]},
+				{"DefinitionVersion", std::uint64_t{4294967297}},
+				{"Property", "Damage"},
+				{"Value", {{"Type", "Int"}, {"Value", 13}}},
+			}, "test-token");
+			Check(!OversizedExtensionVersion["Ok"].get<bool>() &&
+				OversizedExtensionVersion["Error"]["Code"] == "MalformedRequest",
+				"EditorHost rejects extension definition versions outside uint32 before conversion");
+			auto rejectedChanges = call("PollChanges", Json::object(), "test-token");
+			Check(rejectedChanges["Ok"].get<bool>() && rejectedChanges["Result"]["Records"].empty(),
+				"rejected extension edit emits no journal record");
+		}
+		if (CustomEditable != objects.end() && DiscoveredCustomClass != projectSchema["Result"]["Definitions"].end()) {
+			auto CustomMutation = call("SetCustomProperty", {
+				{"Object", (*CustomEditable)["Id"]},
+				{"DeclaringClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 1}, {"Property", "Score"},
+				{"Value", {{"Type", "Int"}, {"Value", 20}}},
+			}, "test-token");
+			Check(CustomMutation["Ok"].get<bool>(),
+				"EditorHost routes custom property edits through authoritative schema-aware mutation");
+			auto CustomChanges = call("PollChanges", Json::object(), "test-token");
+			Check(CustomChanges["Ok"].get<bool>() && CustomChanges["Result"]["Records"].size() == 1 &&
+				CustomChanges["Result"]["Records"][0]["Operation"] == "PropertyUpdate" &&
+				CustomChanges["Result"]["Records"][0]["DeclaringClassSchemaId"] ==
+					(*DiscoveredCustomClass)["SchemaId"],
+				"EditorHost publishes a stable declaring-class identity on custom property journal updates");
+			auto WrongCustomVersion = call("SetCustomProperty", {
+				{"Object", (*CustomEditable)["Id"]},
+				{"DeclaringClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 2}, {"Property", "Score"},
+				{"Value", {{"Type", "Int"}, {"Value", 21}}},
+			}, "test-token");
+			Check(!WrongCustomVersion["Ok"].get<bool>() &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+				"EditorHost rejects custom class version mismatch without journaling");
+			auto OversizedCustomVersion = call("SetCustomProperty", {
+				{"Object", (*CustomEditable)["Id"]},
+				{"DeclaringClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", std::uint64_t{4294967297}}, {"Property", "Score"},
+				{"Value", {{"Type", "Int"}, {"Value", 21}}},
+			}, "test-token");
+			Check(!OversizedCustomVersion["Ok"].get<bool>() &&
+				OversizedCustomVersion["Error"]["Code"] == "MalformedRequest" &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+				"EditorHost rejects custom definition versions outside uint32 without mutation or journaling");
 		}
 
 		auto captureBeforeConfiguration = call("CaptureViewport", Json::object(), "test-token");
@@ -2149,6 +3818,168 @@ namespace {
 		Check(std::string(lua_tostring(L, -1)) == "direct Luau error", "native guard preserves Luau diagnostics");
 		lua_close(L);
 	}
+
+	void TestLuauEmbeddingCompatibility() {
+		using namespace gargantuan;
+		static_assert(LUA_VECTOR_DOUBLE == 0);
+		static_assert(LUA_VECTOR_SIZE == 3);
+		static_assert(std::is_same_v<LUA_VECTOR_TYPE, float>);
+
+		auto game = std::make_shared<DataModel>();
+		ScriptEngine engine(game);
+		lua_State *L = engine.L;
+		Check(engine.CompileOptions.vectorPrecision == 0,
+			"Luau compiler vector precision matches the float-vector VM");
+
+		auto Load = [&](lua_State *State, std::string_view Source, const char *Name) -> int {
+			size_t BytecodeSize = 0;
+			char *Bytecode = luau_compile(Source.data(), Source.size(), &engine.CompileOptions, &BytecodeSize);
+			if (!Bytecode) return LUA_ERRSYNTAX;
+			const auto Status = luau_load(State, Name, Bytecode, BytecodeSize, 0);
+			std::free(Bytecode);
+			return Status;
+		};
+
+		lua_settop(L, 0);
+		Check(Load(L, "return Vector3.new(1, 0, 0):Cross(Vector3.new(0, 1, 0)), type(Vector3.zero)",
+			"luau-compatibility") == LUA_OK, "Luau compiler bytecode loads into the matching VM");
+		Check(lua_pcall(L, 0, 2, 0) == LUA_OK, "compiled Luau executes successfully");
+		const auto *Vector = lua_tovector(L, -2);
+		Check(Vector && Vector[0] == 0.0f && Vector[1] == 0.0f && Vector[2] == 1.0f,
+			"native Vector3 values retain three float components");
+		Check(std::string_view(lua_tostring(L, -1)) == "vector", "Vector3 retains Luau's native vector representation");
+
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			local Value = 2 * Vector2.new(1, 2)
+			local InvalidOk = pcall(function() return "wrong" * Vector2.new(1, 2) end)
+			local OrderingOk = pcall(function() return Vector2.zero < Vector2.one end)
+			return Value.X, Value.Y, Vector2.new(1, 2):Cross(Vector2.new(3, 4)),
+				Vector2.new(1, 2):FuzzyEq(Vector2.new(1.00001, 1.99999), 0.0001),
+				InvalidOk, OrderingOk, type(Value)
+		)", "luau-vector2-safety") == LUA_OK && lua_pcall(L, 0, 7, 0) == LUA_OK,
+			"Vector2 arithmetic executes through the real Luau userdata boundary");
+		Check(lua_tonumber(L, -7) == 2.0 && lua_tonumber(L, -6) == 4.0 && lua_tonumber(L, -5) == -2.0,
+			"Vector2 scalar-left multiplication and Cross return exact expected values");
+		Check(lua_toboolean(L, -4) && !lua_toboolean(L, -3) && !lua_toboolean(L, -2) &&
+			std::string_view(lua_tostring(L, -1)) == "userdata",
+			"Vector2 FuzzyEq succeeds while invalid multiplication and ordering fail as Luau errors");
+
+		auto Vector2AttributePart = std::make_shared<Folder>();
+		Vector2AttributePart->SetParent(game);
+		StackValue<std::shared_ptr<Folder>>::Push(L, Vector2AttributePart);
+		lua_setglobal(L, "Vector2AttributePart");
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			Vector2AttributePart:SetAttribute("Offset", Vector2.new(10, 20))
+			local Value = Vector2AttributePart:GetAttribute("Offset")
+			return Value.X, Value.Y
+		)", "luau-vector2-attribute") == LUA_OK && lua_pcall(L, 0, 2, 0) == LUA_OK,
+			"Luau stores and retrieves a Vector2 Attribute through MutationGateway");
+		Check(lua_tonumber(L, -2) == 10.0 && lua_tonumber(L, -1) == 20.0 &&
+			Vector2AttributePart->GetAttributeValue("Offset") == std::optional<WireValue>(WireVector2{10.0f, 20.0f}),
+			"Luau Vector2 Attribute access retains exact component values");
+
+		lua_settop(L, 0);
+		Check(Load(L, "local =", "luau-syntax-error") != LUA_OK, "Luau syntax errors fail during bytecode loading");
+		lua_settop(L, 0);
+		Check(Load(L, "error('runtime failure')", "luau-runtime-error") == LUA_OK,
+			"valid runtime-error source compiles");
+		Check(lua_pcall(L, 0, 0, 0) != LUA_OK, "Luau runtime errors remain protected-call failures");
+
+		lua_settop(L, 0);
+		Check(Load(L,
+			"return coroutine.create(function() coroutine.yield('paused'); return 'done' end)",
+			"luau-coroutine") == LUA_OK && lua_pcall(L, 0, 1, 0) == LUA_OK,
+			"Luau coroutine source compiles and returns a thread");
+		lua_State *Coroutine = lua_tothread(L, -1);
+		Check(Coroutine && lua_resume(Coroutine, L, 0) == LUA_YIELD &&
+			std::string_view(lua_tostring(Coroutine, -1)) == "paused", "Luau coroutine yields through the native API");
+		lua_settop(Coroutine, 0);
+		Check(lua_resume(Coroutine, L, 0) == LUA_OK && std::string_view(lua_tostring(Coroutine, -1)) == "done",
+			"Luau coroutine resumes to completion");
+
+		lua_settop(L, 0);
+		lua_State *Sandboxed = lua_newthread(L);
+		const int ThreadReference = lua_ref(L, -1);
+		lua_pop(L, 1);
+		luaL_sandboxthread(Sandboxed);
+		Check(Load(Sandboxed, "return 42", "luau-sandbox-thread") == LUA_OK &&
+			lua_resume(Sandboxed, L, 0) == LUA_OK && lua_tonumber(Sandboxed, -1) == 42,
+			"sandboxed Luau threads execute compiled bytecode");
+		Check(lua_unref(L, ThreadReference) == LUA_NOREF,
+			"Luau 0.734 thread reference cleanup returns LUA_NOREF");
+
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			LuauTaskResult = 0
+			task.defer(function() LuauTaskResult += 1 end)
+			task.delay(0, function() LuauTaskResult += 2 end)
+			task.spawn(function() task.wait(0); LuauTaskResult += 4 end)
+		)", "luau-task") == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK,
+			"task scheduling source executes");
+		engine.Threads.Step();
+		engine.Threads.Step();
+		lua_getglobal(L, "LuauTaskResult");
+		Check(lua_tonumber(L, -1) == 7, "task.defer, task.delay, and task.wait resume correctly");
+
+		lua_settop(L, 0);
+		lua_pushcfunction(L, [](lua_State *State) {
+			lua_pushboolean(
+				State,
+				GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::MutateDataModel)
+			);
+			return 1;
+		}, "HasTaskMutationAuthority");
+		lua_setglobal(L, "HasTaskMutationAuthority");
+		{
+			ScriptSecurityScope Scope({ScriptExecutionDomain::Client, {ScriptCapability::NetworkReceive}});
+			Check(Load(L, R"(
+				DeferredTaskCanMutate = nil
+				DelayedTaskCanMutate = nil
+				WaitTaskCanMutate = nil
+				task.defer(function() DeferredTaskCanMutate = HasTaskMutationAuthority() end)
+				task.delay(0, function() DelayedTaskCanMutate = HasTaskMutationAuthority() end)
+				task.spawn(function()
+					task.wait(0)
+					WaitTaskCanMutate = HasTaskMutationAuthority()
+				end)
+			)", "luau-task-security") == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK,
+				"restricted task scheduling source executes");
+		}
+		engine.Threads.Step();
+		engine.Threads.Step();
+		for (const char *Name : {"DeferredTaskCanMutate", "DelayedTaskCanMutate", "WaitTaskCanMutate"}) {
+			lua_getglobal(L, Name);
+			Check(!lua_toboolean(L, -1), "task continuation preserves its originating restricted capability context");
+			lua_pop(L, 1);
+		}
+
+		lua_settop(L, 0);
+		const auto SignalLoadStatus = Load(L, R"(
+			local SignalValue = Signal.new()
+			local Result = 0
+			local Connection = SignalValue:Connect(function(Value) Result += Value end)
+			SignalValue:Fire(2)
+			Connection:Disconnect()
+			SignalValue:Fire(4)
+			SignalValue:Once(function(Value) Result += Value end)
+			SignalValue:Fire(8)
+			SignalValue:Fire(16)
+			SignalResult = Result
+			Connection = nil
+		)", "luau-signal");
+		const auto SignalExecutionStatus = SignalLoadStatus == LUA_OK ? lua_pcall(L, 0, 0, 0) : SignalLoadStatus;
+		if (SignalExecutionStatus != LUA_OK)
+			std::cerr << "Luau Signal regression diagnostic: " <<
+				(lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown Luau error") << '\n';
+		Check(SignalExecutionStatus == LUA_OK,
+			"Signal callbacks and userdata garbage collection execute without native failure");
+		lua_gc(L, LUA_GCCOLLECT, 0);
+		lua_getglobal(L, "SignalResult");
+		Check(lua_tonumber(L, -1) == 10, "Signal Connect, Once, Fire, and Disconnect preserve callback semantics");
+		lua_settop(L, 0);
+	}
 }
 
 int main() {
@@ -2168,7 +3999,10 @@ int main() {
 	TestRuntimeSchemaRegistry();
 	TestRuntimeSchemaLifecycle();
 	TestCustomEnumPreRun();
+	TestClassExtensionSchema();
+	TestCustomClassSchema();
 	TestRenderSnapshotExtraction();
+	TestRenderBackendBoundary();
 	TestScriptSecurityModel();
 	TestMutationGateway();
 	TestInstanceAttributes();
@@ -2176,9 +4010,15 @@ int main() {
 	TestBoundedJournalCursor();
 	TestSnapshotBaseline();
 	TestWireJournalAndLoopbackReplication();
+	TestProtocolInputHardening();
 	TestSharedFrameRing();
+	TestClassExtensionRuntime();
+	TestCustomClassRuntime();
+	TestSerializationGoldenFixtures();
+	TestProjectCreationJsonNames();
 	TestEditorHostProtocol();
 	TestLuauExceptionBoundary();
+	TestLuauEmbeddingCompatibility();
 	if (Failures == 0) std::cout << "All foundation tests passed\n";
 	return Failures == 0 ? 0 : 1;
 }

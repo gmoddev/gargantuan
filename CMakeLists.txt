@@ -100,11 +100,36 @@ add_subdirectory(vendor/sdl_ttf SYSTEM)
 ################################################################################
 
 option(GARGANTUAN_TRACY "Compile in the Tracy client" OFF)
+option(GARGANTUAN_BUILD_RENDERER_BENCHMARKS "Build the manual renderer feasibility benchmark" ON)
+option(GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS "Build the serialization baseline benchmark" ON)
+option(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE "Build the private Glaze codec evaluation targets" OFF)
+option(GARGANTUAN_WITH_GNS "Build the optional GameNetworkingSockets transport adapter" OFF)
+set(GARGANTUAN_FILAMENT_ROOT "" CACHE PATH "External Filament SDK root for the experimental renderer benchmark")
+set(GARGANTUAN_WITH_FILAMENT OFF)
+if(GARGANTUAN_FILAMENT_ROOT)
+	if(NOT WIN32 OR NOT MSVC)
+		message(FATAL_ERROR "The experimental Filament v1.71.5 benchmark integration currently supports only 64-bit MSVC Windows builds")
+	endif()
+	if(MSVC_VERSION LESS 1950)
+		message(FATAL_ERROR "The official Filament v1.71.5 Windows SDK requires an MSVC 19.50-compatible standard library ABI")
+	endif()
+	if(NOT EXISTS "${GARGANTUAN_FILAMENT_ROOT}/include/filament/Engine.h")
+		message(FATAL_ERROR "GARGANTUAN_FILAMENT_ROOT does not contain Filament headers")
+	endif()
+	if(NOT EXISTS "${GARGANTUAN_FILAMENT_ROOT}/bin/matc.exe")
+		message(FATAL_ERROR "GARGANTUAN_FILAMENT_ROOT does not contain the matching matc tool")
+	endif()
+	set(GARGANTUAN_WITH_FILAMENT ON)
+endif()
 set(TRACY_ENABLE ${GARGANTUAN_TRACY} CACHE BOOL "" FORCE)
 set(TRACY_ON_DEMAND ON CACHE BOOL "" FORCE)
 set(TRACY_ONLY_LOCALHOST ON CACHE BOOL "" FORCE)
 set(TRACY_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 add_subdirectory(vendor/tracy)
+
+if(GARGANTUAN_WITH_GNS)
+	include(cmake/GameNetworkingSockets.cmake)
+endif()
 
 option(
 	GARGANTUAN_TRACY_TOOLS
@@ -141,6 +166,11 @@ file(GLOB_RECURSE GARGANTUAN_SOURCES CONFIGURE_DEPENDS
 	"src/*.hpp"
 )
 list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Main.cpp")
+list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/serialization/GlazePrototype.cpp")
+if(NOT GARGANTUAN_WITH_FILAMENT)
+	list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/render/FilamentRenderer.cpp")
+endif()
+list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/network/GameNetworkingSocketsTransport.cpp")
 
 add_library(gargantuan_core OBJECT ${GARGANTUAN_SOURCES})
 add_executable(gargantuan "src/Main.cpp" ${SHADER_OUTPUTS})
@@ -161,11 +191,52 @@ target_include_directories(gargantuan_core PUBLIC
 	"include"
 )
 
+if(GARGANTUAN_WITH_FILAMENT)
+	set(FILAMENT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/filament")
+	set(FILAMENT_GENERATED_MATERIAL "${FILAMENT_GENERATED_DIR}/GargantuanBenchmarkMaterial.h")
+	file(MAKE_DIRECTORY "${FILAMENT_GENERATED_DIR}")
+	add_custom_command(
+		OUTPUT "${FILAMENT_GENERATED_MATERIAL}"
+		COMMAND "${GARGANTUAN_FILAMENT_ROOT}/bin/matc.exe"
+			--platform desktop
+			--api opengl
+			--api vulkan
+			--variant-filter=dynamicLighting,shadowReceiver,skinning,vsm,fog,ssr,stereo
+			--output-format header
+			--output "${FILAMENT_GENERATED_MATERIAL}"
+			"${CMAKE_CURRENT_SOURCE_DIR}/assets/filament/benchmark.mat"
+		MAIN_DEPENDENCY "${CMAKE_CURRENT_SOURCE_DIR}/assets/filament/benchmark.mat"
+		COMMENT "Compiling the experimental Filament benchmark material"
+		VERBATIM
+	)
+	target_sources(gargantuan_core PRIVATE "${FILAMENT_GENERATED_MATERIAL}")
+	target_include_directories(gargantuan_core SYSTEM PRIVATE
+		"${GARGANTUAN_FILAMENT_ROOT}/include"
+		"${FILAMENT_GENERATED_DIR}"
+	)
+	target_compile_definitions(gargantuan_core PUBLIC GARGANTUAN_WITH_FILAMENT=1)
+
+	if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+		set(FILAMENT_RUNTIME_VARIANT mdd)
+	else()
+		set(FILAMENT_RUNTIME_VARIANT md)
+	endif()
+	set(FILAMENT_LIBRARY_DIR "${GARGANTUAN_FILAMENT_ROOT}/lib/x86_64/${FILAMENT_RUNTIME_VARIANT}")
+	foreach(FILAMENT_LIBRARY filament backend filaflat filabridge utils zstd bluegl bluevk smol-v)
+		if(NOT EXISTS "${FILAMENT_LIBRARY_DIR}/${FILAMENT_LIBRARY}.lib")
+			message(FATAL_ERROR "Filament library is missing: ${FILAMENT_LIBRARY_DIR}/${FILAMENT_LIBRARY}.lib")
+		endif()
+		target_link_libraries(gargantuan_core PUBLIC "${FILAMENT_LIBRARY_DIR}/${FILAMENT_LIBRARY}.lib")
+	endforeach()
+	if(WIN32)
+		target_link_libraries(gargantuan_core PUBLIC opengl32 gdi32 user32 shlwapi)
+	endif()
+endif()
+
 target_include_directories(gargantuan_core SYSTEM PUBLIC
 	"vendor/argparse/include"
 	"vendor/box3d/include"
 	"vendor/glm/glm"
-	"vendor/glaze/include"
 	"vendor/luau/Ast/include"
 	"vendor/luau/CodeGen/include"
 	"vendor/luau/Common/include"
@@ -191,8 +262,6 @@ target_link_libraries(gargantuan_core
 		SDL3_image-static
 		box3d::box3d
 		glm
-		glaze::glaze
-		nlohmann_json
 		Luau.Compiler
 		Luau.CodeGen
 		Luau.Ast
@@ -200,16 +269,102 @@ target_link_libraries(gargantuan_core
 		Luau.Require
 		Luau.Config
 		Tracy::TracyClient
+	PRIVATE
+		nlohmann_json
 )
+
+if(GARGANTUAN_WITH_GNS)
+	add_library(gargantuan_gns_transport STATIC
+		"src/network/GameNetworkingSocketsTransport.cpp"
+	)
+	target_compile_features(gargantuan_gns_transport PUBLIC cxx_std_23)
+	target_compile_definitions(gargantuan_gns_transport PUBLIC GARGANTUAN_WITH_GNS=1)
+	target_include_directories(gargantuan_gns_transport PUBLIC "include")
+	target_link_libraries(gargantuan_gns_transport PUBLIC GameNetworkingSockets::static)
+	if(MSVC)
+		target_compile_options(gargantuan_gns_transport PRIVATE /EHsc)
+	endif()
+endif()
 
 include(CTest)
 if(BUILD_TESTING)
+	if(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE)
+		if(MSVC AND MSVC_VERSION LESS 1950)
+			message(FATAL_ERROR "The pinned Glaze prototype requires MSVC 19.50 or newer")
+		endif()
+		add_library(gargantuan_glaze_serialization_prototype STATIC
+			"src/serialization/GlazePrototype.cpp"
+		)
+		target_compile_features(gargantuan_glaze_serialization_prototype PRIVATE cxx_std_23)
+		target_include_directories(gargantuan_glaze_serialization_prototype PRIVATE "src" "include")
+		target_link_libraries(gargantuan_glaze_serialization_prototype PRIVATE gargantuan_core glaze::glaze)
+		if(MSVC)
+			target_compile_options(gargantuan_glaze_serialization_prototype PRIVATE /EHsc)
+		endif()
+		add_executable(gargantuan_glaze_serialization_tests "tests/GlazeSerializationTests.cpp")
+		target_link_libraries(gargantuan_glaze_serialization_tests PRIVATE
+			gargantuan_core
+			gargantuan_glaze_serialization_prototype
+		)
+		add_test(NAME GlazeSerializationTests COMMAND gargantuan_glaze_serialization_tests)
+	endif()
 	add_executable(gargantuan_foundation_tests "tests/FoundationTests.cpp")
-	target_link_libraries(gargantuan_foundation_tests PRIVATE gargantuan_core)
+	target_link_libraries(gargantuan_foundation_tests PRIVATE gargantuan_core nlohmann_json)
+	if(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE)
+		target_compile_definitions(gargantuan_foundation_tests PRIVATE GARGANTUAN_WITH_GLAZE_SERIALIZATION_PROTOTYPE=1)
+		target_link_libraries(gargantuan_foundation_tests PRIVATE gargantuan_glaze_serialization_prototype)
+	endif()
+	add_executable(gargantuan_physics_backend_tests "tests/PhysicsBackendTests.cpp")
+	target_link_libraries(gargantuan_physics_backend_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_prerun_bootstrap_tests "tests/PreRunBootstrapTests.cpp")
 	target_link_libraries(gargantuan_prerun_bootstrap_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_attributes_tags_profile "tests/AttributesTagsProfile.cpp")
 	target_link_libraries(gargantuan_attributes_tags_profile PRIVATE gargantuan_core)
+	add_executable(gargantuan_networking_contract_tests "tests/NetworkingContractsTests.cpp")
+	target_link_libraries(gargantuan_networking_contract_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_simulated_transport_tests "tests/SimulatedTransportTests.cpp")
+	target_link_libraries(gargantuan_simulated_transport_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_scheduler_contract_tests "tests/SchedulerContractTests.cpp")
+	target_link_libraries(gargantuan_scheduler_contract_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_replication_tests "tests/ReplicationTests.cpp")
+	target_link_libraries(gargantuan_replication_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_remote_tests "tests/RemoteTests.cpp")
+	target_link_libraries(gargantuan_remote_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_remote_luau_tests "tests/RemoteLuauTests.cpp")
+	target_link_libraries(gargantuan_remote_luau_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_replication_benchmark "tests/ReplicationBenchmark.cpp")
+	target_link_libraries(gargantuan_replication_benchmark PRIVATE gargantuan_core)
+	add_executable(gargantuan_remote_benchmark "tests/RemoteBenchmark.cpp")
+	target_link_libraries(gargantuan_remote_benchmark PRIVATE gargantuan_core)
+	if(GARGANTUAN_WITH_GNS)
+		add_executable(gargantuan_real_transport_tests "tests/GameNetworkingSocketsTransportTests.cpp")
+		target_link_libraries(gargantuan_real_transport_tests PRIVATE
+			gargantuan_core
+			gargantuan_gns_transport
+		)
+		add_executable(gargantuan_remote_real_transport_tests "tests/RemoteGnsTests.cpp")
+		target_link_libraries(gargantuan_remote_real_transport_tests PRIVATE
+			gargantuan_core
+			gargantuan_gns_transport
+		)
+	endif()
+	if(GARGANTUAN_BUILD_RENDERER_BENCHMARKS)
+		add_executable(gargantuan_renderer_benchmark "tests/RendererBenchmark.cpp")
+		target_link_libraries(gargantuan_renderer_benchmark PRIVATE gargantuan_core)
+	endif()
+	if(GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS)
+		add_executable(gargantuan_serialization_benchmark "tests/SerializationBenchmark.cpp")
+		target_link_libraries(gargantuan_serialization_benchmark PRIVATE gargantuan_core)
+		if(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE)
+			target_compile_definitions(gargantuan_serialization_benchmark PRIVATE GARGANTUAN_WITH_GLAZE_SERIALIZATION_PROTOTYPE=1)
+			target_link_libraries(gargantuan_serialization_benchmark PRIVATE gargantuan_glaze_serialization_prototype)
+		endif()
+		add_test(NAME SerializationBenchmarkSmoke COMMAND gargantuan_serialization_benchmark)
+	endif()
+	if(GARGANTUAN_WITH_FILAMENT)
+		add_executable(gargantuan_filament_renderer_tests "tests/FilamentRendererTests.cpp")
+		target_link_libraries(gargantuan_filament_renderer_tests PRIVATE gargantuan_core)
+	endif()
 	if(WIN32)
 		add_custom_command(TARGET gargantuan_foundation_tests POST_BUILD
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -226,9 +381,127 @@ if(BUILD_TESTING)
 				"$<TARGET_FILE:SDL3::SDL3>"
 				"$<TARGET_FILE_DIR:gargantuan_attributes_tags_profile>"
 		)
+		add_custom_command(TARGET gargantuan_physics_backend_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_physics_backend_tests>"
+		)
+		add_custom_command(TARGET gargantuan_networking_contract_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_networking_contract_tests>"
+		)
+		add_custom_command(TARGET gargantuan_simulated_transport_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_simulated_transport_tests>"
+		)
+		add_custom_command(TARGET gargantuan_scheduler_contract_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_scheduler_contract_tests>"
+		)
+		add_custom_command(TARGET gargantuan_replication_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_replication_tests>"
+		)
+		add_custom_command(TARGET gargantuan_remote_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_remote_tests>"
+		)
+		add_custom_command(TARGET gargantuan_remote_luau_tests POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_remote_luau_tests>"
+		)
+		add_custom_command(TARGET gargantuan_replication_benchmark POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_replication_benchmark>"
+		)
+		add_custom_command(TARGET gargantuan_remote_benchmark POST_BUILD
+			COMMAND ${CMAKE_COMMAND} -E copy_if_different
+				"$<TARGET_FILE:SDL3::SDL3>"
+				"$<TARGET_FILE_DIR:gargantuan_remote_benchmark>"
+		)
+		if(GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS)
+			add_custom_command(TARGET gargantuan_serialization_benchmark POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"$<TARGET_FILE:SDL3::SDL3>"
+					"$<TARGET_FILE_DIR:gargantuan_serialization_benchmark>"
+			)
+		endif()
+		if(GARGANTUAN_WITH_GNS)
+			add_custom_command(TARGET gargantuan_real_transport_tests POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"$<TARGET_FILE:SDL3::SDL3>"
+					"$<TARGET_FILE_DIR:gargantuan_real_transport_tests>"
+			)
+			add_custom_command(TARGET gargantuan_remote_real_transport_tests POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"$<TARGET_FILE:SDL3::SDL3>"
+					"$<TARGET_FILE_DIR:gargantuan_remote_real_transport_tests>"
+			)
+			set(GARGANTUAN_PROTOBUF_RUNTIMES "")
+			if(TARGET protobuf::libprotobuf)
+				list(APPEND GARGANTUAN_PROTOBUF_RUNTIMES "$<TARGET_FILE:protobuf::libprotobuf>")
+			elseif(DEFINED Protobuf_DIR)
+				get_filename_component(GARGANTUAN_PROTOBUF_PACKAGE_ROOT "${Protobuf_DIR}/../.." ABSOLUTE)
+				if(EXISTS "${GARGANTUAN_PROTOBUF_PACKAGE_ROOT}/bin/libprotobuf.dll")
+					list(APPEND GARGANTUAN_PROTOBUF_RUNTIMES "${GARGANTUAN_PROTOBUF_PACKAGE_ROOT}/bin/libprotobuf.dll")
+				endif()
+				if(EXISTS "${GARGANTUAN_PROTOBUF_PACKAGE_ROOT}/debug/bin/libprotobufd.dll")
+					list(APPEND GARGANTUAN_PROTOBUF_RUNTIMES "${GARGANTUAN_PROTOBUF_PACKAGE_ROOT}/debug/bin/libprotobufd.dll")
+				endif()
+			endif()
+			foreach(GARGANTUAN_PROTOBUF_RUNTIME IN LISTS GARGANTUAN_PROTOBUF_RUNTIMES)
+				add_custom_command(TARGET gargantuan_real_transport_tests POST_BUILD
+					COMMAND ${CMAKE_COMMAND} -E copy_if_different
+						"${GARGANTUAN_PROTOBUF_RUNTIME}"
+						"$<TARGET_FILE_DIR:gargantuan_real_transport_tests>"
+				)
+				add_custom_command(TARGET gargantuan_remote_real_transport_tests POST_BUILD
+					COMMAND ${CMAKE_COMMAND} -E copy_if_different
+						"${GARGANTUAN_PROTOBUF_RUNTIME}"
+						"$<TARGET_FILE_DIR:gargantuan_remote_real_transport_tests>"
+				)
+			endforeach()
+		endif()
+		if(GARGANTUAN_BUILD_RENDERER_BENCHMARKS)
+			add_custom_command(TARGET gargantuan_renderer_benchmark POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"$<TARGET_FILE:SDL3::SDL3>"
+					"$<TARGET_FILE_DIR:gargantuan_renderer_benchmark>"
+			)
+		endif()
+		if(GARGANTUAN_WITH_FILAMENT)
+			add_custom_command(TARGET gargantuan_filament_renderer_tests POST_BUILD
+				COMMAND ${CMAKE_COMMAND} -E copy_if_different
+					"$<TARGET_FILE:SDL3::SDL3>"
+					"$<TARGET_FILE_DIR:gargantuan_filament_renderer_tests>"
+			)
+		endif()
 	endif()
 	add_test(NAME gargantuan_foundation COMMAND gargantuan_foundation_tests)
+	add_test(NAME gargantuan_physics_backend COMMAND gargantuan_physics_backend_tests)
 	add_test(NAME gargantuan_prerun_bootstrap COMMAND gargantuan_prerun_bootstrap_tests)
+	add_test(NAME gargantuan_networking_contracts COMMAND gargantuan_networking_contract_tests)
+	add_test(NAME gargantuan_simulated_transport COMMAND gargantuan_simulated_transport_tests)
+	add_test(NAME gargantuan_scheduler_contract COMMAND gargantuan_scheduler_contract_tests)
+	add_test(NAME gargantuan_replication COMMAND gargantuan_replication_tests)
+	add_test(NAME gargantuan_remote COMMAND gargantuan_remote_tests)
+	add_test(NAME gargantuan_remote_luau COMMAND gargantuan_remote_luau_tests)
+	add_test(NAME gargantuan_replication_benchmark_smoke COMMAND gargantuan_replication_benchmark)
+	add_test(NAME gargantuan_remote_benchmark_smoke COMMAND gargantuan_remote_benchmark)
+	if(GARGANTUAN_WITH_GNS)
+		add_test(NAME gargantuan_real_transport COMMAND gargantuan_real_transport_tests)
+		add_test(NAME gargantuan_remote_real_transport COMMAND gargantuan_remote_real_transport_tests)
+	endif()
+	if(GARGANTUAN_WITH_FILAMENT)
+		add_test(NAME gargantuan_filament_renderer COMMAND gargantuan_filament_renderer_tests)
+	endif()
 endif()
 
 if(WIN32)
