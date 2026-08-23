@@ -1,11 +1,15 @@
 #include "gargantuan/classes/DataModel.hpp"
 
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
+#include "gargantuan/services/ActionMap.hpp"
+#include "gargantuan/services/AssetService.hpp"
+#include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/ProcessService.hpp"
 #include "gargantuan/services/RunService.hpp"
 #include "gargantuan/services/Tags.hpp"
 #include "gargantuan/services/UserInputService.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "gargantuan/runtime/ProtocolInput.hpp"
 
 #include <limits>
 #include <stdexcept>
@@ -72,6 +76,19 @@ namespace gargantuan {
 		return false;
 	}
 
+	bool DataModel::CanAdoptInstances(std::size_t Count) const {
+		return Count <= MaximumPersistenceObjects && OwnedInstanceCount <= MaximumPersistenceObjects - Count;
+	}
+
+	void DataModel::AdoptInstances(std::size_t Count) {
+		if (!CanAdoptInstances(Count)) throw std::length_error("DataModel object-count limit would be exceeded");
+		OwnedInstanceCount += Count;
+	}
+
+	void DataModel::ReleaseInstance() noexcept {
+		if (OwnedInstanceCount > 1) --OwnedInstanceCount;
+	}
+
 	void DataModel::InitializeLoadedProjectRevision() {
 		AuthoritativeRevision = InitialProjectRevision;
 		Transactions.Reset();
@@ -93,6 +110,9 @@ namespace gargantuan {
 
 	const DataModel::ServiceDefinitions &DataModel::GetServiceDefinitions() const {
 		static const DataModel::ServiceDefinitions CONSTRUCTORS = {
+			{"ActionMap", SchemaId::FromNativeName("Engine", "ActionMap")},
+			{"AssetService", SchemaId::FromNativeName("Engine", "AssetService")},
+			{"Players", SchemaId::FromNativeName("Engine", "Players")},
 			{"ProcessService", SchemaId::FromNativeName("Engine", "ProcessService")},
 			{"RunService", SchemaId::FromNativeName("Engine", "RunService")},
 			{"Tags", SchemaId::FromNativeName("Engine", "Tags")},

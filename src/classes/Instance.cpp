@@ -1,10 +1,13 @@
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/ServiceProvider.hpp"
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
 #include "gargantuan/scripting/Userdata.hpp"
 #include "gargantuan/scripting/UserdataTag.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/runtime/ProtocolInput.hpp"
 #include "gargantuan/runtime/AttributeValidation.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
@@ -22,16 +25,33 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <format>
+#include <map>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 namespace gargantuan {
 	namespace {
+		std::string InstanceClassName(const Instance *InstanceValue) {
+			auto *Definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(InstanceValue));
+			if (!Definition) return "Instance";
+			return Definition->ConstructionKind == SchemaClassConstructionKind::CustomData
+				? Definition->CanonicalName : Definition->ClassName;
+		}
+		std::shared_ptr<Instance> ResolveServiceInstance(Instance *InstanceValue, std::string_view Name) {
+			auto *Provider = dynamic_cast<ServiceProvider *>(InstanceValue);
+			if (!Provider) return nullptr;
+			auto Service = Provider->ResolveService(Name);
+			return Service ? *Service : nullptr;
+		}
 		bool IsNativeDataModelDefinition(const SchemaClassDefinition *definition) {
 			static const auto DataModelId = SchemaId::FromNativeName("Engine", "DataModel");
 			return definition && definition->Id == DataModelId;
@@ -244,6 +264,14 @@ namespace gargantuan {
 		InstanceProperty result(property.Name);
 		result.ReflectedTypedef = property.Type == SchemaExtensionPropertyType::Boolean ? "boolean" :
 			property.Type == SchemaExtensionPropertyType::String ? "string" : "number";
+		result.SemanticType = property.Type == SchemaExtensionPropertyType::Boolean ? InstanceProperty::DataType::Bool :
+			property.Type == SchemaExtensionPropertyType::Integer ? InstanceProperty::DataType::Integer :
+			property.Type == SchemaExtensionPropertyType::Number ? InstanceProperty::DataType::Number :
+			InstanceProperty::DataType::String;
+		result.WireType = property.Type == SchemaExtensionPropertyType::Boolean ? "Bool" :
+			property.Type == SchemaExtensionPropertyType::Integer ? "Int" :
+			property.Type == SchemaExtensionPropertyType::Number ? "Double" : "String";
+		result.Category = "Data";
 		result.Unmodified = CustomWireValueToAny(property.DefaultValue);
 		result.PersistencePolicy = InstanceProperty::Persistence::Saved;
 		result.ReplicationPolicy = InstanceProperty::Replication::FutureReplicated;
@@ -290,6 +318,7 @@ namespace gargantuan {
 			{"__index", Method{&Instance::LIndex}},
 			{"__newindex", Method{&Instance::LNewIndex}},
 			{"__namecall", Method{&Instance::LNamecall}},
+			{"__eq", Method{&Instance::LEqual}},
 		}
 	);
 
@@ -307,6 +336,8 @@ namespace gargantuan {
 	}
 
 	Instance::~Instance() {
+		if (auto DataModelValue = OwningDataModel.lock(); DataModelValue && !Destroyed)
+			DataModelValue->ReleaseInstance();
 		ObjectRegistry::Get().Invalidate(Id);
 	}
 
@@ -318,7 +349,7 @@ namespace gargantuan {
 			Id = ObjectRegistry::Get().Register(self);
 			auto definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(this));
 			const auto scope = IsNativeDataModelDefinition(definition) ? Id : GetReplicationScopeId();
-			ChangeJournal::Get().Commit(scope, Id, ObjectCreatedChange{
+			if (scope.IsValid()) ChangeJournal::Get().Commit(scope, Id, ObjectCreatedChange{
 				definition ? (definition->ConstructionKind == SchemaClassConstructionKind::CustomData
 					? definition->CanonicalName : definition->ClassName) : "Instance",
 				definition ? definition->Id : SchemaId{},
@@ -343,7 +374,8 @@ namespace gargantuan {
 		CustomPropertyValues.clear();
 		AttributeChangedSignals.clear();
 		ObjectRegistry::Get().Invalidate(objectId);
-		ChangeJournal::Get().Commit(scope, objectId, PropertyUpdatedChange{"Destroyed", true, true});
+		if (scope.IsValid())
+			ChangeJournal::Get().Commit(scope, objectId, PropertyUpdatedChange{"Destroyed", true, true});
 		GetPropertyChangedSignal("Destroyed")->Fire({});
 
 		Destroying->Fire({});
@@ -354,8 +386,25 @@ namespace gargantuan {
 		}
 
 		SetParent(nullptr);
-		ChangeJournal::Get().Commit(scope, objectId, ObjectDestroyedChange{});
+		if (auto Definition = InstanceClassRegistry::GetDefinition(this)) {
+			for (const auto &[Name, Property] : Definition->AllProperties) {
+				(void)Name;
+				if (Property && Property->Signal && Property->ReadSignal) {
+					if (auto Signal = Property->ReadSignal(this)) Signal->DisconnectAll();
+				}
+			}
+		}
+		for (auto &[Name, Signal] : PropertyChangedSignals) {
+			(void)Name;
+			if (Signal) Signal->DisconnectAll();
+		}
+		PropertyChangedSignals.clear();
+		if (scope.IsValid()) ChangeJournal::Get().Commit(scope, objectId, ObjectDestroyedChange{});
 		if (dataModel) dataModel->AdvanceAuthoritativeRevision();
+		if (dataModel && dataModel.get() != this) {
+			OwningDataModel.reset();
+			dataModel->ReleaseInstance();
+		}
 	}
 
 	void Instance::AssertIsAlive() const {
@@ -383,17 +432,12 @@ namespace gargantuan {
 	}
 
 	ObjectId Instance::GetReplicationScopeId() const {
-		const Instance *root = this;
-		std::shared_ptr<Instance> owner;
-		while (auto parent = root->ParentReference.lock()) {
-			owner = std::move(parent);
-			root = owner.get();
-		}
-		auto *definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(root));
-		return IsNativeDataModelDefinition(definition) ? root->GetObjectId() : ObjectId{};
+		auto DataModelValue = GetDataModel();
+		return DataModelValue ? DataModelValue->GetObjectId() : ObjectId{};
 	}
 
 	std::shared_ptr<DataModel> Instance::GetDataModel() const {
+		if (auto Owner = OwningDataModel.lock()) return Owner;
 		std::shared_ptr<Instance> root = const_cast<Instance *>(this)->shared_from_this();
 		while (auto parent = root->ParentReference.lock()) root = std::move(parent);
 		return std::dynamic_pointer_cast<DataModel>(root);
@@ -468,6 +512,114 @@ namespace gargantuan {
 		for (const auto &Child : Children) Child->MarkPersistenceSubtreeArchivable();
 	}
 
+	void Instance::SetDetachedTagsForAdoption(std::vector<std::string> Tags) {
+		if (GetDataModel()) throw std::invalid_argument("Detached tags can only be assigned before DataModel adoption");
+		if (Tags.size() > MaximumTagsPerInstance) throw std::length_error("Detached tag state exceeds its count limit");
+		std::sort(Tags.begin(), Tags.end());
+		if (std::adjacent_find(Tags.begin(), Tags.end()) != Tags.end())
+			throw std::invalid_argument("Detached tag state contains a duplicate tag");
+		for (const auto &Tag : Tags) ValidateTagName(Tag);
+		DetachedTags = std::move(Tags);
+	}
+
+	std::shared_ptr<Instance> Instance::Clone() {
+		AssertIsAlive();
+		auto SourceRoot = shared_from_this();
+		auto SourceDataModel = GetDataModel();
+		if (SourceDataModel && SourceDataModel->IsProtectedService(SourceRoot))
+			throw std::invalid_argument(std::format("Cannot clone {}: class is a protected service", GetClassName()));
+
+		std::vector<std::shared_ptr<Instance>> SourceNodes;
+		std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> Pending{{SourceRoot, 1}};
+		while (!Pending.empty()) {
+			auto [Source, Depth] = std::move(Pending.back());
+			Pending.pop_back();
+			if (Depth > MaximumProtocolJsonDepth)
+				throw std::length_error(std::format("Cannot clone {}: subtree exceeds maximum depth", GetClassName()));
+			if (SourceNodes.size() == MaximumPersistenceObjects)
+				throw std::length_error(std::format("Cannot clone {}: subtree exceeds maximum object count", GetClassName()));
+			Source->AssertIsAlive();
+			auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
+			if (!Definition || !Definition->EditorVisible || !InstanceClassRegistry::IsConstructible(*Definition))
+				throw std::invalid_argument(std::format("Cannot clone {}: class is not cloneable", Source->GetClassName()));
+			if (!Source->GetArchivable())
+				throw std::invalid_argument(std::format("Cannot clone {} '{}': Archivable is false", Source->GetClassName(), Source->GetName()));
+			SourceNodes.push_back(Source);
+			for (auto Child = Source->Children.rbegin(); Child != Source->Children.rend(); ++Child)
+				Pending.emplace_back(*Child, Depth + 1);
+		}
+
+		std::string Encoded = InstanceSerialization::Serialize(
+			InstanceSerialization::InstanceFormat::Json, SourceRoot
+		);
+		if (Encoded.size() > MaximumProtocolDocumentBytes)
+			throw std::length_error(std::format("Cannot clone {}: semantic state exceeds its byte limit", GetClassName()));
+		std::istringstream Input(std::move(Encoded));
+		InstanceSerialization::DeserializationState State;
+		{
+			ScopedChangeJournalSuppression Suppression;
+			State = InstanceSerialization::DeserializeDetached(InstanceSerialization::InstanceFormat::Json, Input);
+		}
+		if (!State.Ok || !State.Instance) {
+			const auto Reason = State.Errors.empty() ? std::string("persistent state could not be reconstructed") : State.Errors.front();
+			throw std::invalid_argument(std::format("Cannot clone {}: {}", GetClassName(), Reason));
+		}
+
+		auto CloneRoot = State.Instance;
+		std::vector<std::shared_ptr<Instance>> CloneNodes{CloneRoot};
+		CloneRoot->CollectDescendants(CloneNodes);
+		if (CloneNodes.size() != SourceNodes.size()) {
+			CloneRoot->Destroy();
+			throw std::runtime_error(std::format("Cannot clone {}: reconstructed subtree is inconsistent", GetClassName()));
+		}
+		std::unordered_map<const Instance *, std::shared_ptr<Instance>> Remapped;
+		Remapped.reserve(SourceNodes.size());
+		for (std::size_t Index = 0; Index < SourceNodes.size(); ++Index)
+			Remapped.emplace(SourceNodes[Index].get(), CloneNodes[Index]);
+
+		try {
+			ScopedChangeJournalSuppression Suppression;
+			for (std::size_t Index = 0; Index < SourceNodes.size(); ++Index) {
+				auto &Source = SourceNodes[Index];
+				auto &Copy = CloneNodes[Index];
+				auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
+				std::vector<std::string> PropertyNames;
+				PropertyNames.reserve(Definition->AllProperties.size());
+				for (const auto &[Name, Property] : Definition->AllProperties)
+					if (Name != "Parent" && Name != "Name" && Name != "SourceVersion" &&
+						!Property->Signal && Property->Read && Property->Write &&
+						Property->WritePermission != Enums::Permission::Never)
+						PropertyNames.push_back(Name);
+				std::sort(PropertyNames.begin(), PropertyNames.end());
+				for (const auto &Name : PropertyNames) {
+					auto *Property = Definition->AllProperties.at(Name);
+					if (Property->ReadObjectReference && Property->WriteObjectReference) {
+						auto Referenced = Property->ReadObjectReference(Source.get());
+						if (Referenced) if (auto Found = Remapped.find(Referenced.get()); Found != Remapped.end())
+							Referenced = Found->second;
+						Property->WriteObjectReference(Copy.get(), std::move(Referenced));
+					} else if (Property->PersistencePolicy != InstanceProperty::Persistence::Saved) {
+						const auto Status = Copy->ApplyPropertyMutation(
+							Name, Property->Read(Source.get()), Enums::Permission::Engine,
+							ScriptSecurityContext::CoreTrusted()
+						);
+						if (Status != MutationStatus::Success)
+							throw std::invalid_argument(std::format("property {} could not be copied", Name));
+					}
+				}
+			}
+		} catch (const std::exception &Error) {
+			auto Reason = std::string(Error.what());
+			if (Reason.size() > 512) Reason = Reason.substr(0, 499) + "...<truncated>";
+			CloneRoot->Destroy();
+			throw std::invalid_argument(std::format("Cannot clone {}: {}", GetClassName(), Reason));
+		} catch (...) {
+			CloneRoot->Destroy();
+			throw std::invalid_argument(std::format("Cannot clone {}: semantic state copy failed", GetClassName()));
+		}
+		return CloneRoot;
+	}
+
 	void Instance::AssertCanMutate() const {
 		AssertAuthoritativeMutation("Instance property mutation");
 		AssertIsAlive();
@@ -476,7 +628,7 @@ namespace gargantuan {
 	void Instance::ValidatePropertyMutation(std::string_view propertyName, const std::any &value) const {
 		auto *property = const_cast<Instance *>(this)->FindProperty(std::string(propertyName));
 		if (!property) throw std::invalid_argument("Property does not exist");
-		if (property->Validate && !property->Validate(value)) throw std::invalid_argument("Property validation failed");
+		if (!property->IsValueValid(value)) throw std::invalid_argument("Property validation failed");
 		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved)
 			if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 	}
@@ -487,6 +639,7 @@ namespace gargantuan {
 		Enums::Permission permission,
 		const ScriptSecurityContext &securityContext
 	) {
+		if (Destroyed || DestroyingState) return MutationStatus::StaleObject;
 		auto *property = FindProperty(std::string(propertyName));
 		if (!property) return MutationStatus::InvalidProperty;
 		if (!property->Write || property->WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
@@ -495,15 +648,14 @@ namespace gargantuan {
 		if (property->WriteAuthority == InstanceProperty::Authority::Main &&
 			GetCurrentExecutionDomain() != ExecutionDomain::Main)
 			return MutationStatus::WrongExecutionDomain;
-		AssertIsAlive();
-		if (property->Validate && !property->Validate(value)) return MutationStatus::ValidationFailed;
+		if (!property->IsValueValid(value)) return MutationStatus::ValidationFailed;
 		if (property->WriteObjectReference) {
 			if (!property->DecodeObjectReference) return MutationStatus::ValidationFailed;
 			try {
 				auto Referenced = property->DecodeObjectReference(value);
 				if (Referenced) {
-					Referenced->AssertIsAlive();
-					if (Referenced->GetReplicationScopeId() != GetReplicationScopeId())
+					if (Referenced->GetDestroyed() || Referenced->IsDestroying()) return MutationStatus::StaleObject;
+					if (propertyName != "Parent" && Referenced->GetReplicationScopeId() != GetReplicationScopeId())
 						return MutationStatus::ValidationFailed;
 				}
 			} catch (const std::exception &) {
@@ -528,6 +680,68 @@ namespace gargantuan {
 		}
 		property->Write(this, value);
 		return MutationStatus::Success;
+	}
+
+	MutationStatus Instance::ApplyPropertyWireMutation(
+		std::string_view PropertyName,
+		const WireValue &Value,
+		Enums::Permission Permission,
+		const ScriptSecurityContext &SecurityContext
+	) {
+		if (Destroyed || DestroyingState) return MutationStatus::StaleObject;
+		auto *Property = FindProperty(std::string(PropertyName));
+		if (!Property) return MutationStatus::InvalidProperty;
+		if (!Property->Write || Property->WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
+		if (!Property->CanWrite(SecurityContext)) return MutationStatus::Unauthorized;
+		if (static_cast<int>(Permission) < static_cast<int>(Property->WritePermission)) return MutationStatus::Unauthorized;
+		if (Property->WriteAuthority == InstanceProperty::Authority::Main &&
+			GetCurrentExecutionDomain() != ExecutionDomain::Main)
+			return MutationStatus::WrongExecutionDomain;
+
+		if (const auto *EnumValue = std::get_if<WireEnumItem>(&Value)) {
+			if (Property->SemanticType != InstanceProperty::DataType::NativeEnum ||
+				!Property->NativeEnumType || *Property->NativeEnumType != EnumValue->EnumType ||
+				!Property->WriteEnumValue || !Property->ReadEnumValue)
+				return MutationStatus::ValidationFailed;
+			auto EnumType = Enums::GetEnums().find(*Property->NativeEnumType);
+			if (EnumType == Enums::GetEnums().end()) return MutationStatus::ValidationFailed;
+			auto Item = EnumType->second->FromName(EnumValue->Item);
+			if (!Item) return MutationStatus::ValidationFailed;
+			auto [CurrentType, CurrentValue] = Property->ReadEnumValue(this);
+			if (CurrentType == EnumValue->EnumType && CurrentValue == Item->Value) return MutationStatus::Success;
+			Property->WriteEnumValue(this, Item->Value);
+			return MutationStatus::Success;
+		}
+
+		const auto *Reference = std::get_if<WireObjectReference>(&Value);
+		if (std::holds_alternative<std::monostate>(Value) || Reference) {
+			if (Property->SemanticType != InstanceProperty::DataType::ObjectReference ||
+				!Property->WriteObjectReference || !Property->ObjectReferenceClassSchemaId)
+				return MutationStatus::ValidationFailed;
+			std::shared_ptr<Instance> Referenced;
+			if (Reference) {
+				Referenced = ObjectRegistry::Get().Lookup(Reference->Object.ToObjectId());
+				if (!Referenced || Referenced->GetDestroyed() || Referenced->IsDestroying())
+					return MutationStatus::StaleObject;
+				auto *ReferencedClass = InstanceClassRegistry::GetDefinition(Referenced.get());
+				if (!ReferencedClass || !GetActiveRuntimeSchemaRegistry().IsClassDerivedFrom(
+						ReferencedClass->Id, *Property->ObjectReferenceClassSchemaId
+					)) return MutationStatus::ValidationFailed;
+				if (PropertyName != "Parent" && Referenced->GetReplicationScopeId() != GetReplicationScopeId())
+					return MutationStatus::ValidationFailed;
+			} else if (!Property->Nullable) return MutationStatus::ValidationFailed;
+			if (Property->ReadObjectReference(this) == Referenced) return MutationStatus::Success;
+			Property->WriteObjectReference(this, Referenced);
+			return MutationStatus::Success;
+		}
+
+		if (Property->SemanticType == InstanceProperty::DataType::NativeEnum ||
+			Property->SemanticType == InstanceProperty::DataType::SchemaEnum ||
+			Property->SemanticType == InstanceProperty::DataType::ObjectReference)
+			return MutationStatus::ValidationFailed;
+		auto Native = DecodeNativeWireValue(Value);
+		if (!Native) return MutationStatus::ValidationFailed;
+		return ApplyPropertyMutation(PropertyName, *Native, Permission, SecurityContext);
 	}
 
 	std::optional<WireValue> Instance::GetAttributeValue(
@@ -877,8 +1091,15 @@ namespace gargantuan {
 		if (newParent) newParent->AssertIsAlive();
 		auto oldParent = ParentReference.lock();
 		if (oldParent == newParent) return;
-		auto oldDataModel = oldParent ? oldParent->GetDataModel() : nullptr;
-		auto newDataModel = newParent ? newParent->GetDataModel() : nullptr;
+		auto oldDataModel = GetDataModel();
+		auto newDataModel = newParent ? newParent->GetDataModel() : oldDataModel;
+		if (oldDataModel && newParent && !newDataModel)
+			throw std::invalid_argument("Cannot parent a DataModel-owned Instance beneath a detached Instance");
+		if (oldDataModel && newParent && newDataModel != oldDataModel)
+			throw std::invalid_argument(std::format(
+				"Cannot parent {} '{}' to {} '{}': target belongs to a different DataModel",
+				GetClassName(), Name, newParent->GetClassName(), newParent->GetName()
+			));
 		if (!DestroyingState) {
 			if (oldDataModel) oldDataModel->EnsureAuthoritativeRevisionAvailable();
 			if (newDataModel && newDataModel != oldDataModel) newDataModel->EnsureAuthoritativeRevisionAvailable();
@@ -889,13 +1110,87 @@ namespace gargantuan {
 		for (auto ancestor = newParent; ancestor; ancestor = ancestor->ParentReference.lock()) {
 			if (ancestor == self) throw std::invalid_argument("An Instance cannot be parented to its descendant");
 		}
-		std::vector<std::shared_ptr<Instance>> subtree = {self};
-		CollectDescendants(subtree);
-		const auto oldScope = GetReplicationScopeId();
-		const auto newScope = newParent ? newParent->GetReplicationScopeId() : ObjectId{};
-		const auto objectId = GetObjectId();
+		std::vector<std::shared_ptr<Instance>> subtree;
+		subtree.reserve(Children.size() + 1);
+		std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> pending = {{self, 1}};
+		std::size_t SubtreeDepth = 0;
+		while (!pending.empty()) {
+			auto [Node, Depth] = std::move(pending.back());
+			pending.pop_back();
+			SubtreeDepth = std::max(SubtreeDepth, Depth);
+			subtree.push_back(Node);
+			if (subtree.size() > MaximumPersistenceObjects)
+				throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
+			if (Node->Children.size() > MaximumPersistenceObjects - subtree.size() - pending.size())
+				throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
+			for (const auto &Child : Node->Children) pending.emplace_back(Child, Depth + 1);
+		}
+		const auto oldScope = oldDataModel ? oldDataModel->GetObjectId() : ObjectId{};
+		bool FirstAdoption = !oldDataModel && newDataModel;
+		if (FirstAdoption) {
+			std::size_t ParentDepth = 0;
+			for (auto Current = newParent; Current; Current = Current->ParentReference.lock()) ++ParentDepth;
+			if (ParentDepth + SubtreeDepth > MaximumProtocolJsonDepth)
+				throw std::length_error("Cannot set Parent: hierarchy depth limit would be exceeded");
+			if (!newDataModel->CanAdoptInstances(subtree.size()))
+				throw std::length_error("Cannot set Parent: DataModel object-count limit would be exceeded");
+			std::unordered_set<const Instance *> SubtreeNodes;
+			SubtreeNodes.reserve(subtree.size());
+			for (const auto &Node : subtree) SubtreeNodes.insert(Node.get());
+			std::set<std::string, std::less<>> NewTagNames;
+			for (const auto &Node : subtree) {
+				if (Node->GetDestroyed() || Node->IsDestroying())
+					throw std::invalid_argument("Cannot adopt a destroyed Instance subtree");
+				if (Node->GetDataModel())
+					throw std::invalid_argument("Cannot adopt a subtree containing a DataModel-owned Instance");
+				auto *Definition = InstanceClassRegistry::GetDefinition(Node.get());
+				if (!Definition)
+					throw std::invalid_argument("Cannot adopt an Instance with missing schema metadata");
+				for (const auto &[PropertyName, Property] : Definition->AllProperties) {
+					if (PropertyName == "Parent" || !Property->ReadObjectReference ||
+						(Property->PersistencePolicy != InstanceProperty::Persistence::Saved &&
+							Property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated)) continue;
+					auto Referenced = Property->ReadObjectReference(Node.get());
+					if (!Referenced) continue;
+					if (Referenced->GetDestroyed() || Referenced->IsDestroying())
+						throw std::invalid_argument("Cannot adopt a subtree containing a stale object reference");
+					auto ReferencedDataModel = Referenced->GetDataModel();
+					if ((ReferencedDataModel && ReferencedDataModel != newDataModel) ||
+						(!ReferencedDataModel && !SubtreeNodes.contains(Referenced.get())))
+						throw std::invalid_argument(std::format(
+							"Cannot adopt {}: object-reference property {} targets an Instance outside the target DataModel",
+							InstanceClassName(Node.get()), PropertyName
+						));
+				}
+				if (Node->DetachedTags.size() > MaximumTagsPerInstance)
+					throw std::length_error("Cannot adopt an Instance with excessive detached tag state");
+				for (const auto &Tag : Node->DetachedTags) {
+					ValidateTagName(Tag);
+					if (newDataModel->Tags.Find(Tag) == InvalidTagId) NewTagNames.insert(Tag);
+				}
+				(void)Node->GetObjectId();
+			}
+			if (NewTagNames.size() > MaximumDistinctTagsPerDataModel - newDataModel->Tags.NameToId.size())
+				throw std::length_error("Cannot adopt Instance subtree: DataModel distinct tag limit would be exceeded");
+			std::vector<std::pair<ObjectId, std::vector<std::string>>> TagMemberships;
+			TagMemberships.reserve(subtree.size());
+			for (const auto &Node : subtree) if (!Node->DetachedTags.empty())
+				TagMemberships.emplace_back(Node->GetObjectId(), Node->DetachedTags);
+			newParent->Children.reserve(newParent->Children.size() + 1);
+			newDataModel->AdoptInstances(subtree.size());
+			for (const auto &Node : subtree) Node->OwningDataModel = newDataModel;
+			try { newDataModel->Tags.AdoptDetached(newDataModel->GetObjectId(), TagMemberships); }
+			catch (...) {
+				for (const auto &Node : subtree) Node->OwningDataModel.reset();
+				for (std::size_t Index = 0; Index < subtree.size(); ++Index) newDataModel->ReleaseInstance();
+				throw;
+			}
+			for (const auto &Node : subtree) Node->DetachedTags.clear();
+		}
+		const auto newScope = newDataModel ? newDataModel->GetObjectId() : ObjectId{};
+		const auto objectId = (oldScope.IsValid() || newScope.IsValid()) ? GetObjectId() : ObjectId{};
 		if (!DestroyingState && oldScope != newScope) {
-			if (auto oldDataModel = GetDataModel()) {
+			if (oldDataModel) {
 				for (const auto &node : subtree) oldDataModel->Tags.RemoveAll(oldScope, node->GetObjectId());
 			}
 		}
@@ -918,7 +1213,7 @@ namespace gargantuan {
 
 		const auto newParentId = newParent ? std::optional(newParent->GetObjectId()) : std::nullopt;
 		if (!DestroyingState) {
-			if (oldScope == newScope) {
+			if (oldScope == newScope && newScope.IsValid()) {
 				ChangeJournal::Get().Commit(newScope, objectId, ObjectReparentedChange{newParentId});
 			} else {
 				if (oldScope.IsValid()) ChangeJournal::Get().Commit(oldScope, objectId, ObjectDestroyedChange{});
@@ -1023,6 +1318,9 @@ namespace gargantuan {
 	int Instance::LIndex(lua_State *L, Instance *self) {
 		return InvokeNativeCallback(L, [L, self] {
 			const char *key = luaL_checkstring(L, 2);
+			if (self && self->GetDestroyed() && std::string_view(key) != "Destroyed")
+				luaL_error(L, "Cannot read %s.%s on destroyed Instance '%s'",
+					InstanceClassName(self).c_str(), key, self->Name.c_str());
 
 			if (key && self) {
 				const auto *property = self->FindProperty(key);
@@ -1034,6 +1332,9 @@ namespace gargantuan {
 					} else {
 						luaL_error(L, "Property %s is write-only", key);
 					}
+				} else if (auto Service = ResolveServiceInstance(self, key)) {
+					StackValue<std::shared_ptr<Instance>>::Push(L, std::move(Service));
+					return 1;
 				} else if (auto child = self->FindFirstChild(key, std::nullopt)) {
 					StackValue<std::shared_ptr<Instance>>::Push(L, child);
 					return 1;
@@ -1047,6 +1348,9 @@ namespace gargantuan {
 	int Instance::LNewIndex(lua_State *L, Instance *self) {
 		return InvokeNativeCallback(L, [L, self] {
 			const char *key = luaL_checkstring(L, 2);
+			const auto ClassName = InstanceClassName(self);
+			if (self && self->GetDestroyed())
+				luaL_error(L, "Cannot set %s.%s on destroyed Instance '%s'", ClassName.c_str(), key, self->Name.c_str());
 
 			if (key && self) {
 				const auto *property = self->FindProperty(key);
@@ -1054,10 +1358,14 @@ namespace gargantuan {
 					if (property->Write && property->WritePermission != Enums::Permission::Never) {
 						if (!property->CanWrite(GetCurrentScriptSecurityContext()))
 							luaL_error(L, "Current script context cannot write property %s", key);
-						if (!property->IsStack(L, 3)) luaL_typeerrorL(L, 3, property->ReflectedTypedef.c_str());
+						if (!property->IsStack(L, 3))
+							luaL_error(L, "Cannot set %s.%s: expected %s, got %s",
+								ClassName.c_str(), key, property->ReflectedTypedef.c_str(), luaL_typename(L, 3));
 						auto value = property->FromStack(L, 3);
 						const auto status = self->ApplyPropertyMutation(key, value);
-						if (status != MutationStatus::Success) throw std::runtime_error("Property mutation rejected");
+						if (status != MutationStatus::Success)
+							luaL_error(L, "Cannot set %s.%s on '%s': %s",
+								ClassName.c_str(), key, self->Name.c_str(), GetMutationStatusDescription(status));
 						return 0;
 					} else {
 						luaL_error(L, "Property %s is read-only", key);
@@ -1074,6 +1382,9 @@ namespace gargantuan {
 	int Instance::LNamecall(lua_State *L, Instance *self) {
 		return InvokeNativeCallback(L, [L, self] {
 			const char *key = lua_namecallatom(L, nullptr);
+			if (self && self->GetDestroyed() && std::string_view(key) != "Destroy")
+				luaL_error(L, "Cannot call %s:%s() on destroyed Instance '%s'",
+					InstanceClassName(self).c_str(), key, self->Name.c_str());
 
 			if (key && self) {
 				const auto *method = self->FindMethod(key);
@@ -1088,6 +1399,13 @@ namespace gargantuan {
 			return 0;
 		});
 	};
+
+	int Instance::LEqual(lua_State *L, Instance *self) {
+		return InvokeNativeCallback(L, [L, self] {
+			auto Other = StackValue<std::shared_ptr<Instance>>::From(L, 2);
+			return StackValue<bool>::Push(L, self && Other && self->GetObjectId() == Other->GetObjectId());
+		});
+	}
 
 	std::string Instance::GetFullName() {
 		std::vector<std::string_view> path;

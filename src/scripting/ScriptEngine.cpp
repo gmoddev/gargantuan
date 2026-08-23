@@ -12,6 +12,7 @@
 #include "gargantuan/datatypes/Signal.hpp"
 #include "gargantuan/datatypes/TweenInfo.hpp"
 #include "gargantuan/datatypes/UDim.hpp"
+#include "gargantuan/datatypes/UDim2.hpp"
 #include "gargantuan/datatypes/Vector2.hpp"
 #include "gargantuan/scripting/ThreadEngine.hpp"
 #include "gargantuan/scripting/UserdataTag.hpp"
@@ -60,7 +61,7 @@ namespace gargantuan {
 		{"Rect", nullptr, Rect::CreateUserdataMetatable},
 		// {"Region3", OpenLibRegion3, Region3::CreateUserdataMetatable},
 		{"UDim", OpenLibUDim, UDim::CreateUserdataMetatable},
-		// {"UDim2", OpenLibUDim2, UDim2::CreateUserdataMetatable},
+		{"UDim2", OpenLibUDim2, UDim2::CreateUserdataMetatable},
 		{"Signal", OpenLibSignal, BaseSignal::CreateUserdataMetatable},
 		{"SignalConnection", nullptr, SignalConnection::CreateUserdataMetatable},
 		{"TweenInfo", OpenLibTweenInfo, TweenInfo::CreateUserdataMetatable},
@@ -182,24 +183,27 @@ namespace gargantuan {
 		return engine;
 	}
 
+	void ScriptEngine::EmitRuntimeDiagnostic(std::string Severity, std::string Message) const {
+		if (RuntimeDiagnostic) RuntimeDiagnostic(std::move(Severity), std::move(Message));
+	}
+
 	std::shared_ptr<Instance> ScriptEngine::FindRequiredInstanceByPath(const char *rawPath) {
 		LOG_INFO(App, "Attempting to find required instance %s", rawPath);
 
-		if (!rawPath || !DataModel || std::strcmp(rawPath, "\0") == 0) return nullptr;
-
-		std::string path(rawPath);
-		std::vector<const char *> segments;
-		std::string currentSegment;
-		for (char &currentCharacter : path) {
-			if (currentCharacter == '/' || currentCharacter == '\\') {
-				segments.emplace_back(currentSegment.c_str());
-				currentSegment.clear();
-			} else {
-				currentSegment += currentCharacter;
-			}
+		if (!rawPath || !*rawPath || !DataModel) return nullptr;
+		const std::string Path(rawPath);
+		if (auto Cached = RequirePathCache.find(Path); Cached != RequirePathCache.end()) {
+			const auto &Value = Cached->second;
+			if (Value && !Value->GetDestroyed() && !Value->IsDestroying() && Value->GetFullName() == Path) return Value;
+			RequirePathCache.erase(Cached);
 		}
 
-		std::shared_ptr<Instance> currentInstance;
+		if (DataModel->GetFullName() == Path) return DataModel;
+		for (const auto &Candidate : DataModel->GetDescendants()) {
+			if (Candidate->GetFullName() != Path) continue;
+			RequirePathCache.insert_or_assign(Path, Candidate);
+			return Candidate;
+		}
 		return nullptr;
 	}
 

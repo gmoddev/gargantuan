@@ -24,25 +24,26 @@ verifying that representative Box3D warnings are emitted once at the intended
 severity. The upstream abbreviated `B3D` category should be adapted to the
 repository's subsystem-oriented logging convention rather than copied verbatim.
 
-## KI-003: FileLink silently skips nested Instance JSON files
+## KI-005: Instance has no pre-removal DescendantRemoving lifecycle signal
 
 - Status: Open
-- Priority: Medium
-- Area: Projects and source synchronization
+- Priority: Low
+- Area: Luau Instance lifecycle API
 - Relevant code:
-  - `src/classes/FileLink.cpp`
-  - `src/assets/InstanceSerialization.cpp`
+  - `assets/classes/Instance.luau`
+  - `include/gargantuan/classes/generated/Instance.hpp`
+  - `src/classes/Instance.cpp`
 
-`InstanceFromPath` recognizes filenames ending in `.instance.json`, but the
-deserialization block is disabled under a `FIXME: self recursion` comment and
-the function returns `nullptr`. A recursive `FileLink` import therefore omits
-nested model files without creating an Instance or returning a structured
-failure to the caller.
+The current hierarchy API exposes `DescendantRemoved` after removal, but no
+`DescendantRemoving` signal for observers that need to inspect the prior
+hierarchy state. This is an API-completeness gap, not a correctness defect: the
+engine does not currently promise the missing signal.
 
-Resolution requires a bounded, root-confined nested-model import path that
-cannot recursively import itself, reports malformed models with actionable
-paths, and has coverage for successful imports, malformed files, cycles or
-self-reference, and depth/count limits.
+Resolution requires deciding whether both pre- and post-removal descendant
+signals belong in the supported lifecycle surface. If adopted, define exact
+ordering, parent/hierarchy visibility during the callback, reparent versus
+Destroy behavior, subtree ordering, and reentrancy rules before adding the
+schema declaration, native signal, and tests.
 
 ## Maintenance rules
 

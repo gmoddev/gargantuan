@@ -8,12 +8,14 @@
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/classes/LuaSourceContainer.hpp"
 #include "gargantuan/filesystem/Project.hpp"
+#include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
 #include "gargantuan/runtime/Snapshot.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/runtime/WireJournal.hpp"
+#include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "serialization/JsonCodec.hpp"
 
@@ -29,6 +31,8 @@
 #include <limits>
 #include <magic_enum/magic_enum.hpp>
 #include <stdexcept>
+#include <type_traits>
+#include <unordered_set>
 #include <vector>
 
 namespace gargantuan {
@@ -143,6 +147,180 @@ namespace gargantuan {
 			return result;
 		}
 
+		std::string_view GetEditorDataTypeName(InstanceProperty::DataType Type) {
+			switch (Type) {
+				case InstanceProperty::DataType::Unsupported: return "Unsupported";
+				case InstanceProperty::DataType::Bool: return "Bool";
+				case InstanceProperty::DataType::Integer: return "Integer";
+				case InstanceProperty::DataType::Number: return "Number";
+				case InstanceProperty::DataType::String: return "String";
+				case InstanceProperty::DataType::Vector2: return "Vector2";
+				case InstanceProperty::DataType::Vector3: return "Vector3";
+				case InstanceProperty::DataType::Color3: return "Color3";
+				case InstanceProperty::DataType::UDim: return "UDim";
+				case InstanceProperty::DataType::UDim2: return "UDim2";
+				case InstanceProperty::DataType::CFrame: return "CFrame";
+				case InstanceProperty::DataType::NativeEnum: return "NativeEnum";
+				case InstanceProperty::DataType::SchemaEnum: return "SchemaEnum";
+				case InstanceProperty::DataType::ObjectReference: return "ObjectReference";
+			}
+			return "Unsupported";
+		}
+
+		std::optional<WireValue> EncodePropertyDefault(const InstanceProperty &Property) {
+			if (Property.SemanticType == InstanceProperty::DataType::NativeEnum &&
+				Property.NativeEnumType && Property.ReadEncodedEnumValue) {
+				auto Value = Property.ReadEncodedEnumValue(Property.Unmodified);
+				auto Type = Enums::GetEnums().find(*Property.NativeEnumType);
+				if (!Value || Type == Enums::GetEnums().end()) return std::nullopt;
+				auto Item = Type->second->FromValue(*Value);
+				if (!Item) return std::nullopt;
+				return WireEnumItem{*Property.NativeEnumType, std::string(Item->Name)};
+			}
+			if (Property.SemanticType == InstanceProperty::DataType::ObjectReference)
+				return Property.Nullable ? std::optional<WireValue>(std::monostate{}) : std::nullopt;
+			return EncodeNativeWireValue(Property.Unmodified);
+		}
+
+		Json EncodeNativePropertyMetadata(
+			const SchemaClassDefinition &Owner,
+			const InstanceProperty &Property,
+			const ScriptSecurityContext &Security
+		) {
+			const auto Permission = static_cast<int>(Enums::Permission::None);
+			const bool Readable = Property.Read && Property.CanRead(Security) &&
+				Permission >= static_cast<int>(Property.ReadPermission);
+			const bool Writable = Property.Write && Property.CanWrite(Security) &&
+				Property.WritePermission != Enums::Permission::Never &&
+				Permission >= static_cast<int>(Property.WritePermission);
+			const bool Supported = Property.SemanticType != InstanceProperty::DataType::Unsupported;
+			Json Encoded{
+				{"Name", Property.Name},
+				{"CanonicalName", Owner.CanonicalName + "." + Property.Name},
+				{"Type", Property.ReflectedTypedef},
+				{"DataType", GetEditorDataTypeName(Property.SemanticType)},
+				{"WireType", Property.WireType},
+				{"Readable", Readable},
+				{"Writable", Writable},
+				{"Editable", Supported && Property.SemanticType != InstanceProperty::DataType::ObjectReference &&
+					Property.Editable && Readable && Writable},
+				{"Category", Property.Category},
+				{"NumericRange", nullptr},
+				{"EditorHint", Property.EditorHint ? Json(*Property.EditorHint) : Json(nullptr)},
+				{"CompoundType", Property.CompoundType ? Json(*Property.CompoundType) : Json(nullptr)},
+				{"EnumKind", nullptr},
+				{"EnumType", nullptr},
+				{"EnumSchemaId", Property.EnumSchemaId ? Json(Property.EnumSchemaId->ToString()) : Json(nullptr)},
+				{"EnumDefinitionVersion", Property.EnumDefinitionVersion == 0 ? Json(nullptr) : Json(Property.EnumDefinitionVersion)},
+				{"EnumItems", Json::array()},
+				{"ObjectReferenceClassSchemaId", Property.ObjectReferenceClassSchemaId
+					? Json(Property.ObjectReferenceClassSchemaId->ToString()) : Json(nullptr)},
+				{"Nullable", Property.Nullable},
+				{"Persistence", Property.PersistencePolicy == InstanceProperty::Persistence::Saved ? "Saved" : "Transient"},
+				{"Replication", Property.ReplicationPolicy == InstanceProperty::Replication::FutureReplicated ? "Replicated" : "None"},
+				{"Authority", Property.WriteAuthority == InstanceProperty::Authority::Main ? "Main" : "Any"},
+				{"HasValidator", static_cast<bool>(Property.Validate) || Property.Range.has_value()},
+				{"ReadDomains", EncodeDomains(Property.ReadDomains)},
+				{"WriteDomains", EncodeDomains(Property.WriteDomains)},
+				{"RequiredReadCapability", GetScriptCapabilityName(Property.RequiredReadCapability)},
+				{"RequiredWriteCapability", GetScriptCapabilityName(Property.RequiredWriteCapability)},
+			};
+			if (Property.Range) Encoded["NumericRange"] = {
+				{"Minimum", Property.Range->Minimum ? Json(*Property.Range->Minimum) : Json(nullptr)},
+				{"Maximum", Property.Range->Maximum ? Json(*Property.Range->Maximum) : Json(nullptr)},
+			};
+			if (Property.SemanticType == InstanceProperty::DataType::NativeEnum && Property.NativeEnumType) {
+				Encoded["EnumKind"] = "Native";
+				Encoded["EnumType"] = *Property.NativeEnumType;
+				if (auto Type = Enums::GetEnums().find(*Property.NativeEnumType); Type != Enums::GetEnums().end()) {
+					std::vector<EnumItem> Items = Type->second->Items;
+					std::ranges::sort(Items, {}, [](const EnumItem &Item) { return Item.Name; });
+					for (const auto &Item : Items)
+						Encoded["EnumItems"].push_back({{"Name", Item.Name}, {"Value", Item.Value}});
+				}
+			} else if (Property.SemanticType == InstanceProperty::DataType::SchemaEnum) {
+				Encoded["EnumKind"] = "Schema";
+			}
+			if (auto Default = EncodePropertyDefault(Property))
+				Encoded["Default"] = JsonCodec::EncodeWireValue(*Default);
+			return Encoded;
+		}
+
+		Json EncodeSchemaScalarPropertyMetadata(
+			std::string_view Name,
+			std::string_view CanonicalName,
+			SchemaExtensionPropertyType Type,
+			const WireValue &Default,
+			bool Editable
+		) {
+			const auto DataType = Type == SchemaExtensionPropertyType::Boolean ? "Bool" :
+				Type == SchemaExtensionPropertyType::Integer ? "Integer" :
+				Type == SchemaExtensionPropertyType::Number ? "Number" : "String";
+			const auto WireType = Type == SchemaExtensionPropertyType::Boolean ? "Bool" :
+				Type == SchemaExtensionPropertyType::Integer ? "Int" :
+				Type == SchemaExtensionPropertyType::Number ? "Double" : "String";
+			return {
+				{"Name", Name}, {"CanonicalName", CanonicalName},
+				{"Type", GetSchemaExtensionPropertyTypeName(Type)},
+				{"DataType", DataType}, {"WireType", WireType},
+				{"Default", JsonCodec::EncodeWireValue(Default)},
+				{"Readable", true}, {"Writable", true}, {"Editable", Editable},
+				{"Category", "Data"}, {"NumericRange", nullptr}, {"EditorHint", nullptr},
+				{"CompoundType", nullptr}, {"EnumKind", nullptr}, {"EnumType", nullptr},
+				{"EnumSchemaId", nullptr}, {"EnumDefinitionVersion", nullptr}, {"EnumItems", Json::array()},
+				{"ObjectReferenceClassSchemaId", nullptr}, {"Nullable", false},
+				{"Persistence", "Saved"}, {"Replication", "Replicated"}, {"Authority", "Main"},
+				{"HasValidator", true},
+				{"ReadDomains", Json::array({"Core", "PreRun", "Studio", "Server", "Client"})},
+				{"WriteDomains", Json::array({"Core", "PreRun", "Studio", "Server", "Client"})},
+				{"RequiredReadCapability", "ReadDataModel"},
+				{"RequiredWriteCapability", "MutateDataModel"},
+			};
+		}
+
+		void AddEditorPropertyValues(
+			Json &Snapshot,
+			const ScriptSecurityContext &Security,
+			ObjectId Scope
+		) {
+			if (!Snapshot.contains("Objects") || !Snapshot["Objects"].is_array())
+				throw std::runtime_error("Editor snapshot object collection is malformed");
+			std::unordered_set<WireObjectId> Visible;
+			for (const auto &Encoded : Snapshot["Objects"]) {
+				auto Id = JsonCodec::DecodeObjectId(Encoded["Id"]);
+				if (!Id) throw std::runtime_error("Editor snapshot object identity is malformed");
+				Visible.insert(*Id);
+			}
+			for (auto &Encoded : Snapshot["Objects"]) {
+				auto Id = JsonCodec::DecodeObjectId(Encoded["Id"]);
+				auto InstanceValue = Id ? ObjectRegistry::Get().Lookup(Id->ToObjectId()) : nullptr;
+				auto *Definition = InstanceValue ? InstanceClassRegistry::GetDefinition(InstanceValue.get()) : nullptr;
+				if (!InstanceValue || !Definition || InstanceValue->GetReplicationScopeId() != Scope)
+					throw std::runtime_error("Editor snapshot object is not live in the requested scope");
+				Json Values = Json::object();
+				std::vector<std::string> Names;
+				Names.reserve(Definition->AllProperties.size());
+				for (const auto &[Name, Property] : Definition->AllProperties) {
+					if (!Property->Signal && !Property->CustomSchemaPropertyType &&
+						Property->SemanticType != InstanceProperty::DataType::Unsupported)
+						Names.push_back(Name);
+				}
+				std::ranges::sort(Names);
+				for (const auto &Name : Names) {
+					const auto *Property = Definition->AllProperties.at(Name);
+					if (!Property->Read || !Property->CanRead(Security) ||
+						static_cast<int>(Enums::Permission::None) < static_cast<int>(Property->ReadPermission)) continue;
+					auto Value = InstanceValue->ReadPropertyWireValue(Name);
+					if (!Value) continue;
+					if (const auto *Reference = std::get_if<WireObjectReference>(&*Value);
+						Reference && !Visible.contains(Reference->Object)) continue;
+					Values[Name] = JsonCodec::EncodeWireValue(*Value);
+				}
+				Encoded["EditorProperties"] = std::move(Values);
+			}
+			Snapshot["EditorPropertyValuesVersion"] = 1;
+		}
+
 		Json EncodeCapabilities(const ScriptCapabilitySet &capabilities) {
 			Json result = Json::array();
 			for (const auto capability : {
@@ -170,7 +348,8 @@ namespace gargantuan {
 				Method == "SetProperty" || Method == "SetAttribute" || Method == "SetExtensionProperty" ||
 				Method == "SetCustomProperty" || Method == "AddTag" || Method == "RemoveTag" ||
 				Method == "CreateInstance" || Method == "DestroyInstance" ||
-				Method == "DuplicateInstance" || Method == "ReparentInstance";
+				Method == "DuplicateInstance" || Method == "ReparentInstance" ||
+				Method == "ImportAsset" || Method == "ReimportAsset" || Method == "DeleteAsset";
 		}
 
 		std::optional<PlaySessionId> DecodePlaySessionId(const Json &Value) {
@@ -216,6 +395,61 @@ namespace gargantuan {
 					{"RedoLabel", History.RedoLabel ? Json(*History.RedoLabel) : Json(nullptr)},
 					{"RetainedCount", History.RetainedCount}, {"SemanticBytes", History.SemanticBytes}
 				}},
+			};
+		}
+
+		Json EncodeAssetRecord(const AssetRecord &Record) {
+			Json Diagnostic = nullptr;
+			if (Record.Diagnostic)
+				Diagnostic = {{"Code", Record.Diagnostic->Code}, {"Message", Record.Diagnostic->Message}};
+			Json Dependencies = Json::array();
+			for (const auto &Dependency : Record.Dependencies) Dependencies.push_back(Dependency.ToString());
+			Json Metadata = Json::object();
+			if (Record.Asset) std::visit([&](const auto &Asset) {
+				using T = std::decay_t<decltype(Asset)>;
+				if constexpr (std::is_same_v<T, ImportedImage>) {
+					Metadata["Width"] = Asset.Width;
+					Metadata["Height"] = Asset.Height;
+				} else if constexpr (std::is_same_v<T, ImportedMesh>) {
+					Metadata["VertexCount"] = Asset.Vertices ? Asset.Vertices->size() : 0;
+					Metadata["IndexCount"] = Asset.Indices ? Asset.Indices->size() : 0;
+					Metadata["SubmeshCount"] = Asset.SubmeshCount;
+					Json Primitives = Json::array();
+					if (Asset.Primitives) for (const auto &Primitive : *Asset.Primitives) Primitives.push_back({
+							{"FirstIndex", Primitive.FirstIndex}, {"IndexCount", Primitive.IndexCount},
+							{"Material", Primitive.Material ? Json(Primitive.Material->ToString()) : Json(nullptr)},
+						});
+					Metadata["Primitives"] = std::move(Primitives);
+				} else if constexpr (std::is_same_v<T, ImportedFont>) {
+					Metadata["FaceCount"] = Asset.FaceCount;
+				} else if constexpr (std::is_same_v<T, ImportedMaterial>) {
+					Metadata["BaseColorFactor"] = {
+						Asset.BaseColorFactor[0], Asset.BaseColorFactor[1],
+						Asset.BaseColorFactor[2], Asset.BaseColorFactor[3]
+					};
+					Metadata["BaseColorTexture"] = Asset.BaseColorTexture ?
+						Json(Asset.BaseColorTexture->ToString()) : Json(nullptr);
+					Metadata["MetallicFactor"] = Asset.MetallicFactor;
+					Metadata["RoughnessFactor"] = Asset.RoughnessFactor;
+					Metadata["NormalTexture"] = Asset.NormalTexture ?
+						Json(Asset.NormalTexture->ToString()) : Json(nullptr);
+					Metadata["AlphaMode"] = Asset.AlphaMode == AssetMaterialAlphaMode::Opaque ? "Opaque" :
+						Asset.AlphaMode == AssetMaterialAlphaMode::Mask ? "Mask" : "Blend";
+					Metadata["AlphaCutoff"] = Asset.AlphaCutoff;
+					Metadata["DoubleSided"] = Asset.DoubleSided;
+				}
+			}, *Record.Asset);
+			return {
+				{"AssetId", Record.Id.ToString()}, {"Reference", Record.Reference.Value},
+				{"Kind", GetAssetKindName(Record.Kind)}, {"Name", Record.Name}, {"Source", Record.Source},
+				{"SourceGroupId", Record.SourceGroupId.ToString()}, {"LogicalKey", Record.LogicalKey},
+				{"PrimarySourceAsset", Record.PrimarySourceAsset},
+				{"ContentId", Record.ContentId.IsValid() ? Json(Record.ContentId.ToString()) : Json(nullptr)},
+				{"ContentRevision", Record.ContentRevision}, {"State", GetAssetStateName(Record.State)},
+				{"Available", static_cast<bool>(Record.Asset) &&
+					(Record.State == AssetState::Ready || Record.State == AssetState::Stale)},
+				{"BuiltIn", Record.BuiltIn}, {"Diagnostic", std::move(Diagnostic)},
+				{"Dependencies", std::move(Dependencies)}, {"Metadata", std::move(Metadata)},
 			};
 		}
 
@@ -371,6 +605,22 @@ namespace gargantuan {
 					));
 				RequestTransaction = TransactionId{Value};
 			}
+			std::optional<std::uint64_t> ExpectedRevision;
+			if (parameters.contains("ExpectedRevision")) {
+				if (!parameters["ExpectedRevision"].is_number_unsigned())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "ExpectedRevision must be a positive unsigned integer"
+					));
+				const auto Value = parameters["ExpectedRevision"].get<std::uint64_t>();
+				if (Value == 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "ExpectedRevision must be a positive unsigned integer"
+					));
+				ExpectedRevision = Value;
+			}
+			auto HasRevisionConflict = [&] {
+				return ExpectedRevision && World && World->GetAuthoritativeRevision() != *ExpectedRevision;
+			};
 			const bool viewportMethod = method == "OpenViewportTransport" || method == "CloseViewportTransport" ||
 				method == "ConfigureViewport" || method == "SetViewportCamera" ||
 				method == "CaptureViewport" || method == "PickViewport";
@@ -380,15 +630,17 @@ namespace gargantuan {
 				if (!parameters.empty())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Handshake takes no parameters"));
 				Json capabilities = {
-					"OpenProject", "CreateProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetAttribute", "SetExtensionProperty",
+					"OpenProject", "CreateProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetAttribute", "SetExtensionProperty", "SetCustomProperty",
 					"AddTag", "RemoveTag", "SaveProject", "SaveProjectAs", "AuthoritativeRevision",
 					"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance",
 					"BeginTransaction",
 					"CommitTransaction",
 					"AuthoritativeTransactions",
 					"Undo", "Redo", "AuthoritativeHistoryStatus",
+					"OptimisticProjectRevision", "CreateInstanceInitialProperties",
 					"ReadScriptSource", "WriteScriptSource",
 					"PlaySession", "DiagnosticStream", "SendPlayInput",
+					"AssetCatalog", "ImportAsset", "ReimportAsset", "DeleteAsset", "StrictAssetReferences",
 					"ConfigureViewport", "SetViewportCamera", "CaptureViewport", "PickViewport"
 				};
 				Json viewportTransports = Json::array({{
@@ -438,11 +690,13 @@ namespace gargantuan {
 					ActivePlaySession = std::make_unique<PlaySession>(
 						Id, std::move(Snapshot.Contents), CurrentProject->InstanceFileFormat,
 						CurrentProject->Root, ViewportWidth == 0 ? 720 : ViewportWidth,
-						ViewportHeight == 0 ? 540 : ViewportHeight, Snapshot.Revision
+						ViewportHeight == 0 ? 540 : ViewportHeight, Snapshot.Revision, std::move(Snapshot.Assets)
 					);
 					LastPlaySessionId = Id;
 					LastPlaySessionState = ActivePlaySession->GetState();
-					LastViewportSnapshot.reset();
+					LastViewportPublication.reset();
+					ViewportProjection.Clear();
+					ViewportPublisher.RequestFullResync();
 					return SerializeBoundedResponse(SuccessResponse(requestId, {
 						{"PlaySessionId", std::to_string(Id.Value)},
 						{"State", GetPlaySessionStateName(LastPlaySessionState)},
@@ -470,7 +724,9 @@ namespace gargantuan {
 				LastPlaySessionId = *Id;
 				LastPlaySessionState = PlaySessionState::Stopped;
 				ActivePlaySession.reset();
-				LastViewportSnapshot.reset();
+				LastViewportPublication.reset();
+				ViewportProjection.Clear();
+				ViewportPublisher.RequestFullResync();
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"PlaySessionId", std::to_string(Id->Value)}, {"State", "Stopped"},
 					{"Diagnostics", EncodePlayDiagnostics(std::move(Diagnostics))},
@@ -504,17 +760,18 @@ namespace gargantuan {
 			if (method == "SendPlayInput") {
 				if (!StudioSecurity.HasCapability(ScriptCapability::ViewportControl))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Play input requires ViewportControl"));
-				if (!HasOnlyFields(parameters, {"PlaySessionId", "Type", "Focused", "Physical", "Logical", "State", "Repeat", "Modifiers", "X", "Y", "DeltaX", "DeltaY"}) ||
+				if (!HasOnlyFields(parameters, {"PlaySessionId", "Type", "Focused", "Physical", "Logical", "State", "Repeat", "Modifiers", "Button", "X", "Y", "DeltaX", "DeltaY", "PointerId", "Action", "Text", "SelectionStart", "SelectionLength"}) ||
 					!parameters.contains("PlaySessionId") || !parameters.contains("Type") || !parameters["Type"].is_string())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SendPlayInput fields are malformed"));
 				auto Id = DecodePlaySessionId(parameters["PlaySessionId"]);
 				if (!Id || !ActivePlaySession || ActivePlaySession->GetId().Value != Id->Value)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "StalePlaySession", "PlaySessionId is not active"));
 				const auto Type = parameters["Type"].get<std::string>();
+				HostEventResult InputResult;
 				if (Type == "Focus") {
 					if (!parameters.contains("Focused") || !parameters["Focused"].is_boolean())
 						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Focus input requires Focused"));
-					ActivePlaySession->ProcessEvent(FocusEvent{parameters["Focused"].get<bool>()});
+					InputResult = ActivePlaySession->ProcessEvent(FocusEvent{parameters["Focused"].get<bool>()});
 				} else if (Type == "Key") {
 					if (!parameters.contains("Physical") || !parameters["Physical"].is_number_unsigned() ||
 						!parameters.contains("Logical") || !parameters["Logical"].is_number_unsigned() ||
@@ -529,7 +786,7 @@ namespace gargantuan {
 						!magic_enum::enum_contains<LogicalKey>(static_cast<std::uint16_t>(*LogicalValue)) ||
 						(StateName != "Pressed" && StateName != "Released"))
 						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Key input is outside the closed HostEvent vocabulary"));
-					ActivePlaySession->ProcessEvent(KeyEvent{
+					InputResult = ActivePlaySession->ProcessEvent(KeyEvent{
 						{1}, static_cast<PhysicalKey>(*PhysicalValue), static_cast<LogicalKey>(*LogicalValue),
 						static_cast<KeyModifier>(*ModifierValue),
 						StateName == "Pressed" ? ButtonState::Pressed : ButtonState::Released,
@@ -539,15 +796,88 @@ namespace gargantuan {
 					for (const auto Field : {"X", "Y", "DeltaX", "DeltaY"})
 						if (!parameters.contains(Field) || !parameters[Field].is_number() || !std::isfinite(parameters[Field].get<float>()))
 							return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Pointer input must be finite"));
-					ActivePlaySession->ProcessEvent(PointerMoveEvent{
+					InputResult = ActivePlaySession->ProcessEvent(PointerMoveEvent{
 						{1}, {parameters["X"].get<float>(), parameters["Y"].get<float>()},
 						{parameters["DeltaX"].get<float>(), parameters["DeltaY"].get<float>()},
+					});
+				} else if (Type == "PointerButton") {
+					if (!parameters.contains("Button") || !parameters["Button"].is_string() ||
+						!parameters.contains("State") || !parameters["State"].is_string() ||
+						!parameters.contains("X") || !parameters["X"].is_number() ||
+						!parameters.contains("Y") || !parameters["Y"].is_number())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Pointer-button input fields are malformed"));
+					const auto Button = magic_enum::enum_cast<PointerButton>(parameters["Button"].get<std::string>());
+					const auto StateName = parameters["State"].get<std::string>();
+					const auto X = parameters["X"].get<float>();
+					const auto Y = parameters["Y"].get<float>();
+					if (!Button || (StateName != "Pressed" && StateName != "Released") || !std::isfinite(X) || !std::isfinite(Y))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Pointer-button input is outside the closed HostEvent vocabulary"));
+					InputResult = ActivePlaySession->ProcessEvent(PointerButtonEvent{
+						{1}, *Button,
+						StateName == "Pressed" ? ButtonState::Pressed : ButtonState::Released,
+						{X, Y},
+					});
+				} else if (Type == "Wheel") {
+					for (const auto Field : {"X", "Y", "DeltaX", "DeltaY"})
+						if (!parameters.contains(Field) || !parameters[Field].is_number() || !std::isfinite(parameters[Field].get<float>()))
+							return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Wheel input must be finite"));
+					InputResult = ActivePlaySession->ProcessEvent(WheelEvent{
+						{1}, {parameters["X"].get<float>(), parameters["Y"].get<float>()},
+						{parameters["DeltaX"].get<float>(), parameters["DeltaY"].get<float>()},
+					});
+				} else if (Type == "Touch") {
+					if (!parameters.contains("PointerId") || !parameters["PointerId"].is_number_unsigned() ||
+						!parameters.contains("Action") || !parameters["Action"].is_string())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Touch input fields are malformed"));
+					for (const auto Field : {"X", "Y", "DeltaX", "DeltaY"})
+						if (!parameters.contains(Field) || !parameters[Field].is_number() || !std::isfinite(parameters[Field].get<float>()))
+							return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Touch input must be finite"));
+					const auto Pointer = JsonCodec::DecodeUnsigned32(parameters["PointerId"]);
+					const auto Action = magic_enum::enum_cast<TouchPointerAction>(parameters["Action"].get<std::string>());
+					if (!Pointer || *Pointer == 0 || !Action)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Touch identity or action is invalid"));
+					InputResult = ActivePlaySession->ProcessEvent(TouchPointerEvent{
+						{*Pointer}, {parameters["X"].get<float>(), parameters["Y"].get<float>()},
+						{parameters["DeltaX"].get<float>(), parameters["DeltaY"].get<float>()}, *Action,
+					});
+				} else if (Type == "TextInput") {
+					if (!parameters.contains("Text") || !parameters["Text"].is_string())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "TextInput requires Text"));
+					auto Text = BoundedUtf8::From(parameters["Text"].get<std::string>());
+					if (!Text)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "TextInput is invalid UTF-8 or exceeds its bound"));
+					InputResult = ActivePlaySession->ProcessEvent(TextInputEvent{{1}, *Text});
+				} else if (Type == "TextEditing") {
+					if (!parameters.contains("Text") || !parameters["Text"].is_string() ||
+						!parameters.contains("SelectionStart") || !parameters["SelectionStart"].is_number_integer() ||
+						!parameters.contains("SelectionLength") || !parameters["SelectionLength"].is_number_integer())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "TextEditing fields are malformed"));
+					auto Text = BoundedCompositionUtf8::From(parameters["Text"].get<std::string>());
+					const auto SelectionStart = parameters["SelectionStart"].get<std::int64_t>();
+					const auto SelectionLength = parameters["SelectionLength"].get<std::int64_t>();
+					if (!Text || SelectionStart < 0 || SelectionStart > std::numeric_limits<std::int32_t>::max() ||
+						SelectionLength < 0 || SelectionLength > std::numeric_limits<std::int32_t>::max())
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "TextEditing is outside the bounded composition vocabulary"));
+					InputResult = ActivePlaySession->ProcessEvent(TextEditingEvent{
+						{1}, *Text, static_cast<std::int32_t>(SelectionStart), static_cast<std::int32_t>(SelectionLength),
 					});
 				} else {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidPlayInput", "Input Type is unsupported"));
 				}
+				Json RelativePointerMode = nullptr;
+				Json TextInputState = nullptr;
+				if (InputResult.Command) {
+					if (const auto *Relative = std::get_if<SetRelativePointerMode>(&*InputResult.Command))
+						RelativePointerMode = Relative->Enabled;
+					if (const auto *TextInput = std::get_if<SetTextInputState>(&*InputResult.Command))
+						TextInputState = {
+							{"Active", TextInput->Active}, {"X", TextInput->X}, {"Y", TextInput->Y},
+							{"Width", TextInput->Width}, {"Height", TextInput->Height}, {"Cursor", TextInput->Cursor},
+						};
+				}
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"PlaySessionId", std::to_string(Id->Value)}, {"Accepted", true},
+					{"RelativePointerMode", std::move(RelativePointerMode)}, {"TextInputState", std::move(TextInputState)},
 				}));
 			}
 
@@ -609,7 +939,9 @@ namespace gargantuan {
 				CurrentProject.reset();
 				PersistedRevision = 0;
 				ViewportCamera.reset();
-				LastViewportSnapshot.reset();
+				LastViewportPublication.reset();
+				ViewportProjection.Clear();
+				ViewportPublisher.RequestFullResync();
 				Cursor.reset();
 				ViewportWidth = 0;
 				ViewportHeight = 0;
@@ -730,7 +1062,9 @@ namespace gargantuan {
 					CurrentProject.reset();
 					PersistedRevision = 0;
 					ViewportCamera.reset();
-					LastViewportSnapshot.reset();
+					LastViewportPublication.reset();
+					ViewportProjection.Clear();
+					ViewportPublisher.RequestFullResync();
 					Cursor.reset();
 					ViewportWidth = 0;
 					ViewportHeight = 0;
@@ -777,6 +1111,99 @@ namespace gargantuan {
 				return SerializeBoundedResponse(SuccessResponse(
 					requestId, EncodeProjectState(World, PersistedRevision, CurrentProject)
 				));
+			}
+
+			if (method == "GetAssetCatalog") {
+				if (!HasOnlyFields(parameters, {"IncludeBuiltIns"}) ||
+					(parameters.contains("IncludeBuiltIns") && !parameters["IncludeBuiltIns"].is_boolean()))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "GetAssetCatalog accepts only optional IncludeBuiltIns"
+					));
+				if (!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Asset catalog access requires ReadDataModel"
+					));
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
+				auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
+				if (!Assets)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "AssetServiceFailure", "AssetService is unavailable"));
+				Json Records = Json::array();
+				for (const auto &Record : Assets->GetCatalog(parameters.value("IncludeBuiltIns", true)))
+					Records.push_back(EncodeAssetRecord(Record));
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"CatalogVersion", 2}, {"Assets", std::move(Records)},
+					{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+				}));
+			}
+
+			if (method == "ImportAsset" || method == "ReimportAsset" || method == "DeleteAsset") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Asset authoring requires EditorCommands"
+					));
+				if (!World || !CurrentProject || !Filesystem)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
+				if (World->Transactions.GetOpenCount() != 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "TransactionOpen", "Commit the open transaction before changing the asset catalog"
+					));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before asset authoring"
+					));
+
+				auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
+				if (!Assets)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "AssetServiceFailure", "AssetService is unavailable"));
+				AssetOperationResult Result;
+				if (method == "ImportAsset") {
+					if (!HasOnlyFields(parameters, {"Source", "Kind", "Name", "ExpectedRevision"}) ||
+						!parameters.contains("Source") || !parameters["Source"].is_string() ||
+						(parameters.contains("Kind") && !parameters["Kind"].is_string()) ||
+						(parameters.contains("Name") && !parameters["Name"].is_string()))
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "MalformedRequest", "ImportAsset requires Source and accepts Kind, Name, and ExpectedRevision"
+						));
+					std::optional<AssetKind> Kind;
+					if (parameters.contains("Kind")) {
+						Kind = ParseAssetKind(parameters["Kind"].get_ref<const std::string &>());
+						if (!Kind)
+							return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidAssetKind", "Asset kind is unsupported"));
+					}
+					SourceMount Mount(*Filesystem);
+					Result = Assets->ImportProjectAsset(
+						Mount, parameters["Source"].get<std::string>(), Kind, parameters.value("Name", std::string{})
+					);
+				} else {
+					if (!HasOnlyFields(parameters, {"Reference", "ExpectedRevision"}) ||
+						!parameters.contains("Reference") || !parameters["Reference"].is_string())
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "MalformedRequest", "Asset mutation requires Reference and accepts ExpectedRevision"
+						));
+					const auto &Reference = parameters["Reference"].get_ref<const std::string &>();
+					if (!AssetReference::Parse(Reference))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidAssetReference", "Asset reference is not canonical"));
+					if (method == "ReimportAsset") {
+						SourceMount Mount(*Filesystem);
+						Result = Assets->ReimportProjectAsset(Mount, Reference);
+					} else Result = Assets->DeleteProjectAsset(Reference);
+				}
+				Json Diagnostic = nullptr;
+				if (!Result.Ok) Diagnostic = {
+					{"Code", Result.Diagnostic.Code.empty() ? "AssetOperationFailed" : Result.Diagnostic.Code},
+					{"Message", Result.Diagnostic.Message.empty() ? "Asset operation failed" : Result.Diagnostic.Message},
+				};
+				Json Records = Json::array();
+				for (const auto &Record : Result.Records) Records.push_back(EncodeAssetRecord(Record));
+				if (Records.empty() && Result.Record) Records.push_back(EncodeAssetRecord(*Result.Record));
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"OperationSucceeded", Result.Ok},
+					{"Asset", Result.Record ? Json(EncodeAssetRecord(*Result.Record)) : Json(nullptr)},
+					{"Assets", std::move(Records)},
+					{"Diagnostic", std::move(Diagnostic)},
+					{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+				}));
 			}
 
 			if (method == "BeginTransaction") {
@@ -849,9 +1276,9 @@ namespace gargantuan {
 			}
 
 			if (method == "Undo" || method == "Redo") {
-				if (!parameters.empty())
+				if (!HasOnlyFields(parameters, {"ExpectedRevision"}))
 					return SerializeBoundedResponse(ErrorResponse(
-						requestId, "MalformedRequest", "Undo and Redo take no parameters"
+						requestId, "MalformedRequest", "Undo and Redo accept only ExpectedRevision"
 					));
 				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
 					return SerializeBoundedResponse(ErrorResponse(
@@ -862,6 +1289,10 @@ namespace gargantuan {
 				if (!Cursor)
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "SnapshotRequired", "GetSnapshot must establish a journal cursor"
+					));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before history execution"
 					));
 				auto Result = method == "Undo" ? Mutations.Undo(*World, StudioSecurity) : Mutations.Redo(*World, StudioSecurity);
 				if (!Result.Succeeded()) {
@@ -892,9 +1323,13 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "TransactionOpen", "Commit the open authoring transaction before saving"));
 				const bool saveAs = method == "SaveProjectAs";
-				if ((!saveAs && !parameters.empty()) ||
+				if ((!saveAs && !HasOnlyFields(parameters, {"ExpectedRevision"})) ||
 					(saveAs && (!HasOnlyFields(parameters, {"Destination"}) || !parameters.contains("Destination"))))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Project persistence parameters are invalid"));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before persistence"
+					));
 
 				std::unique_ptr<DiskFilesystem> destinationFilesystem;
 				std::optional<Project> destinationProject;
@@ -980,7 +1415,7 @@ namespace gargantuan {
 							{"Persistence", property->PersistencePolicy == InstanceProperty::Persistence::Saved ? "Saved" : "Transient"},
 							{"Replication", property->ReplicationPolicy == InstanceProperty::Replication::FutureReplicated ? "Replicated" : "None"},
 							{"Authority", property->WriteAuthority == InstanceProperty::Authority::Main ? "Main" : "Any"},
-							{"HasValidator", static_cast<bool>(property->Validate)},
+							{"HasValidator", static_cast<bool>(property->Validate) || property->Range.has_value()},
 							{"ReadDomains", EncodeDomains(property->ReadDomains)},
 							{"WriteDomains", EncodeDomains(property->WriteDomains)},
 							{"RequiredReadCapability", GetScriptCapabilityName(property->RequiredReadCapability)},
@@ -1023,21 +1458,24 @@ namespace gargantuan {
 							? Json(classDefinition->NativeHostClassId.ToString()) : Json(nullptr);
 					encoded["Constructible"] = IsEditorConstructible(*classDefinition);
 						Json properties = Json::array();
-						for (const auto &property : classDefinition->DeclaredCustomProperties) {
-							properties.push_back({
-								{"Name", property.Name},
-								{"CanonicalName", property.CanonicalName},
-								{"Type", GetSchemaExtensionPropertyTypeName(property.Type)},
-								{"Default", JsonCodec::EncodeWireValue(property.DefaultValue)},
-								{"Readable", true},
-								{"Writable", true},
-								{"Editable", property.Editable},
-								{"Persistence", "Saved"},
-								{"Replication", "Replicated"},
-								{"Authority", "Main"},
-								{"RequiredReadCapability", "ReadDataModel"},
-								{"RequiredWriteCapability", "MutateDataModel"},
-							});
+						if (classDefinition->ConstructionKind == SchemaClassConstructionKind::Native) {
+							std::vector<std::string> Names;
+							Names.reserve(classDefinition->Properties.size());
+							for (const auto &[Name, Property] : classDefinition->Properties) {
+								(void)Property;
+								Names.push_back(Name);
+							}
+							std::ranges::sort(Names);
+							for (const auto &Name : Names)
+								properties.push_back(EncodeNativePropertyMetadata(
+									*classDefinition, classDefinition->Properties.at(Name), StudioSecurity
+								));
+						} else {
+							for (const auto &property : classDefinition->DeclaredCustomProperties)
+								properties.push_back(EncodeSchemaScalarPropertyMetadata(
+									property.Name, property.CanonicalName, property.Type,
+									property.DefaultValue, property.Editable
+								));
 						}
 						encoded["Properties"] = std::move(properties);
 					} else if (const auto *enumDefinition = std::get_if<SchemaEnumDefinition>(entry)) {
@@ -1048,28 +1486,17 @@ namespace gargantuan {
 					} else if (const auto *extension = std::get_if<SchemaExtensionDefinition>(entry)) {
 						encoded["TargetClassSchemaId"] = extension->TargetClassId.ToString();
 						Json properties = Json::array();
-						for (const auto &property : extension->Properties) {
-							properties.push_back({
-								{"Name", property.Name},
-								{"CanonicalName", property.CanonicalName},
-								{"Type", GetSchemaExtensionPropertyTypeName(property.Type)},
-								{"Default", JsonCodec::EncodeWireValue(property.DefaultValue)},
-								{"Readable", true},
-								{"Writable", true},
-								{"Editable", property.Editable},
-								{"Persistence", "Saved"},
-								{"Replication", "Replicated"},
-								{"Authority", "Main"},
-								{"RequiredReadCapability", "ReadDataModel"},
-								{"RequiredWriteCapability", "MutateDataModel"},
-							});
-						}
+						for (const auto &property : extension->Properties)
+							properties.push_back(EncodeSchemaScalarPropertyMetadata(
+								property.Name, property.CanonicalName, property.Type,
+								property.DefaultValue, property.Editable
+							));
 						encoded["Properties"] = std::move(properties);
 					}
 					definitions.push_back(std::move(encoded));
 				}
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
-					{"SchemaDiscoveryVersion", 4},
+					{"SchemaDiscoveryVersion", 5},
 					{"RegistryGeneration", GetRuntimeSchemaLifecycle().GetActiveGeneration()},
 					{"Definitions", std::move(definitions)},
 					{"Classes", std::move(classes)},
@@ -1122,7 +1549,9 @@ namespace gargantuan {
 						{0.0f, 1.0f, 0.0f},
 						camera.VerticalFieldOfView
 					);
-				LastViewportSnapshot.reset();
+				LastViewportPublication.reset();
+				ViewportProjection.Clear();
+				ViewportPublisher.RequestFullResync();
 				if (ViewportRenderer) {
 					try {
 						ViewportRenderer->Resize(*width, *height);
@@ -1154,7 +1583,7 @@ namespace gargantuan {
 						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidCamera", "FieldOfView is out of range"));
 				}
 				camera = MakeLookAtRenderCameraInput(*position, *target, {0.0f, 1.0f, 0.0f}, fieldOfView);
-				LastViewportSnapshot.reset();
+				LastViewportPublication.reset();
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"Position", {position->x, position->y, position->z}},
 					{"Target", {target->x, target->y, target->z}},
@@ -1168,8 +1597,10 @@ namespace gargantuan {
 				if (ViewportWidth == 0 || ViewportHeight == 0)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportRequired", "ConfigureViewport must succeed first"));
 				try {
-					if (!ViewportRenderer)
+					if (!ViewportRenderer) {
 						ViewportRenderer = std::make_unique<EditorViewportRenderer>(ViewportWidth, ViewportHeight);
+						ViewportPublisher.RequestFullResync();
+					}
 					Json PlayIdentity = nullptr;
 					const char *Mode = "Edit";
 					if (ActivePlaySession && ActivePlaySession->GetState() == PlaySessionState::Running) {
@@ -1180,15 +1611,16 @@ namespace gargantuan {
 						auto RuntimeWorkspace = RuntimeWorld ? std::dynamic_pointer_cast<Workspace>(RuntimeWorld->GetService("Workspace")) : nullptr;
 						if (!RuntimeWorkspace || !RuntimeWorkspace->GetCurrentCamera())
 							return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionFailed", "Runtime has no valid Workspace camera"));
-						LastViewportSnapshot = ViewportExtractor.Extract(
+						LastViewportPublication = ViewportPublisher.Publish(
 							*RuntimeWorkspace, MakeRenderCameraInput(*RuntimeWorkspace->GetCurrentCamera()), ViewportWidth, ViewportHeight
 						);
 						PlayIdentity = std::to_string(ActivePlaySession->GetId().Value);
 						Mode = "Play";
 					} else {
-						LastViewportSnapshot = ViewportExtractor.Extract(*workspace, camera, ViewportWidth, ViewportHeight);
+						LastViewportPublication = ViewportPublisher.Publish(*workspace, camera, ViewportWidth, ViewportHeight);
 					}
-					auto frame = ViewportRenderer->Capture(LastViewportSnapshot);
+					(void)ViewportProjection.Apply(*LastViewportPublication);
+					auto frame = ViewportRenderer->Capture(LastViewportPublication);
 					if (ViewportFrameRing) {
 						const auto timestamp = static_cast<std::uint64_t>(
 							std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -1213,6 +1645,9 @@ namespace gargantuan {
 						{"Mode", Mode}, {"PlaySessionId", PlayIdentity},
 					}));
 				} catch (const std::exception &error) {
+					ViewportPublisher.RequestFullResync();
+					LastViewportPublication.reset();
+					ViewportProjection.Clear();
 					if (ActivePlaySession) {
 						ActivePlaySession->Stop();
 						LastPlaySessionState = PlaySessionState::Failed;
@@ -1230,12 +1665,12 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PickViewport requires numeric X and Y"));
 				if (ViewportWidth == 0 || ViewportHeight == 0)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportRequired", "ConfigureViewport must succeed first"));
-				if (!LastViewportSnapshot)
-					LastViewportSnapshot = ViewportExtractor.Extract(
-						*workspace, camera, ViewportWidth, ViewportHeight
-					);
+				if (!LastViewportPublication)
+					LastViewportPublication = ViewportPublisher.Publish(*workspace, camera, ViewportWidth, ViewportHeight);
+				if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
+					(void)ViewportProjection.Apply(*LastViewportPublication);
 				auto pick = PickEditorViewport(
-					*LastViewportSnapshot, parameters["X"].get<float>(), parameters["Y"].get<float>()
+					ViewportProjection, parameters["X"].get<float>(), parameters["Y"].get<float>()
 				);
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"Object", pick ? Json(JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(pick->Object))) : Json(nullptr)},
@@ -1251,10 +1686,12 @@ namespace gargantuan {
 				if (!World) return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
 				auto snapshot = CaptureSnapshot(World);
 				Cursor = snapshot.Cursor;
+				auto EncodedSnapshot = ParseGeneratedJson(SerializeSnapshot(snapshot), "Snapshot response");
+				AddEditorPropertyValues(EncodedSnapshot, StudioSecurity, World->GetObjectId());
 				return SerializeBoundedResponse(SuccessResponse(
 					requestId,
 					{
-						{"Snapshot", ParseGeneratedJson(SerializeSnapshot(snapshot), "Snapshot response")},
+						{"Snapshot", std::move(EncodedSnapshot)},
 						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
 					}
 				));
@@ -1379,7 +1816,10 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "SetProperty requires MutateDataModel"));
 				if (!Cursor)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
-				if (!HasOnlyFields(parameters, {"Object", "Property", "Value", "TransactionId"}) ||
+				if (!HasOnlyFields(parameters, {
+						"Object", "ClassSchemaId", "ClassDefinitionVersion", "DeclaringClassSchemaId",
+						"DeclaringDefinitionVersion", "Property", "Value", "TransactionId", "ExpectedRevision"
+					}) ||
 					!parameters.contains("Object") || !parameters.contains("Property") ||
 					!parameters["Property"].is_string() || parameters["Property"].get_ref<const std::string &>().empty() ||
 					parameters["Property"].get_ref<const std::string &>().size() > 256 || !parameters.contains("Value"))
@@ -1388,14 +1828,49 @@ namespace gargantuan {
 				auto value = JsonCodec::DecodeWireValue(parameters["Value"]);
 				if (!object || !value)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetProperty Object or WireValue is invalid"));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before property mutation"
+					));
 				auto target = ObjectRegistry::Get().Lookup(object->ToObjectId());
 				if (!target || target->GetReplicationScopeId() != World->GetObjectId())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "StaleObject", "Object is not live in the open project"));
-				auto native = DecodeNativeWireValue(*value);
-				if (!native)
-					return SerializeBoundedResponse(ErrorResponse(requestId, "UnsupportedValue", "EditorHost v0 accepts closed value properties only"));
-				auto mutation = Mutations.Apply(UpdatePropertyCommand{
-					object->ToObjectId(), parameters["Property"].get<std::string>(), std::move(*native)
+				const auto &PropertyName = parameters["Property"].get_ref<const std::string &>();
+				if (PropertyName == "Source" && std::dynamic_pointer_cast<LuaSourceContainer>(target))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Script source requires the dedicated source-authoring operation"
+					));
+				const bool SemanticRequest = parameters.contains("ClassSchemaId") ||
+					parameters.contains("ClassDefinitionVersion") || parameters.contains("DeclaringClassSchemaId") ||
+					parameters.contains("DeclaringDefinitionVersion");
+				if (!SemanticRequest && PropertyName != "Name")
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "StaleSchema", "Native property editing requires exact class and declaring-schema identity"
+					));
+				if (SemanticRequest) {
+					if (!parameters.contains("ClassSchemaId") || !parameters.contains("ClassDefinitionVersion") ||
+						!parameters.contains("DeclaringClassSchemaId") || !parameters.contains("DeclaringDefinitionVersion") ||
+						!parameters["ClassSchemaId"].is_string() || !parameters["DeclaringClassSchemaId"].is_string())
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "MalformedRequest", "SetProperty semantic identity fields are incomplete"
+						));
+					auto ClassId = SchemaId::Parse(parameters["ClassSchemaId"].get<std::string>());
+					auto DeclaringId = SchemaId::Parse(parameters["DeclaringClassSchemaId"].get<std::string>());
+					auto ClassVersion = JsonCodec::DecodeUnsigned32(parameters["ClassDefinitionVersion"]);
+					auto DeclaringVersion = JsonCodec::DecodeUnsigned32(parameters["DeclaringDefinitionVersion"]);
+					auto *TargetClass = InstanceClassRegistry::GetDefinition(target.get());
+					auto *Property = target->FindProperty(PropertyName);
+					if (!ClassId || !DeclaringId || !ClassVersion || !DeclaringVersion ||
+						*ClassVersion == 0 || *DeclaringVersion == 0 || !TargetClass || !Property ||
+						TargetClass->Id != *ClassId || TargetClass->DefinitionVersion != *ClassVersion ||
+						Property->DeclaringSchemaId != *DeclaringId ||
+						Property->DeclaringDefinitionVersion != *DeclaringVersion)
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "StaleSchema", "SetProperty schema identity or version is incompatible"
+						));
+				}
+				auto mutation = Mutations.Apply(UpdateWirePropertyCommand{
+					object->ToObjectId(), PropertyName, std::move(*value)
 				},
 					StudioMutationAuthority());
 				Json result{
@@ -1449,7 +1924,7 @@ namespace gargantuan {
 						requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"
 					));
 				if (!HasOnlyFields(parameters, {
-						"Object", "ExtensionSchemaId", "DefinitionVersion", "Property", "Value", "TransactionId"
+						"Object", "ExtensionSchemaId", "DefinitionVersion", "Property", "Value", "TransactionId", "ExpectedRevision"
 					}) || !parameters.contains("Object") || !parameters.contains("ExtensionSchemaId") ||
 					!parameters["ExtensionSchemaId"].is_string() || !parameters.contains("DefinitionVersion") ||
 					!parameters["DefinitionVersion"].is_number_unsigned() || !parameters.contains("Property") ||
@@ -1464,6 +1939,10 @@ namespace gargantuan {
 				if (!object || !extensionId || extensionId->ToString() != encodedId || !value)
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "MalformedRequest", "SetExtensionProperty identity or value is invalid"
+					));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before extension mutation"
 					));
 				auto target = ObjectRegistry::Get().Lookup(object->ToObjectId());
 				if (!target || target->GetReplicationScopeId() != World->GetObjectId())
@@ -1513,7 +1992,7 @@ namespace gargantuan {
 						requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"
 					));
 				if (!HasOnlyFields(parameters, {
-						"Object", "DeclaringClassSchemaId", "DefinitionVersion", "Property", "Value", "TransactionId"
+						"Object", "DeclaringClassSchemaId", "DefinitionVersion", "Property", "Value", "TransactionId", "ExpectedRevision"
 					}) || !parameters.contains("Object") || !parameters.contains("DeclaringClassSchemaId") ||
 					!parameters["DeclaringClassSchemaId"].is_string() || !parameters.contains("DefinitionVersion") ||
 					!parameters["DefinitionVersion"].is_number_unsigned() || !parameters.contains("Property") ||
@@ -1528,6 +2007,10 @@ namespace gargantuan {
 				if (!object || !declaringId || declaringId->ToString() != encodedId || !value)
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "MalformedRequest", "SetCustomProperty identity or value is invalid"
+					));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before custom property mutation"
 					));
 				auto target = ObjectRegistry::Get().Lookup(object->ToObjectId());
 				if (!target || target->GetReplicationScopeId() != World->GetObjectId())
@@ -1579,7 +2062,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
 				MutationResult Mutation;
 				if (method == "CreateInstance") {
-					if (!HasOnlyFields(parameters, {"ClassSchemaId", "DefinitionVersion", "Parent", "Name", "TransactionId"}) ||
+					if (!HasOnlyFields(parameters, {"ClassSchemaId", "DefinitionVersion", "Parent", "Name", "InitialProperties", "TransactionId", "ExpectedRevision"}) ||
 						!parameters.contains("ClassSchemaId") || !parameters["ClassSchemaId"].is_string() ||
 						!parameters.contains("DefinitionVersion") || !parameters["DefinitionVersion"].is_number_unsigned() ||
 						!parameters.contains("Parent") || (parameters.contains("Name") && !parameters["Name"].is_string()))
@@ -1592,18 +2075,65 @@ namespace gargantuan {
 						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "CreateInstance identity is invalid"));
 					std::optional<std::string> Name;
 					if (parameters.contains("Name")) Name = parameters["Name"].get<std::string>();
-					Mutation = Mutations.Apply(CreateObjectCommand{*ClassId, *Version, Parent->ToObjectId(), std::move(Name)},
+					std::vector<InitialPropertyMutation> InitialProperties;
+					if (parameters.contains("InitialProperties")) {
+						if (!parameters["InitialProperties"].is_array() ||
+							parameters["InitialProperties"].size() > MaximumCreateInitialProperties)
+							return SerializeBoundedResponse(ErrorResponse(
+								requestId, "ResourceLimit", "Create initial-property count exceeds its bound"
+							));
+						for (const auto &Initial : parameters["InitialProperties"]) {
+							if (!Initial.is_object() || !HasOnlyFields(Initial, {
+									"DeclaringClassSchemaId", "DeclaringDefinitionVersion", "Property", "Value"
+								}) || !Initial.contains("DeclaringClassSchemaId") ||
+								!Initial["DeclaringClassSchemaId"].is_string() ||
+								!Initial.contains("DeclaringDefinitionVersion") ||
+								!Initial.contains("Property") || !Initial["Property"].is_string() ||
+								Initial["Property"].get_ref<const std::string &>().empty() ||
+								Initial["Property"].get_ref<const std::string &>().size() > 256 ||
+								!Initial.contains("Value"))
+								return SerializeBoundedResponse(ErrorResponse(
+									requestId, "MalformedRequest", "Create initial property is malformed"
+								));
+							const auto EncodedDeclaring = Initial["DeclaringClassSchemaId"].get<std::string>();
+							auto Declaring = SchemaId::Parse(EncodedDeclaring);
+							auto DeclaringVersion = JsonCodec::DecodeUnsigned32(Initial["DeclaringDefinitionVersion"]);
+							auto Value = JsonCodec::DecodeWireValue(Initial["Value"]);
+							if (!Declaring || Declaring->ToString() != EncodedDeclaring || !DeclaringVersion ||
+								*DeclaringVersion == 0 || !Value)
+								return SerializeBoundedResponse(ErrorResponse(
+									requestId, "MalformedRequest", "Create initial property identity or value is invalid"
+								));
+							InitialProperties.push_back({
+								*Declaring,
+								*DeclaringVersion,
+								Initial["Property"].get<std::string>(),
+								std::move(*Value),
+							});
+						}
+					}
+					if (HasRevisionConflict())
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "Conflict", "The authoritative project revision changed before create"
+						));
+					Mutation = Mutations.Apply(CreateObjectCommand{
+						*ClassId, *Version, Parent->ToObjectId(), std::move(Name), std::move(InitialProperties)
+					},
 						StudioMutationAuthority());
 				} else {
 					const bool Reparent = method == "ReparentInstance";
-					if (!HasOnlyFields(parameters, Reparent ? std::initializer_list<std::string_view>{"Object", "Parent", "TransactionId"}
-						: std::initializer_list<std::string_view>{"Object", "TransactionId"}) || !parameters.contains("Object") ||
+					if (!HasOnlyFields(parameters, Reparent ? std::initializer_list<std::string_view>{"Object", "Parent", "TransactionId", "ExpectedRevision"}
+						: std::initializer_list<std::string_view>{"Object", "TransactionId", "ExpectedRevision"}) || !parameters.contains("Object") ||
 						(Reparent && !parameters.contains("Parent")))
 						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Structural identity fields are invalid"));
 					auto Object = JsonCodec::DecodeObjectId(parameters["Object"]);
 					auto Parent = Reparent ? JsonCodec::DecodeObjectId(parameters["Parent"]) : std::optional<WireObjectId>{};
 					if (!Object || (Reparent && !Parent))
 						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Structural ObjectId is invalid"));
+					if (HasRevisionConflict())
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "Conflict", "The authoritative project revision changed before structural mutation"
+						));
 					if (method == "DestroyInstance")
 						Mutation = Mutations.Apply(DestroyObjectCommand{Object->ToObjectId()}, StudioMutationAuthority());
 					else if (method == "DuplicateInstance")
@@ -1655,7 +2185,7 @@ namespace gargantuan {
 		}
 	}
 
-	int EditorHost::Run(std::istream &input, std::ostream &output) {
+	int EditorHost::Run(std::istream &input, std::ostream &output, std::function<void()> ProcessObserver) {
 		std::string line;
 		for (;;) {
 			const auto status = ReadBoundedLine(input, line);
@@ -1666,6 +2196,13 @@ namespace gargantuan {
 			output << EditorHostResponsePrefix << response << '\n';
 			output.flush();
 			if (!output) return 1;
+			if (ProcessObserver) {
+				try {
+					ProcessObserver();
+				} catch (...) {
+					// Process observers are optional and cannot affect the protocol loop.
+				}
+			}
 		}
 	}
 }

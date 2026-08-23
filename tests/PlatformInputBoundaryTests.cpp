@@ -21,6 +21,10 @@ namespace {
 		assert(!BoundedUtf8::From(std::string("\xc0\x80", 2)));
 		auto Unicode = BoundedUtf8::From("Gargantuan \xf0\x9f\xa6\x96");
 		assert(Unicode && Unicode->View() == "Gargantuan \xf0\x9f\xa6\x96");
+		auto MaximumComposition = BoundedCompositionUtf8::From(std::string(MAX_COMPOSITION_INPUT_BYTES, 'a'));
+		assert(MaximumComposition && MaximumComposition->View().size() == MAX_COMPOSITION_INPUT_BYTES);
+		assert(!BoundedCompositionUtf8::From(std::string(MAX_COMPOSITION_INPUT_BYTES + 1, 'a')));
+		assert(!BoundedCompositionUtf8::From(std::string("\xc0\x80", 2)));
 	}
 
 	void TestSDLTranslation() {
@@ -73,6 +77,20 @@ namespace {
 		assert(!TranslateSDLEvent(Backend));
 
 		Backend = {};
+		Backend.type = SDL_EVENT_TEXT_EDITING;
+		Backend.edit.type = SDL_EVENT_TEXT_EDITING;
+		Backend.edit.text = "\xe3\x81\x82";
+		Backend.edit.start = 1;
+		Backend.edit.length = 2;
+		Event = TranslateSDLEvent(Backend);
+		assert(Event && std::holds_alternative<TextEditingEvent>(*Event));
+		const auto &Editing = std::get<TextEditingEvent>(*Event);
+		assert(Editing.Text.View() == "\xe3\x81\x82");
+		assert(Editing.SelectionStart == 1 && Editing.SelectionLength == 2);
+		Backend.edit.text = "\xc0\x80";
+		assert(!TranslateSDLEvent(Backend));
+
+		Backend = {};
 		Backend.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
 		Backend.gaxis.type = SDL_EVENT_GAMEPAD_AXIS_MOTION;
 		Backend.gaxis.which = 5;
@@ -118,15 +136,95 @@ namespace {
 		assert(!Service.ProcessEvent(Motion));
 		assert(Service.GetMouseLocation().GetX() == 30.0f && Service.GetMouseLocation().GetY() == 40.0f);
 		assert(Service.GetMouseDelta().GetX() == 3.0f && Service.GetMouseDelta().GetY() == 4.0f);
+
+		(void)Service.ProcessEvent(KeyDown);
+		(void)Service.ProcessEvent(PointerButtonEvent{
+			{1}, PointerButton::Right, ButtonState::Pressed, {30.0f, 40.0f}
+		});
+		assert(Service.IsKeyDown(Enums::KeyCode::Space));
+		assert(Service.IsMouseButtonPressed(Enums::UserInputType::MouseButton2));
+		(void)Service.ProcessEvent(FocusEvent{false});
+		assert(!Service.IsKeyDown(Enums::KeyCode::Space));
+		assert(!Service.IsMouseButtonPressed(Enums::UserInputType::MouseButton2));
+		assert(Service.GetMouseDelta().GetX() == 0.0f && Service.GetMouseDelta().GetY() == 0.0f);
 	}
 
 	void TestCameraHostCommands() {
-		Camera CameraValue;
+		auto CameraValue = std::make_shared<Camera>();
 		HostEvent RightDown = PointerButtonEvent{{1}, PointerButton::Right, ButtonState::Pressed, {0.0f, 0.0f}};
-		auto Command = CameraValue.ProcessEvent(RightDown);
+		auto Command = CameraValue->ProcessEvent(RightDown);
 		assert(Command && std::get<SetRelativePointerMode>(*Command).Enabled);
+		const auto BeforeLook = CameraValue->GetCFrame();
+		(void)CameraValue->ProcessEvent(PointerMoveEvent{{1}, {100.0f, 50.0f}, {10.0f, -5.0f}});
+		CameraValue->Step(0.0f);
+		assert(!CameraValue->GetCFrame().FuzzyEq(BeforeLook));
+		(void)CameraValue->ProcessEvent(KeyEvent{
+			.Device = {1}, .Physical = PhysicalKey::W, .Logical = LogicalKey::W,
+			.State = ButtonState::Pressed,
+		});
+		const auto BeforeMove = CameraValue->GetCFrame();
+		CameraValue->Step(0.1f);
+		assert(!CameraValue->GetCFrame().FuzzyEq(BeforeMove));
+		(void)CameraValue->ProcessEvent(KeyEvent{
+			.Device = {1}, .Physical = PhysicalKey::W, .Logical = LogicalKey::W,
+			.State = ButtonState::Released,
+		});
+		const auto CheckMovementKey = [&](PhysicalKey Physical, LogicalKey Logical) {
+			const auto Before = CameraValue->GetCFrame();
+			(void)CameraValue->ProcessEvent(KeyEvent{
+				.Device = {1}, .Physical = Physical, .Logical = Logical, .State = ButtonState::Pressed,
+			});
+			CameraValue->Step(0.1f);
+			(void)CameraValue->ProcessEvent(KeyEvent{
+				.Device = {1}, .Physical = Physical, .Logical = Logical, .State = ButtonState::Released,
+			});
+			assert(!CameraValue->GetCFrame().FuzzyEq(Before));
+		};
+		CheckMovementKey(PhysicalKey::A, LogicalKey::A);
+		CheckMovementKey(PhysicalKey::D, LogicalKey::D);
+		CheckMovementKey(PhysicalKey::Space, LogicalKey::Space);
+		CheckMovementKey(PhysicalKey::LeftShift, LogicalKey::LeftShift);
+		const auto BeforeRepeatedX = CameraValue->GetCFrame();
+		for (int Index = 0; Index < 4050; ++Index)
+			(void)CameraValue->ProcessEvent(PointerMoveEvent{{1}, {0.0f, 0.0f}, {1.0f, 0.0f}});
+		CameraValue->Step(0.0f);
+		assert(!CameraValue->GetCFrame().FuzzyEq(BeforeRepeatedX));
+		const auto BeforeRepeatedY = CameraValue->GetCFrame();
+		for (int Index = 0; Index < 1000; ++Index)
+			(void)CameraValue->ProcessEvent(PointerMoveEvent{{1}, {0.0f, 0.0f}, {0.0f, 1.0f}});
+		CameraValue->Step(0.0f);
+		assert(!CameraValue->GetCFrame().FuzzyEq(BeforeRepeatedY));
+		const auto AtPitchClamp = CameraValue->GetCFrame();
+		for (int Index = 0; Index < 1000; ++Index)
+			(void)CameraValue->ProcessEvent(PointerMoveEvent{{1}, {0.0f, 0.0f}, {0.0f, 1.0f}});
+		CameraValue->Step(0.0f);
+		assert(CameraValue->GetCFrame().FuzzyEq(AtPitchClamp));
+		(void)CameraValue->ProcessEvent(KeyEvent{
+			.Device = {1}, .Physical = PhysicalKey::W, .Logical = LogicalKey::W,
+			.State = ButtonState::Pressed,
+		});
+		(void)CameraValue->ProcessEvent(PointerMoveEvent{{1}, {200.0f, 100.0f}, {8.0f, 4.0f}});
 		HostEvent LostFocus = FocusEvent{false};
-		Command = CameraValue.ProcessEvent(LostFocus);
+		Command = CameraValue->ProcessEvent(LostFocus);
+		assert(Command && !std::get<SetRelativePointerMode>(*Command).Enabled);
+		const auto AfterFocusLoss = CameraValue->GetCFrame();
+		CameraValue->Step(0.1f);
+		assert(CameraValue->GetCFrame().FuzzyEq(AfterFocusLoss));
+		Command = CameraValue->ProcessEvent(PointerButtonEvent{
+			{1}, PointerButton::Right, ButtonState::Released, {0.0f, 0.0f}
+		});
+		assert(Command && !std::get<SetRelativePointerMode>(*Command).Enabled);
+		Command = CameraValue->ProcessEvent(RightDown);
+		assert(Command && std::get<SetRelativePointerMode>(*Command).Enabled);
+		const auto BeforeCleanReentry = CameraValue->GetCFrame();
+		CameraValue->Step(0.0f);
+		assert(CameraValue->GetCFrame().FuzzyEq(BeforeCleanReentry));
+		(void)CameraValue->ProcessEvent(PointerMoveEvent{{1}, {0.0f, 0.0f}, {0.0f, -10.0f}});
+		CameraValue->Step(0.0f);
+		assert(!CameraValue->GetCFrame().FuzzyEq(BeforeCleanReentry));
+		Command = CameraValue->ProcessEvent(PointerButtonEvent{
+			{1}, PointerButton::Right, ButtonState::Released, {0.0f, 0.0f}
+		});
 		assert(Command && !std::get<SetRelativePointerMode>(*Command).Enabled);
 	}
 }

@@ -1,5 +1,8 @@
 # Current architecture
 
+- [Player runtime](PlayerRuntime.md) defines semantic gameplay input,
+  Players/LocalPlayer and character lifetimes, the bounded kinematic query,
+  engine-shipped Luau defaults, and custom-controller replacement path.
 - [Script security](ScriptSecurity.md) defines enforceable execution domains
   and explicit native-boundary capabilities.
 - [Runtime schema](RuntimeSchema.md) defines stable native schema identity, the
@@ -8,8 +11,25 @@
 - [Render extraction](RenderExtraction.md) defines the immutable frame snapshot,
   runtime/editor extraction timing, picking identity, and renderer-owned
   primitive resources.
+- [Renderer Foundation 2C](RendererFoundation2C.md) records the two-hardware
+  deformable/GUI evaluation, final SDL GPU selection, and GUI start contract.
+- [GUI Foundation 1](GuiFoundation1.md) defines the retained screen-space object
+  model, deterministic committed layout, text/image resources, routed input,
+  accessibility projection, renderer publication, limits, and benchmark.
+- [GUI Foundation 2](GuiFoundation2.md) defines epoch-based incremental
+  invalidation, sibling stacking contexts, retained display spans, scrolling,
+  editable text/IME state, and the measured Foundation 2 performance contract.
+- [Asset Foundation 1](AssetFoundation1.md) defines the single public
+  `AssetService`, strict stable references, content-addressed image/mesh/font
+  artifacts, bounded import/cache behavior, GUI/render residency, persistence,
+  Play cloning, and Studio/EditorHost commands.
 - [Physics backend](PhysicsBackend.md) defines neutral rigid-body semantics,
   generation-safe physics identity, safe-point updates, and Box3D confinement.
+- [Soft-body Physics Foundation 2](SoftBodyPhysicsFoundation2.md) defines the
+  bounded independent-body job boundary, deterministic merge/backpressure,
+  deformable collider broadphase, improved primitive contacts, rotation-aware
+  rubber/volume behavior, and two-machine evidence. [Foundation 1](SoftBodyPhysicsFoundation.md)
+  remains the semantic and renderer-integration baseline.
 - [Instance attributes](InstanceAttributes.md) defines bounded dynamic state,
   authority, persistence, journal, replication, and Studio contracts.
 - [Instance tags](InstanceTags.md) defines scoped indexed membership,
@@ -28,6 +48,12 @@
 - [Bounded Luau remotes](LuauRemotes.md) defines schema-backed application
   events and requests, the binary protocol, visibility/deadline/resource
   policy, Luau coroutine boundary, and simulator/GNS verification.
+- [SourceMount and FileLink compatibility](SourceMount.md) defines the canonical
+  project-root ownership, backend boundary, confinement policy, import limits,
+  and transactional replacement lifecycle.
+- [Continuous native build and test contract](ContinuousIntegration.md) defines
+  the Windows x64 toolchain, fresh-checkout bootstrap, headless CTest gate, and
+  explicit CI exclusions.
 
 See [Runtime foundation](./FoundationRuntime.md) for the implemented ownership,
 ObjectId, JobSystem, execution-domain, reflection-schema, and committed-change
@@ -62,13 +88,19 @@ flowchart TD
     Target --> Loader["Project or source loader"]
     Loader --> DataModel["DataModel / service tree"]
     DataModel --> Engine["Engine coordinator"]
-    Engine --> Input["SDL events + UserInputService"]
-    Engine --> Physics["WorldRoot + Box3D"]
+    Engine --> Input["SDL events + UserInputService + ActionMap"]
+	Engine --> GUI["GuiRuntime layout, input, accessibility, and UI publication"]
+    Engine --> Physics["WorldRoot + Box3D + sibling XPBD deformables"]
     Engine --> Render["SDL GPU renderer"]
     Engine --> Script["ScriptEngine + one Luau VM"]
     Script --> Tasks["ThreadEngine task queues"]
     Script --> Signals["Native/Luau Signals"]
-    DataModel --> FileLink["FileLink recursive source import"]
+    DataModel --> ProjectFilesystem["BaseFilesystem + canonical project root"]
+    ProjectFilesystem --> SourceMount["bounded root-confined SourceMount"]
+    SourceMount --> FileLink["FileLink compatibility import"]
+	SourceMount --> Assets["AssetService importer registry"]
+	Assets --> GUI
+	Assets --> Render
     FileLink --> Script
 ```
 
@@ -80,11 +112,14 @@ flowchart TD
    `SDLRenderer` (`src/Main.cpp:150-168`).
 3. A loader constructs the DataModel from a project, a standalone script, or an
    Instance file (`src/Main.cpp:26-102`).
-4. `Engine` obtains services, binds DataModel descendants, queues Scripts, and
-   synchronizes FileLinks (`src/Engine.cpp:23-60`).
+4. `Engine` obtains services, creates one SourceMount from the loaded project
+   filesystem, binds DataModel descendants, queues Scripts, and synchronizes
+   FileLinks through that mount (`src/Engine.cpp`).
 5. The loop runs until `ProcessService.Alive` becomes false. Every frame polls
-   events, fires simulation hooks, steps Box3D and the camera, draws, and then
-   steps scripts (`src/Main.cpp:174-186`, `src/Engine.cpp:73-143`).
+   events, routes normalized input through UserInputService and GUI before
+   gameplay actions/camera, fires simulation hooks, steps Box3D and the camera,
+   reconciles GUI after `PreRender`, publishes/draws, and then steps scripts
+   (`src/Main.cpp`, `src/Engine.cpp`).
 6. Shutdown destroys renderer resources and the WorldRoot, then exits the process
    (`src/Engine.cpp:63-67`, `src/Main.cpp:185-187`).
 
@@ -113,20 +148,31 @@ classDiagram
     GuiBase <|-- GuiBase2d
     GuiBase2d <|-- GuiObject
     GuiObject <|-- Frame
+	GuiObject <|-- TextLabel
+	TextLabel <|-- TextButton
+	TextLabel <|-- TextBox
+	GuiObject <|-- ImageLabel
+	Frame <|-- ScrollingFrame
+	GuiBase2d <|-- LayerCollector
+	LayerCollector <|-- ScreenGui
     DataModel o-- Instance : Children
     Instance o-- Signal : Events
-    WorldRoot o-- BasePart : Physics registry
+    WorldRoot o-- BasePart : Rigid physics registry
+    WorldRoot o-- DeformableBody : Soft-body registry
 ```
 
-`DataModel` inherits `ServiceProvider`. Services are lazily constructed from a
-native definition map; the present DataModel registers only `ProcessService`,
-`RunService`, `UserInputService`, and `Workspace`
-(`src/classes/DataModel.cpp:9-16`). `Workspace` creates a current Camera
-(`src/services/Workspace.cpp:7-9`). A `ReplicatedStorage` class/source scaffold
+`DataModel` inherits `ServiceProvider`. Built-in service classes and their public
+API are supplied by the generated Luau schema, while the DataModel's canonical
+registration map owns lazy singleton construction and scope. Direct registered
+service members and `GetService` share that path; `FindService` only observes an
+already-live canonical singleton. The present DataModel registers
+`ActionMap`, `AssetService`, `Players`, `ProcessService`, `RunService`, `Tags`,
+`UserInputService`, and `Workspace`.
+`Workspace` creates a current Camera. A `ReplicatedStorage` class/source scaffold
 exists but is not registered. Basic reliable client replication, the production
 scheduler, and bounded Luau application remotes now exist as networking
 subsystem components. They are not yet wired into a complete multiplayer
-executable or `Players` service. The deterministic simulator and optional real
+executable or final multiplayer `Players` behavior. The deterministic simulator and optional real
 GNS adapter exercise both replication and Remote paths.
 
 ## Frame execution model
@@ -136,6 +182,8 @@ sequenceDiagram
     participant Main
     participant SDL
     participant Input as UserInputService
+    participant Actions as ActionMap
+	participant GUI as GuiRuntime
     participant Run as RunService signals
     participant Physics as WorldRoot
     participant Camera
@@ -143,21 +191,25 @@ sequenceDiagram
     participant Luau as ScriptEngine
 
     Main->>SDL: Poll all events
-    SDL->>Input: ProcessEvent(event)
-    SDL->>Camera: OnEvent(event)
+    SDL->>Input: Update physical state
+	Input->>GUI: Route against committed layout
+	GUI->>Actions: Continue only when GUI does not consume
+    Actions->>Camera: Continue only when unconsumed
     Main->>Run: PreSimulation(delta)
     Main->>Physics: StepPhysics(delta)
     Main->>Camera: Step(delta)
     Main->>Run: PostSimulation(delta)
     Main->>Run: PreRender(delta)
-    Main->>Renderer: Draw(world, camera)
+	Main->>GUI: Reconcile and publish UI
+    Main->>Renderer: Publish and draw world + UI
     Main->>Luau: Step tasks and Scripts
 ```
 
-Everything shown executes on the main thread. `thread_local` state in
-`ScriptEngine.cpp:71` is bookkeeping, not parallel execution. There are no
-Gargantuan-owned job workers, render thread, async I/O workers, network workers,
-or deterministic simulation lanes. When the optional real transport is enabled,
+Everything shown except bounded asset decode and independent soft-body jobs
+executes on the main thread. `AssetService` owns two `JobSystem` workers for
+decode/validation, then commits on the authoritative caller domain; its current
+EditorHost request waits synchronously for that bounded worker result. There is
+no render thread, async I/O worker, or deterministic simulation lane. When the optional real transport is enabled,
 GNS may run its internal service thread; Gargantuan observes its callbacks only
 during explicit transport polling.
 
@@ -165,10 +217,13 @@ during explicit transport polling.
 
 | Service | Present behavior | Reality check |
 |---|---|---|
-| `Workspace` | Owns current Camera and inherits `WorldRoot`, which coordinates the neutral rigid physics world. | Useful primitive world root; no streaming, raycast API, terrain, characters, or network ownership. |
+| `Workspace` | Owns current Camera, neutral rigid physics, the bounded kinematic capsule query, and sibling cloth/rubber deformable physics. | No streaming, broad raycast/overlap API, terrain, soft/self collision, or networked deformation. |
 | `RunService` | Signal container used by `Engine`. | `src/services/RunService.cpp` is empty; semantics are hard-coded in the frame loop. |
-| `UserInputService` | Converts a subset of SDL events, tracks keys, emits signals. | Mouse state has map/update bugs and unsupported buttons can throw. No action mapping, gamepads, touch, text input, routing, or UI focus. |
-| `ProcessService` | Controls process lifetime and stdout/stderr. | Exposed to every script without a capability check; inappropriate for untrusted experiences. |
+| `UserInputService` | Owns physical key/button state, pointer delta, focus reset, and mouse/text-input host synchronization, then feeds the retained GUI router. | SDL touch and preedit/committed-text adaptation feed GUI Foundation 2; gamepad publication, candidate UI, complete bidi editing, and physical mobile validation remain incomplete. |
+| `ActionMap` | Maps bounded keyboard, mouse-button, and pointer-delta bindings to semantic action state. | Default gamepad bindings and a persisted remapping UI are deferred. |
+| `AssetService` | Owns strict stable image/mesh/font references, versioned content-addressed artifacts, bounded import/cache state, runtime resolution, and renderer-neutral residency changes. | Explicit reimport exists; watching, LRU/pins, glTF/materials/audio, packaging, and a full asset browser are deferred. |
+| `Players` | Owns one local runtime Player, character relation, and replaceable engine-shipped Luau defaults. | Final server/client membership, transport association, and replication are deferred. |
+| `ProcessService` | Controls process lifetime and stdout/stderr. | Process operations require explicit `ProcessControl`; ordinary player runtime scripts are not granted it. |
 | `ReplicatedStorage` | Class/source scaffold only. | Not registered in `DataModel`; the name promises replication that does not exist. |
 | `TweenService` | Headers and commented implementation. | Dead/scaffold only; not registered in `DataModel`. |
 
@@ -183,12 +238,16 @@ during explicit transport polling.
   `shared_ptr`; children store raw `ParentPointer` (`include/gargantuan/classes/Instance.hpp:19-24`).
 - **Synchronous events.** Signals resume callbacks immediately; tasks and Scripts
   share the same VM and host thread.
-- **Bounded subsystem coupling.** `Engine` knows concrete services and the renderer
-  reads `WorldRoot::Parts`. Physics publishes post-step transforms through the
-  authoritative setter path, while Box3D mechanics remain behind the documented
-  [physics backend boundary](PhysicsBackend.md).
-- **Local filesystem is part of loading.** Project and FileLink data resolve
-  directly to host paths without a capability-oriented asset layer.
+- **Bounded subsystem coupling.** `Engine` knows concrete services. Rigid physics
+  publishes post-step transforms through the authoritative setter path, while
+  deformables publish engine-owned position/topology values through the immutable
+  render-publication path. Box3D and XPBD mechanics remain behind the documented
+  [physics backend](PhysicsBackend.md) and
+  [soft-body](SoftBodyPhysicsFoundation.md) boundaries.
+- **Project filesystem and source policy are separate layers.** `BaseFilesystem`
+  is the engine backend. FileLink source access is confined by one canonical,
+  bounded `SourceMount`; project trust prompts and a capability-oriented asset
+  layer remain deferred.
 
 ## Readiness conclusion
 

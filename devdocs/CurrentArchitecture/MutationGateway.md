@@ -48,6 +48,9 @@ lifecycle, and the optional schema validator before invoking the reflection
 writer. Luau property writes, reset-to-default, deserialization, and queued
 property commands use this path. Generated setters also validate schema values,
 which preserves synchronous native mutation without making the queue optional.
+Failure results retain a narrow `MutationStatus`; one bounded formatter converts
+that status into Luau and EditorHost diagnostics rather than collapsing it to a
+generic property-rejected message.
 Extension-property dispatch separately resolves the frozen extension
 identity/version, target applicability, property identity, and exact scalar
 type. It changes sparse Instance extension state and emits a dedicated journal
@@ -63,6 +66,7 @@ distinct from both Attributes and extension state.
 | Path | Current rule |
 | --- | --- |
 | Generated property setters | Main/lifecycle assertion, schema validation, assignment, one committed property record |
+| EditorHost native property writes | Exact class/declaring-schema identity, closed `WireValue`, canonical metadata validation, assignment, one committed property record |
 | Custom `BasePart` position/rotation setters | Validate alias, then use canonical `CFrame` setter and record `CFrame` |
 | Custom camera FOV setters | Validate alias, then use canonical `FieldOfView` setter and record `FieldOfView` |
 | Camera simulation movement | Uses `SetCFrame`/`SetViewportSize`; no direct reflected-field writes |

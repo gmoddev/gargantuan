@@ -1,15 +1,19 @@
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/FileLink.hpp"
 #include "gargantuan/classes/Folder.hpp"
 #include "gargantuan/classes/Frame.hpp"
 #include "gargantuan/classes/ModuleScript.hpp"
 #include "gargantuan/classes/Part.hpp"
+#include "gargantuan/classes/Script.hpp"
 #include "gargantuan/classes/WeldConstraint.hpp"
 #include "gargantuan/datatypes/Vector2.hpp"
 #include "gargantuan/editor/EditorHost.hpp"
+#include "gargantuan/editor/PlaySession.hpp"
 #include "gargantuan/editor/EditorViewport.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/Project.hpp"
+#include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/network/ReplicaApplier.hpp"
 #include "gargantuan/network/ReplicationCoordinator.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
@@ -37,11 +41,15 @@
 #include "gargantuan/scripting/ModuleResolution.hpp"
 #include "gargantuan/scripting/NativeCallback.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/services/ProcessService.hpp"
+#include "gargantuan/services/Tags.hpp"
 #include "gargantuan/services/Workspace.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -54,6 +62,7 @@
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <sstream>
+#include <set>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -104,6 +113,41 @@ namespace {
 		}
 		Check(false, message);
 	}
+
+	class FaultingSourceFilesystem final : public gargantuan::BaseFilesystem {
+	  public:
+		explicit FaultingSourceFilesystem(const std::filesystem::path &Root)
+			: BaseFilesystem(Root), Backend(Root) {}
+
+		bool FailEnumeration = false;
+
+		[[nodiscard]] gargantuan::FileMetadata Metadata(const std::filesystem::path &Path) const override {
+			return Backend.Metadata(Path);
+		}
+		[[nodiscard]] bool Exists(const std::filesystem::path &Path) const override { return Backend.Exists(Path); }
+		[[nodiscard]] std::unique_ptr<gargantuan::FileHandle> Open(
+			const std::filesystem::path &Path,
+			const gargantuan::FileOpen &Mode = gargantuan::FileOpen::Read
+		) override {
+			return Backend.Open(Path, Mode);
+		}
+		void CreateDirectory(const std::filesystem::path &Path) override { Backend.CreateDirectory(Path); }
+		void Remove(const std::filesystem::path &Path) override { Backend.Remove(Path); }
+		[[nodiscard]] std::vector<gargantuan::DirectoryEntry> GetChildren(
+			const std::filesystem::path &Path
+		) override {
+			if (FailEnumeration) throw std::runtime_error("injected enumeration failure");
+			return Backend.GetChildren(Path);
+		}
+		[[nodiscard]] std::vector<gargantuan::DirectoryEntry> GetDescendants(
+			const std::filesystem::path &Path
+		) override {
+			return Backend.GetDescendants(Path);
+		}
+
+	  private:
+		gargantuan::DiskFilesystem Backend;
+	};
 
 	struct SchemaTestTypeA {};
 	struct SchemaTestTypeB {};
@@ -253,6 +297,116 @@ namespace {
 		Check(!retainedChild->GetParent().has_value(), "expired parent references do not dangle");
 	}
 
+	void TestServiceProviderSemantics() {
+		using namespace gargantuan;
+		auto Execute = [](const std::shared_ptr<DataModel> &World, std::string_view Source, const char *Name) {
+			ScriptEngine Engine(World);
+			size_t BytecodeSize = 0;
+			char *Bytecode = luau_compile(Source.data(), Source.size(), &Engine.CompileOptions, &BytecodeSize);
+			if (!Bytecode) return false;
+			const auto LoadStatus = luau_load(Engine.L, Name, Bytecode, BytecodeSize, 0);
+			std::free(Bytecode);
+			const auto Status = LoadStatus == LUA_OK ? lua_pcall(Engine.L, 0, 0, 0) : LoadStatus;
+			if (Status != LUA_OK)
+				std::cerr << "SERVICE LUAU ERROR: " <<
+					(lua_tostring(Engine.L, -1) ? lua_tostring(Engine.L, -1) : "unknown Luau error") << '\n';
+			return Status == LUA_OK;
+		};
+
+		auto DirectFirstWorld = std::make_shared<DataModel>();
+		Check(!DirectFirstWorld->FindService("Tags"), "FindService remains non-constructing before direct service access");
+		Check(Execute(DirectFirstWorld, R"(
+			local Direct = game.Tags
+			assert(Direct ~= nil and Direct:IsA("Tags"))
+			assert(game:FindService("Tags") == Direct)
+			assert(game:GetService("Tags") == Direct)
+			Direct.Name = "RenamedTags"
+			assert(game.Tags == Direct)
+		)", "service-direct-first"),
+			"direct DataModel access lazily constructs the canonical service and survives visible Name changes");
+		auto DirectFirstService = DirectFirstWorld->FindService("Tags");
+		Check(DirectFirstService && (*DirectFirstService)->GetName() == "RenamedTags" &&
+			DirectFirstWorld->GetService("Tags") == *DirectFirstService,
+			"direct-first, FindService, and GetService preserve canonical identity");
+
+		auto GetFirstWorld = std::make_shared<DataModel>();
+		Check(Execute(GetFirstWorld, R"(
+			local FromGet = game:GetService("Tags")
+			assert(FromGet ~= nil and FromGet:IsA("Tags"))
+			assert(game.Tags == FromGet)
+			assert(game:GetService("Tags") == FromGet)
+		)", "service-get-first"),
+			"GetService-first access and canonical direct access preserve identity");
+		auto GetFirstService = GetFirstWorld->FindService("Tags");
+		Check(GetFirstService && DirectFirstService && *GetFirstService != *DirectFirstService &&
+			(*GetFirstService)->GetDataModel() == GetFirstWorld && (*DirectFirstService)->GetDataModel() == DirectFirstWorld,
+			"service singletons are isolated between DataModels");
+
+		auto OrdinaryWorld = std::make_shared<DataModel>();
+		auto OrdinaryChild = std::make_shared<Folder>();
+		OrdinaryChild->SetName("ReplicatedStorage");
+		OrdinaryChild->SetParent(OrdinaryWorld);
+		auto ServiceNameDecoy = std::make_shared<Folder>();
+		ServiceNameDecoy->SetName("Tags");
+		ServiceNameDecoy->SetParent(OrdinaryWorld);
+		Check(Execute(OrdinaryWorld, R"(
+			local Ordinary = game.ReplicatedStorage
+			assert(Ordinary == game:FindFirstChild("ReplicatedStorage"))
+			assert(game:FindService("ReplicatedStorage") == nil)
+			assert(not pcall(function() game:GetService("ReplicatedStorage") end))
+			assert(game.DefinitelyUnknown == nil)
+			assert(game:FindService("DefinitelyUnknown") == nil)
+			assert(not pcall(function() game:GetService("DefinitelyUnknown") end))
+			local Decoy = game:FindFirstChild("Tags")
+			local Canonical = game.Tags
+			assert(Canonical:IsA("Tags") and Canonical ~= Decoy)
+		)", "service-unknown-and-decoy"),
+			"unknown names remain safe ordinary members while registered service identity ignores child Name decoys");
+		Check(!OrdinaryWorld->FindService("ReplicatedStorage") && OrdinaryWorld->FindService("Tags") &&
+			OrdinaryWorld->GetService("Tags") != ServiceNameDecoy,
+			"unregistered child names never enter the canonical service registry");
+
+		auto LoadedWorld = std::make_shared<DataModel>();
+		auto LoadedTags = std::make_shared<Tags>();
+		LoadedTags->SetName("LoadedTags");
+		LoadedTags->SetParent(LoadedWorld);
+		Check(!LoadedWorld->FindService("Tags") && LoadedWorld->GetService("Tags") == LoadedTags &&
+			LoadedWorld->ResolveService("Tags") == LoadedTags && LoadedTags->GetName() == "LoadedTags",
+			"an already-instantiated registered service in the provider scope becomes canonical by schema identity");
+
+		auto DetachedWorld = std::make_shared<DataModel>();
+		auto DetachedTags = std::make_shared<Tags>();
+		DetachedTags->SetName("Tags");
+		auto ConstructedTags = DetachedWorld->GetService("Tags");
+		Check(ConstructedTags != DetachedTags && ConstructedTags->GetDataModel() == DetachedWorld,
+			"a detached service object cannot become canonical by class or visible Name alone");
+		ConstructedTags->SetParent(nullptr);
+		Check(!DetachedWorld->FindService("Tags"), "detaching a canonical service clears non-constructing lookup state");
+		auto ReplacementTags = DetachedWorld->GetService("Tags");
+		Check(ReplacementTags != ConstructedTags && ReplacementTags->GetParent() &&
+			ReplacementTags->GetParent()->get() == DetachedWorld.get(),
+			"GetService replaces detached canonical state through the registered construction path");
+		ReplacementTags->Destroy();
+		Check(!DetachedWorld->FindService("Tags") && DetachedWorld->GetService("Tags") != ReplacementTags,
+			"destroyed service state is discarded before lazy reconstruction");
+
+		auto ForeignWorld = std::make_shared<DataModel>();
+		auto ForeignTags = ForeignWorld->GetService("Tags");
+		auto LocalWorld = std::make_shared<DataModel>();
+		CheckThrows<std::invalid_argument>([&] { ForeignTags->SetParent(LocalWorld); },
+			"a service owned by another DataModel cannot migrate into the local provider");
+		Check(LocalWorld->GetService("Tags") != ForeignTags,
+			"wrong-scope service objects cannot become canonical accidentally");
+
+		std::weak_ptr<Instance> ReleasedService;
+		{
+			auto LifetimeWorld = std::make_shared<DataModel>();
+			ReleasedService = LifetimeWorld->GetService("Tags");
+			Check(!ReleasedService.expired(), "the ServiceProvider owns its constructed service lifetime");
+		}
+		Check(ReleasedService.expired(), "destroying the DataModel releases its canonical service ownership");
+	}
+
 	void TestObjectIdsAndChanges() {
 		using namespace gargantuan;
 		ChangeJournal::Get().Clear();
@@ -267,11 +421,16 @@ namespace {
 		Check(firstId != secondId, "reused slots receive a new generation");
 		Check(!ObjectRegistry::Get().Lookup(firstId), "stale generation remains invalid");
 
-		second->SetName("CommittedName");
 		auto parent = std::make_shared<Folder>();
+		auto game = std::make_shared<DataModel>();
+		auto workspace = std::dynamic_pointer_cast<Workspace>(game->GetService("Workspace"));
+		parent->SetParent(workspace);
+		ChangeJournal::Get().Clear();
+		auto cursor = ChangeJournal::Get().CreateCursor(game->GetObjectId());
 		second->SetParent(parent);
+		second->SetName("CommittedName");
 		second->Destroy();
-		auto records = ChangeJournal::Get().ReadSince(0);
+		auto records = ChangeJournal::Get().Read(cursor).Records;
 		bool sawProperty = false;
 		bool sawReparent = false;
 		bool sawDestroy = false;
@@ -284,6 +443,58 @@ namespace {
 			Check(records[i - 1].Sequence < records[i].Sequence, "change records are strictly ordered");
 		Check(!records.empty(), "committed mutations produce change records");
 		Check(sawProperty && sawReparent && sawDestroy, "journal represents property, reparent, and destroy commits");
+
+		auto foreignGame = std::make_shared<DataModel>();
+		auto foreignWorkspace = std::dynamic_pointer_cast<Workspace>(foreignGame->GetService("Workspace"));
+		auto owned = std::make_shared<Folder>();
+		owned->SetParent(workspace);
+		CheckThrows<std::invalid_argument>([&] { owned->SetParent(foreignWorkspace); },
+			"an adopted Instance cannot migrate to a different DataModel");
+		owned->SetParent(nullptr);
+		Check(owned->GetDataModel() == game, "Parent nil retains the originating DataModel association");
+		CheckThrows<std::invalid_argument>([&] { owned->SetParent(foreignWorkspace); },
+			"unparenting cannot turn an adopted Instance into a cross-DataModel migration loophole");
+
+		auto detachedRoot = std::make_shared<Folder>();
+		auto detachedPart0 = std::make_shared<Part>();
+		auto detachedPart1 = std::make_shared<Part>();
+		auto detachedWeld = std::make_shared<WeldConstraint>();
+		detachedPart0->SetParent(detachedRoot);
+		detachedPart1->SetParent(detachedRoot);
+		detachedWeld->SetPart0(detachedPart0);
+		detachedWeld->SetPart1(detachedPart1);
+		detachedWeld->SetParent(detachedRoot);
+		detachedRoot->SetParent(workspace);
+		Check(detachedPart0->GetDataModel() == game && detachedPart1->GetDataModel() == game &&
+			detachedWeld->GetDataModel() == game,
+			"first adoption validates and adopts a detached constraint subtree atomically");
+		const auto OwnedBeforeDetachedDestroy = game->GetOwnedInstanceCount();
+		detachedRoot->Destroy();
+		Check(game->GetOwnedInstanceCount() + 4 == OwnedBeforeDetachedDestroy &&
+			!detachedPart0->GetParent() && !detachedPart1->GetParent(),
+			"destroying an adopted subtree releases hierarchy and DataModel ownership for every node");
+
+		auto invalidRoot = std::make_shared<Folder>();
+		auto invalidWeld = std::make_shared<WeldConstraint>();
+		auto outsidePart = std::make_shared<Part>();
+		invalidWeld->SetPart0(outsidePart);
+		invalidWeld->SetParent(invalidRoot);
+		CheckThrows<std::invalid_argument>([&] { invalidRoot->SetParent(workspace); },
+			"first adoption rejects detached object references outside the adopted subtree");
+		Check(!invalidRoot->GetParent() && !invalidRoot->GetDataModel() && !invalidWeld->GetDataModel(),
+			"failed subtree adoption publishes no partial hierarchy ownership");
+
+		auto deepRoot = std::make_shared<Folder>();
+		auto deepLeaf = deepRoot;
+		for (std::size_t Depth = 1; Depth < MaximumProtocolJsonDepth; ++Depth) {
+			auto Child = std::make_shared<Folder>();
+			Child->SetParent(deepLeaf);
+			deepLeaf = std::move(Child);
+		}
+		CheckThrows<std::length_error>([&] { deepRoot->SetParent(workspace); },
+			"first adoption rejects a subtree that exceeds the hierarchy depth limit");
+		Check(!deepRoot->GetParent() && !deepRoot->GetDataModel(),
+			"depth-limit rejection leaves the detached subtree unowned and unpublished");
 	}
 
 	void TestWorldRootConstraintValidation() {
@@ -292,6 +503,19 @@ namespace {
 		auto workspace = std::dynamic_pointer_cast<Workspace>(game->GetService("Workspace"));
 		Check(workspace != nullptr, "WorldRoot regression fixture obtains Workspace");
 		if (!workspace) return;
+		auto adoptedPart = std::make_shared<Part>();
+		const auto bodyCountBeforeAdoption = WorldRootTestAccess::BodyCount(*workspace);
+		adoptedPart->SetParent(workspace);
+		Check(WorldRootTestAccess::BodyCount(*workspace) == bodyCountBeforeAdoption + 1,
+			"first-adopted Part establishes its physics body");
+		adoptedPart->SetParent(nullptr);
+		Check(!adoptedPart->GetParent() && adoptedPart->GetDataModel() == game &&
+			WorldRootTestAccess::BodyCount(*workspace) == bodyCountBeforeAdoption,
+			"Parent nil removes physics presence while retaining runtime DataModel ownership");
+		adoptedPart->SetParent(workspace);
+		Check(WorldRootTestAccess::BodyCount(*workspace) == bodyCountBeforeAdoption + 1,
+			"same-DataModel reparent restores physics presence");
+		adoptedPart->Destroy();
 
 		auto unrelated = std::make_shared<Folder>();
 		unrelated->SetParent(workspace);
@@ -1710,6 +1934,29 @@ namespace {
 			"capabilities are independent rather than a numeric privilege hierarchy"
 		);
 
+		for (const auto Runtime : {ScriptSecurityContext::ServerRuntime(), ScriptSecurityContext::ClientRuntime()}) {
+			Check(
+				Runtime.HasCapability(ScriptCapability::ReadDataModel) &&
+					Runtime.HasCapability(ScriptCapability::MutateDataModel),
+				"ordinary runtime scripts receive gameplay DataModel capabilities"
+			);
+			Check(
+				!Runtime.HasCapability(ScriptCapability::EditorCommands) &&
+					!Runtime.HasCapability(ScriptCapability::FilesystemRead) &&
+					!Runtime.HasCapability(ScriptCapability::FilesystemWrite) &&
+					!Runtime.HasCapability(ScriptCapability::ProcessControl) &&
+					!Runtime.HasCapability(ScriptCapability::DefineSchema),
+				"runtime scripts do not inherit editor, filesystem, process, or schema authority"
+			);
+		}
+		auto Process = std::make_shared<ProcessService>();
+		{
+			ScriptSecurityScope RuntimeScope(ScriptSecurityContext::ClientRuntime());
+			CheckThrows<std::runtime_error>(
+				[&] { Process->FlushStdout(); }, "ProcessService enforces ProcessControl for ordinary runtime scripts"
+			);
+		}
+
 		auto folder = std::make_shared<Folder>();
 		const auto id = folder->GetObjectId();
 		MutationGateway gateway;
@@ -1822,6 +2069,17 @@ namespace {
 		Check(reparented.Succeeded() && createdObject->GetParent() == otherParent, "reparent command applies on Main");
 		Check(journal.Read(ReparentCursor).Records.size() == 1,
 			"reparent command emits one committed record");
+		auto CycleResult = gateway.Apply(ReparentObjectCommand{otherParentId, *created.Object});
+		Check(CycleResult.Status == MutationStatus::InvalidParent &&
+			CycleResult.Message.find("hierarchy cycle") != std::string::npos,
+			"reparent diagnostics distinguish hierarchy cycles");
+		auto ForeignWorld = std::make_shared<DataModel>();
+		auto ForeignParent = std::make_shared<Folder>();
+		ForeignParent->SetParent(ForeignWorld);
+		auto CrossScopeResult = gateway.Apply(ReparentObjectCommand{*created.Object, ForeignParent->GetObjectId()});
+		Check(CrossScopeResult.Status == MutationStatus::InvalidParent &&
+			CrossScopeResult.Message.find("different DataModel") != std::string::npos,
+			"reparent diagnostics distinguish cross-DataModel targets");
 		journal.Clear();
 		auto destroyed = gateway.Apply(DestroyObjectCommand{*created.Object});
 		Check(destroyed.Succeeded() && createdObject->GetDestroyed(), "destroy command applies on Main");
@@ -2057,8 +2315,10 @@ namespace {
 		);
 
 		const auto secondWireId = WireObjectId::FromObjectId(second->GetObjectId());
-		second->SetParent(otherScope);
-		Check(session->ApplyAvailable().Succeeded(), "cross-scope removal applies in source order");
+		CheckThrows<std::invalid_argument>([&] { second->SetParent(otherScope); },
+			"replicated Instances cannot migrate across DataModels");
+		second->Destroy();
+		Check(session->ApplyAvailable().Succeeded(), "scoped destruction applies in source order");
 		Check(!session->ResolveReceiver(secondWireId), "leaving the scope invalidates receiver reference lookup");
 		WireJournalRecord staleReference{
 			.Sequence = session->GetCursor().NextSequence,
@@ -2462,6 +2722,14 @@ namespace {
 		distinctOverflow->SetParent(distinctGame);
 		Check(!distinctGateway.Apply(AddTagCommand{distinctOverflow->GetObjectId(), "DistinctOverflow"}).Succeeded(),
 			"distinct tag limit is enforced at the authoritative index");
+		auto DetachedTaggedOverflow = std::make_shared<Folder>();
+		DetachedTaggedOverflow->SetDetachedTagsForAdoption({"DetachedDistinctOverflow"});
+		const auto OwnedBeforeRejectedAdoption = distinctGame->GetOwnedInstanceCount();
+		CheckThrows<std::length_error>([&] { DetachedTaggedOverflow->SetParent(distinctGame); },
+			"detached tag adoption preflights the target DataModel distinct-tag limit");
+		Check(!DetachedTaggedOverflow->GetDataModel() && !DetachedTaggedOverflow->GetParent() &&
+			distinctGame->GetOwnedInstanceCount() == OwnedBeforeRejectedAdoption,
+			"rejected detached tag adoption leaves ownership, hierarchy, and object count unchanged");
 
 		ScriptSecurityContext readOnly{ScriptExecutionDomain::Studio, {ScriptCapability::ReadDataModel}};
 		ScriptSecurityContext writeOnly{ScriptExecutionDomain::Studio, {ScriptCapability::MutateDataModel}};
@@ -2527,10 +2795,10 @@ namespace {
 		const auto movingDescendantId = movingDescendant->GetObjectId();
 		Check(gateway.Apply(AddTagCommand{movingDescendantId, "OldWorld"}).Succeeded(),
 			"cross-scope subtree fixture is tagged");
-		movingAncestor->SetParent(otherGame);
-		movingAncestor->SetParent(game);
-		Check(!game->Tags.Has(scope, movingDescendantId, "OldWorld", ScriptSecurityContext::CoreTrusted()),
-			"moving a subtree between DataModels cleans descendant tag membership before it can resurface");
+		CheckThrows<std::invalid_argument>([&] { movingAncestor->SetParent(otherGame); },
+			"an adopted tagged subtree cannot migrate between DataModels");
+		Check(game->Tags.Has(scope, movingDescendantId, "OldWorld", ScriptSecurityContext::CoreTrusted()),
+			"rejected cross-DataModel parenting preserves the authoritative tag membership");
 
 		first->Destroy();
 		auto replacement = std::make_shared<Folder>();
@@ -3025,7 +3293,8 @@ namespace {
 		using namespace gargantuan;
 		class RecordingRenderer final : public BaseRenderer {
 		  public:
-			void Draw(RenderSnapshotPtr Snapshot) override { LastSnapshot = std::move(Snapshot); }
+			using BaseRenderer::Draw;
+			void Draw(RenderPublicationPtr Publication) override { LastPublication = std::move(Publication); }
 			void Resize(int WidthValue, int HeightValue) override {
 				Width = WidthValue;
 				Height = HeightValue;
@@ -3035,7 +3304,7 @@ namespace {
 				return {static_cast<std::uint32_t>(Width), static_cast<std::uint32_t>(Height)};
 			}
 
-			RenderSnapshotPtr LastSnapshot;
+			RenderPublicationPtr LastPublication;
 			int Width = 0;
 			int Height = 0;
 			bool Destroyed = false;
@@ -3051,9 +3320,11 @@ namespace {
 		Renderer.Draw(Immutable);
 		Renderer.Destroy();
 		Check(
-			Renderer.LastSnapshot == Immutable && Renderer.GetViewportSize() == std::pair<std::uint32_t, std::uint32_t>{320, 200} &&
+			Renderer.LastPublication && Renderer.LastPublication->FullResync &&
+			Renderer.LastPublication->Creates.size() == Immutable->Items.size() &&
+			Renderer.GetViewportSize() == std::pair<std::uint32_t, std::uint32_t>{320, 200} &&
 				Renderer.Destroyed,
-			"backend-neutral renderer receives immutable snapshots and owns resize/shutdown behavior"
+			"backend-neutral renderer receives immutable publications and owns resize/shutdown behavior"
 		);
 
 		RenderProjection Projection;
@@ -3123,6 +3394,7 @@ namespace {
 			Custom->IsA("Folder") && Custom->IsA("Instance") && !Custom->IsA("Part"),
 			"custom construction preserves real schema identity, host behavior, and ID-based IsA ancestry");
 		if (!Custom) return;
+		Custom->SetArchivable(true);
 		Custom->SetName("CustomCombatFolder");
 		Custom->SetParent(Game);
 		Check(std::get<int>(Custom->GetCustomClassPropertyValue(ParentId, "Health")) == 100 &&
@@ -3267,6 +3539,22 @@ namespace {
 		Check(Custom->ApplyExtensionPropertyMutation(FolderExtensionId, 1, "Label", WireValue(std::string("Network")),
 			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
 			"custom-class replication fixture commits extension state");
+		auto RuntimeCustomClone = Custom->Clone();
+		Check(RuntimeCustomClone && !RuntimeCustomClone->GetParent() &&
+			RuntimeCustomClone->GetClassName() == "Game.CombatFolder" &&
+			std::get<int>(RuntimeCustomClone->GetCustomClassPropertyValue(ParentId, "Health")) == 60 &&
+			std::get<std::string>(RuntimeCustomClone->GetExtensionPropertyValue(FolderExtensionId, "Label")) == "Network" &&
+			RuntimeCustomClone->GetAttributeValue("Health") == WireValue(12),
+			"runtime Clone preserves exact custom class identity, sparse custom state, extensions, and Attributes");
+		RuntimeCustomClone->SetParent(Game);
+		Check(Game->Tags.Has(Game->GetObjectId(), RuntimeCustomClone->GetObjectId(), "CustomEnemy",
+			ScriptSecurityContext::CoreTrusted()),
+			"runtime custom Clone publishes copied Tags during first adoption");
+		Check(RuntimeCustomClone->ApplyCustomClassPropertyMutation(ParentId, 1, "Health", WireValue(5),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success &&
+			std::get<int>(Custom->GetCustomClassPropertyValue(ParentId, "Health")) == 60,
+			"runtime custom Clone state is independent from its source");
+		RuntimeCustomClone->Destroy();
 		network::ReplicationCoordinator NetworkCoordinator(Game);
 		auto NetworkBaseline = NetworkCoordinator.AddPeer({701, 1}, network::ReplicationEpoch(1));
 		network::ReplicaApplier NetworkReplica;
@@ -3380,6 +3668,261 @@ namespace {
 			Host.HandleRequest(ReadSerializationFixture("editorhost_v1_request.json")) ==
 				ReadSerializationFixture("editorhost_v1_response.json"),
 			"EditorHost request and response fixtures preserve the versioned JSON envelope"
+		);
+	}
+
+	void TestSourceMountAndFileLink() {
+		using namespace gargantuan;
+		const auto Unique = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+		const auto TemporaryRoot = std::filesystem::temp_directory_path() / ("gargantuan-source-mount-" + Unique);
+		const auto ExternalRoot = std::filesystem::temp_directory_path() / ("gargantuan-source-external-" + Unique);
+		struct TemporarySourceCleanup {
+			std::filesystem::path Root;
+			std::filesystem::path External;
+			~TemporarySourceCleanup() {
+				std::error_code Error;
+				std::filesystem::remove_all(Root, Error);
+				Error.clear();
+				std::filesystem::remove_all(External, Error);
+			}
+		} Cleanup{TemporaryRoot, ExternalRoot};
+
+		auto WriteFile = [](const std::filesystem::path &Path, std::string_view Contents) {
+			std::filesystem::create_directories(Path.parent_path());
+			std::ofstream Output(Path, std::ios::binary | std::ios::trunc);
+			if (!Output) throw std::runtime_error("source-mount test could not open fixture file");
+			Output.write(Contents.data(), static_cast<std::streamsize>(Contents.size()));
+			if (!Output) throw std::runtime_error("source-mount test could not write fixture file");
+		};
+		auto WriteModel = [&](const std::filesystem::path &Path, const std::shared_ptr<Instance> &Root) {
+			auto SerializableRoot = Root;
+			WriteFile(Path, InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, SerializableRoot));
+		};
+
+		std::filesystem::create_directories(TemporaryRoot / "Source" / "Package");
+		std::filesystem::create_directories(ExternalRoot);
+		WriteFile(TemporaryRoot / "Source" / "old.luau", "return 'old'");
+		WriteFile(TemporaryRoot / "Source" / "Package" / "utility.luau", "return 1");
+		WriteFile(ExternalRoot / "outside.luau", "error('outside mount')");
+
+		auto NestedRoot = std::make_shared<Folder>();
+		NestedRoot->SetArchivable(true);
+		NestedRoot->SetName("NestedModel");
+		auto NestedPart = std::make_shared<Part>();
+		NestedPart->SetArchivable(true);
+		NestedPart->SetName("NestedPart");
+		NestedPart->SetParent(NestedRoot);
+		WriteModel(TemporaryRoot / "Source" / "model.instance.json", NestedRoot);
+
+		FaultingSourceFilesystem Filesystem(TemporaryRoot);
+		SourceMount Mount(Filesystem);
+		auto Parent = std::make_shared<Folder>();
+		Parent->SetName("LinkedParent");
+		auto Link = std::make_shared<FileLink>();
+		Link->SetName("Sources");
+		Link->SetPath("Source");
+		Link->SetParent(Parent);
+
+		auto Initial = Link->Synchronize(Mount);
+		auto Old = Parent->FindFirstChild("old", false);
+		auto Package = Parent->FindFirstChild("Package", false);
+		auto ImportedModel = Parent->FindFirstChild("NestedModel", false);
+		Check(
+			Initial && *Initial == 3 && std::dynamic_pointer_cast<ModuleScript>(Old) && Package &&
+				std::dynamic_pointer_cast<ModuleScript>(Package->FindFirstChild("utility", false)) && ImportedModel &&
+				std::dynamic_pointer_cast<Part>(ImportedModel->FindFirstChild("NestedPart", false)),
+			"SourceMount imports normal linked directories, scripts, and bounded nested Instance models"
+		);
+
+		Link->SetPath("Missing");
+		auto Missing = Link->Synchronize(Mount);
+		Check(
+			!Missing && Missing.error().Code == SourceMountErrorCode::Missing && Old && !Old->GetDestroyed() &&
+				Old->GetParent() == Parent,
+			"missing source returns structured failure and preserves the last-known-good linked tree"
+		);
+		Link->SetPath("Source/old.luau");
+		auto FileAsDirectory = Link->Synchronize(Mount);
+		Check(
+			!FileAsDirectory && FileAsDirectory.error().Code == SourceMountErrorCode::WrongType,
+			"FileLink rejects a file where a source directory is required"
+		);
+		Link->SetPath("../" + ExternalRoot.filename().string());
+		auto Traversal = Link->Synchronize(Mount);
+		Check(
+			!Traversal && Traversal.error().Code == SourceMountErrorCode::PathEscape,
+			"SourceMount rejects parent traversal before host filesystem access"
+		);
+		Link->SetPath(ExternalRoot.string());
+		auto Absolute = Link->Synchronize(Mount);
+		Check(
+			!Absolute && Absolute.error().Code == SourceMountErrorCode::AbsolutePath,
+			"SourceMount rejects absolute FileLink paths"
+		);
+
+		std::error_code SymlinkError;
+		std::filesystem::create_directory_symlink(ExternalRoot, TemporaryRoot / "Escape", SymlinkError);
+		if (!SymlinkError) {
+			Link->SetPath("Escape");
+			auto LinkEscape = Link->Synchronize(Mount);
+			Check(
+				!LinkEscape && LinkEscape.error().Code == SourceMountErrorCode::LinkNotAllowed &&
+					!Parent->FindFirstChild("outside", false),
+				"SourceMount rejects symlink or reparse-point escapes without importing outside content"
+			);
+		} else {
+			std::cerr << "SourceMount symlink/reparse policy test skipped: " << SymlinkError.message() << '\n';
+		}
+
+		Link->SetPath("Source");
+		Filesystem.FailEnumeration = true;
+		auto TransientFailure = Link->Synchronize(Mount);
+		Check(
+			!TransientFailure && TransientFailure.error().Code == SourceMountErrorCode::Inaccessible && Old &&
+				!Old->GetDestroyed() && Old->GetParent() == Parent,
+			"transient backend enumeration failure preserves linked content and returns structured failure"
+		);
+		Filesystem.FailEnumeration = false;
+		std::filesystem::remove(TemporaryRoot / "Source" / "old.luau");
+		WriteFile(TemporaryRoot / "Source" / "new.luau", "return 'new'");
+		bool ObservedOldDuringCommit = false;
+		auto AddedConnection = Parent->ChildAdded->Connect([&](std::shared_ptr<Instance> Added) {
+			if (Added->GetName() == "new")
+				ObservedOldDuringCommit = Old && !Old->GetDestroyed() && Old->GetParent() == Parent;
+		});
+		auto Recovered = Link->Synchronize(Mount);
+		auto New = Parent->FindFirstChild("new", false);
+		Check(
+			Recovered && New && std::dynamic_pointer_cast<ModuleScript>(New) && ObservedOldDuringCommit &&
+				Old->GetDestroyed() && !Parent->FindFirstChild("old", false),
+			"later synchronization succeeds after failure and removes old linked state only after candidate publication"
+		);
+		AddedConnection->Disconnect();
+
+		std::filesystem::create_directories(TemporaryRoot / "Malformed");
+		WriteFile(TemporaryRoot / "Malformed" / "a.luau", "return 'candidate'");
+		WriteFile(TemporaryRoot / "Malformed" / "z.instance.json", "{not valid json");
+		Link->SetPath("Malformed");
+		auto Malformed = Link->Synchronize(Mount);
+		Check(
+			!Malformed && Malformed.error().Code == SourceMountErrorCode::MalformedInstance && New &&
+				!New->GetDestroyed() && New->GetParent() == Parent && !Parent->FindFirstChild("a", false),
+			"malformed nested model publishes no partial candidate and preserves authoritative linked state"
+		);
+
+		std::filesystem::create_directories(TemporaryRoot / "Recursive");
+		auto RecursiveLink = std::make_shared<FileLink>();
+		RecursiveLink->SetArchivable(true);
+		RecursiveLink->SetName("RecursiveLink");
+		RecursiveLink->SetPath("Recursive");
+		WriteModel(TemporaryRoot / "Recursive" / "recursive.instance.json", RecursiveLink);
+		Link->SetPath("Recursive");
+		auto Recursive = Link->Synchronize(Mount);
+		Check(
+			!Recursive && Recursive.error().Code == SourceMountErrorCode::RecursiveMount && New &&
+				!New->GetDestroyed(),
+			"nested Instance models reject FileLink self-reference before publication"
+		);
+
+		auto DepthPath = TemporaryRoot / "Depth";
+		for (int Index = 0; Index < 4; ++Index) DepthPath /= std::format("Level{}", Index);
+		std::filesystem::create_directories(DepthPath);
+		WriteFile(DepthPath / "deep.luau", "return true");
+		SourceMountLimits DepthLimits;
+		DepthLimits.TraversalDepth = 2;
+		SourceMount DepthMount(Filesystem, DepthLimits);
+		Link->SetPath("Depth");
+		auto TooDeep = Link->Synchronize(DepthMount);
+		Check(
+			!TooDeep && TooDeep.error().Code == SourceMountErrorCode::TraversalDepthLimit,
+			"SourceMount enforces its directory traversal depth limit"
+		);
+
+		std::filesystem::create_directories(TemporaryRoot / "Entries");
+		for (int Index = 0; Index < 3; ++Index)
+			WriteFile(TemporaryRoot / "Entries" / std::format("{}.txt", Index), "ignored");
+		SourceMountLimits EntryLimits;
+		EntryLimits.Entries = 2;
+		SourceMount EntryMount(Filesystem, EntryLimits);
+		Link->SetPath("Entries");
+		auto TooManyEntries = Link->Synchronize(EntryMount);
+		Check(
+			!TooManyEntries && TooManyEntries.error().Code == SourceMountErrorCode::EntryLimit,
+			"SourceMount bounds enumerated entries even when their types are not imported"
+		);
+
+		std::filesystem::create_directories(TemporaryRoot / "Objects");
+		WriteFile(TemporaryRoot / "Objects" / "first.luau", "return 1");
+		WriteFile(TemporaryRoot / "Objects" / "second.luau", "return 2");
+		SourceMountLimits ObjectLimits;
+		ObjectLimits.Objects = 1;
+		SourceMount ObjectMount(Filesystem, ObjectLimits);
+		Link->SetPath("Objects");
+		auto TooManyObjects = Link->Synchronize(ObjectMount);
+		Check(
+			!TooManyObjects && TooManyObjects.error().Code == SourceMountErrorCode::ObjectLimit &&
+				!Parent->FindFirstChild("first", false),
+			"SourceMount bounds aggregate candidate objects without partial publication"
+		);
+
+		std::filesystem::create_directories(TemporaryRoot / "Bytes");
+		WriteFile(TemporaryRoot / "Bytes" / "first.luau", "1234");
+		WriteFile(TemporaryRoot / "Bytes" / "second.luau", "5678");
+		SourceMountLimits ByteLimits;
+		ByteLimits.AggregateBytes = 6;
+		SourceMount ByteMount(Filesystem, ByteLimits);
+		Link->SetPath("Bytes");
+		auto TooManyBytes = Link->Synchronize(ByteMount);
+		Check(
+			!TooManyBytes && TooManyBytes.error().Code == SourceMountErrorCode::AggregateByteLimit,
+			"SourceMount enforces aggregate imported byte limits"
+		);
+		SourceMountLimits FileLimits;
+		FileLimits.FileBytes = 3;
+		SourceMount FileMount(Filesystem, FileLimits);
+		auto OversizedFile = Link->Synchronize(FileMount);
+		Check(
+			!OversizedFile && OversizedFile.error().Code == SourceMountErrorCode::FileSizeLimit,
+			"SourceMount enforces individual source file size limits"
+		);
+
+		std::filesystem::create_directories(TemporaryRoot / "NestedDepth");
+		auto ModelRoot = std::make_shared<Folder>();
+		ModelRoot->SetArchivable(true);
+		ModelRoot->SetName("ModelRoot");
+		auto ModelMiddle = std::make_shared<Folder>();
+		ModelMiddle->SetArchivable(true);
+		ModelMiddle->SetName("ModelMiddle");
+		ModelMiddle->SetParent(ModelRoot);
+		auto ModelLeaf = std::make_shared<Folder>();
+		ModelLeaf->SetArchivable(true);
+		ModelLeaf->SetName("ModelLeaf");
+		ModelLeaf->SetParent(ModelMiddle);
+		WriteModel(TemporaryRoot / "NestedDepth" / "deep.instance.json", ModelRoot);
+		SourceMountLimits NestedLimits;
+		NestedLimits.NestedInstanceDepth = 2;
+		SourceMount NestedMount(Filesystem, NestedLimits);
+		Link->SetPath("NestedDepth");
+		auto NestedTooDeep = Link->Synchronize(NestedMount);
+		Check(
+			!NestedTooDeep && NestedTooDeep.error().Code == SourceMountErrorCode::NestedInstanceDepthLimit,
+			"SourceMount bounds recursion inside nested Instance JSON models"
+		);
+
+		SourceMountLimits PathLimits;
+		PathLimits.PathBytes = 4;
+		SourceMount PathMount(Filesystem, PathLimits);
+		Link->SetPath("Source");
+		auto LongPath = Link->Synchronize(PathMount);
+		Check(
+			!LongPath && LongPath.error().Code == SourceMountErrorCode::PathTooLong,
+			"SourceMount enforces mount-relative path byte limits"
+		);
+
+		auto FinalRecovery = Link->Synchronize(Mount);
+		Check(
+			FinalRecovery && Parent->FindFirstChild("new", false),
+			"RAII synchronization state resets after every prior failure path"
 		);
 	}
 
@@ -3886,8 +4429,11 @@ namespace {
 		auto ProjectState = Project::fromInit(&Filesystem, "RevisionWorld");
 		auto World = ProjectState.DeserializeGame();
 		World->InitializeLoadedProjectRevision();
-		Check(World->GetAuthoritativeRevision() == DataModel::InitialProjectRevision,
-			"loaded projects initialize the explicit authoritative revision");
+		Check(
+			World->GetAuthoritativeRevision() == DataModel::InitialProjectRevision &&
+				World->Filesystem == &Filesystem && World->Root == TemporaryRoot,
+			"loaded projects initialize revision and retain their explicit project filesystem/root ownership"
+		);
 
 		for (int Revision = 2; Revision <= 10; ++Revision)
 			World->SetName("Revision" + std::to_string(Revision));
@@ -4013,7 +4559,10 @@ namespace {
 				std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProject") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "SaveProjectAs") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "AuthoritativeRevision") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "OptimisticProjectRevision") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "CreateInstance") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "CreateInstanceInitialProperties") &&
+				std::ranges::contains(handshake["Result"]["Capabilities"], "SetCustomProperty") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "DestroyInstance") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "DuplicateInstance") &&
 				std::ranges::contains(handshake["Result"]["Capabilities"], "ReparentInstance") &&
@@ -4184,7 +4733,8 @@ namespace {
 		CreatedProjectStream.close();
 		Check(CreatedProjectDocument["Version"] == 4 && CreatedProjectDocument["Name"] == "Created Project" &&
 			CreatedProjectDocument["Children"].size() == 1 &&
-			CreatedProjectDocument["Children"][0]["ClassName"] == "Workspace",
+			CreatedProjectDocument["Children"][0]["ClassName"] == "Workspace" &&
+			CreatedProjectDocument["Children"][0]["Name"] == "Workspace",
 			"CreateProject immediately persists the minimal DataModel plus Workspace in project format v4");
 		auto ExistingProjectCreate = call("CreateProject", {
 			{"Destination", CreatedRoot.string()}, {"Name", "Overwrite Attempt"}
@@ -4279,7 +4829,12 @@ namespace {
 				}, "test-token");
 				Check(!GenericSourceWrite["Ok"].get<bool>() && GenericSourceWrite["Error"]["Code"] == "Unauthorized",
 					"generic property mutation cannot bypass source conflict semantics");
-				const std::string SourceA = "-- unicode: \xF0\x9F\x9A\x80\nlocal =\nlocal Value = [[exact\ntext]]\n";
+				const std::string SourceA =
+					"-- unicode: \xF0\x9F\x9A\x80\n"
+					"print(\"hello\")\n"
+					"print(\"value\", 123, true)\n"
+					"warn(\"warning\", 456)\n"
+					"error(\"runtime failure\")\n";
 				auto BeforeSourceState = call("GetProjectState", Json::object(), "test-token");
 				auto SetSourceA = call("SetScriptSource", {
 					{"Object", ScriptId}, {"ExpectedSourceVersion", InitialVersion}, {"Source", SourceA}
@@ -4315,6 +4870,46 @@ namespace {
 				Check(call("SendPlayInput", {
 					{"PlaySessionId", PlayId}, {"Type", "Focus"}, {"Focused", true}
 				}, "test-token")["Ok"].get<bool>(), "focused viewport input reaches the exact active Play session");
+				auto RightDown = call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "PointerButton"},
+					{"Button", "Right"}, {"State", "Pressed"}, {"X", 10.0}, {"Y", 20.0}
+				}, "test-token");
+				Check(RightDown["Ok"].get<bool>() && RightDown["Result"]["RelativePointerMode"] == true,
+					"Play RMB down reaches the runtime camera and requests relative pointer capture");
+				Check(call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "PointerMove"},
+					{"X", 12.0}, {"Y", 19.0}, {"DeltaX", 2.0}, {"DeltaY", -1.0}
+				}, "test-token")["Ok"].get<bool>(), "Play pointer movement reaches the active runtime exactly once");
+				Check(call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "Wheel"},
+					{"X", 12.0}, {"Y", 19.0}, {"DeltaX", 0.0}, {"DeltaY", -1.0}
+				}, "test-token")["Ok"].get<bool>(), "Play wheel input follows the semantic HostEvent path");
+				Check(call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "Touch"}, {"PointerId", 42}, {"Action", "Down"},
+					{"X", 12.0}, {"Y", 19.0}, {"DeltaX", 0.0}, {"DeltaY", 0.0}
+				}, "test-token")["Ok"].get<bool>(), "Play touch input preserves its pointer identity through HostEvent");
+				Check(call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "TextInput"}, {"Text", "\xCF\x89"}
+				}, "test-token")["Ok"].get<bool>(), "Play UTF-8 text input follows the bounded semantic path");
+				Check(call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "TextEditing"}, {"Text", "\xE3\x81\x82"},
+					{"SelectionStart", 0}, {"SelectionLength", 1}
+				}, "test-token")["Ok"].get<bool>(), "Play IME preedit input follows the bounded semantic path");
+				auto RightUp = call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "PointerButton"},
+					{"Button", "Right"}, {"State", "Released"}, {"X", 12.0}, {"Y", 19.0}
+				}, "test-token");
+				Check(RightUp["Ok"].get<bool>() && RightUp["Result"]["RelativePointerMode"] == false,
+					"Play RMB up reaches the runtime camera and releases relative pointer capture");
+				(void)call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "PointerButton"},
+					{"Button", "Right"}, {"State", "Pressed"}, {"X", 12.0}, {"Y", 19.0}
+				}, "test-token");
+				auto FocusLoss = call("SendPlayInput", {
+					{"PlaySessionId", PlayId}, {"Type", "Focus"}, {"Focused", false}
+				}, "test-token");
+				Check(FocusLoss["Ok"].get<bool>() && FocusLoss["Result"]["RelativePointerMode"] == false,
+					"Play focus loss clears runtime input and releases relative pointer capture");
 				Check(!call("StartPlaySession", Json::object(), "test-token")["Ok"].get<bool>(),
 					"a second Play request cannot start another local session");
 				auto RejectedPlayMutation = call("SetScriptSource", {
@@ -4328,10 +4923,25 @@ namespace {
 						return Diagnostic["Category"] == "Luau" && Diagnostic["Severity"] == "Error";
 					});
 				};
+				const auto HasDiagnostic = [](const Json &Diagnostics, std::string_view Severity, std::string_view Message) {
+					return std::ranges::any_of(Diagnostics, [&](const Json &Diagnostic) {
+						return Diagnostic["Category"] == "Luau" &&
+							Diagnostic["Severity"].get<std::string>() == Severity &&
+							Diagnostic["Message"].get<std::string>() == Message;
+					});
+				};
 				Check(PlayDiagnostics["Ok"].get<bool>() &&
 					(HasLuauError(StartPlay["Result"]["Diagnostics"]) ||
 						HasLuauError(PlayDiagnostics["Result"]["Diagnostics"])),
-					"invalid runtime Script source is contained and reported through bounded diagnostics");
+					"runtime Script errors are contained and reported through bounded diagnostics");
+				Check(
+					(HasDiagnostic(StartPlay["Result"]["Diagnostics"], "Information", "hello") ||
+						HasDiagnostic(PlayDiagnostics["Result"]["Diagnostics"], "Information", "hello")) &&
+					(HasDiagnostic(StartPlay["Result"]["Diagnostics"], "Information", "value\t123\ttrue") ||
+						HasDiagnostic(PlayDiagnostics["Result"]["Diagnostics"], "Information", "value\t123\ttrue")) &&
+					(HasDiagnostic(StartPlay["Result"]["Diagnostics"], "Warning", "warning\t456") ||
+						HasDiagnostic(PlayDiagnostics["Result"]["Diagnostics"], "Warning", "warning\t456")),
+					"Play transports print and warn through the ordered Luau diagnostic stream with distinct severity");
 				auto StaleStop = call("StopPlaySession", {{"PlaySessionId", "999999"}}, "test-token");
 				Check(!StaleStop["Ok"].get<bool>() && StaleStop["Error"]["Code"] == "StalePlaySession",
 					"stale PlaySessionId cannot stop the owned runtime");
@@ -4432,7 +5042,7 @@ namespace {
 		}
 		auto schema = call("GetSchema", Json::object(), "test-token");
 		Check(
-			schema["Ok"].get<bool>() && schema["Result"]["SchemaDiscoveryVersion"] == 4 &&
+			schema["Ok"].get<bool>() && schema["Result"]["SchemaDiscoveryVersion"] == 5 &&
 				!schema["Result"]["Classes"].empty() && !schema["Result"]["Definitions"].empty(),
 			"EditorHost exposes versioned frozen schema discovery without removing the class adapter"
 		);
@@ -4456,6 +5066,60 @@ namespace {
 			projectSchema["Result"]["Definitions"].begin(), projectSchema["Result"]["Definitions"].end(),
 			[](const Json &Definition) { return Definition["CanonicalName"] == "Game.StudioFolder"; }
 		);
+		auto FindSchemaDefinition = [&](std::string_view CanonicalName) {
+			return std::find_if(projectSchema["Result"]["Definitions"].begin(),
+				projectSchema["Result"]["Definitions"].end(), [&](const Json &Definition) {
+					return Definition["CanonicalName"].get<std::string>() == CanonicalName;
+				});
+		};
+		auto PartSchema = FindSchemaDefinition("Engine.Part");
+		auto BasePartSchema = FindSchemaDefinition("Engine.BasePart");
+		auto CameraSchema = FindSchemaDefinition("Engine.Camera");
+		auto WorkspaceSchema = FindSchemaDefinition("Engine.Workspace");
+		auto FindProperty = [](const Json &Definition, std::string_view Name) -> const Json * {
+			if (!Definition.contains("Properties")) return nullptr;
+			auto Property = std::find_if(Definition["Properties"].begin(), Definition["Properties"].end(),
+				[&](const Json &Candidate) { return Candidate["Name"].get<std::string>() == Name; });
+			return Property == Definition["Properties"].end() ? nullptr : &*Property;
+		};
+		const auto *ShapeMetadata = PartSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*PartSchema, "Shape");
+		const auto *TransparencyMetadata = BasePartSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*BasePartSchema, "Transparency");
+		const auto *ColorMetadata = BasePartSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*BasePartSchema, "Color");
+		const auto *CFrameMetadata = BasePartSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*BasePartSchema, "CFrame");
+		const auto *CameraFieldOfView = CameraSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*CameraSchema, "FieldOfView");
+		const auto *CameraViewport = CameraSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*CameraSchema, "ViewportSize");
+		const auto *CurrentCameraMetadata = WorkspaceSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*WorkspaceSchema, "CurrentCamera");
+		std::set<std::string> NativeDataTypes;
+		for (const auto &Definition : projectSchema["Result"]["Definitions"])
+			if (Definition.value("Kind", "") == "Class")
+				for (const auto &Property : Definition["Properties"])
+					NativeDataTypes.insert(Property["DataType"].get<std::string>());
+		Check(ShapeMetadata && (*ShapeMetadata)["DataType"] == "NativeEnum" &&
+			(*ShapeMetadata)["WireType"] == "EnumItem" && (*ShapeMetadata)["EnumKind"] == "Native" &&
+			(*ShapeMetadata)["EnumType"] == "PartType" && (*ShapeMetadata)["EnumItems"].size() >= 5 &&
+			TransparencyMetadata && (*TransparencyMetadata)["NumericRange"]["Minimum"] == 0.0 &&
+			(*TransparencyMetadata)["NumericRange"]["Maximum"] == 1.0 &&
+			ColorMetadata && (*ColorMetadata)["CompoundType"] == "Color3" &&
+			CFrameMetadata && (*CFrameMetadata)["EditorHint"] == "CFrameComponents" &&
+			CameraFieldOfView && (*CameraFieldOfView)["Editable"].get<bool>() &&
+			CameraViewport && !(*CameraViewport)["Editable"].get<bool>() &&
+			CurrentCameraMetadata && (*CurrentCameraMetadata)["DataType"] == "ObjectReference" &&
+			!(*CurrentCameraMetadata)["Editable"].get<bool>() && (*CurrentCameraMetadata)["Nullable"].get<bool>() &&
+			(*CurrentCameraMetadata)["ObjectReferenceClassSchemaId"] ==
+				SchemaId::FromNativeName("Engine", "Camera").ToString(),
+			"EditorHost round-trips native editor semantics, ranges, exact enum identity, and safe reference constraints");
+		Check(std::ranges::all_of(std::array{
+			"Bool", "Integer", "Number", "String", "Vector2", "Vector3", "Color3", "CFrame",
+			"NativeEnum", "ObjectReference",
+		}, [&](std::string_view Type) { return NativeDataTypes.contains(std::string(Type)); }),
+			"the frozen native schema emits metadata for the primitive and compound datatypes it currently declares");
 		Check(
 			projectSchema["Ok"].get<bool>() && discoveredEnum != projectSchema["Result"]["Definitions"].end() &&
 				(*discoveredEnum)["Kind"] == "Enum" && (*discoveredEnum)["Provenance"] == "Game" &&
@@ -4469,7 +5133,7 @@ namespace {
 					SchemaId::FromNativeName("Engine", "BasePart").ToString() &&
 				(*discoveredExtension)["Properties"].size() == 1 &&
 				(*discoveredExtension)["Properties"][0]["Default"]["Type"] == "Int",
-			"EditorHost schema discovery v4 exposes immutable bounded extension metadata"
+			"EditorHost schema discovery v5 exposes immutable bounded extension metadata"
 		);
 		Check(DiscoveredCustomClass != projectSchema["Result"]["Definitions"].end() &&
 			(*DiscoveredCustomClass)["Kind"] == "Class" &&
@@ -4520,9 +5184,154 @@ namespace {
 			(*CustomEditable)["ClassSchemaId"] == SchemaId::FromCustomClassName("Game", "StudioFolder").ToString(),
 			"EditorHost snapshot carries stable custom class identity/version");
 		Check(WorkspaceObject != objects.end(), "EditorHost snapshot contains the protected Workspace service");
+		Check(snapshot["Result"]["Snapshot"]["EditorPropertyValuesVersion"] == 1 &&
+			extensionTarget != objects.end() && (*extensionTarget).contains("EditorProperties") &&
+			(*extensionTarget)["EditorProperties"].contains("Shape") &&
+			(*extensionTarget)["EditorProperties"].contains("CFrame"),
+			"EditorHost snapshot carries a versioned authoritative native-property projection");
+		if (extensionTarget != objects.end() && WorkspaceObject != objects.end() && ShapeMetadata &&
+			PartSchema != projectSchema["Result"]["Definitions"].end() &&
+			BasePartSchema != projectSchema["Result"]["Definitions"].end() &&
+			WorkspaceSchema != projectSchema["Result"]["Definitions"].end()) {
+			auto SetNative = [&](std::string_view Property, const Json &Value, const Json &DeclaringId,
+				std::uint32_t DeclaringVersion = 1) {
+				return call("SetProperty", {
+					{"Object", (*extensionTarget)["Id"]}, {"ClassSchemaId", (*PartSchema)["SchemaId"]},
+					{"ClassDefinitionVersion", (*PartSchema)["DefinitionVersion"]},
+					{"DeclaringClassSchemaId", DeclaringId},
+					{"DeclaringDefinitionVersion", DeclaringVersion},
+					{"Property", Property}, {"Value", Value},
+				}, "test-token");
+			};
+			const auto BeforeRejectedNative = (*extensionTarget)["EditorProperties"];
+			auto StaleNative = SetNative("Shape", {{"Type", "EnumItem"}, {"Enum", "PartType"}, {"Value", "Ball"}},
+				(*PartSchema)["SchemaId"], 2);
+			auto MalformedNative = SetNative("CFrame", {{"Type", "CFrame"}, {"Value", {1.0, 2.0}}},
+				(*BasePartSchema)["SchemaId"]);
+			auto OutOfRangeNative = SetNative("Transparency", {{"Type", "Float"}, {"Value", 2.0}},
+				(*BasePartSchema)["SchemaId"]);
+			auto ReadOnlyNative = SetNative("Position", {{"Type", "Vector3"}, {"Value", {1.0, 2.0, 3.0}}},
+				(*BasePartSchema)["SchemaId"]);
+			auto WrongEnumType = SetNative("Shape",
+				{{"Type", "EnumItem"}, {"Enum", "CameraType"}, {"Value", "Ball"}},
+				(*PartSchema)["SchemaId"]);
+			auto DisplayEnumIdentity = SetNative("Shape",
+				{{"Type", "EnumItem"}, {"Enum", "PartType"}, {"Value", "Ball (1)"}},
+				(*PartSchema)["SchemaId"]);
+			auto ReadOnlyReference = call("SetProperty", {
+				{"Object", (*WorkspaceObject)["Id"]},
+				{"ClassSchemaId", (*WorkspaceSchema)["SchemaId"]},
+				{"ClassDefinitionVersion", (*WorkspaceSchema)["DefinitionVersion"]},
+				{"DeclaringClassSchemaId", (*WorkspaceSchema)["SchemaId"]},
+				{"DeclaringDefinitionVersion", (*WorkspaceSchema)["DefinitionVersion"]},
+				{"Property", "CurrentCamera"}, {"Value", {{"Type", "Null"}}},
+			}, "test-token");
+			auto AfterRejectedSnapshot = call("GetSnapshot", Json::object(), "test-token");
+			auto AfterRejectedPart = std::find_if(AfterRejectedSnapshot["Result"]["Snapshot"]["Objects"].begin(),
+				AfterRejectedSnapshot["Result"]["Snapshot"]["Objects"].end(), [&](const Json &Object) {
+					return Object["Id"] == (*extensionTarget)["Id"];
+				});
+			Check(!StaleNative["Ok"].get<bool>() && StaleNative["Error"]["Code"] == "StaleSchema" &&
+				!MalformedNative["Ok"].get<bool>() && !OutOfRangeNative["Ok"].get<bool>() &&
+				!ReadOnlyNative["Ok"].get<bool>() && ReadOnlyNative["Error"]["Code"] == "ReadOnly" &&
+				!WrongEnumType["Ok"].get<bool>() && !DisplayEnumIdentity["Ok"].get<bool>() &&
+				!ReadOnlyReference["Ok"].get<bool>() && ReadOnlyReference["Error"]["Code"] == "ReadOnly" &&
+				AfterRejectedPart != AfterRejectedSnapshot["Result"]["Snapshot"]["Objects"].end() &&
+				(*AfterRejectedPart)["EditorProperties"] == BeforeRejectedNative &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+				"malformed, out-of-range, stale, display-enum, and read-only native edits preserve authoritative state");
+
+			Check(SetNative("Anchored", {{"Type", "Bool"}, {"Value", true}},
+				(*BasePartSchema)["SchemaId"])["Ok"].get<bool>(), "Studio edits native Bool values");
+			Check(SetNative("Transparency", {{"Type", "Float"}, {"Value", 0.25}},
+				(*BasePartSchema)["SchemaId"])["Ok"].get<bool>(), "Studio edits bounded finite Number values");
+			Check(SetNative("Size", {{"Type", "Vector3"}, {"Value", {2.0, 3.0, 4.0}}},
+				(*BasePartSchema)["SchemaId"])["Ok"].get<bool>(), "Studio edits native Vector3 values");
+			Check(SetNative("Color", {{"Type", "Color3"}, {"Value", {0.2, 0.4, 0.6}}},
+				(*BasePartSchema)["SchemaId"])["Ok"].get<bool>(), "Studio edits bounded native Color3 values");
+			Check(SetNative("CFrame", {{"Type", "CFrame"},
+				{"Value", {0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0}}},
+				(*BasePartSchema)["SchemaId"])["Ok"].get<bool>(), "Studio edits bounded-component native CFrame values");
+			Check(SetNative("Shape", {{"Type", "EnumItem"}, {"Enum", "PartType"}, {"Value", "Ball"}},
+				(*PartSchema)["SchemaId"])["Ok"].get<bool>(), "Studio mutates native enums by canonical item identity");
+			auto NativeChanges = call("PollChanges", Json::object(), "test-token");
+			Check(NativeChanges["Result"]["Records"].size() == 6 &&
+				std::ranges::all_of(NativeChanges["Result"]["Records"], [](const Json &Record) {
+					return Record["Operation"] == "PropertyUpdate";
+				}) && NativeChanges["Result"]["Records"].back()["Value"] ==
+					Json{{"Type", "EnumItem"}, {"Enum", "PartType"}, {"Value", "Ball"}},
+				"native editor mutations reconcile only through canonical journal WireValues");
+			auto UndoNativeEnum = call("Undo", Json::object(), "test-token");
+			auto UndoNativeChanges = call("PollChanges", Json::object(), "test-token");
+			auto RedoNativeEnum = call("Redo", Json::object(), "test-token");
+			auto RedoNativeChanges = call("PollChanges", Json::object(), "test-token");
+			Check(UndoNativeEnum["Ok"].get<bool>() && RedoNativeEnum["Ok"].get<bool>() &&
+				UndoNativeChanges["Result"]["Records"].size() == 1 &&
+				UndoNativeChanges["Result"]["Records"][0]["Value"]["Value"] == "Block" &&
+				RedoNativeChanges["Result"]["Records"].size() == 1 &&
+				RedoNativeChanges["Result"]["Records"][0]["Value"]["Value"] == "Ball",
+				"Undo and Redo restore exact native enum identity through the authoritative journal");
+		}
 		Json StructuralDestinationId;
 		Json StructuralDuplicateId;
 		if (WorkspaceObject != objects.end() && DiscoveredCustomClass != projectSchema["Result"]["Definitions"].end()) {
+			auto BeforeConflict = call("GetProjectState", Json::object(), "test-token");
+			const auto ConflictRevision = BeforeConflict["Result"]["AuthoritativeRevision"].get<std::uint64_t>();
+			auto StaleCreate = call("CreateInstance", {
+				{"ClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 1}, {"Parent", (*WorkspaceObject)["Id"]},
+				{"Name", "MustNotExist"}, {"ExpectedRevision", ConflictRevision + 1},
+			}, "test-token");
+			Check(!StaleCreate["Ok"].get<bool>() && StaleCreate["Error"]["Code"] == "Conflict" &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty() &&
+				call("GetProjectState", Json::object(), "test-token")["Result"] == BeforeConflict["Result"],
+				"ExpectedRevision rejects a stale structural mutation without state or journal changes");
+
+			auto Initialized = call("CreateInstance", {
+				{"ClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 1}, {"Parent", (*WorkspaceObject)["Id"]},
+				{"Name", "AtomicInitialized"}, {"ExpectedRevision", ConflictRevision},
+				{"InitialProperties", Json::array({Json{
+					{"DeclaringClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+					{"DeclaringDefinitionVersion", 1}, {"Property", "Score"},
+					{"Value", {{"Type", "Int"}, {"Value", 314}}},
+				}})},
+			}, "test-token");
+			auto InitializedChanges = call("PollChanges", Json::object(), "test-token");
+			Check(Initialized["Ok"].get<bool>() &&
+				Initialized["Result"]["AuthoritativeRevision"] == ConflictRevision + 1 &&
+				std::ranges::any_of(InitializedChanges["Result"]["Records"], [&](const Json &Record) {
+					return Record["Operation"] == "PropertyUpdate" &&
+						Record["ObjectId"] == Initialized["Result"]["Object"] &&
+						Record.value("DeclaringClassSchemaId", "") == (*DiscoveredCustomClass)["SchemaId"] &&
+						Record["PropertyName"] == "Score" && Record["Value"]["Value"] == 314;
+				}),
+				"CreateInstance validates and commits initialized custom properties with one authoritative revision");
+
+			auto BeforeRejectedInitialization = call("GetProjectState", Json::object(), "test-token");
+			auto SnapshotBeforeRejectedInitialization = call("GetSnapshot", Json::object(), "test-token");
+			auto RejectedInitialization = call("CreateInstance", {
+				{"ClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+				{"DefinitionVersion", 1}, {"Parent", (*WorkspaceObject)["Id"]},
+				{"Name", "PartialObjectMustNotExist"},
+				{"ExpectedRevision", BeforeRejectedInitialization["Result"]["AuthoritativeRevision"]},
+				{"InitialProperties", Json::array({Json{
+					{"DeclaringClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
+					{"DeclaringDefinitionVersion", 1}, {"Property", "Score"},
+					{"Value", {{"Type", "String"}, {"Value", "Wrong type"}}},
+				}})},
+			}, "test-token");
+			auto SnapshotAfterRejectedInitialization = call("GetSnapshot", Json::object(), "test-token");
+			Check(!RejectedInitialization["Ok"].get<bool>() &&
+				SnapshotBeforeRejectedInitialization["Result"]["Snapshot"]["Objects"].size() ==
+					SnapshotAfterRejectedInitialization["Result"]["Snapshot"]["Objects"].size() &&
+				std::ranges::none_of(
+					SnapshotAfterRejectedInitialization["Result"]["Snapshot"]["Objects"],
+					[](const Json &Object) { return Object["Name"] == "PartialObjectMustNotExist"; }) &&
+				call("GetProjectState", Json::object(), "test-token")["Result"] ==
+					BeforeRejectedInitialization["Result"],
+				"failed initialized creation exposes no partial object and advances no revision");
+
 			auto BeforeCreate = call("GetProjectState", Json::object(), "test-token");
 			auto Created = call("CreateInstance", {
 				{"ClassSchemaId", (*DiscoveredCustomClass)["SchemaId"]},
@@ -4943,6 +5752,7 @@ namespace {
 			auto ReopenedWorld = ReopenProject.DeserializeGame();
 			auto Destination = ReopenedWorld->FindFirstDescendant("StructuralDestination");
 			auto SurvivingDuplicate = Destination ? Destination->FindFirstChild("StructuralSource", false) : nullptr;
+			auto ReopenedPart = std::dynamic_pointer_cast<Part>(ReopenedWorld->FindFirstDescendant("PickTarget"));
 			Check(Destination && SurvivingDuplicate &&
 				SurvivingDuplicate->GetAttributeValue("Health", ScriptSecurityContext::CoreTrusted()) ==
 					std::optional<WireValue>(std::int32_t{42}) &&
@@ -4950,6 +5760,14 @@ namespace {
 					"StructuralTag", ScriptSecurityContext::CoreTrusted()) &&
 				SurvivingDuplicate->FindFirstChild("StructuralChild", false),
 				"Save/reopen preserves duplicate subtree, reparent, state, and prior deletion");
+			Check(ReopenedPart && ReopenedPart->GetAnchored(),
+				"Save/reopen preserves authoritative native Bool edits");
+			Check(ReopenedPart && std::abs(ReopenedPart->GetTransparency() - 0.25f) < 0.0001f,
+				"Save/reopen preserves authoritative native Number edits");
+			Check(ReopenedPart && ReopenedPart->GetSize() == glm::vec3(2.0f, 3.0f, 4.0f),
+				"Save/reopen preserves authoritative native compound edits");
+			Check(ReopenedPart && ReopenedPart->GetShape() == Enums::PartType::Ball,
+				"Save/reopen preserves authoritative native enum edits");
 			ReopenedWorld->Destroy();
 		}
 		const auto SaveAsRoot = temporaryRoot.parent_path() /
@@ -4958,8 +5776,10 @@ namespace {
 			std::filesystem::path Root;
 			~SaveAsCleanup() { std::filesystem::remove_all(Root); }
 		} SaveAsCleanupState{SaveAsRoot};
+		const auto ExpectedSaveAsRoot = std::filesystem::weakly_canonical(SaveAsRoot);
 		auto SaveAs = call("SaveProjectAs", {{"Destination", SaveAsRoot.string()}}, "test-token");
-		Check(SaveAs["Ok"].get<bool>() && SaveAs["Result"]["CurrentDestination"] == SaveAsRoot.generic_string() &&
+		Check(SaveAs["Ok"].get<bool>() &&
+			SaveAs["Result"]["CurrentDestination"] == ExpectedSaveAsRoot.generic_string() &&
 			std::filesystem::is_regular_file(SaveAsRoot / ".gargantuan" / "project.instance.json") &&
 			std::filesystem::is_regular_file(SaveAsRoot / ".gargantuan" / "prerun.luau"),
 			"Save As persists the existing project format and adopts the destination only after success");
@@ -4979,7 +5799,7 @@ namespace {
 		auto FailedSaveAs = call("SaveProjectAs", {{"Destination", InvalidSaveAsDestination.string()}}, "test-token");
 		auto StateAfterFailedSaveAs = call("GetProjectState", Json::object(), "test-token");
 		Check(!FailedSaveAs["Ok"].get<bool>() && FailedSaveAs["Error"]["Code"] == "InvalidDestination" &&
-			StateAfterFailedSaveAs["Result"]["CurrentDestination"] == SaveAsRoot.generic_string() &&
+			StateAfterFailedSaveAs["Result"]["CurrentDestination"] == ExpectedSaveAsRoot.generic_string() &&
 			StateAfterFailedSaveAs["Result"] == StateBeforeFailedSaveAs["Result"] &&
 			StateAfterFailedSaveAs["Result"]["Dirty"].get<bool>(),
 			"failed Save As preserves the prior destination, persisted revision, and dirty state");
@@ -5044,6 +5864,11 @@ namespace {
 		auto pickTarget = std::find_if(objects.begin(), objects.end(), [](const Json &object) {
 			return object["Name"] == "PickTarget";
 		});
+		if (!picked["Ok"].get<bool>() || pickTarget == objects.end() ||
+			picked["Result"]["Object"] != (*pickTarget)["Id"])
+			std::cerr << "[Renderer:ViewportTest] Expected "
+				<< (pickTarget == objects.end() ? Json(nullptr) : (*pickTarget)["Id"])
+				<< ", received " << picked.dump() << '\n';
 		Check(
 			picked["Ok"].get<bool>() && pickTarget != objects.end() &&
 				picked["Result"]["Object"] == (*pickTarget)["Id"],
@@ -5094,7 +5919,10 @@ namespace {
 		static_assert(std::is_same_v<LUA_VECTOR_TYPE, float>);
 
 		auto game = std::make_shared<DataModel>();
-		ScriptEngine engine(game);
+		std::vector<std::pair<std::string, std::string>> RuntimeDiagnostics;
+		ScriptEngine engine(game, [&](std::string Severity, std::string Message) {
+			RuntimeDiagnostics.emplace_back(std::move(Severity), std::move(Message));
+		});
 		lua_State *L = engine.L;
 		Check(engine.CompileOptions.vectorPrecision == 0,
 			"Luau compiler vector precision matches the float-vector VM");
@@ -5107,6 +5935,36 @@ namespace {
 			std::free(Bytecode);
 			return Status;
 		};
+
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			local Hostile = setmetatable({}, { __tostring = function() error("must not run") end })
+			print("hello")
+			print("value", 123, true, nil, game.Workspace, Vector3.new(1, 2, 3), Hostile)
+			warn("warning", 456)
+			print("unicode ✓\nsecond line")
+			print(string.rep("x", 4096))
+			print(string.char(255))
+			local Many = {}
+			for Index = 1, 70 do Many[Index] = Index end
+			print(table.unpack(Many))
+		)", "luau-runtime-diagnostics") == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK,
+			"print and warn format supported values without invoking hostile __tostring code");
+		const bool DiagnosticFormattingOk = RuntimeDiagnostics.size() == 7 && RuntimeDiagnostics[0] == std::pair(
+			std::string("Information"), std::string("hello")) &&
+			RuntimeDiagnostics[1].first == "Information" && RuntimeDiagnostics[1].second.find("value\t123\ttrue\tnil") == 0 &&
+			RuntimeDiagnostics[1].second.find("Vector3(1, 2, 3)") != std::string::npos &&
+			RuntimeDiagnostics[1].second.ends_with("<table>") &&
+			RuntimeDiagnostics[2] == std::pair(std::string("Warning"), std::string("warning\t456"));
+		if (!DiagnosticFormattingOk) for (const auto &[Severity, Message] : RuntimeDiagnostics)
+			std::cerr << "DIAGNOSTIC " << Severity << " | " << Message << '\n';
+		Check(DiagnosticFormattingOk,
+			"runtime diagnostics preserve Luau category formatting and print/warn severity");
+		Check(RuntimeDiagnostics[3].second == "unicode ✓\nsecond line" &&
+			RuntimeDiagnostics[4].second.size() <= 2048 && RuntimeDiagnostics[4].second.ends_with("...<truncated>") &&
+			RuntimeDiagnostics[5].second == "<invalid utf-8>" &&
+			RuntimeDiagnostics[6].second.ends_with("<arguments truncated>"),
+			"runtime diagnostics preserve multiline UTF-8 and bound or sanitize unsafe strings");
 
 		lua_settop(L, 0);
 		Check(Load(L, "return Vector3.new(1, 0, 0):Cross(Vector3.new(0, 1, 0)), type(Vector3.zero)",
@@ -5147,6 +6005,230 @@ namespace {
 		Check(lua_tonumber(L, -2) == 10.0 && lua_tonumber(L, -1) == 20.0 &&
 			Vector2AttributePart->GetAttributeValue("Offset") == std::optional<WireValue>(WireVector2{10.0f, 20.0f}),
 			"Luau Vector2 Attribute access retains exact component values");
+
+		auto WorkspaceValue = std::dynamic_pointer_cast<Workspace>(game->GetService("Workspace"));
+		lua_settop(L, 0);
+		Check(Load(L, "print(game.Workspace, Enum.PartType.Block, Vector2.new(1, 2))", "luau-diagnostic-userdata") == LUA_OK &&
+			lua_pcall(L, 0, 0, 0) == LUA_OK && RuntimeDiagnostics.back().second == "<Instance>\t<EnumItem>\t<Vector2>",
+			"runtime diagnostics safely label Instance, EnumItem, and supported userdata values");
+		auto KnownPart = std::make_shared<Part>();
+		KnownPart->SetName("KnownPart");
+		KnownPart->SetArchivable(true);
+		KnownPart->SetSize({4.0f, 1.0f, 4.0f});
+		KnownPart->SetColor(Color3(0.2f, 0.4f, 0.8f));
+		KnownPart->SetParent(WorkspaceValue);
+		Check(KnownPart->ApplyAttributeMutation("CloneHealth", WireValue(75), ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success && game->Tags.Add(game->GetObjectId(), KnownPart->GetObjectId(), "CloneTag",
+			ScriptSecurityContext::CoreTrusted()), "clone fixture carries Attribute and Tag state");
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			local Workspace = game.Workspace
+			assert(Workspace ~= nil, "game.Workspace is missing")
+			local Missing = Workspace:FindFirstChild("DefinitelyMissing")
+			assert(Missing == nil and not Missing)
+			assert(Workspace:FindFirstChildOfClass("Folder") == nil)
+			assert(Workspace:FindFirstChildWhichIsA("Folder") == nil)
+			assert(Workspace:FindFirstDescendant("DefinitelyMissing") == nil)
+			assert(Workspace:FindFirstDescendantOfClass("Folder") == nil)
+			assert(Workspace:FindFirstDescendantWhichIsA("Folder") == nil)
+			assert(Workspace:FindFirstAncestor("DefinitelyMissing") == nil)
+			assert(Workspace:FindFirstAncestorOfClass("Folder") == nil)
+			assert(Workspace:FindFirstAncestorWhichIsA("Folder") == nil)
+			assert(Instance.new("Part").Parent == nil)
+			assert(Instance.new("WeldConstraint").Part0 == nil)
+			local Found = Workspace:FindFirstChild("KnownPart")
+			assert(Found ~= nil and Found:IsA("Part"))
+			Workspace.Name = "RenamedWorkspace"
+			assert(game.Workspace:IsA("Workspace"))
+		)", "luau-nullable-instance") == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK,
+			"nullable Instance-returning Luau APIs push nil and valid lookups remain usable");
+
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			local FolderValue = Instance.new("Folder")
+			local PartValue = Instance.new("Part")
+			PartValue.Name = "RuntimePart"
+			PartValue.Size = Vector3.new(4, 1, 4)
+			PartValue.CFrame = CFrame.new(0, 3, 0)
+			PartValue.Anchored = true
+			PartValue.Parent = FolderValue
+			FolderValue.Parent = game.Workspace
+			return PartValue, FolderValue
+		)", "luau-runtime-adoption") == LUA_OK && lua_pcall(L, 0, 2, 0) == LUA_OK,
+			"detached Luau Instance subtrees can be first-adopted into the runtime DataModel");
+		Check(WorkspaceValue->FindFirstChildOfClass("Folder", false) != nullptr,
+			"runtime first adoption publishes the detached subtree into Workspace");
+		Check(WorldRootTestAccess::BodyCount(*WorkspaceValue) == 2,
+			"first-adopted Part enters runtime physics alongside the known Part");
+		auto AdoptedPart = StackValue<std::shared_ptr<Instance>>::From(L, -2);
+		RenderExtractor RuntimeExtractor;
+		auto RuntimeSnapshot = RuntimeExtractor.Extract(
+			*WorkspaceValue, MakeRenderCameraInput(*WorkspaceValue->GetCurrentCamera()), 320, 200
+		);
+		Check(AdoptedPart && std::ranges::contains(RuntimeSnapshot->Items, AdoptedPart->GetObjectId(), &RenderItem::Object),
+			"first-adopted Part enters runtime render extraction with stable identity");
+
+		lua_settop(L, 0);
+		const auto CloneLoadStatus = Load(L, R"(
+			local Original = game.Workspace.KnownPart
+			local Copy = Original:Clone()
+			assert(Copy ~= Original and Copy.Parent == nil)
+			assert(Copy.Name == Original.Name and Copy.Size == Original.Size)
+			assert(Copy.Color.R == Original.Color.R and Copy.Color.G == Original.Color.G and Copy.Color.B == Original.Color.B)
+			assert(Copy:GetAttribute("CloneHealth") == 75)
+			Copy.Name = "RuntimeCopy"
+			Copy.CFrame = CFrame.new(5, 3, 0)
+			Copy.Parent = game.Workspace
+			assert(game.Workspace:FindFirstChild("RuntimeCopy") == Copy)
+			return Copy
+		)", "luau-runtime-clone");
+		const auto CloneCallStatus = CloneLoadStatus == LUA_OK ? lua_pcall(L, 0, 1, 0) : CloneLoadStatus;
+		if (CloneCallStatus != LUA_OK) std::cerr << "CLONE ERROR: " << lua_tostring(L, -1) << '\n';
+		Check(CloneCallStatus == LUA_OK,
+			"Instance:Clone returns an independent detached Part that can be first-adopted");
+		auto RuntimeCopy = CloneCallStatus == LUA_OK ? StackValue<std::shared_ptr<Instance>>::From(L, -1) : nullptr;
+		Check(RuntimeCopy && RuntimeCopy != KnownPart && RuntimeCopy->GetObjectId() != KnownPart->GetObjectId() &&
+			KnownPart->GetName() == "KnownPart" && RuntimeCopy->GetName() == "RuntimeCopy" &&
+			RuntimeCopy->GetAttributeValue("CloneHealth") == WireValue(75) &&
+			game->Tags.Has(game->GetObjectId(), RuntimeCopy->GetObjectId(), "CloneTag",
+				ScriptSecurityContext::CoreTrusted()),
+			"adopted clone identity and mutable state are independent from the source");
+		auto CloneSnapshot = RuntimeExtractor.Extract(
+			*WorkspaceValue, MakeRenderCameraInput(*WorkspaceValue->GetCurrentCamera()), 320, 200
+		);
+		Check(std::ranges::contains(CloneSnapshot->Items, RuntimeCopy->GetObjectId(), &RenderItem::Object) &&
+			WorldRootTestAccess::BodyCount(*WorkspaceValue) == 3,
+			"adopted Part clone receives independent render and physics resources");
+
+		auto CloneFolder = std::make_shared<Folder>();
+		auto ClonePartA = std::make_shared<Part>();
+		auto ClonePartB = std::make_shared<Part>();
+		auto CloneWeld = std::make_shared<WeldConstraint>();
+		for (const auto &Node : std::vector<std::shared_ptr<Instance>>{CloneFolder, ClonePartA, ClonePartB, CloneWeld})
+			Node->SetArchivable(true);
+		CloneFolder->SetName("CloneFolder");
+		ClonePartA->SetName("A");
+		ClonePartB->SetName("B");
+		CloneWeld->SetName("Weld");
+		ClonePartA->SetParent(CloneFolder);
+		ClonePartB->SetParent(CloneFolder);
+		CloneWeld->SetPart0(ClonePartA);
+		CloneWeld->SetPart1(ClonePartB);
+		CloneWeld->SetParent(CloneFolder);
+		CloneFolder->SetParent(WorkspaceValue);
+		auto FolderCopy = CloneFolder->Clone();
+		Check(FolderCopy && !FolderCopy->GetParent() && FolderCopy->GetChildren().size() == 3,
+			"subtree Clone preserves descendants while leaving its root detached");
+		FolderCopy->SetParent(WorkspaceValue);
+		auto CopiedA = std::dynamic_pointer_cast<Part>(FolderCopy->FindFirstChild("A", false));
+		auto CopiedB = std::dynamic_pointer_cast<Part>(FolderCopy->FindFirstChild("B", false));
+		auto CopiedWeld = std::dynamic_pointer_cast<WeldConstraint>(FolderCopy->FindFirstChild("Weld", false));
+		Check(CopiedA && CopiedB && CopiedWeld && CopiedWeld->GetPart0() == CopiedA && CopiedWeld->GetPart1() == CopiedB &&
+			CopiedA != ClonePartA && CopiedB != ClonePartB,
+			"subtree Clone remaps internal object references to fresh descendants");
+		FolderCopy->Destroy();
+		Check(CloneFolder->FindFirstChild("A", false) == ClonePartA,
+			"destroying an adopted clone removes only the clone subtree");
+
+		auto ScriptSource = std::make_shared<Script>();
+		ScriptSource->SetArchivable(true);
+		ScriptSource->SetName("CloneScript");
+		ScriptSource->SetSource("return 21\n");
+		ScriptSource->SetSource("return 42\n");
+		int SourceDestroyCallbacks = 0;
+		auto SourceConnection = ScriptSource->Destroying->Connect([&](std::monostate) { ++SourceDestroyCallbacks; });
+		auto ScriptCopy = std::dynamic_pointer_cast<Script>(ScriptSource->Clone());
+		Check(ScriptCopy && ScriptCopy->GetSource() == ScriptSource->GetSource() &&
+			ScriptCopy->GetSourceVersion() > 0 && ScriptCopy->GetSourceVersion() != ScriptSource->GetSourceVersion() &&
+			ScriptCopy->Thread == nullptr &&
+			ScriptCopy->Bytecode.empty(),
+			"Script Clone preserves source while resetting source-version, execution, and bytecode state");
+		ScriptCopy->Destroy();
+		Check(SourceDestroyCallbacks == 0,
+			"Clone creates fresh signals and does not copy source subscribers");
+		SourceConnection->Disconnect();
+		auto ModuleSource = std::make_shared<ModuleScript>();
+		ModuleSource->SetArchivable(true);
+		ModuleSource->SetSource("return { Value = 42 }\n");
+		auto ModuleCopy = std::dynamic_pointer_cast<ModuleScript>(ModuleSource->Clone());
+		Check(ModuleCopy && ModuleCopy->GetSource() == ModuleSource->GetSource() && ModuleCopy->Bytecode.empty(),
+			"ModuleScript Clone preserves exact source without copying compiled runtime state");
+
+		auto MeasurePart = std::make_shared<Part>();
+		MeasurePart->SetArchivable(true);
+		auto PartCloneStart = std::chrono::steady_clock::now();
+		auto MeasuredPartCopy = MeasurePart->Clone();
+		const auto PartCloneMilliseconds = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - PartCloneStart).count();
+		auto MeasureTree = std::make_shared<Folder>();
+		MeasureTree->SetArchivable(true);
+		for (int Index = 1; Index < 100; ++Index) {
+			auto Child = std::make_shared<Folder>();
+			Child->SetArchivable(true);
+			Child->SetParent(MeasureTree);
+		}
+		auto TreeCloneStart = std::chrono::steady_clock::now();
+		auto MeasuredTreeCopy = MeasureTree->Clone();
+		const auto TreeCloneMilliseconds = std::chrono::duration<double, std::milli>(
+			std::chrono::steady_clock::now() - TreeCloneStart).count();
+		Check(MeasuredPartCopy && MeasuredTreeCopy && MeasuredTreeCopy->GetDescendants().size() == 99,
+			"representative one-Part and 100-object Clone measurements produce complete detached results");
+		std::cout << "METRIC clone_part_ms " << PartCloneMilliseconds << '\n';
+		std::cout << "METRIC clone_subtree_100_ms " << TreeCloneMilliseconds << '\n';
+
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			local NonArchivable = Instance.new("Part")
+			local ArchivableOk, ArchivableError = pcall(function() NonArchivable:Clone() end)
+			local ProtectedOk, ProtectedError = pcall(function() game:Clone() end)
+			local Stale = Instance.new("Part")
+			Stale.Archivable = true
+			Stale:Destroy()
+			local StaleOk, StaleError = pcall(function() Stale:Clone() end)
+			return ArchivableOk, ArchivableError, ProtectedOk, ProtectedError, StaleOk, StaleError
+		)", "luau-clone-errors") == LUA_OK && lua_pcall(L, 0, 6, 0) == LUA_OK,
+			"Clone denial paths remain ordinary bounded Luau errors");
+		Check(!lua_toboolean(L, -6) && std::string_view(lua_tostring(L, -5)).find("Archivable") != std::string_view::npos &&
+			!lua_toboolean(L, -4) && std::string_view(lua_tostring(L, -3)).find("protected") != std::string_view::npos &&
+			!lua_toboolean(L, -2) && std::string_view(lua_tostring(L, -1)).find("destroyed") != std::string_view::npos,
+			"Clone explains non-archivable, protected, and stale source failures");
+		auto AtomicCloneSource = std::make_shared<Folder>();
+		AtomicCloneSource->SetArchivable(true);
+		auto NonArchivableDescendant = std::make_shared<Part>();
+		NonArchivableDescendant->SetParent(AtomicCloneSource);
+		CheckThrows<std::invalid_argument>([&] { (void)AtomicCloneSource->Clone(); },
+			"Clone rejects a non-Archivable descendant before constructing a partial result");
+		Check(AtomicCloneSource->GetChildren().size() == 1 &&
+			AtomicCloneSource->GetChildren()[0] == NonArchivableDescendant,
+			"failed subtree Clone leaves the complete source hierarchy unchanged");
+
+		lua_settop(L, 0);
+		Check(Load(L, R"(
+			local WrongTypeOk, WrongTypeError = pcall(function()
+				game.Workspace.KnownPart.Size = "bad"
+			end)
+			local PartValue = Instance.new("Part")
+			PartValue.Parent = game.Workspace
+			PartValue:Destroy()
+			local StaleOk, StaleError = pcall(function() PartValue.Name = "AfterDestroy" end)
+			local InvalidClassOk, InvalidClassError = pcall(function()
+				Instance.new("DefinitelyNotAClass")
+			end)
+			local ProtectedClassOk, ProtectedClassError = pcall(function()
+				Instance.new("Workspace")
+			end)
+			return WrongTypeOk, WrongTypeError, StaleOk, StaleError,
+				InvalidClassOk, InvalidClassError, ProtectedClassOk, ProtectedClassError
+		)", "luau-instance-errors") == LUA_OK && lua_pcall(L, 0, 8, 0) == LUA_OK,
+			"Instance type, stale identity, and class-validation failures remain bounded Luau errors");
+		Check(!lua_toboolean(L, -8) && std::string_view(lua_tostring(L, -7)).find("Size") != std::string_view::npos,
+			"wrong property type identifies the property");
+		Check(!lua_toboolean(L, -6) && std::string_view(lua_tostring(L, -5)).find("destroyed") != std::string_view::npos,
+			"destroyed userdata reports stale lifetime rather than a contradictory type");
+		Check(!lua_toboolean(L, -4) && std::string_view(lua_tostring(L, -3)).find("Unknown instance class") != std::string_view::npos,
+			"Instance.new rejects unknown classes cleanly");
+		Check(!lua_toboolean(L, -2) && std::string_view(lua_tostring(L, -1)).find("cannot be constructed") != std::string_view::npos,
+			"Instance.new rejects protected service classes cleanly");
 
 		lua_settop(L, 0);
 		Check(Load(L, "local =", "luau-syntax-error") != LUA_OK, "Luau syntax errors fail during bytecode loading");
@@ -5224,6 +6306,44 @@ namespace {
 		}
 
 		lua_settop(L, 0);
+		lua_pushcfunction(
+			L,
+			[](lua_State *State) {
+				lua_pushboolean(
+					State, GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::MutateDataModel)
+				);
+				return 1;
+			},
+			"HasSignalMutationAuthority"
+		);
+		lua_setglobal(L, "HasSignalMutationAuthority");
+		{
+			ScriptSecurityScope Scope({ScriptExecutionDomain::Client, {ScriptCapability::NetworkReceive}});
+			Check(
+				Load(
+					L,
+					R"(
+				SecuritySignal = Signal.new()
+				SignalCallbackCanMutate = nil
+				SecuritySignal:Connect(function()
+					SignalCallbackCanMutate = HasSignalMutationAuthority()
+				end)
+			)",
+					"luau-signal-security-connect"
+				) == LUA_OK &&
+					lua_pcall(L, 0, 0, 0) == LUA_OK,
+				"restricted signal callback source connects"
+			);
+		}
+		Check(
+			Load(L, "SecuritySignal:Fire()", "luau-signal-security-fire") == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK,
+			"restricted signal callback fires from a trusted native entry"
+		);
+		lua_getglobal(L, "SignalCallbackCanMutate");
+		Check(!lua_toboolean(L, -1), "signal callback preserves its originating restricted capability context");
+		lua_pop(L, 1);
+
+		lua_settop(L, 0);
 		const auto SignalLoadStatus = Load(L, R"(
 			local SignalValue = Signal.new()
 			local Result = 0
@@ -5248,6 +6368,51 @@ namespace {
 		Check(lua_tonumber(L, -1) == 10, "Signal Connect, Once, Fire, and Disconnect preserve callback semantics");
 		lua_settop(L, 0);
 	}
+
+	void TestPlayDiagnosticBounds() {
+		using namespace gargantuan;
+		auto World = std::make_shared<DataModel>();
+		World->MarkPersistenceSubtreeArchivable();
+		auto SpamScript = std::make_shared<Script>();
+		SpamScript->SetArchivable(true);
+		SpamScript->SetName("DiagnosticSpam");
+		SpamScript->SetSource(R"(
+			for Index = 1, 300 do print("spam", Index) end
+			warn("warning after spam")
+			error("error after spam")
+		)");
+		auto Workspace = World->GetService("Workspace");
+		Workspace->SetArchivable(true);
+		SpamScript->SetParent(Workspace);
+		std::shared_ptr<Instance> Root = World;
+		const auto BeforePlay = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		PlaySession Session(
+			{7001}, BeforePlay, InstanceSerialization::InstanceFormat::Json,
+			std::filesystem::temp_directory_path(), 64, 64, 1
+		);
+		auto RuntimeSpam = std::dynamic_pointer_cast<Script>(Session.GetWorld()->FindFirstChild("DiagnosticSpam", true));
+		Check(RuntimeSpam && RuntimeSpam->GetEnabled() && RuntimeSpam->GetSource().find("warning after spam") != std::string::npos,
+			"Play diagnostic fixture retains its enabled Script source");
+		for (int Step = 0; Step < 4; ++Step) Session.Step();
+		auto Diagnostics = Session.DrainDiagnostics();
+		Check(Diagnostics.size() == PlaySession::MaximumDiagnostics &&
+			std::ranges::is_sorted(Diagnostics, {}, &PlayDiagnostic::Sequence) &&
+			Diagnostics.front().Sequence > 1,
+			"runtime diagnostic spam evicts oldest records from the bounded Play queue without blocking");
+		Check(std::ranges::any_of(Diagnostics, [](const PlayDiagnostic &Diagnostic) {
+			return Diagnostic.Severity == "Warning" && Diagnostic.Message == "warning after spam";
+		}) && std::ranges::any_of(Diagnostics, [](const PlayDiagnostic &Diagnostic) {
+			return Diagnostic.Severity == "Error" && Diagnostic.Message.find("error after spam") != std::string::npos;
+		}), "warning and runtime error diagnostics remain classified after bounded log pressure");
+		Session.Stop();
+		auto StopDiagnostics = Session.DrainDiagnostics();
+		Check(StopDiagnostics.size() == 1 && StopDiagnostics[0].Category == "Runtime" &&
+			StopDiagnostics[0].Message == "Play session stopped",
+			"stopped Play session retains only its own final queued lifecycle diagnostic after a drain");
+		const auto AfterPlay = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		Check(AfterPlay == BeforePlay,
+			"runtime diagnostics do not mutate authoring hierarchy or persistent state");
+	}
 }
 
 int main() {
@@ -5259,6 +6424,7 @@ int main() {
 	}
 
 	TestHierarchyAndDestruction();
+	TestServiceProviderSemantics();
 	TestObjectIdsAndChanges();
 	TestWorldRootConstraintValidation();
 	TestCheckedResolutionAndOwnedPaths();
@@ -5283,12 +6449,14 @@ int main() {
 	TestClassExtensionRuntime();
 	TestCustomClassRuntime();
 	TestSerializationGoldenFixtures();
+	TestSourceMountAndFileLink();
 	TestProjectCreationJsonNames();
 	TestAuthoritativeTransactions();
 	TestProjectRevisionPersistence();
 	TestEditorHostProtocol();
 	TestLuauExceptionBoundary();
 	TestLuauEmbeddingCompatibility();
+	TestPlayDiagnosticBounds();
 	if (Failures == 0) std::cout << "All foundation tests passed\n";
 	return Failures == 0 ? 0 : 1;
 }

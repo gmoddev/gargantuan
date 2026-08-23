@@ -5,12 +5,17 @@
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/services/ActionMap.hpp"
+#include "gargantuan/services/AssetService.hpp"
+#include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/ProcessService.hpp"
 #include "gargantuan/services/RunService.hpp"
 #include "gargantuan/services/UserInputService.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/platform/HostEvent.hpp"
+#include "gargantuan/filesystem/SourceMount.hpp"
+#include "gargantuan/gui/GuiRuntime.hpp"
 
 #include <chrono>
 #include <functional>
@@ -27,13 +32,18 @@ namespace gargantuan {
 		BaseRenderer *Renderer;
 		std::unique_ptr<ScriptEngine> Script;
 		MutationGateway Mutations;
-		RenderExtractor RenderExtraction;
+		RenderPublisher RenderPublishing;
+		std::unique_ptr<GuiRuntime> Gui;
+		std::unique_ptr<SourceMount> ProjectSources;
 
 		std::shared_ptr<Workspace> Workspace;
 		std::shared_ptr<WorldRoot> WorldRoot;
 		std::shared_ptr<RunService> RunService;
 		std::shared_ptr<ProcessService> ProcessService;
 		std::shared_ptr<UserInputService> UserInputService;
+		std::shared_ptr<ActionMap> ActionMap;
+		std::shared_ptr<AssetService> Assets;
+		std::shared_ptr<Players> Players;
 
 		bool IsRunning = true;
 

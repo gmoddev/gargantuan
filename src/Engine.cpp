@@ -5,7 +5,8 @@
 #include "gargantuan/classes/FileLink.hpp"
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/classes/Script.hpp"
-#include "gargantuan/filesystem/Paths.hpp"
+#include "gargantuan/filesystem/SourceMount.hpp"
+#include "gargantuan/GuiRuntimeConfig.hpp"
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/UserInputService.hpp"
@@ -28,7 +29,17 @@ namespace gargantuan {
 		  Workspace(GetService<gargantuan::Workspace>()),
 		  WorldRoot(std::static_pointer_cast<gargantuan::WorldRoot>(Workspace)),
 		  RunService(GetService<gargantuan::RunService>()), ProcessService(GetService<gargantuan::ProcessService>()),
-		  UserInputService(GetService<gargantuan::UserInputService>()) {
+		  UserInputService(GetService<gargantuan::UserInputService>()), ActionMap(GetService<gargantuan::ActionMap>()),
+		  Assets(GetService<gargantuan::AssetService>()), Players(GetService<gargantuan::Players>()) {
+		ActionMap->AttachInputService(UserInputService);
+		Players->InitializeLocalPlayer();
+		Assets->ConfigureBuiltInFont(std::filesystem::path(DefaultGuiFontPath));
+		Gui = std::make_unique<GuiRuntime>(DataModel, std::filesystem::path(DefaultGuiFontPath));
+		if (Renderer) {
+			const auto [Width, Height] = Renderer->GetViewportSize();
+			Gui->SetViewport({Width, Height, 1.0f, {}});
+		}
+		if (DataModel->Filesystem) ProjectSources = std::make_unique<SourceMount>(*DataModel->Filesystem);
 
 		DataModel->BindDescendants([this](std::shared_ptr<Instance> inst) {
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
@@ -39,17 +50,18 @@ namespace gargantuan {
 			}
 
 			if (auto link = std::dynamic_pointer_cast<gargantuan::FileLink>(inst)) {
-				auto relativePath = link->GetPath();
-				auto absolutePath = std::filesystem::absolute(this->DataModel->Root / relativePath);
-				LOG_INFO(
-					App,
-					"Got file link: %s, %s %s %s",
-					inst->GetClassName().c_str(),
-					inst->GetFullName().c_str(),
-					Paths::ToUtf8(absolutePath).c_str(),
-					relativePath.c_str()
+				if (!ProjectSources) {
+					LOG_WARN(
+						App, "[Project:SourceMount] FileLink '%s' has no project filesystem mount",
+						inst->GetFullName().c_str()
+					);
+					return;
+				}
+				auto Result = link->Synchronize(*ProjectSources);
+				if (!Result) LOG_WARN(
+					App, "[Project:SourceMount] FileLink '%s' failed: %s",
+					inst->GetFullName().c_str(), Result.error().Format().c_str()
 				);
-				link->Synchronize(absolutePath);
 			}
 		});
 
@@ -60,6 +72,8 @@ namespace gargantuan {
 			}
 		});
 
+		Players->StartDefaultRuntime();
+
 		LOG_INFO(App, "Constructed engine");
 	}
 
@@ -69,6 +83,10 @@ namespace gargantuan {
 		if (Destroyed) return;
 		Destroyed = true;
 		LOG_INFO(App, "Destroying engine");
+		if (Players) Players->ShutdownRuntime();
+		if (ActionMap) ActionMap->Reset();
+		if (Gui) Gui->ClearTransientState();
+		Gui.reset();
 		if (Renderer) Renderer->Destroy();
 		if (WorldRoot) WorldRoot->Destroy();
 		Script.reset();
@@ -82,6 +100,8 @@ namespace gargantuan {
 		HostEventResult Result;
 		if (const auto *Resize = std::get_if<WindowResizeEvent>(&Event)) {
 			Renderer->Resize(static_cast<int>(Resize->Width), static_cast<int>(Resize->Height));
+			RenderPublishing.RequestFullResync();
+			if (Gui) Gui->SetViewport({Resize->Width, Resize->Height, 1.0f, {}});
 			Workspace->GetCurrentCamera()->SetViewportSize(Vector2(Resize->Width, Resize->Height));
 			return Result;
 		}
@@ -92,7 +112,12 @@ namespace gargantuan {
 		}
 
 		Result.Consumed = UserInputService->ProcessEvent(Event);
+		const bool GuiConsumed = Gui && Gui->ProcessEvent(Event);
+		if (!GuiConsumed) Result.Consumed = ActionMap->ProcessEvent(Event) || Result.Consumed;
+		else Result.Consumed = true;
 		if (!Result.Consumed) Result.Command = Workspace->GetCurrentCamera()->ProcessEvent(Event);
+		if (auto InputCommand = UserInputService->SynchronizeMouseBehavior()) Result.Command = InputCommand;
+		if (Gui) if (auto TextInputCommand = Gui->SynchronizeTextInput()) Result.Command = TextInputCommand;
 		return Result;
 	}
 
@@ -118,16 +143,31 @@ namespace gargantuan {
 			{
 				G_PROFILE("PreRender");
 				RunService->PreRender->Fire(deltaTime);
+				if (Gui) {
+					auto MeshChanges = Assets->DrainMeshChanges();
+					if (!MeshChanges.Creates.empty() || !MeshChanges.Removes.empty())
+						RenderPublishing.SetAssetMeshChanges(std::move(MeshChanges.Creates), std::move(MeshChanges.Removes));
+					(void)Gui->Reconcile();
+					Gui->Publish(RenderPublishing);
+				}
 			}
+
+			ActionMap->EndFrame();
+			UserInputService->EndFrame();
 
 			{
 				G_PROFILE("Draw");
 				const auto [viewportWidth, viewportHeight] = Renderer->GetViewportSize();
 				auto camera = Workspace->GetCurrentCamera();
-				auto snapshot = RenderExtraction.Extract(
+				auto Publication = RenderPublishing.Publish(
 					*WorldRoot, MakeRenderCameraInput(*camera), viewportWidth, viewportHeight
 				);
-				Renderer->Draw(std::move(snapshot));
+				try {
+					Renderer->Draw(std::move(Publication));
+				} catch (...) {
+					RenderPublishing.RequestFullResync();
+					throw;
+				}
 			}
 
 			{

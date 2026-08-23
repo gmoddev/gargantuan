@@ -17,6 +17,29 @@
 #include <utility>
 
 namespace gargantuan {
+	const char *GetMutationStatusDescription(MutationStatus Status) {
+		switch (Status) {
+		case MutationStatus::Success: return "success";
+		case MutationStatus::WrongExecutionDomain: return "the mutation can only run on the Main execution domain";
+		case MutationStatus::StaleObject: return "the target or referenced Instance has been destroyed or is stale";
+		case MutationStatus::InvalidClass: return "the Instance class is invalid";
+		case MutationStatus::InvalidProperty: return "the property does not exist";
+		case MutationStatus::InvalidParent: return "the Parent target is invalid";
+		case MutationStatus::ProtectedObject: return "the target is protected";
+		case MutationStatus::ResourceLimit: return "the mutation would exceed a resource limit";
+		case MutationStatus::RevisionExhausted: return "the authoritative revision is exhausted";
+		case MutationStatus::ReadOnly: return "the property is read-only";
+		case MutationStatus::Unauthorized: return "the current context is not authorized";
+		case MutationStatus::ValidationFailed: return "the value or object reference failed validation";
+		case MutationStatus::Conflict: return "the authoritative value changed";
+		case MutationStatus::Rejected: return "the mutation was rejected";
+		case MutationStatus::InternalError: return "an internal mutation error occurred";
+		case MutationStatus::TransactionNotFound: return "the transaction is stale or missing";
+		case MutationStatus::TransactionLimit: return "the transaction limit would be exceeded";
+		}
+		return "the mutation was rejected";
+	}
+
 	namespace {
 		std::size_t SubtreeSize(const std::shared_ptr<Instance> &Root) {
 			std::vector<std::shared_ptr<Instance>> Descendants;
@@ -297,6 +320,21 @@ namespace gargantuan {
 							throw;
 						}
 					} else if constexpr (std::is_same_v<Command, CreateObjectCommand>) {
+						if (CommandValue.InitialProperties.size() > MaximumCreateInitialProperties)
+							return {
+								MutationStatus::ResourceLimit,
+								std::nullopt,
+								"Create initial-property count exceeds its bound"
+							};
+						for (std::size_t Left = 0; Left < CommandValue.InitialProperties.size(); ++Left)
+							for (std::size_t Right = Left + 1; Right < CommandValue.InitialProperties.size(); ++Right)
+								if (CommandValue.InitialProperties[Left].PropertyName ==
+									CommandValue.InitialProperties[Right].PropertyName)
+									return {
+										MutationStatus::ValidationFailed,
+										std::nullopt,
+										"Create initial properties contain a duplicate name"
+									};
 						auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(CommandValue.ClassSchemaId);
 						if (!Definition || Definition->DefinitionVersion != CommandValue.DefinitionVersion ||
 							!InstanceClassRegistry::IsConstructible(*Definition) || !Definition->EditorVisible ||
@@ -348,6 +386,33 @@ namespace gargantuan {
 									"Name", *CommandValue.Name, Enums::Permission::Engine, securityContext
 								) != MutationStatus::Success)
 								return {MutationStatus::ValidationFailed, std::nullopt, "Initial Name is invalid"};
+							for (const auto &Initial : CommandValue.InitialProperties) {
+								auto *Property = InstanceValue->FindProperty(Initial.PropertyName);
+								if (!Property || Property->DeclaringSchemaId != Initial.DeclaringClassSchemaId ||
+									Property->DeclaringDefinitionVersion != Initial.DeclaringDefinitionVersion ||
+									!Property->Editable ||
+									Property->SemanticType == InstanceProperty::DataType::Unsupported ||
+									Property->SemanticType == InstanceProperty::DataType::ObjectReference ||
+									Initial.PropertyName == "Source")
+									return {
+										MutationStatus::ReadOnly,
+										std::nullopt,
+										"Create initial property is absent, stale, or not editor-writable"
+									};
+								const auto Status = InstanceValue->ApplyPropertyWireMutation(
+									Initial.PropertyName, Initial.Value, Enums::Permission::None, securityContext
+								);
+								if (Status != MutationStatus::Success)
+									return {
+										Status,
+										std::nullopt,
+										std::format(
+											"Cannot initialize {}: {}",
+											Initial.PropertyName,
+											GetMutationStatusDescription(Status)
+										)
+									};
+							}
 						}
 						std::string Snapshot;
 						if (Authority.GetOrigin() == MutationCommandOrigin::Studio) {
@@ -406,35 +471,53 @@ namespace gargantuan {
 							return {MutationStatus::StaleObject, std::nullopt, "Object identity is stale"};
 						if (Authority.GetScope() && InstanceValue->GetReplicationScopeId() != *Authority.GetScope())
 							return {MutationStatus::Rejected, std::nullopt, "Object is outside the project scope"};
-						if constexpr (std::is_same_v<Command, UpdatePropertyCommand>) {
+						if constexpr (std::is_same_v<Command, UpdatePropertyCommand> ||
+							std::is_same_v<Command, UpdateWirePropertyCommand>) {
 							if (CommandValue.PropertyName == "Source" &&
 								std::dynamic_pointer_cast<LuaSourceContainer>(InstanceValue))
 								return {MutationStatus::Unauthorized, std::nullopt,
 									"Script source requires the dedicated source-authoring operation"};
 							auto DataModelValue = InstanceValue->GetDataModel();
 							auto *Property = InstanceValue->FindProperty(CommandValue.PropertyName);
+							if (Authority.GetOrigin() == MutationCommandOrigin::Studio &&
+								(!Property || !Property->Editable ||
+								 Property->SemanticType == InstanceProperty::DataType::Unsupported ||
+								 Property->SemanticType == InstanceProperty::DataType::ObjectReference))
+								return {MutationStatus::ReadOnly, CommandValue.Object,
+									"Property is not exposed for Studio editing by the frozen schema"};
 							auto Before = InstanceValue->ReadPropertyWireValue(CommandValue.PropertyName)
-											  .value_or(WireValue(std::monostate{}));
+										  .value_or(WireValue(std::monostate{}));
+							auto Requested = [&]() -> WireValue {
+								if constexpr (std::is_same_v<Command, UpdateWirePropertyCommand>) return CommandValue.Value;
+								else return EncodeNativeWireValue(CommandValue.Value).value_or(Before);
+							}();
 							PropertyTransactionChange Prototype{
 								CommandValue.Object,
 								Property ? Property->DeclaringSchemaId : SchemaId{},
 								Property ? Property->DeclaringDefinitionVersion : 0,
 								CommandValue.PropertyName,
 								Before,
-								EncodeNativeWireValue(CommandValue.Value).value_or(Before),
+								Requested,
 							};
 							return ApplyAuthoringTransaction(
 								DataModelValue,
 								"Set " + CommandValue.PropertyName,
 								Prototype,
 								[&] {
-							const auto Status = InstanceValue->ApplyPropertyMutation(
-								CommandValue.PropertyName, CommandValue.Value, Enums::Permission::None, securityContext
-							);
+							const auto Status = [&] {
+								if constexpr (std::is_same_v<Command, UpdateWirePropertyCommand>)
+									return InstanceValue->ApplyPropertyWireMutation(
+										CommandValue.PropertyName, CommandValue.Value, Enums::Permission::None, securityContext
+									);
+								else return InstanceValue->ApplyPropertyMutation(
+									CommandValue.PropertyName, CommandValue.Value, Enums::Permission::None, securityContext
+								);
+							}();
 							return MutationResult {
 								Status,
 								CommandValue.Object,
-								Status == MutationStatus::Success ? "" : "Property mutation rejected"
+								Status == MutationStatus::Success ? "" :
+									std::format("Cannot set {}: {}", CommandValue.PropertyName, GetMutationStatusDescription(Status))
 							};
 						},
 								[&](const MutationResult &) -> TransactionChange {
@@ -583,11 +666,17 @@ namespace gargantuan {
 									std::nullopt,
 									"Protected project objects cannot be reparented"
 								};
-							if (Parent->GetDataModel() != DataModelValue || WouldCreateCycle(InstanceValue, Parent))
+							if (Parent->GetDataModel() != DataModelValue)
 								return {
 									MutationStatus::InvalidParent,
 									std::nullopt,
-									"Parent is outside scope or creates a hierarchy cycle"
+									"Parent belongs to a different DataModel"
+								};
+							if (WouldCreateCycle(InstanceValue, Parent))
+								return {
+									MutationStatus::InvalidParent,
+									std::nullopt,
+									"Parent would create a hierarchy cycle"
 								};
 							if (AncestryDepth(Parent) + SubtreeDepth(InstanceValue) > MaximumProtocolJsonDepth)
 								return {
@@ -750,14 +839,6 @@ namespace gargantuan {
 								{
 									ScopedChangeJournalSuppression Suppression;
 									Clone->SetParent(*Parent);
-									for (const auto &[Node, Tags] : State.PendingTags)
-										for (const auto &Tag : Tags)
-											(void)DataModelValue->Tags.Add(
-												DataModelValue->GetObjectId(),
-												Node->GetObjectId(),
-												Tag,
-												ScriptSecurityContext::CoreTrusted()
-											);
 								}
 								const auto Id = Clone->GetObjectId();
 								Clone->PublishReplicationSubtree(DataModelValue->GetObjectId());
@@ -830,9 +911,8 @@ namespace gargantuan {
 						const auto Expected = ResolveWireReferences(Forward ? Typed.Before : Typed.After, History);
 						if (InstanceValue->ReadPropertyWireValue(Typed.PropertyName) != std::optional<WireValue>(Expected))
 							return {MutationStatus::ValidationFailed, {}, "History property state has diverged"};
-						auto Native = DecodeNativeWireValue(ResolveWireReferences(Forward ? Typed.After : Typed.Before, History));
-						if (!Native) return {MutationStatus::ValidationFailed, {}, "History property value is unsupported"};
-						return Gateway.Apply(UpdatePropertyCommand{Object, Typed.PropertyName, std::move(*Native)},
+						auto Value = ResolveWireReferences(Forward ? Typed.After : Typed.Before, History);
+						return Gateway.Apply(UpdateWirePropertyCommand{Object, Typed.PropertyName, std::move(Value)},
 							MutationAuthorityContext::Local(SecurityContext));
 					} else if constexpr (std::is_same_v<ChangeType, ScriptSourceTransactionChange>) {
 						auto Object = History.ResolveIdentity(Typed.Object);
