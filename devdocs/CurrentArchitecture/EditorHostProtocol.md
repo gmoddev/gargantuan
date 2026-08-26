@@ -64,11 +64,12 @@ UTF-8 bytes with no NUL.
 | `GetSnapshot` | Returns snapshot v6 plus editor-property projection v1 and establishes the session cursor. |
 | `PollChanges` | Returns scoped wire-journal v6 records after that cursor. |
 | `SetProperty` | Applies a schema-identified closed native-property `WireValue` through `MutationGateway`; legacy Name remains compatible. |
+| `SetTransform` | Atomically applies optional canonical `CFrame` and `Size` values to one `BasePart` through one implicit authoring transaction. |
 | `SetAttribute` | Applies or removes a bounded attribute through `MutationGateway`. |
 | `SetExtensionProperty` | Applies a schema-resolved extension property through `MutationGateway`. |
 | `SetCustomProperty` | Applies a schema-resolved custom class property through `MutationGateway`. |
 | `AddTag` / `RemoveTag` | Applies bounded tag membership through `MutationGateway`. |
-| `CreateInstance` | Creates an editor-constructible active schema identity under a stable parent; engine returns the allocated ObjectId. |
+| `CreateInstance` | Creates an editor-constructible active schema identity under a stable parent; optional `InitialSource` is accepted only for a `LuaSourceContainer` class and commits atomically with Name and parent publication. |
 | `DestroyInstance` | Recursively destroys one generation-safe, non-protected project target. |
 | `DuplicateInstance` | Engine-clones one persistent subtree beside its source with fresh identities. |
 | `ReparentInstance` | Atomically moves one stable target beneath another after scope/cycle/protection validation. |
@@ -76,7 +77,7 @@ UTF-8 bytes with no NUL.
 | `CommitTransaction` | Commits the exact owned open group, advances one revision, and releases its journal batch. |
 | `Undo` / `Redo` | Traverses only the current engine history cursor entry and publishes ordinary authoritative journal state. |
 | `GetScriptSource` | Reads exact bounded Source plus its conflict token for one live supported script ObjectId. |
-| `SetScriptSource` | Commits bounded UTF-8 Source through MutationGateway using the exact expected SourceVersion. |
+| `SetScriptSource` | Commits bounded UTF-8 Source through MutationGateway using the exact expected SourceVersion and optional project `ExpectedRevision`. |
 | `StartPlaySession` / `StopPlaySession` | Starts or destroys the one isolated local runtime from current authoritative in-memory state using an exact engine-issued session identity. |
 | `GetPlaySessionState` / `PollPlayDiagnostics` | Observes bounded lifecycle and runtime diagnostics without granting mutation authority. |
 | `SendPlayInput` | Sends the closed focus/key/pointer/wheel/touch/committed-text/preedit `HostEvent` subset to the exact active runtime and returns any bounded relative-pointer or text-input host state, including secure/multiline/autocorrect policy without text contents. |
@@ -89,6 +90,16 @@ UTF-8 bytes with no NUL.
 
 `SetProperty` accepts only live objects whose replication scope is the open
 DataModel. The committed setter path remains responsible for journal emission.
+`SetTransform` is the bounded editor-authoring compound operation used by
+face-based resize. It accepts at least one and at most the canonical `CFrame`
+and `Size` properties, preflights both values before mutation, enforces finite
+components and the `0.01` minimum part extent, and either commits all supplied
+values as one Undo entry or applies neither. Its journal may contain one record
+per changed property, but all records share the one resulting project revision
+and are released as one transaction batch.
+The CFrame wire and project formats both encode the three rotation basis columns
+contiguously as Right, Up, and Back. Decode, Undo/Redo, and save/reopen preserve
+that orientation rather than transposing the matrix.
 `SetAttribute` uses the same live-object and `MutateDataModel` checks. Every
 mutation carries a host-created Studio authority context scoped to the open
 DataModel; decoded request data never supplies capabilities or scope. Attribute

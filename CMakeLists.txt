@@ -69,6 +69,7 @@ endif()
 
 set(GARGANTUAN_RUNTIME_LUAU_MODULES
 	"DefaultActionMap.luau"
+	"DefaultInteractionRuntime.luau"
 	"DefaultPlayerController.luau"
 	"DefaultCamera.luau"
 	"DefaultPlayerRuntime.luau"
@@ -178,6 +179,22 @@ add_subdirectory(vendor/sdl SYSTEM)
 add_subdirectory(vendor/sdl_image SYSTEM)
 add_subdirectory(vendor/sdl_ttf SYSTEM)
 
+# SDL expands __FILE__ into diagnostics that ship in its runtime library. Keep
+# those strings independent of the developer checkout without changing codegen
+# for Gargantuan or the rest of the dependency graph.
+if(MSVC)
+	target_compile_options(SDL3-shared PRIVATE
+		/experimental:deterministic
+		"/pathmap:${CMAKE_CURRENT_SOURCE_DIR}=."
+		"/pathmap:${CMAKE_CURRENT_BINARY_DIR}=."
+	)
+else()
+	target_compile_options(SDL3-shared PRIVATE
+		"-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}=."
+		"-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=."
+	)
+endif()
+
 set(GARGANTUAN_GUI_RUNTIME_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
 file(MAKE_DIRECTORY "${GARGANTUAN_GUI_RUNTIME_DIRECTORY}")
 set(GARGANTUAN_DEFAULT_GUI_FONT_PATH "${GARGANTUAN_GUI_RUNTIME_DIRECTORY}/GargantuanSans.ttf")
@@ -201,6 +218,7 @@ option(GARGANTUAN_BUILD_RENDERER_BENCHMARKS "Build the manual renderer feasibili
 option(GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS "Build the serialization baseline benchmark" ON)
 option(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE "Build the private Glaze codec evaluation targets" OFF)
 option(GARGANTUAN_WITH_GNS "Build the optional GameNetworkingSockets transport adapter" OFF)
+option(GARGANTUAN_RUN_GRAPHICAL_PACKAGE_SMOKE "Run the packaged player smoke on a GPU-capable test host" OFF)
 set(GARGANTUAN_FILAMENT_ROOT "" CACHE PATH "External Filament SDK root for the experimental renderer benchmark")
 set(GARGANTUAN_WITH_FILAMENT OFF)
 if(GARGANTUAN_FILAMENT_ROOT)
@@ -263,6 +281,7 @@ file(GLOB_RECURSE GARGANTUAN_SOURCES CONFIGURE_DEPENDS
 	"src/*.hpp"
 )
 list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/Main.cpp")
+list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/player/PlayerMain.cpp")
 list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/serialization/GlazePrototype.cpp")
 set(GARGANTUAN_TELEMETRY_HOST_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/telemetry/OptionalTelemetry.cpp"
@@ -276,6 +295,17 @@ list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/network/Gam
 add_library(gargantuan_core OBJECT ${GARGANTUAN_SOURCES})
 add_executable(gargantuan "src/Main.cpp" ${GARGANTUAN_TELEMETRY_HOST_SOURCES} ${SHADER_OUTPUTS})
 target_link_libraries(gargantuan PRIVATE gargantuan_core ${CMAKE_DL_LIBS})
+add_executable(gargantuan_player "src/player/PlayerMain.cpp")
+set_target_properties(gargantuan_player PROPERTIES OUTPUT_NAME "GargantuanPlayer")
+if(APPLE)
+	set_target_properties(gargantuan_player PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+elseif(UNIX)
+	set_target_properties(gargantuan_player PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+endif()
+target_link_libraries(gargantuan_player PRIVATE gargantuan_core ${CMAKE_DL_LIBS})
+add_executable(gargantuan_packager "tools/PackagerMain.cpp")
+set_target_properties(gargantuan_packager PROPERTIES OUTPUT_NAME "gargantuan-packager")
+target_link_libraries(gargantuan_packager PRIVATE gargantuan_core ${CMAKE_DL_LIBS})
 
 # Shader generation and executable-local staging are separate dependencies.
 # Keep staging in ALL so an incremental build that adds a shader refreshes the
@@ -288,6 +318,50 @@ add_custom_target(gargantuan_stage_shaders ALL
 	COMMENT "Staging shaders next to the Gargantuan executable"
 	VERBATIM
 )
+
+# This is the one authoritative redistributable runtime input consumed by the
+# CLI and EditorHost packaging paths. The manifest is deliberately closed: the
+# packager copies only files named here and validates every staged byte.
+set(GARGANTUAN_SDL_SONAME_ARGUMENT)
+if(NOT WIN32)
+	list(APPEND GARGANTUAN_SDL_SONAME_ARGUMENT
+		-DGARGANTUAN_SDL_SONAME_FILE=$<TARGET_SONAME_FILE:SDL3::SDL3>)
+endif()
+set(GARGANTUAN_SYSTEM_RUNTIME_ARGUMENTS)
+if(MSVC)
+	set(CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS_SKIP TRUE)
+	include(InstallRequiredSystemLibraries)
+	if(NOT CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+		message(FATAL_ERROR "MSVC runtime redistribution files could not be resolved")
+	endif()
+	set(GARGANTUAN_SYSTEM_RUNTIME_COUNT 0)
+	foreach(GARGANTUAN_SYSTEM_RUNTIME_FILE IN LISTS CMAKE_INSTALL_SYSTEM_RUNTIME_LIBS)
+		if(NOT EXISTS "${GARGANTUAN_SYSTEM_RUNTIME_FILE}")
+			message(FATAL_ERROR "Required MSVC runtime redistribution file is unavailable")
+		endif()
+		list(APPEND GARGANTUAN_SYSTEM_RUNTIME_ARGUMENTS
+			"-DGARGANTUAN_SYSTEM_RUNTIME_FILE_${GARGANTUAN_SYSTEM_RUNTIME_COUNT}=${GARGANTUAN_SYSTEM_RUNTIME_FILE}")
+		math(EXPR GARGANTUAN_SYSTEM_RUNTIME_COUNT "${GARGANTUAN_SYSTEM_RUNTIME_COUNT} + 1")
+	endforeach()
+	list(APPEND GARGANTUAN_SYSTEM_RUNTIME_ARGUMENTS
+		-DGARGANTUAN_SYSTEM_RUNTIME_COUNT=${GARGANTUAN_SYSTEM_RUNTIME_COUNT})
+endif()
+add_custom_target(gargantuan_runtime_distribution ALL
+	COMMAND ${CMAKE_COMMAND}
+		-DGARGANTUAN_RUNTIME_DISTRIBUTION_ROOT=$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution
+		-DGARGANTUAN_PLAYER_FILE=$<TARGET_FILE:gargantuan_player>
+		-DGARGANTUAN_SDL_FILE=$<TARGET_FILE:SDL3::SDL3>
+		${GARGANTUAN_SDL_SONAME_ARGUMENT}
+		${GARGANTUAN_SYSTEM_RUNTIME_ARGUMENTS}
+		-DGARGANTUAN_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}
+		-DGARGANTUAN_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
+		-DGARGANTUAN_PLATFORM=${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}
+		-P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/StageRuntimeDistribution.cmake
+	DEPENDS gargantuan_player gargantuan_shaders
+	COMMENT "Staging the canonical Gargantuan player runtime distribution"
+	VERBATIM
+)
+add_dependencies(gargantuan_packager gargantuan_runtime_distribution)
 
 if(MSVC)
 	target_compile_options(gargantuan_core PUBLIC /EHsc)
@@ -477,8 +551,42 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_platform_input_boundary_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_player_runtime_tests "tests/PlayerRuntimeTests.cpp")
 	target_link_libraries(gargantuan_player_runtime_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_interaction_foundation_tests "tests/InteractionFoundationTests.cpp")
+	target_link_libraries(gargantuan_interaction_foundation_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_interaction_foundation_benchmark "tests/InteractionFoundationBenchmark.cpp")
+	target_link_libraries(gargantuan_interaction_foundation_benchmark PRIVATE gargantuan_core nlohmann_json)
+	add_executable(gargantuan_entitlement_service_tests "tests/EntitlementServiceTests.cpp")
+	target_link_libraries(gargantuan_entitlement_service_tests PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_entitlement_service_tests PRIVATE
+		GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+	)
 	add_executable(gargantuan_gui_foundation_tests "tests/GuiFoundationTests.cpp")
 	target_link_libraries(gargantuan_gui_foundation_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_first_complete_game_tests "tests/FirstCompleteGameTests.cpp")
+	target_link_libraries(gargantuan_first_complete_game_tests PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_first_complete_game_tests PRIVATE
+		GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+	)
+	add_executable(gargantuan_packaging_tests "tests/PackagingTests.cpp")
+	target_link_libraries(gargantuan_packaging_tests PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_packaging_tests PRIVATE
+		GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+		GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT="$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
+	)
+	add_dependencies(gargantuan_packaging_tests gargantuan_packager gargantuan_runtime_distribution)
+	add_executable(gargantuan_packaging_editor_host_tests "tests/PackagingEditorHostTests.cpp")
+	target_link_libraries(gargantuan_packaging_editor_host_tests PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_packaging_editor_host_tests PRIVATE
+		GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+	)
+	add_dependencies(gargantuan_packaging_editor_host_tests gargantuan_runtime_distribution)
+	add_executable(gargantuan_packaging_benchmark "tests/PackagingBenchmark.cpp")
+	target_link_libraries(gargantuan_packaging_benchmark PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_packaging_benchmark PRIVATE
+		GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+		GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT="$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
+	)
+	add_dependencies(gargantuan_packaging_benchmark gargantuan_runtime_distribution)
 	add_executable(gargantuan_gui_foundation_benchmark "tests/GuiFoundationBenchmark.cpp")
 	target_link_libraries(gargantuan_gui_foundation_benchmark PRIVATE gargantuan_core)
 	add_executable(gargantuan_prerun_bootstrap_tests "tests/PreRunBootstrapTests.cpp")
@@ -524,6 +632,10 @@ if(BUILD_TESTING)
 		add_executable(gargantuan_editor_viewport_smoke "tests/EditorViewportSmoke.cpp")
 		target_link_libraries(gargantuan_editor_viewport_smoke PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_editor_viewport_smoke gargantuan_shaders)
+		add_executable(gargantuan_editor_viewport_presentation_benchmark
+			"tests/EditorViewportPresentationBenchmark.cpp")
+		target_link_libraries(gargantuan_editor_viewport_presentation_benchmark PRIVATE gargantuan_core)
+		add_dependencies(gargantuan_editor_viewport_presentation_benchmark gargantuan_shaders)
 		add_test(NAME gargantuan_renderer_projection_headless
 			COMMAND gargantuan_renderer_benchmark
 				--backend=projection --scenario=mixed --count=3 --frames=2 --warmup=1
@@ -553,7 +665,10 @@ if(BUILD_TESTING)
 			COMMAND ${CMAKE_COMMAND} -E copy_if_different
 				"$<TARGET_FILE:SDL3::SDL3>"
 				"$<TARGET_FILE_DIR:gargantuan>"
-			COMMENT "Staging the shared SDL3 runtime once for Windows executables"
+			COMMAND ${CMAKE_COMMAND} -E copy_directory
+				"${CMAKE_CURRENT_BINARY_DIR}/runtime"
+				"$<TARGET_FILE_DIR:gargantuan>/runtime"
+			COMMENT "Staging the shared SDL3 and Luau runtimes once for Windows executables"
 			VERBATIM
 		)
 		set(GARGANTUAN_SDL_RUNTIME_TARGETS
@@ -569,7 +684,14 @@ if(BUILD_TESTING)
 			gargantuan_soft_body_physics_benchmark
 			gargantuan_platform_input_boundary_tests
 			gargantuan_player_runtime_tests
+			gargantuan_interaction_foundation_tests
+			gargantuan_interaction_foundation_benchmark
+			gargantuan_entitlement_service_tests
 			gargantuan_gui_foundation_tests
+			gargantuan_first_complete_game_tests
+			gargantuan_packaging_tests
+			gargantuan_packaging_editor_host_tests
+			gargantuan_packaging_benchmark
 			gargantuan_gui_foundation_benchmark
 			gargantuan_networking_contract_tests
 			gargantuan_simulated_transport_tests
@@ -640,7 +762,23 @@ if(BUILD_TESTING)
 	add_test(NAME gargantuan_soft_body_physics_benchmark_smoke COMMAND gargantuan_soft_body_physics_benchmark --quick)
 	add_test(NAME gargantuan_platform_input_boundary COMMAND gargantuan_platform_input_boundary_tests)
 	add_test(NAME gargantuan_player_runtime COMMAND gargantuan_player_runtime_tests)
+	add_test(NAME gargantuan_interaction_foundation COMMAND gargantuan_interaction_foundation_tests)
+	add_test(NAME gargantuan_interaction_foundation_benchmark_smoke
+		COMMAND gargantuan_interaction_foundation_benchmark --quick)
+	add_test(NAME gargantuan_entitlement_service COMMAND gargantuan_entitlement_service_tests)
 	add_test(NAME gargantuan_gui_foundation COMMAND gargantuan_gui_foundation_tests)
+	add_test(NAME gargantuan_first_complete_game COMMAND gargantuan_first_complete_game_tests)
+	add_test(NAME gargantuan_packaging COMMAND gargantuan_packaging_tests)
+	add_test(NAME gargantuan_packaging_editor_host COMMAND gargantuan_packaging_editor_host_tests)
+	add_test(NAME gargantuan_packaging_benchmark_smoke COMMAND gargantuan_packaging_benchmark --quick)
+	add_test(NAME gargantuan_first_complete_game_package_smoke
+		COMMAND ${CMAKE_COMMAND}
+			-DGARGANTUAN_PACKAGER=$<TARGET_FILE:gargantuan_packager>
+			-DGARGANTUAN_PROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame
+			-DGARGANTUAN_PACKAGE_TEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/package-tests
+			-DGARGANTUAN_RUN_GRAPHICAL_SMOKE=$<BOOL:${GARGANTUAN_RUN_GRAPHICAL_PACKAGE_SMOKE}>
+			-P ${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/FirstCompleteGamePackageTests.cmake
+	)
 	add_test(NAME gargantuan_gui_foundation_benchmark_smoke COMMAND gargantuan_gui_foundation_benchmark --quick)
 	add_test(NAME gargantuan_prerun_bootstrap COMMAND gargantuan_prerun_bootstrap_tests)
 	add_test(NAME gargantuan_networking_contracts COMMAND gargantuan_networking_contract_tests)
@@ -665,6 +803,28 @@ if(BUILD_TESTING)
 	set_tests_properties(gargantuan_soft_body_physics_benchmark_smoke PROPERTIES LABELS "physics;deformable;benchmark;headless" TIMEOUT 120)
 	set_tests_properties(gargantuan_platform_input_boundary PROPERTIES LABELS "platform;input;runtime" TIMEOUT 120)
 	set_tests_properties(gargantuan_player_runtime PROPERTIES LABELS "player;runtime;headless" TIMEOUT 180)
+	set_tests_properties(gargantuan_interaction_foundation PROPERTIES
+		LABELS "interaction;player;input;gui;runtime;headless" TIMEOUT 180
+	)
+	set_tests_properties(gargantuan_interaction_foundation_benchmark_smoke PROPERTIES
+		LABELS "interaction;benchmark;runtime;headless" TIMEOUT 180
+	)
+	set_tests_properties(gargantuan_entitlement_service PROPERTIES LABELS "entitlements;runtime;security;headless" TIMEOUT 120)
+	set_tests_properties(gargantuan_first_complete_game PROPERTIES
+		LABELS "game;sample;studio;assets;player;physics;gui;interaction;headless" TIMEOUT 180
+	)
+	set_tests_properties(gargantuan_packaging PROPERTIES
+		LABELS "packaging;runtime;assets;security;headless" TIMEOUT 240
+	)
+	set_tests_properties(gargantuan_packaging_editor_host PROPERTIES
+		LABELS "packaging;editorhost;protocol;studio;runtime;headless" TIMEOUT 120
+	)
+	set_tests_properties(gargantuan_packaging_benchmark_smoke PROPERTIES
+		LABELS "packaging;benchmark;runtime;headless" TIMEOUT 120
+	)
+	set_tests_properties(gargantuan_first_complete_game_package_smoke PROPERTIES
+		LABELS "packaging;game;runtime;interaction;relocation;headless" TIMEOUT 180
+	)
 	set_tests_properties(gargantuan_prerun_bootstrap PROPERTIES LABELS "prerun;runtime" TIMEOUT 120)
 	set_tests_properties(gargantuan_networking_contracts gargantuan_simulated_transport gargantuan_scheduler_contract
 		gargantuan_replication gargantuan_remote gargantuan_remote_luau gargantuan_replication_benchmark_smoke

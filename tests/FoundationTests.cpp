@@ -4843,6 +4843,36 @@ namespace {
 			Check(ScriptWorkspace != ScriptSnapshot["Result"]["Snapshot"]["Objects"].end(),
 				"script authoring fixture resolves the authoritative Workspace");
 			if (ScriptWorkspace != ScriptSnapshot["Result"]["Snapshot"]["Objects"].end()) {
+				auto BeforeAtomicCreate = call("GetProjectState", Json::object(), "test-token");
+				auto AtomicScript = call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "ModuleScript").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", (*ScriptWorkspace)["Id"]},
+					{"Name", "AtomicModule"}, {"InitialSource", "return 1\n"},
+					{"ExpectedRevision", BeforeAtomicCreate["Result"]["AuthoritativeRevision"]}
+				}, "test-token");
+				Check(AtomicScript["Ok"].get<bool>() &&
+					AtomicScript["Result"]["AuthoritativeRevision"] ==
+						BeforeAtomicCreate["Result"]["AuthoritativeRevision"].get<std::uint64_t>() + 1,
+					"script create commits identity, name, and initial source in one authoritative revision");
+				const auto AtomicScriptId = AtomicScript["Result"]["Object"];
+				auto AtomicSource = call("GetScriptSource", {{"Object", AtomicScriptId}}, "test-token");
+				Check(AtomicSource["Ok"].get<bool>() && AtomicSource["Result"]["Source"] == "return 1\n" &&
+					AtomicSource["Result"]["SourceVersion"].get<int>() > 1,
+					"atomic script create publishes exact source with a generation-safe source revision");
+				(void)call("PollChanges", Json::object(), "test-token");
+				auto BeforeRejectedAtomicCreate = call("GetProjectState", Json::object(), "test-token");
+				auto RejectedAtomicCreate = call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Part").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", (*ScriptWorkspace)["Id"]},
+					{"Name", "NotAScript"}, {"InitialSource", "return 2\n"},
+					{"ExpectedRevision", BeforeRejectedAtomicCreate["Result"]["AuthoritativeRevision"]}
+				}, "test-token");
+				Check(!RejectedAtomicCreate["Ok"].get<bool>() &&
+					RejectedAtomicCreate["Error"]["Code"] == "InvalidClass" &&
+					call("GetProjectState", Json::object(), "test-token")["Result"]["AuthoritativeRevision"] ==
+						BeforeRejectedAtomicCreate["Result"]["AuthoritativeRevision"] &&
+					call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+					"initial source on a non-script class rejects without a partial object or revision");
 				auto CreatedScript = call("CreateInstance", {
 					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Script").ToString()},
 					{"DefinitionVersion", 1}, {"Parent", (*ScriptWorkspace)["Id"]}, {"Name", "AuthoringScript"}
@@ -4895,6 +4925,14 @@ namespace {
 					SourceChanges["Result"]["Records"][0].dump().find(SourceA) == std::string::npos,
 					"source commit journals only its invalidation token, never source text");
 				const auto SourceAVersion = SetSourceA["Result"]["SourceVersion"].get<int>();
+				auto StaleProjectSourceWrite = call("SetScriptSource", {
+					{"Object", ScriptId}, {"ExpectedSourceVersion", SourceAVersion}, {"Source", "project stale"},
+					{"ExpectedRevision", BeforeSourceState["Result"]["AuthoritativeRevision"]}
+				}, "test-token");
+				Check(!StaleProjectSourceWrite["Ok"].get<bool>() &&
+					StaleProjectSourceWrite["Error"]["Code"] == "Conflict" &&
+					call("GetScriptSource", {{"Object", ScriptId}}, "test-token")["Result"]["Source"] == SourceA,
+					"optional project revision conflicts before script source mutation");
 				auto StaleWrite = call("SetScriptSource", {
 					{"Object", ScriptId}, {"ExpectedSourceVersion", InitialVersion}, {"Source", "stale overwrite"}
 				}, "test-token");
@@ -5084,7 +5122,7 @@ namespace {
 		}
 		auto schema = call("GetSchema", Json::object(), "test-token");
 		Check(
-			schema["Ok"].get<bool>() && schema["Result"]["SchemaDiscoveryVersion"] == 5 &&
+			schema["Ok"].get<bool>() && schema["Result"]["SchemaDiscoveryVersion"] == 6 &&
 				!schema["Result"]["Classes"].empty() && !schema["Result"]["Definitions"].empty(),
 			"EditorHost exposes versioned frozen schema discovery without removing the class adapter"
 		);
@@ -5118,6 +5156,8 @@ namespace {
 		auto BasePartSchema = FindSchemaDefinition("Engine.BasePart");
 		auto CameraSchema = FindSchemaDefinition("Engine.Camera");
 		auto WorkspaceSchema = FindSchemaDefinition("Engine.Workspace");
+		auto DeformableBodySchema = FindSchemaDefinition("Engine.DeformableBody");
+		auto WeldConstraintSchema = FindSchemaDefinition("Engine.WeldConstraint");
 		auto FindProperty = [](const Json &Definition, std::string_view Name) -> const Json * {
 			if (!Definition.contains("Properties")) return nullptr;
 			auto Property = std::find_if(Definition["Properties"].begin(), Definition["Properties"].end(),
@@ -5138,6 +5178,10 @@ namespace {
 			? nullptr : FindProperty(*CameraSchema, "ViewportSize");
 		const auto *CurrentCameraMetadata = WorkspaceSchema == projectSchema["Result"]["Definitions"].end()
 			? nullptr : FindProperty(*WorkspaceSchema, "CurrentCamera");
+		const auto *SoftBodyMaterialMetadata = DeformableBodySchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*DeformableBodySchema, "Material");
+		const auto *WeldPartMetadata = WeldConstraintSchema == projectSchema["Result"]["Definitions"].end()
+			? nullptr : FindProperty(*WeldConstraintSchema, "Part0");
 		std::set<std::string> NativeDataTypes;
 		for (const auto &Definition : projectSchema["Result"]["Definitions"])
 			if (Definition.value("Kind", "") == "Class")
@@ -5155,7 +5199,14 @@ namespace {
 			CurrentCameraMetadata && (*CurrentCameraMetadata)["DataType"] == "ObjectReference" &&
 			!(*CurrentCameraMetadata)["Editable"].get<bool>() && (*CurrentCameraMetadata)["Nullable"].get<bool>() &&
 			(*CurrentCameraMetadata)["ObjectReferenceClassSchemaId"] ==
-				SchemaId::FromNativeName("Engine", "Camera").ToString(),
+				SchemaId::FromNativeName("Engine", "Camera").ToString() &&
+			SoftBodyMaterialMetadata && (*SoftBodyMaterialMetadata)["DataType"] == "ObjectReference" &&
+			(*SoftBodyMaterialMetadata)["Editable"].get<bool>() && (*SoftBodyMaterialMetadata)["Nullable"].get<bool>() &&
+			(*SoftBodyMaterialMetadata)["ObjectReferenceClassSchemaId"] ==
+				SchemaId::FromNativeName("Engine", "SoftBodyMaterial").ToString() &&
+			WeldPartMetadata && (*WeldPartMetadata)["Editable"].get<bool>() && (*WeldPartMetadata)["Nullable"].get<bool>() &&
+			(*WeldPartMetadata)["ObjectReferenceClassSchemaId"] ==
+				SchemaId::FromNativeName("Engine", "BasePart").ToString(),
 			"EditorHost round-trips native editor semantics, ranges, exact enum identity, and safe reference constraints");
 		Check(std::ranges::all_of(std::array{
 			"Bool", "Integer", "Number", "String", "Vector2", "Vector3", "Color3", "CFrame",
@@ -5313,6 +5364,143 @@ namespace {
 				RedoNativeChanges["Result"]["Records"].size() == 1 &&
 				RedoNativeChanges["Result"]["Records"][0]["Value"]["Value"] == "Ball",
 				"Undo and Redo restore exact native enum identity through the authoritative journal");
+
+			auto BeforeTransformSnapshot = call("GetSnapshot", Json::object(), "test-token");
+			auto FindTransformTarget = [&](const Json &SnapshotResult) {
+				return std::find_if(
+					SnapshotResult["Result"]["Snapshot"]["Objects"].begin(),
+					SnapshotResult["Result"]["Snapshot"]["Objects"].end(),
+					[&](const Json &Object) { return Object["Id"] == (*extensionTarget)["Id"]; }
+				);
+			};
+			auto BeforeTransformTarget = FindTransformTarget(BeforeTransformSnapshot);
+			Check(BeforeTransformTarget != BeforeTransformSnapshot["Result"]["Snapshot"]["Objects"].end(),
+				"Atomic transform target disappeared before the test");
+			const auto BeforeCFrame = (*BeforeTransformTarget)["EditorProperties"]["CFrame"];
+			const auto BeforeSize = (*BeforeTransformTarget)["EditorProperties"]["Size"];
+			auto BeforeTransformState = call("GetProjectState", Json::object(), "test-token")["Result"];
+			const auto TransformRevision = BeforeTransformState["AuthoritativeRevision"].get<std::uint64_t>();
+			const Json AtomicCFrame{
+				{"Type", "CFrame"},
+				{"Value", {5.0, 2.0, -3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}},
+			};
+			const Json AtomicSize{{"Type", "Vector3"}, {"Value", {6.0, 3.0, 4.0}}};
+			auto AtomicTransform = call("SetTransform", {
+				{"Object", (*extensionTarget)["Id"]}, {"CFrame", AtomicCFrame}, {"Size", AtomicSize},
+				{"ExpectedRevision", TransformRevision},
+			}, "test-token");
+			auto AtomicChanges = call("PollChanges", Json::object(), "test-token");
+			auto AfterTransformState = call("GetProjectState", Json::object(), "test-token")["Result"];
+			Check(AtomicTransform["Ok"].get<bool>() &&
+				AfterTransformState["AuthoritativeRevision"] == TransformRevision + 1 &&
+				AtomicChanges["Result"]["Records"].size() == 2 &&
+				AtomicChanges["Result"]["Records"][0]["PropertyName"] == "CFrame" &&
+				AtomicChanges["Result"]["Records"][1]["PropertyName"] == "Size",
+				"SetTransform did not commit CFrame+Size as one revision with coherent ordered journal records");
+			auto UndoTransform = call("Undo", Json::object(), "test-token");
+			auto UndoTransformChanges = call("PollChanges", Json::object(), "test-token");
+			auto RedoTransform = call("Redo", Json::object(), "test-token");
+			auto RedoTransformChanges = call("PollChanges", Json::object(), "test-token");
+			auto FindPropertyRecord = [](const Json &Records, std::string_view Name) {
+				return std::find_if(Records.begin(), Records.end(), [&](const Json &Record) {
+					return Record["PropertyName"].get<std::string>() == Name;
+				});
+			};
+			auto UndoCFrame = FindPropertyRecord(UndoTransformChanges["Result"]["Records"], "CFrame");
+			auto UndoSize = FindPropertyRecord(UndoTransformChanges["Result"]["Records"], "Size");
+			auto RedoCFrame = FindPropertyRecord(RedoTransformChanges["Result"]["Records"], "CFrame");
+			auto RedoSize = FindPropertyRecord(RedoTransformChanges["Result"]["Records"], "Size");
+			Check(UndoTransform["Ok"].get<bool>() && RedoTransform["Ok"].get<bool>() &&
+				UndoTransformChanges["Result"]["Records"].size() == 2 &&
+				UndoCFrame != UndoTransformChanges["Result"]["Records"].end() && (*UndoCFrame)["Value"] == BeforeCFrame &&
+				UndoSize != UndoTransformChanges["Result"]["Records"].end() && (*UndoSize)["Value"] == BeforeSize &&
+				RedoTransformChanges["Result"]["Records"].size() == 2 &&
+				RedoCFrame != RedoTransformChanges["Result"]["Records"].end() && (*RedoCFrame)["Value"] == AtomicCFrame &&
+				RedoSize != RedoTransformChanges["Result"]["Records"].end() && (*RedoSize)["Value"] == AtomicSize,
+				"One transform Undo/Redo did not restore both CFrame and Size without a partial state");
+
+			auto BeforeRejectedTransform = call("GetSnapshot", Json::object(), "test-token");
+			auto RejectedTransformTarget = FindTransformTarget(BeforeRejectedTransform);
+			const auto RejectedProperties = (*RejectedTransformTarget)["EditorProperties"];
+			const auto RejectedRevision = call("GetProjectState", Json::object(), "test-token")
+				["Result"]["AuthoritativeRevision"].get<std::uint64_t>();
+			auto InvalidTransform = call("SetTransform", {
+				{"Object", (*extensionTarget)["Id"]},
+				{"CFrame", Json{{"Type", "CFrame"},
+					{"Value", {99.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0}}}},
+				{"Size", Json{{"Type", "Vector3"}, {"Value", {-1.0, 3.0, 4.0}}}},
+				{"ExpectedRevision", RejectedRevision},
+			}, "test-token");
+			auto AfterRejectedTransform = call("GetSnapshot", Json::object(), "test-token");
+			auto AfterRejectedTransformTarget = FindTransformTarget(AfterRejectedTransform);
+			Check(!InvalidTransform["Ok"].get<bool>() &&
+				(*AfterRejectedTransformTarget)["EditorProperties"] == RejectedProperties &&
+				call("GetProjectState", Json::object(), "test-token")["Result"]["AuthoritativeRevision"] == RejectedRevision &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+				"Rejected SetTransform partially applied CFrame, advanced revision, or emitted journal state");
+			auto StaleTransform = call("SetTransform", {
+				{"Object", (*extensionTarget)["Id"]}, {"Size", AtomicSize},
+				{"ExpectedRevision", RejectedRevision - 1},
+			}, "test-token");
+			Check(!StaleTransform["Ok"].get<bool>() && StaleTransform["Error"]["Code"] == "Conflict",
+				"SetTransform did not reject a stale drag revision before mutation");
+			auto RestoreTransform = call("Undo", Json::object(), "test-token");
+			auto RestoreTransformChanges = call("PollChanges", Json::object(), "test-token");
+			Check(RestoreTransform["Ok"].get<bool>() &&
+				RestoreTransformChanges["Result"]["Records"].size() == 2,
+				"Atomic transform test did not restore the pre-test authoring state");
+		}
+		if (extensionTarget != objects.end() && WorkspaceObject != objects.end() &&
+			WeldConstraintSchema != projectSchema["Result"]["Definitions"].end()) {
+			auto CreatedWeld = call("CreateInstance", {
+				{"ClassSchemaId", (*WeldConstraintSchema)["SchemaId"]},
+				{"DefinitionVersion", (*WeldConstraintSchema)["DefinitionVersion"]},
+				{"Parent", (*WorkspaceObject)["Id"]}, {"Name", "ReferenceAuthoringProof"},
+			}, "test-token");
+			Check(CreatedWeld["Ok"].get<bool>(), "EditorHost creates an object-reference authoring target");
+			(void)call("PollChanges", Json::object(), "test-token");
+			auto SetReference = [&](const Json &Value) {
+				return call("SetProperty", {
+					{"Object", CreatedWeld["Result"]["Object"]},
+					{"ClassSchemaId", (*WeldConstraintSchema)["SchemaId"]},
+					{"ClassDefinitionVersion", (*WeldConstraintSchema)["DefinitionVersion"]},
+					{"DeclaringClassSchemaId", (*WeldConstraintSchema)["SchemaId"]},
+					{"DeclaringDefinitionVersion", (*WeldConstraintSchema)["DefinitionVersion"]},
+					{"Property", "Part0"}, {"Value", Value},
+				}, "test-token");
+			};
+			auto CompatibleReference = SetReference(
+				{{"Type", "ObjectReference"}, {"Value", (*extensionTarget)["Id"]}}
+			);
+			const auto CompatibleReferenceMessage =
+				"EditorHost applies a compatible editable object reference: " + CompatibleReference.dump();
+			Check(CompatibleReference["Ok"].get<bool>(),
+				CompatibleReferenceMessage.c_str());
+			auto ReferenceChanges = call("PollChanges", Json::object(), "test-token");
+			Check(ReferenceChanges["Result"]["Records"].size() == 1 &&
+				ReferenceChanges["Result"]["Records"][0]["Operation"] == "PropertyUpdate" &&
+				ReferenceChanges["Result"]["Records"][0]["Value"]["Type"] == "ObjectReference" &&
+				ReferenceChanges["Result"]["Records"][0]["Value"]["Value"] == (*extensionTarget)["Id"],
+				"editable object reference reconciles through one typed journal mutation");
+			Check(!SetReference({{"Type", "ObjectReference"}, {"Value", (*WorkspaceObject)["Id"]}})["Ok"].get<bool>() &&
+				call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+				"editable object reference rejects an incompatible target without a journal record");
+			auto ClearReference = SetReference({{"Type", "Null"}});
+			const auto ClearReferenceMessage =
+				"nullable object-reference authoring accepts a clear operation: " + ClearReference.dump();
+			Check(ClearReference["Ok"].get<bool>(),
+				ClearReferenceMessage.c_str());
+			(void)call("PollChanges", Json::object(), "test-token");
+			auto UndoReferenceClear = call("Undo", Json::object(), "test-token");
+			auto UndoReferenceChanges = call("PollChanges", Json::object(), "test-token");
+			auto RedoReferenceClear = call("Redo", Json::object(), "test-token");
+			auto RedoReferenceChanges = call("PollChanges", Json::object(), "test-token");
+			Check(UndoReferenceClear["Ok"].get<bool>() && RedoReferenceClear["Ok"].get<bool>() &&
+				UndoReferenceChanges["Result"]["Records"].size() == 1 &&
+				UndoReferenceChanges["Result"]["Records"][0]["Value"]["Type"] == "ObjectReference" &&
+				RedoReferenceChanges["Result"]["Records"].size() == 1 &&
+				RedoReferenceChanges["Result"]["Records"][0]["Value"]["Type"] == "Null",
+				"Undo and Redo preserve typed nullable object-reference identity through the shared history");
 		}
 		Json StructuralDestinationId;
 		Json StructuralDuplicateId;
@@ -5808,6 +5996,14 @@ namespace {
 				"Save/reopen preserves authoritative native Number edits");
 			Check(ReopenedPart && ReopenedPart->GetSize() == glm::vec3(2.0f, 3.0f, 4.0f),
 				"Save/reopen preserves authoritative native compound edits");
+			Check(ReopenedPart && ReopenedPart->GetCFrame().FuzzyEq(CFrame(
+				glm::vec3(0.0f),
+				glm::mat3(
+					glm::vec3(0.0f, -1.0f, 0.0f),
+					glm::vec3(1.0f, 0.0f, 0.0f),
+					glm::vec3(0.0f, 0.0f, 1.0f)
+				)
+			)), "Save/reopen preserves canonical CFrame rotation columns without transposition");
 			Check(ReopenedPart && ReopenedPart->GetShape() == Enums::PartType::Ball,
 				"Save/reopen preserves authoritative native enum edits");
 			ReopenedWorld->Destroy();
@@ -5913,7 +6109,7 @@ namespace {
 				captureBeforeConfiguration["Error"]["Code"] == "ViewportRequired",
 			"viewport capture requires bounded configuration"
 		);
-		auto oversizedViewport = call("ConfigureViewport", {{"Width", 2048}, {"Height", 2048}}, "test-token");
+		auto oversizedViewport = call("ConfigureViewport", {{"Width", 4096}, {"Height", 2160}}, "test-token");
 		Check(
 			!oversizedViewport["Ok"].get<bool>() && oversizedViewport["Error"]["Code"] == "ViewportTooLarge",
 			"viewport configuration enforces dimension and pixel bounds"
@@ -5953,6 +6149,179 @@ namespace {
 				picked["Result"]["Object"] == (*pickTarget)["Id"],
 			"viewport picking returns the selected Part ObjectId"
 		);
+		if (LatestFrameMailbox::IsSupported()) {
+			auto LatestTransport = call("OpenViewportTransport", {
+				{"Transport", "LatestFrameMailbox"}, {"Version", 2}, {"PixelFormat", "BGRA8"}
+			}, "test-token");
+			Check(
+				LatestTransport["Ok"].get<bool>() &&
+					LatestTransport["Result"]["SlotCount"] == LatestFrameMailboxLayout::SlotCount &&
+					LatestTransport["Result"]["MappingBytes"] == LatestFrameMailboxLayout::MappingBytes,
+				"EditorHost opens the bounded latest-frame viewport mailbox"
+			);
+			auto LargeViewport = call("ConfigureViewport", {{"Width", 1280}, {"Height", 720}}, "test-token");
+			Check(
+				LargeViewport["Ok"].get<bool>() && LargeViewport["Result"]["ViewportVersion"] == 2 &&
+					LargeViewport["Result"]["Format"] == "BGRA8" && LargeViewport["Result"]["Generation"] > 0,
+				"latest-frame viewport supports a normal 1280 by 720 editor surface"
+			);
+			const auto LargeGeneration = LargeViewport["Result"]["Generation"].get<std::uint64_t>();
+			auto SameLargeViewport = call("ConfigureViewport", {{"Width", 1280}, {"Height", 720}}, "test-token");
+			Check(
+				SameLargeViewport["Ok"].get<bool>() &&
+					SameLargeViewport["Result"]["Generation"].get<std::uint64_t>() == LargeGeneration,
+				"an unchanged viewport size does not churn presentation generations"
+			);
+			auto SmallViewport = call("ConfigureViewport", {{"Width", 320}, {"Height", 200}}, "test-token");
+			Check(
+				SmallViewport["Ok"].get<bool>() &&
+					SmallViewport["Result"]["Generation"].get<std::uint64_t>() != LargeGeneration,
+				"viewport resize retires the prior generation"
+			);
+			auto CameraRevision = call("SetViewportCamera", {
+				{"Position", {1.0, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+				{"FieldOfView", 70.0}, {"CameraRevision", 10}
+			}, "test-token");
+			auto StaleCamera = call("SetViewportCamera", {
+				{"Position", {2.0, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+				{"FieldOfView", 70.0}, {"CameraRevision", 9}
+			}, "test-token");
+			Check(
+				CameraRevision["Ok"].get<bool>() && CameraRevision["Result"]["CameraRevision"] == 10 &&
+					!StaleCamera["Ok"].get<bool>() && StaleCamera["Error"]["Code"] == "StaleCamera",
+				"coalesced camera state cannot be replaced by an older revision"
+			);
+			std::vector<std::uint8_t> TestPresentationPixels;
+			host.SetViewportCaptureForTesting([&](RenderPublicationPtr Publication) {
+				if (!Publication) throw std::invalid_argument("test viewport capture requires a publication");
+				const auto Width = Publication->Frame.ViewportWidth;
+				const auto Height = Publication->Frame.ViewportHeight;
+				TestPresentationPixels.assign(static_cast<std::size_t>(Width) * Height * 4, 0x7f);
+				return EditorViewportCaptureView{
+					.Width = Width,
+					.Height = Height,
+					.BgraPixels = std::span<const std::uint8_t>(TestPresentationPixels),
+					.RenderSubmission = std::chrono::microseconds(7),
+					.GpuReadbackWait = std::chrono::microseconds(11),
+					.CpuExtraction = std::chrono::microseconds(5),
+					.Total = std::chrono::microseconds(23),
+				};
+			});
+			auto InvalidCadence = call("StartViewportPresentation", {{"FrameRateMode", "20"}}, "test-token");
+			Check(
+				!InvalidCadence["Ok"].get<bool>() && InvalidCadence["Error"]["Code"] == "InvalidFrameRateMode",
+				"live viewport cadence rejects unsupported timer-style polling rates"
+			);
+			auto StartedPresentation = call("StartViewportPresentation", {{"FrameRateMode", "Adaptive"}}, "test-token");
+			const auto StartedGeneration = StartedPresentation["Result"]["Generation"].get<std::uint64_t>();
+			auto RepeatedStart = call("StartViewportPresentation", {{"FrameRateMode", "Adaptive"}}, "test-token");
+			Check(
+				RepeatedStart["Ok"].get<bool>() &&
+					RepeatedStart["Result"]["Generation"].get<std::uint64_t>() == StartedGeneration,
+				"starting an already-active presentation session is idempotent"
+			);
+			host.PumpViewportPresentationForTesting();
+			auto FirstPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			host.PumpViewportPresentationForTesting();
+			auto SecondPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			if (!(StartedPresentation["Ok"].get<bool>() && FirstPresentationState["Result"]["LatestSequence"] > 0 &&
+				SecondPresentationState["Result"]["LatestSequence"] > FirstPresentationState["Result"]["LatestSequence"] &&
+				SecondPresentationState["Result"]["PresentationFailures"] == 0))
+				std::cerr << "[Renderer:ViewportPresentationTest] first=" << FirstPresentationState.dump()
+					<< " second=" << SecondPresentationState.dump() << '\n';
+			Check(
+				StartedPresentation["Ok"].get<bool>() && FirstPresentationState["Result"]["LatestSequence"] > 0 &&
+					SecondPresentationState["Result"]["LatestSequence"] > FirstPresentationState["Result"]["LatestSequence"] &&
+					SecondPresentationState["Result"]["PresentationFailures"] == 0,
+				"latest-frame presentation replaces frames monotonically without a capture request"
+			);
+			bool InjectViewportFailure = true;
+			host.SetViewportPresentationCheckpointForTesting([&](std::string_view Stage) {
+				if (InjectViewportFailure && Stage == "BeforePublish") {
+					InjectViewportFailure = false;
+					throw std::runtime_error("injected viewport publish failure");
+				}
+			});
+			host.PumpViewportPresentationForTesting();
+			auto FailedPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			host.SetViewportPresentationCheckpointForTesting({});
+			host.PumpViewportPresentationForTesting();
+			auto RecoveredPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			Check(
+				FailedPresentationState["Result"]["PresentationFailures"] == 1 &&
+					FailedPresentationState["Result"]["LastFailure"] == "injected viewport publish failure" &&
+					FailedPresentationState["Result"]["MostRecentFailure"] == "injected viewport publish failure" &&
+					RecoveredPresentationState["Result"]["LatestSequence"] >
+						FailedPresentationState["Result"]["LatestSequence"] &&
+					RecoveredPresentationState["Result"]["LastFailure"].is_null() &&
+					RecoveredPresentationState["Result"]["MostRecentFailure"] == "injected viewport publish failure",
+				"a presentation-stage fault retires renderer state and the next frame recovers"
+			);
+			auto RecoveryState = RecoveredPresentationState;
+			for (const std::string InjectedStage : {"BeforeCapture", "AfterCapture"}) {
+				bool InjectStage = true;
+				host.SetViewportPresentationCheckpointForTesting(
+					[&](std::string_view Stage) {
+						if (InjectStage && Stage == InjectedStage) {
+							InjectStage = false;
+							throw std::runtime_error("injected viewport " + InjectedStage + " failure");
+						}
+					}
+				);
+				host.PumpViewportPresentationForTesting();
+				auto StageFailureState = call("GetViewportPresentationState", Json::object(), "test-token");
+				host.SetViewportPresentationCheckpointForTesting({});
+				host.PumpViewportPresentationForTesting();
+				auto StageRecoveryState = call("GetViewportPresentationState", Json::object(), "test-token");
+				Check(
+					StageFailureState["Result"]["PresentationFailures"].get<std::uint64_t>() ==
+						RecoveryState["Result"]["PresentationFailures"].get<std::uint64_t>() + 1 &&
+						StageFailureState["Result"]["LastFailure"] ==
+							"injected viewport " + InjectedStage + " failure" &&
+						StageRecoveryState["Result"]["LatestSequence"] >
+							StageFailureState["Result"]["LatestSequence"] &&
+						StageRecoveryState["Result"]["LastFailure"].is_null(),
+					"render/readback fault injection retires the broken viewport state and recovers"
+				);
+				RecoveryState = std::move(StageRecoveryState);
+			}
+			const auto FailuresBeforePlay = RecoveryState["Result"]["PresentationFailures"];
+			auto PresentationPlay = call("StartPlaySession", Json::object(), "test-token");
+			const auto PresentationPlayId = PresentationPlay["Result"]["PlaySessionId"];
+			for (int Step = 0; Step < 8; ++Step) host.PumpPlaySessionForTesting();
+			host.PumpViewportPresentationForTesting();
+			auto BatchedPlayPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			Check(
+				PresentationPlay["Ok"].get<bool>() &&
+					BatchedPlayPresentationState["Result"]["Mode"] == "Play" &&
+					BatchedPlayPresentationState["Result"]["PlaySessionId"] == PresentationPlayId &&
+					BatchedPlayPresentationState["Result"]["PresentationFailures"] == FailuresBeforePlay &&
+					BatchedPlayPresentationState["Result"]["LastFailure"].is_null(),
+				"Play simulation publications remain ordered when presentation consumes only the newest visual frame"
+			);
+			auto PresentationStop = call(
+				"StopPlaySession", {{"PlaySessionId", PresentationPlayId}}, "test-token"
+			);
+			host.PumpViewportPresentationForTesting();
+			auto EditAfterPlayPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			Check(
+				PresentationStop["Ok"].get<bool>() &&
+					EditAfterPlayPresentationState["Result"]["Mode"] == "Edit" &&
+					EditAfterPlayPresentationState["Result"]["PlaySessionId"].is_null() &&
+					EditAfterPlayPresentationState["Result"]["PresentationFailures"] == FailuresBeforePlay,
+				"Play to Edit retires the runtime generation without flashing a stale Play frame"
+			);
+			auto StoppedPresentation = call("StopViewportPresentation", Json::object(), "test-token");
+			auto RepeatedStop = call("StopViewportPresentation", Json::object(), "test-token");
+			Check(
+				StoppedPresentation["Ok"].get<bool>() &&
+					StoppedPresentation["Result"]["Generation"].get<std::uint64_t>() != StartedGeneration &&
+					RepeatedStop["Result"]["Generation"] == StoppedPresentation["Result"]["Generation"],
+				"stopping presentation retires the active viewport generation exactly once"
+			);
+			host.SetViewportCaptureForTesting({});
+			(void)call("CloseViewportTransport", Json::object(), "test-token");
+		}
 
 		auto Abandoned = call("BeginTransaction", {{"Label", "Replaced Session"}}, "test-token");
 		const auto AbandonedId = Abandoned["Result"]["TransactionId"];

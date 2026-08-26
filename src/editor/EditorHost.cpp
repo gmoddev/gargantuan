@@ -6,9 +6,12 @@
 #include "gargantuan/editor/EditorHost.hpp"
 
 #include "gargantuan/InstanceProperty.hpp"
+#include "gargantuan/classes/BasePart.hpp"
 #include "gargantuan/classes/LuaSourceContainer.hpp"
 #include "gargantuan/filesystem/Project.hpp"
+#include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
+#include "gargantuan/packaging/PackageBuilder.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
@@ -24,13 +27,17 @@
 #include <atomic>
 #include <charconv>
 #include <chrono>
+#include <condition_variable>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <limits>
 #include <magic_enum/magic_enum.hpp>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <type_traits>
 #include <unordered_set>
 #include <vector>
@@ -202,8 +209,7 @@ namespace gargantuan {
 				{"WireType", Property.WireType},
 				{"Readable", Readable},
 				{"Writable", Writable},
-				{"Editable", Supported && Property.SemanticType != InstanceProperty::DataType::ObjectReference &&
-					Property.Editable && Readable && Writable},
+				{"Editable", Supported && Property.Editable && Readable && Writable},
 				{"Category", Property.Category},
 				{"NumericRange", nullptr},
 				{"EditorHint", Property.EditorHint ? Json(*Property.EditorHint) : Json(nullptr)},
@@ -345,11 +351,36 @@ namespace gargantuan {
 			return Method == "OpenProject" || Method == "CreateProject" || Method == "SaveProject" ||
 				Method == "SaveProjectAs" || Method == "BeginTransaction" || Method == "CommitTransaction" ||
 				Method == "Undo" || Method == "Redo" || Method == "SetScriptSource" ||
-				Method == "SetProperty" || Method == "SetAttribute" || Method == "SetExtensionProperty" ||
+				Method == "SetProperty" || Method == "SetTransform" || Method == "SetAttribute" || Method == "SetExtensionProperty" ||
 				Method == "SetCustomProperty" || Method == "AddTag" || Method == "RemoveTag" ||
 				Method == "CreateInstance" || Method == "DestroyInstance" ||
 				Method == "DuplicateInstance" || Method == "ReparentInstance" ||
-				Method == "ImportAsset" || Method == "ReimportAsset" || Method == "DeleteAsset";
+				Method == "ImportAsset" || Method == "ReimportAsset" || Method == "DeleteAsset" ||
+				Method == "StartPackageBuild";
+		}
+
+		std::optional<std::uint64_t> DecodeCanonicalJobId(const Json &Value) {
+			if (!Value.is_string()) return std::nullopt;
+			const auto &Encoded = Value.get_ref<const std::string &>();
+			std::uint64_t Parsed = 0;
+			const auto [End, Error] = std::from_chars(Encoded.data(), Encoded.data() + Encoded.size(), Parsed);
+			if (Encoded.empty() || Encoded.front() == '0' || Error != std::errc{} ||
+				End != Encoded.data() + Encoded.size() || Parsed == 0) return std::nullopt;
+			return Parsed;
+		}
+
+		Json EncodePackageDiagnostics(const std::vector<PackageDiagnostic> &Diagnostics) {
+			Json Result = Json::array();
+			for (const auto &Diagnostic : Diagnostics) {
+				std::string_view Severity = "Info";
+				if (Diagnostic.Severity == PackageDiagnosticSeverity::Warning) Severity = "Warning";
+				else if (Diagnostic.Severity == PackageDiagnosticSeverity::Error) Severity = "Error";
+				Result.push_back({
+					{"Severity", Severity}, {"Category", Diagnostic.Category}, {"Code", Diagnostic.Code},
+					{"Message", Diagnostic.Message}, {"Item", Diagnostic.Item},
+				});
+			}
+			return Result;
 		}
 
 		std::optional<PlaySessionId> DecodePlaySessionId(const Json &Value) {
@@ -511,6 +542,21 @@ namespace gargantuan {
 			return result;
 		}
 
+		void SynchronizeEditorViewportAssets(const std::shared_ptr<DataModel> &World, RenderPublisher &Publisher) {
+			if (!World) return;
+			auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
+			if (!Assets) throw std::runtime_error("Editor viewport has no canonical AssetService");
+
+			auto Textures = Assets->DrainTextureChanges();
+			if (!Textures.Creates.empty() || !Textures.Updates.empty() || !Textures.Removes.empty())
+				Publisher.SetUiTextureChanges(
+					std::move(Textures.Creates), std::move(Textures.Updates), std::move(Textures.Removes)
+				);
+			auto Meshes = Assets->DrainMeshChanges();
+			if (!Meshes.Creates.empty() || !Meshes.Removes.empty())
+				Publisher.SetAssetMeshChanges(std::move(Meshes.Creates), std::move(Meshes.Removes));
+		}
+
 		std::string EncodeBase64(const std::vector<std::uint8_t> &bytes) {
 			static constexpr std::string_view Alphabet =
 				"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -530,6 +576,18 @@ namespace gargantuan {
 		}
 	}
 
+	struct EditorHost::PackageJob final {
+		std::uint64_t Id = 0;
+		std::uint64_t CapturedRevision = 0;
+		bool CapturedUnsavedChanges = false;
+		std::atomic<PackagePhase> Phase{PackagePhase::Snapshot};
+		std::atomic_bool Complete{false};
+		PackageCancellationToken Cancellation;
+		std::mutex ResultMutex;
+		std::optional<PackageBuildResult> Result;
+		std::jthread Worker;
+	};
+
 	EditorHost::EditorHost(std::string sessionToken) :
 		EditorHost(std::move(sessionToken), ScriptSecurityContext::StudioCoreUi()) {}
 
@@ -540,6 +598,12 @@ namespace gargantuan {
 	}
 
 	EditorHost::~EditorHost() {
+		ViewportPresentationActive = false;
+		ViewportLatestFrameMailbox.reset();
+		if (ActivePackageJob) {
+			ActivePackageJob->Cancellation.Cancel();
+			ActivePackageJob.reset();
+		}
 		if (ActivePlaySession) {
 			ActivePlaySession->Stop();
 			ActivePlaySession.reset();
@@ -549,6 +613,122 @@ namespace gargantuan {
 		} catch (...) {
 			if (World) World->Transactions.Reset();
 		}
+	}
+
+	void EditorHost::AdvanceViewportGeneration() {
+		ViewportGeneration = ViewportGeneration == std::numeric_limits<std::uint64_t>::max()
+			? 1 : ViewportGeneration + 1;
+		ViewportFrameNumber = 0;
+		ViewportLastPlaySessionId = 0;
+		ViewportLastCameraRevision = 0;
+		ViewportLastSourceRevision = 0;
+		ViewportLastMode = LatestFrameMailboxLayout::Mode::Edit;
+		LastViewportPublication.reset();
+		ViewportProjection.Clear();
+		ViewportPublisher.RequestFullResync();
+		NextViewportFrame = std::chrono::steady_clock::now();
+	}
+
+	void EditorHost::ConsumePlayRenderPublications() {
+		if (!ActivePlaySession || ActivePlaySession->GetState() != PlaySessionState::Running ||
+			ViewportWidth == 0 || ViewportHeight == 0) return;
+		auto Publications = ActivePlaySession->TakeRenderPublications();
+		if (Publications.empty()) return;
+		for (auto &Publication : Publications) {
+			if (!Publication) continue;
+			if (ViewportProjection.GetLastPublicationId() != Publication->Id)
+				(void)ViewportProjection.Apply(*Publication);
+			LastViewportPublication = std::move(Publication);
+		}
+	}
+
+	void EditorHost::PumpPlaySession() {
+		if (!ActivePlaySession || ActivePlaySession->GetState() != PlaySessionState::Running) return;
+		const auto Now = std::chrono::steady_clock::now();
+		if (NextPlayStep != std::chrono::steady_clock::time_point{} && Now < NextPlayStep) return;
+		NextPlayStep = Now + std::chrono::microseconds(8333);
+		ActivePlaySession->Step();
+		if (ActivePlaySession->GetState() != PlaySessionState::Running)
+			LastPlaySessionState = ActivePlaySession->GetState();
+	}
+
+	void EditorHost::PumpViewportPresentation() {
+		if (!ViewportPresentationActive || !ViewportLatestFrameMailbox || !World || !ViewportCamera ||
+			ViewportWidth == 0 || ViewportHeight == 0) return;
+		const auto Now = std::chrono::steady_clock::now();
+		if (NextViewportFrame != std::chrono::steady_clock::time_point{} && Now < NextViewportFrame) return;
+		NextViewportFrame = Now + ViewportFrameInterval;
+		try {
+			if (ViewportPresentationCheckpointForTesting)
+				ViewportPresentationCheckpointForTesting("BeforeCapture");
+			if (!ViewportCaptureForTesting && !ViewportRenderer) {
+				ViewportRenderer = std::make_unique<EditorViewportRenderer>(ViewportWidth, ViewportHeight);
+				ViewportPublisher.RequestFullResync();
+			}
+			auto WorkspaceService = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
+			if (!WorkspaceService) throw std::runtime_error("Project has no Workspace for viewport presentation");
+
+			LatestViewportFrameMetadata Metadata{.Generation = ViewportGeneration};
+			if (ActivePlaySession && ActivePlaySession->GetState() == PlaySessionState::Running) {
+				ConsumePlayRenderPublications();
+				if (!LastViewportPublication) return;
+				Metadata.Mode = LatestFrameMailboxLayout::Mode::Play;
+				Metadata.PlaySessionId = ActivePlaySession->GetId().Value;
+			} else {
+				SynchronizeEditorViewportAssets(World, ViewportPublisher);
+				LastViewportPublication = ViewportPublisher.Publish(
+					*WorkspaceService, *ViewportCamera, ViewportWidth, ViewportHeight
+				);
+				Metadata.Mode = LatestFrameMailboxLayout::Mode::Edit;
+			}
+			if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
+				(void)ViewportProjection.Apply(*LastViewportPublication);
+			const auto Captured = ViewportCaptureForTesting
+				? ViewportCaptureForTesting(LastViewportPublication)
+				: ViewportRenderer->CaptureBgra(LastViewportPublication);
+			if (ViewportPresentationCheckpointForTesting)
+				ViewportPresentationCheckpointForTesting("AfterCapture");
+			Metadata.CameraRevision = ViewportCameraRevision;
+			Metadata.SourceRevision = LastViewportPublication->Id;
+			Metadata.RenderSubmission = Captured.RenderSubmission;
+			Metadata.GpuReadbackWait = Captured.GpuReadbackWait;
+			Metadata.CpuExtraction = Captured.CpuExtraction;
+			if (ViewportPresentationCheckpointForTesting)
+				ViewportPresentationCheckpointForTesting("BeforePublish");
+			ViewportFrameNumber = ViewportLatestFrameMailbox->Publish(
+				Captured.Width, Captured.Height, Captured.BgraPixels, Metadata
+			);
+			++ViewportProducedFrames;
+			ViewportLastRenderSubmissionUs = static_cast<std::uint64_t>(Captured.RenderSubmission.count());
+			ViewportLastGpuReadbackUs = static_cast<std::uint64_t>(Captured.GpuReadbackWait.count());
+			ViewportLastCpuExtractionUs = static_cast<std::uint64_t>(Captured.CpuExtraction.count());
+			ViewportLastMode = Metadata.Mode;
+			ViewportLastPlaySessionId = Metadata.PlaySessionId;
+			ViewportLastCameraRevision = Metadata.CameraRevision;
+			ViewportLastSourceRevision = Metadata.SourceRevision;
+			ViewportLastFailure.clear();
+		} catch (const std::exception &Error) {
+			++ViewportPresentationFailures;
+			ViewportLastFailure = Error.what();
+			ViewportMostRecentFailure = Error.what();
+			ViewportRenderer.reset();
+			LastViewportPublication.reset();
+			ViewportProjection.Clear();
+			ViewportPublisher.RequestFullResync();
+			if (ActivePlaySession) ActivePlaySession->RequestRenderFullResync();
+		}
+	}
+
+	void EditorHost::PumpViewportPresentationForTesting() {
+		NextPlayStep = {};
+		NextViewportFrame = {};
+		PumpPlaySession();
+		PumpViewportPresentation();
+	}
+
+	void EditorHost::PumpPlaySessionForTesting() {
+		NextPlayStep = {};
+		PumpPlaySession();
 	}
 
 	std::string EditorHost::HandleRequest(std::string_view request) {
@@ -623,25 +803,28 @@ namespace gargantuan {
 			};
 			const bool viewportMethod = method == "OpenViewportTransport" || method == "CloseViewportTransport" ||
 				method == "ConfigureViewport" || method == "SetViewportCamera" ||
-				method == "CaptureViewport" || method == "PickViewport";
+				method == "StartViewportPresentation" || method == "StopViewportPresentation" ||
+				method == "GetViewportPresentationState" || method == "CaptureViewport" || method == "PickViewport";
 			if (viewportMethod && !StudioSecurity.HasCapability(ScriptCapability::ViewportControl))
 				return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Viewport access requires ViewportControl"));
 			if (method == "Handshake") {
 				if (!parameters.empty())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Handshake takes no parameters"));
 				Json capabilities = {
-					"OpenProject", "CreateProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetAttribute", "SetExtensionProperty", "SetCustomProperty",
+					"OpenProject", "CreateProject", "Schema", "Snapshot", "Journal", "SetProperty", "SetTransform", "SetAttribute", "SetExtensionProperty", "SetCustomProperty",
 					"AddTag", "RemoveTag", "SaveProject", "SaveProjectAs", "AuthoritativeRevision",
 					"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance",
 					"BeginTransaction",
 					"CommitTransaction",
 					"AuthoritativeTransactions",
 					"Undo", "Redo", "AuthoritativeHistoryStatus",
-					"OptimisticProjectRevision", "CreateInstanceInitialProperties",
+					"OptimisticProjectRevision", "CreateInstanceInitialProperties", "CreateScriptWithSource",
 					"ReadScriptSource", "WriteScriptSource",
 					"PlaySession", "DiagnosticStream", "SendPlayInput",
 					"AssetCatalog", "ImportAsset", "ReimportAsset", "DeleteAsset", "StrictAssetReferences",
-					"ConfigureViewport", "SetViewportCamera", "CaptureViewport", "PickViewport"
+					"PackageBuild", "PackageBuildProgress", "PackageBuildCancellation",
+					"ConfigureViewport", "SetViewportCamera", "CaptureViewport", "PickViewport",
+					"ViewportLatestFrame", "ViewportPresentationDiagnostics"
 				};
 				Json viewportTransports = Json::array({{
 					{"Name", "Base64"}, {"Version", 1}, {"PixelFormats", {"RGB8"}}
@@ -655,19 +838,178 @@ namespace gargantuan {
 						{"SlotCount", SharedFrameRingLayout::SlotCount},
 					});
 				}
+				if (LatestFrameMailbox::IsSupported()) {
+					capabilities.push_back("SharedMemoryViewportV2");
+					viewportTransports.push_back({
+						{"Name", "LatestFrameMailbox"},
+						{"Version", LatestFrameMailboxLayout::Version},
+						{"PixelFormats", {"BGRA8"}},
+						{"SlotCount", LatestFrameMailboxLayout::SlotCount},
+					});
+				}
 				return SerializeBoundedResponse(SuccessResponse(
 					requestId,
 					{
 						{"Engine", "Gargantuan"},
 						{"ProtocolVersion", EditorHostProtocolVersion},
 						{"Capabilities", std::move(capabilities)},
-						{"ViewportWireVersion", 1},
+						{"ViewportWireVersion", 2},
 						{"ViewportTransports", std::move(viewportTransports)},
 						{"ScriptSecurityVersion", 1},
 						{"StudioExecutionDomain", GetScriptExecutionDomainName(StudioSecurity.Domain)},
 						{"StudioCapabilities", EncodeCapabilities(StudioSecurity.Capabilities)},
 					}
 				));
+			}
+
+			if (method == "StartPackageBuild") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands) ||
+					!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Packaging requires EditorCommands and ReadDataModel"
+					));
+				if (!HasOnlyFields(parameters, {"OutputDirectory", "Configuration", "ExpectedRevision"}) ||
+					!parameters.contains("OutputDirectory") || !parameters["OutputDirectory"].is_string() ||
+					parameters["OutputDirectory"].get_ref<const std::string &>().empty() ||
+					parameters["OutputDirectory"].get_ref<const std::string &>().size() > 32768 ||
+					!parameters.contains("Configuration") || !parameters["Configuration"].is_string())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "StartPackageBuild requires a bounded output directory and configuration"
+					));
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectRequired", "OpenProject must succeed first"));
+				if (World->Transactions.GetOpenCount() != 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "TransactionOpen", "Commit the open authoring transaction before packaging"
+					));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before package capture"
+					));
+				auto Configuration = ParsePackageConfiguration(parameters["Configuration"].get_ref<const std::string &>());
+				if (!Configuration)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "InvalidConfiguration", "Package configuration must be Development or Release"
+					));
+				if (ActivePackageJob && !ActivePackageJob->Complete.load(std::memory_order_acquire))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "PackageBuildActive", "One package build is already active"
+					));
+				if (NextPackageJobId == 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "PackageJobExhausted", "Package job identity is exhausted"
+					));
+
+				GamePayload Payload;
+				try {
+					Payload = PackageBuilder::Capture(
+						*CurrentProject, World, World->GetAuthoritativeRevision(), PersistedRevision
+					);
+				} catch (const std::exception &) {
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "PackageCaptureFailed", "The authoritative project snapshot could not be captured for packaging"
+					));
+				}
+				auto Job = std::make_unique<PackageJob>();
+				Job->Id = NextPackageJobId++;
+				Job->CapturedRevision = Payload.AuthoritativeRevision;
+				Job->CapturedUnsavedChanges = Payload.UnsavedChanges;
+				auto *JobPointer = Job.get();
+				auto OutputDirectory = std::filesystem::path(parameters["OutputDirectory"].get<std::string>());
+				auto RuntimeDistribution = Paths::GetExecutableDirectory() / "RuntimeDistribution";
+				Job->Worker = std::jthread([
+					JobPointer,
+					Payload = std::move(Payload),
+					OutputDirectory = std::move(OutputDirectory),
+					RuntimeDistribution = std::move(RuntimeDistribution),
+					Configuration = *Configuration
+				]() mutable {
+					PackageBuildResult BuildResult;
+					try {
+						BuildResult = PackageBuilder::Build({
+							.Payload = std::move(Payload),
+							.RuntimeDistributionRoot = std::move(RuntimeDistribution),
+							.OutputDirectory = std::move(OutputDirectory),
+							.Configuration = Configuration,
+							.Cancellation = JobPointer->Cancellation,
+							.Progress = [JobPointer](PackagePhase Phase) {
+								JobPointer->Phase.store(Phase, std::memory_order_release);
+							},
+						});
+					} catch (...) {
+						BuildResult.Diagnostics.push_back({
+							PackageDiagnosticSeverity::Error, "Packaging", "InternalFailure",
+							"The package build stopped because an internal bounded operation failed.", {}
+						});
+					}
+					{
+						std::scoped_lock Lock(JobPointer->ResultMutex);
+						JobPointer->Result = std::move(BuildResult);
+					}
+					JobPointer->Phase.store(PackagePhase::Complete, std::memory_order_release);
+					JobPointer->Complete.store(true, std::memory_order_release);
+				});
+				const auto JobId = Job->Id;
+				const auto Revision = Job->CapturedRevision;
+				const auto UnsavedChanges = Job->CapturedUnsavedChanges;
+				ActivePackageJob = std::move(Job);
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"JobId", std::to_string(JobId)}, {"CapturedRevision", Revision},
+					{"CapturedUnsavedChanges", UnsavedChanges}, {"Phase", "Snapshot"},
+				}));
+			}
+
+			if (method == "GetPackageBuildState" || method == "CancelPackageBuild") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands) ||
+					!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Unauthorized", "Package job access requires EditorCommands and ReadDataModel"
+					));
+				if (!HasOnlyFields(parameters, {"JobId"}) || !parameters.contains("JobId"))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "Package job requests require JobId"
+					));
+				auto JobId = DecodeCanonicalJobId(parameters["JobId"]);
+				if (!JobId || !ActivePackageJob || ActivePackageJob->Id != *JobId)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "PackageJobNotFound", "Package job is missing or no longer retained"
+					));
+				if (method == "CancelPackageBuild") {
+					ActivePackageJob->Cancellation.Cancel();
+					return SerializeBoundedResponse(SuccessResponse(requestId, {
+						{"JobId", std::to_string(*JobId)}, {"CancellationRequested", true},
+					}));
+				}
+				Json Result{
+					{"JobId", std::to_string(*JobId)},
+					{"CapturedRevision", ActivePackageJob->CapturedRevision},
+					{"CapturedUnsavedChanges", ActivePackageJob->CapturedUnsavedChanges},
+					{"Phase", GetPackagePhaseName(ActivePackageJob->Phase.load(std::memory_order_acquire))},
+					{"Complete", ActivePackageJob->Complete.load(std::memory_order_acquire)},
+				};
+				if (Result["Complete"].get<bool>()) {
+					std::scoped_lock Lock(ActivePackageJob->ResultMutex);
+					if (ActivePackageJob->Result) {
+						const auto &BuildResult = *ActivePackageJob->Result;
+						Json Timings = Json::array();
+						for (const auto &Timing : BuildResult.Timings) Timings.push_back({
+							{"Phase", GetPackagePhaseName(Timing.Phase)}, {"Microseconds", Timing.Duration.count()},
+						});
+						Result["Ok"] = BuildResult.Ok;
+						Result["Cancelled"] = BuildResult.Cancelled;
+						Result["OutputDirectory"] = BuildResult.OutputDirectory.generic_string();
+						Result["PlayerExecutable"] = BuildResult.PlayerExecutable.empty()
+							? Json(nullptr) : Json(BuildResult.PlayerExecutable.generic_string());
+						Result["Size"] = {
+							{"TotalBytes", BuildResult.Size.TotalBytes}, {"RuntimeBytes", BuildResult.Size.RuntimeBytes},
+							{"ProjectBytes", BuildResult.Size.ProjectBytes}, {"AssetBytes", BuildResult.Size.AssetBytes},
+							{"ShaderBytes", BuildResult.Size.ShaderBytes}, {"OtherBytes", BuildResult.Size.OtherBytes},
+						};
+						Result["Timings"] = std::move(Timings);
+						Result["Diagnostics"] = EncodePackageDiagnostics(BuildResult.Diagnostics);
+					}
+				}
+				return SerializeBoundedResponse(SuccessResponse(requestId, std::move(Result)));
 			}
 
 			if (method == "StartPlaySession") {
@@ -694,13 +1036,15 @@ namespace gargantuan {
 					);
 					LastPlaySessionId = Id;
 					LastPlaySessionState = ActivePlaySession->GetState();
-					LastViewportPublication.reset();
-					ViewportProjection.Clear();
-					ViewportPublisher.RequestFullResync();
+					AdvanceViewportGeneration();
+					NextPlayStep = std::chrono::steady_clock::now();
+					ViewportRenderer.reset();
+					if (ViewportWidth != 0 && ViewportHeight != 0) ConsumePlayRenderPublications();
 					return SerializeBoundedResponse(SuccessResponse(requestId, {
 						{"PlaySessionId", std::to_string(Id.Value)},
 						{"State", GetPlaySessionStateName(LastPlaySessionState)},
 						{"LaunchAuthoritativeRevision", Snapshot.Revision},
+						{"ViewportGeneration", ViewportGeneration},
 						{"Diagnostics", EncodePlayDiagnostics(ActivePlaySession->DrainDiagnostics())},
 					}));
 				} catch (const std::exception &Error) {
@@ -724,11 +1068,11 @@ namespace gargantuan {
 				LastPlaySessionId = *Id;
 				LastPlaySessionState = PlaySessionState::Stopped;
 				ActivePlaySession.reset();
-				LastViewportPublication.reset();
-				ViewportProjection.Clear();
-				ViewportPublisher.RequestFullResync();
+				AdvanceViewportGeneration();
+				ViewportRenderer.reset();
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"PlaySessionId", std::to_string(Id->Value)}, {"State", "Stopped"},
+					{"ViewportGeneration", ViewportGeneration},
 					{"Diagnostics", EncodePlayDiagnostics(std::move(Diagnostics))},
 				}));
 			}
@@ -884,10 +1228,45 @@ namespace gargantuan {
 			}
 
 			if (method == "OpenViewportTransport") {
-				if (!HasOnlyFields(parameters, {"Transport", "Version", "PixelFormat"}) ||
-					parameters.value("Transport", "") != "SharedMemoryRing" ||
-					parameters.value("Version", 0u) != SharedFrameRingLayout::Version ||
-					parameters.value("PixelFormat", "") != "RGB8")
+				if (!HasOnlyFields(parameters, {"Transport", "Version", "PixelFormat"}))
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "UnsupportedViewportTransport", "Requested viewport transport contract is unsupported"
+					));
+				const auto Transport = parameters.value("Transport", "");
+				const auto Version = parameters.value("Version", 0u);
+				const auto PixelFormat = parameters.value("PixelFormat", "");
+				if (Transport == "LatestFrameMailbox" && Version == LatestFrameMailboxLayout::Version &&
+					PixelFormat == "BGRA8") {
+					if (!LatestFrameMailbox::IsSupported())
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "UnsupportedViewportTransport", "Latest-frame viewport transport is unavailable"
+						));
+					try {
+						const bool ReplacingCompatibilityTransport = ViewportFrameRing != nullptr;
+						ViewportFrameRing.reset();
+						if (!ViewportLatestFrameMailbox) ViewportLatestFrameMailbox = std::make_unique<LatestFrameMailbox>();
+						if (ReplacingCompatibilityTransport) AdvanceViewportGeneration();
+						return SerializeBoundedResponse(SuccessResponse(requestId, {
+							{"Transport", "LatestFrameMailbox"},
+							{"Version", LatestFrameMailboxLayout::Version},
+							{"Name", ViewportLatestFrameMailbox->GetName()},
+							{"EventName", ViewportLatestFrameMailbox->GetEventName()},
+							{"MappingBytes", ViewportLatestFrameMailbox->GetMappingBytes()},
+							{"HeaderBytes", LatestFrameMailboxLayout::HeaderBytes},
+							{"SlotCount", LatestFrameMailboxLayout::SlotCount},
+							{"SlotHeaderBytes", LatestFrameMailboxLayout::SlotHeaderBytes},
+							{"SlotStride", LatestFrameMailboxLayout::SlotStride},
+							{"MaximumPayloadBytes", LatestFrameMailboxLayout::MaximumPayloadBytes},
+							{"MaximumWidth", LatestFrameMailboxLayout::MaximumWidth},
+							{"MaximumHeight", LatestFrameMailboxLayout::MaximumHeight},
+							{"PixelFormat", "BGRA8"},
+						}));
+					} catch (const std::exception &Error) {
+						ViewportLatestFrameMailbox.reset();
+						return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportTransportUnavailable", Error.what()));
+					}
+				}
+				if (Transport != "SharedMemoryRing" || Version != SharedFrameRingLayout::Version || PixelFormat != "RGB8")
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "UnsupportedViewportTransport", "Requested viewport transport contract is unsupported"
 					));
@@ -896,7 +1275,11 @@ namespace gargantuan {
 						requestId, "UnsupportedViewportTransport", "Shared-memory viewport transport is unavailable"
 					));
 				try {
+					const bool ReplacingLatestTransport = ViewportLatestFrameMailbox != nullptr;
+					ViewportPresentationActive = false;
+					ViewportLatestFrameMailbox.reset();
 					if (!ViewportFrameRing) ViewportFrameRing = std::make_unique<SharedFrameRing>();
+					if (ReplacingLatestTransport) AdvanceViewportGeneration();
 					return SerializeBoundedResponse(SuccessResponse(requestId, {
 						{"Transport", "SharedMemoryRing"},
 						{"Version", SharedFrameRingLayout::Version},
@@ -920,8 +1303,90 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "MalformedRequest", "CloseViewportTransport takes no parameters"
 					));
+				const bool HadTransport = ViewportPresentationActive || ViewportLatestFrameMailbox || ViewportFrameRing;
+				ViewportPresentationActive = false;
+				ViewportLatestFrameMailbox.reset();
 				ViewportFrameRing.reset();
+				if (HadTransport) AdvanceViewportGeneration();
 				return SerializeBoundedResponse(SuccessResponse(requestId, {{"Closed", true}}));
+			}
+
+			if (method == "StartViewportPresentation") {
+				if (!HasOnlyFields(parameters, {"FrameRateMode"}) || !parameters.contains("FrameRateMode") ||
+					!parameters["FrameRateMode"].is_string())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "StartViewportPresentation requires FrameRateMode"
+					));
+				if (!ViewportLatestFrameMailbox)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "ViewportTransportRequired", "Open the latest-frame viewport transport first"
+					));
+				if (!World || ViewportWidth == 0 || ViewportHeight == 0)
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "ViewportRequired", "Open a project and configure the viewport first"
+					));
+				const auto &Mode = parameters["FrameRateMode"].get_ref<const std::string &>();
+				if (Mode == "Adaptive" || Mode == "144") ViewportFrameInterval = std::chrono::microseconds(6944);
+				else if (Mode == "120") ViewportFrameInterval = std::chrono::microseconds(8333);
+				else if (Mode == "60") ViewportFrameInterval = std::chrono::microseconds(16667);
+				else if (Mode == "30") ViewportFrameInterval = std::chrono::microseconds(33333);
+				else if (Mode == "Uncapped") ViewportFrameInterval = std::chrono::microseconds(1000);
+				else return SerializeBoundedResponse(ErrorResponse(
+					requestId, "InvalidFrameRateMode", "FrameRateMode must be Adaptive, 30, 60, 120, 144, or Uncapped"
+				));
+				const bool WasActive = ViewportPresentationActive;
+				ViewportPresentationActive = true;
+				if (!WasActive && ActivePlaySession) {
+					ActivePlaySession->RequestRenderFullResync();
+					LastViewportPublication.reset();
+					ViewportProjection.Clear();
+					ViewportRenderer.reset();
+				}
+				NextViewportFrame = std::chrono::steady_clock::now();
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Active", true}, {"Generation", ViewportGeneration}, {"FrameRateMode", Mode},
+					{"FrameIntervalUs", ViewportFrameInterval.count()},
+				}));
+			}
+
+			if (method == "StopViewportPresentation") {
+				if (!parameters.empty())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "StopViewportPresentation takes no parameters"
+					));
+				if (ViewportPresentationActive) {
+					ViewportPresentationActive = false;
+					AdvanceViewportGeneration();
+				}
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Active", false}, {"Generation", ViewportGeneration},
+				}));
+			}
+
+			if (method == "GetViewportPresentationState") {
+				if (!parameters.empty())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "MalformedRequest", "GetViewportPresentationState takes no parameters"
+					));
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Active", ViewportPresentationActive},
+					{"Generation", ViewportGeneration},
+					{"LatestSequence", ViewportLatestFrameMailbox ? ViewportLatestFrameMailbox->GetLatestSequence() : 0},
+					{"ProducedFrames", ViewportProducedFrames},
+					{"PresentationFailures", ViewportPresentationFailures},
+					{"ResizeCount", ViewportResizeCount},
+					{"RenderSubmissionUs", ViewportLastRenderSubmissionUs},
+					{"GpuReadbackUs", ViewportLastGpuReadbackUs},
+					{"CpuExtractionUs", ViewportLastCpuExtractionUs},
+					{"Mode", ViewportLastMode == LatestFrameMailboxLayout::Mode::Play ? "Play" : "Edit"},
+					{"PlaySessionId", ViewportLastPlaySessionId == 0
+						? Json(nullptr) : Json(std::to_string(ViewportLastPlaySessionId))},
+					{"CameraRevision", ViewportLastCameraRevision},
+					{"SourceRevision", ViewportLastSourceRevision},
+					{"LastFailure", ViewportLastFailure.empty() ? Json(nullptr) : Json(ViewportLastFailure)},
+					{"MostRecentFailure", ViewportMostRecentFailure.empty()
+						? Json(nullptr) : Json(ViewportMostRecentFailure)},
+				}));
 			}
 
 			if (method == "OpenProject") {
@@ -947,7 +1412,8 @@ namespace gargantuan {
 				Cursor.reset();
 				ViewportWidth = 0;
 				ViewportHeight = 0;
-				ViewportFrameNumber = 0;
+				ViewportPresentationActive = false;
+				AdvanceViewportGeneration();
 				BootstrapProjectRuntimeSchema(root);
 				auto filesystem = std::make_unique<DiskFilesystem>(root);
 				auto project = Project::fromExisting(filesystem.get());
@@ -1070,7 +1536,8 @@ namespace gargantuan {
 					Cursor.reset();
 					ViewportWidth = 0;
 					ViewportHeight = 0;
-					ViewportFrameNumber = 0;
+					ViewportPresentationActive = false;
+					AdvanceViewportGeneration();
 					BootstrapProjectRuntimeSchema(*Destination);
 					auto NewFilesystem = std::make_unique<DiskFilesystem>(*Destination);
 					auto NewProject = Project::fromExisting(NewFilesystem.get());
@@ -1344,6 +1811,7 @@ namespace gargantuan {
 					destinationProject.emplace(Project::forDestination(
 						destinationFilesystem.get(), CurrentProject->InstanceFileFormat
 					));
+					destinationProject->Identity = CurrentProject->Identity;
 				}
 				auto &project = saveAs ? *destinationProject : *CurrentProject;
 				Project::PersistenceSnapshot snapshot;
@@ -1499,7 +1967,7 @@ namespace gargantuan {
 					definitions.push_back(std::move(encoded));
 				}
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
-					{"SchemaDiscoveryVersion", 5},
+					{"SchemaDiscoveryVersion", 6},
 					{"RegistryGeneration", GetRuntimeSchemaLifecycle().GetActiveGeneration()},
 					{"Definitions", std::move(definitions)},
 					{"Classes", std::move(classes)},
@@ -1538,11 +2006,15 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Viewport dimensions must be unsigned"));
 				auto width = JsonCodec::DecodeUnsigned32(parameters["Width"]);
 				auto height = JsonCodec::DecodeUnsigned32(parameters["Height"]);
+				const bool UsesCompatibilityCapture = !ViewportLatestFrameMailbox;
 				if (!width || !height || *width == 0 || *height == 0 ||
-					*width > EditorHostMaximumViewportDimension || *height > EditorHostMaximumViewportDimension ||
-					static_cast<std::uint64_t>(*width) * *height > EditorHostMaximumViewportPixels)
+					*width > EditorHostMaximumViewportWidth || *height > EditorHostMaximumViewportHeight ||
+					static_cast<std::uint64_t>(*width) * *height > EditorHostMaximumViewportPixels ||
+					(UsesCompatibilityCapture && (*width > 1024 || *height > 1024 ||
+						static_cast<std::uint64_t>(*width) * *height > 1024ull * 1024ull)))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportTooLarge", "Viewport dimensions exceed protocol limits"));
 				const bool firstConfiguration = ViewportWidth == 0 || ViewportHeight == 0;
+				const bool DimensionsChanged = ViewportWidth != *width || ViewportHeight != *height;
 				ViewportWidth = *width;
 				ViewportHeight = *height;
 				if (firstConfiguration)
@@ -1552,10 +2024,11 @@ namespace gargantuan {
 						{0.0f, 1.0f, 0.0f},
 						camera.VerticalFieldOfView
 					);
-				LastViewportPublication.reset();
-				ViewportProjection.Clear();
-				ViewportPublisher.RequestFullResync();
-				if (ViewportRenderer) {
+				if (DimensionsChanged) {
+					AdvanceViewportGeneration();
+					++ViewportResizeCount;
+				}
+				if (DimensionsChanged && ViewportRenderer) {
 					try {
 						ViewportRenderer->Resize(*width, *height);
 					} catch (const std::exception &error) {
@@ -1563,14 +2036,19 @@ namespace gargantuan {
 						return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportUnavailable", error.what()));
 					}
 				}
-				if (ActivePlaySession) ActivePlaySession->Resize(*width, *height);
+				if (DimensionsChanged && ActivePlaySession) {
+					ActivePlaySession->Resize(*width, *height);
+					ActivePlaySession->RequestRenderFullResync();
+				}
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
-					{"ViewportVersion", 1}, {"Width", *width}, {"Height", *height}, {"Format", "RGB8"}
+					{"ViewportVersion", ViewportLatestFrameMailbox ? 2 : 1},
+					{"Generation", ViewportGeneration}, {"Width", *width}, {"Height", *height},
+					{"Format", ViewportLatestFrameMailbox ? "BGRA8" : "RGB8"},
 				}));
 			}
 
 			if (method == "SetViewportCamera") {
-				if (!HasOnlyFields(parameters, {"Position", "Target", "FieldOfView"}) ||
+				if (!HasOnlyFields(parameters, {"Position", "Target", "FieldOfView", "CameraRevision"}) ||
 					!parameters.contains("Position") || !parameters.contains("Target"))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Camera Position and Target are required"));
 				auto position = DecodeVector3(parameters["Position"]);
@@ -1585,12 +2063,30 @@ namespace gargantuan {
 					if (!std::isfinite(fieldOfView) || fieldOfView < 1.0f || fieldOfView > 120.0f)
 						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidCamera", "FieldOfView is out of range"));
 				}
+				std::optional<std::uint64_t> RequestedCameraRevision;
+				if (parameters.contains("CameraRevision")) {
+					if (!parameters["CameraRevision"].is_number_unsigned() ||
+						parameters["CameraRevision"].get<std::uint64_t>() == 0)
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "InvalidCamera", "CameraRevision must be a nonzero unsigned integer"
+						));
+					RequestedCameraRevision = parameters["CameraRevision"].get<std::uint64_t>();
+					if (*RequestedCameraRevision < ViewportCameraRevision)
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "StaleCamera", "CameraRevision is older than the accepted editor camera state"
+						));
+				}
 				camera = MakeLookAtRenderCameraInput(*position, *target, {0.0f, 1.0f, 0.0f}, fieldOfView);
+				if (RequestedCameraRevision) ViewportCameraRevision = *RequestedCameraRevision;
+				else if (ViewportCameraRevision != std::numeric_limits<std::uint64_t>::max()) {
+					++ViewportCameraRevision;
+				}
 				LastViewportPublication.reset();
+				NextViewportFrame = std::chrono::steady_clock::now();
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"Position", {position->x, position->y, position->z}},
 					{"Target", {target->x, target->y, target->z}},
-					{"FieldOfView", fieldOfView},
+					{"FieldOfView", fieldOfView}, {"CameraRevision", ViewportCameraRevision},
 				}));
 			}
 
@@ -1607,22 +2103,21 @@ namespace gargantuan {
 					Json PlayIdentity = nullptr;
 					const char *Mode = "Edit";
 					if (ActivePlaySession && ActivePlaySession->GetState() == PlaySessionState::Running) {
+						ConsumePlayRenderPublications();
 						ActivePlaySession->Step();
 						if (ActivePlaySession->GetState() != PlaySessionState::Running)
 							return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionExited", "Runtime exited while capturing the viewport"));
-						auto RuntimeWorld = ActivePlaySession->GetWorld();
-						auto RuntimeWorkspace = RuntimeWorld ? std::dynamic_pointer_cast<Workspace>(RuntimeWorld->GetService("Workspace")) : nullptr;
-						if (!RuntimeWorkspace || !RuntimeWorkspace->GetCurrentCamera())
-							return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionFailed", "Runtime has no valid Workspace camera"));
-						LastViewportPublication = ViewportPublisher.Publish(
-							*RuntimeWorkspace, MakeRenderCameraInput(*RuntimeWorkspace->GetCurrentCamera()), ViewportWidth, ViewportHeight
-						);
+						ConsumePlayRenderPublications();
+						if (!LastViewportPublication)
+							return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionFailed", "Runtime produced no render publication"));
 						PlayIdentity = std::to_string(ActivePlaySession->GetId().Value);
 						Mode = "Play";
 					} else {
+						SynchronizeEditorViewportAssets(World, ViewportPublisher);
 						LastViewportPublication = ViewportPublisher.Publish(*workspace, camera, ViewportWidth, ViewportHeight);
 					}
-					(void)ViewportProjection.Apply(*LastViewportPublication);
+					if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
+						(void)ViewportProjection.Apply(*LastViewportPublication);
 					auto frame = ViewportRenderer->Capture(LastViewportPublication);
 					if (ViewportFrameRing) {
 						const auto timestamp = static_cast<std::uint64_t>(
@@ -1668,8 +2163,10 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PickViewport requires numeric X and Y"));
 				if (ViewportWidth == 0 || ViewportHeight == 0)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportRequired", "ConfigureViewport must succeed first"));
-				if (!LastViewportPublication)
+				if (!LastViewportPublication) {
+					SynchronizeEditorViewportAssets(World, ViewportPublisher);
 					LastViewportPublication = ViewportPublisher.Publish(*workspace, camera, ViewportWidth, ViewportHeight);
+				}
 				if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
 					(void)ViewportProjection.Apply(*LastViewportPublication);
 				auto pick = PickEditorViewport(
@@ -1772,7 +2269,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"
 					));
-				if (!HasOnlyFields(parameters, {"Object", "ExpectedSourceVersion", "Source", "TransactionId"}) ||
+				if (!HasOnlyFields(parameters, {"Object", "ExpectedSourceVersion", "ExpectedRevision", "Source", "TransactionId"}) ||
 					!parameters.contains("Object") || !parameters.contains("ExpectedSourceVersion") ||
 					!parameters["ExpectedSourceVersion"].is_number_unsigned() ||
 					!parameters.contains("Source") || !parameters["Source"].is_string())
@@ -1796,6 +2293,10 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "StaleObject", "Script identity is not live in the open project"
 					));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before script mutation"
+					));
 				auto ScriptValue = std::dynamic_pointer_cast<LuaSourceContainer>(Target);
 				if (!ScriptValue)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "NotScript", "Object is not a supported script"));
@@ -1812,6 +2313,57 @@ namespace gargantuan {
 					{"SourceVersion", ScriptValue->GetSourceVersion()},
 					{"AuthoritativeRevision", World->GetAuthoritativeRevision()},
 				}));
+			}
+
+			if (method == "SetTransform") {
+				if (!StudioSecurity.HasCapability(ScriptCapability::MutateDataModel))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "SetTransform requires MutateDataModel"));
+				if (!Cursor)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
+				if (!HasOnlyFields(parameters, {"Object", "CFrame", "Size", "TransactionId", "ExpectedRevision"}) ||
+					!parameters.contains("Object") ||
+					(!parameters.contains("CFrame") && !parameters.contains("Size")))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetTransform fields are invalid"));
+				auto Object = JsonCodec::DecodeObjectId(parameters["Object"]);
+				if (!Object)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetTransform Object is invalid"));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(
+						requestId, "Conflict", "The authoritative project revision changed before transform mutation"
+					));
+				auto Target = ObjectRegistry::Get().Lookup(Object->ToObjectId());
+				if (!Target || Target->GetReplicationScopeId() != World->GetObjectId())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "StaleObject", "Object is not live in the open project"));
+				if (!std::dynamic_pointer_cast<BasePart>(Target))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidClass", "SetTransform requires a BasePart target"));
+				std::vector<WirePropertyMutation> Properties;
+				if (parameters.contains("CFrame")) {
+					auto Value = JsonCodec::DecodeWireValue(parameters["CFrame"]);
+					if (!Value || !std::holds_alternative<WireCFrame>(*Value))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetTransform CFrame is invalid"));
+					Properties.push_back({"CFrame", std::move(*Value)});
+				}
+				if (parameters.contains("Size")) {
+					auto Value = JsonCodec::DecodeWireValue(parameters["Size"]);
+					if (!Value || !std::holds_alternative<WireVector3>(*Value))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetTransform Size is invalid"));
+					const auto &Size = std::get<WireVector3>(*Value);
+					if (!std::isfinite(Size.X) || !std::isfinite(Size.Y) || !std::isfinite(Size.Z) ||
+						Size.X < 0.01f || Size.Y < 0.01f || Size.Z < 0.01f)
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "ValidationFailed", "SetTransform Size must be finite and at least 0.01 on every axis"
+						));
+					Properties.push_back({"Size", std::move(*Value)});
+				}
+				auto Mutation = Mutations.Apply(UpdateWirePropertiesCommand{
+					Object->ToObjectId(), std::move(Properties)
+				}, StudioMutationAuthority());
+				Json Result{{"Status", MutationStatusName(Mutation.Status)}, {"Message", Mutation.Message}};
+				if (Mutation.Object)
+					Result["Object"] = JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(*Mutation.Object));
+				return SerializeBoundedResponse(Mutation.Succeeded()
+					? SuccessResponse(requestId, std::move(Result))
+					: ErrorResponse(requestId, MutationStatusName(Mutation.Status), Mutation.Message));
 			}
 
 			if (method == "SetProperty") {
@@ -2065,7 +2617,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
 				MutationResult Mutation;
 				if (method == "CreateInstance") {
-					if (!HasOnlyFields(parameters, {"ClassSchemaId", "DefinitionVersion", "Parent", "Name", "InitialProperties", "TransactionId", "ExpectedRevision"}) ||
+					if (!HasOnlyFields(parameters, {"ClassSchemaId", "DefinitionVersion", "Parent", "Name", "InitialProperties", "InitialSource", "TransactionId", "ExpectedRevision"}) ||
 						!parameters.contains("ClassSchemaId") || !parameters["ClassSchemaId"].is_string() ||
 						!parameters.contains("DefinitionVersion") || !parameters["DefinitionVersion"].is_number_unsigned() ||
 						!parameters.contains("Parent") || (parameters.contains("Name") && !parameters["Name"].is_string()))
@@ -2078,6 +2630,19 @@ namespace gargantuan {
 						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "CreateInstance identity is invalid"));
 					std::optional<std::string> Name;
 					if (parameters.contains("Name")) Name = parameters["Name"].get<std::string>();
+					std::optional<std::string> InitialSource;
+					if (parameters.contains("InitialSource")) {
+						if (!parameters["InitialSource"].is_string())
+							return SerializeBoundedResponse(ErrorResponse(
+								requestId, "MalformedRequest", "CreateInstance InitialSource must be a string"
+							));
+						InitialSource = parameters["InitialSource"].get<std::string>();
+						try {
+							ValidateProtocolString(*InitialSource, MaximumScriptSourceBytes, "Initial script source");
+						} catch (const std::invalid_argument &Error) {
+							return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidSource", Error.what()));
+						}
+					}
 					std::vector<InitialPropertyMutation> InitialProperties;
 					if (parameters.contains("InitialProperties")) {
 						if (!parameters["InitialProperties"].is_array() ||
@@ -2120,7 +2685,8 @@ namespace gargantuan {
 							requestId, "Conflict", "The authoritative project revision changed before create"
 						));
 					Mutation = Mutations.Apply(CreateObjectCommand{
-						*ClassId, *Version, Parent->ToObjectId(), std::move(Name), std::move(InitialProperties)
+						*ClassId, *Version, Parent->ToObjectId(), std::move(Name), std::move(InitialProperties),
+						std::move(InitialSource)
 					},
 						StudioMutationAuthority());
 				} else {
@@ -2189,22 +2755,90 @@ namespace gargantuan {
 	}
 
 	int EditorHost::Run(std::istream &input, std::ostream &output, std::function<void()> ProcessObserver) {
-		std::string line;
+		struct PendingLine {
+			LineReadStatus Status = LineReadStatus::Complete;
+			std::string Value;
+		};
+		struct RequestQueue {
+			std::mutex Mutex;
+			std::condition_variable Changed;
+			std::condition_variable SpaceAvailable;
+			std::deque<PendingLine> Lines;
+			bool End = false;
+			bool Stop = false;
+		};
+		constexpr std::size_t MaximumQueuedRequests = 64;
+		auto Queue = std::make_shared<RequestQueue>();
+		std::thread Reader([Queue, &input] {
+			for (;;) {
+				PendingLine Pending;
+				Pending.Status = ReadBoundedLine(input, Pending.Value);
+				std::unique_lock Lock(Queue->Mutex);
+				Queue->SpaceAvailable.wait(Lock, [&] {
+					return Queue->Stop || Queue->Lines.size() < MaximumQueuedRequests;
+				});
+				if (Queue->Stop) return;
+				if (Pending.Status == LineReadStatus::End) {
+					Queue->End = true;
+					Lock.unlock();
+					Queue->Changed.notify_one();
+					return;
+				}
+				Queue->Lines.push_back(std::move(Pending));
+				Lock.unlock();
+				Queue->Changed.notify_one();
+			}
+		});
+		auto NextObserver = std::chrono::steady_clock::now();
 		for (;;) {
-			const auto status = ReadBoundedLine(input, line);
-			if (status == LineReadStatus::End) return 0;
-			const auto response = status == LineReadStatus::Oversized
-				? SerializeBoundedResponse(ErrorResponse(nullptr, "RequestTooLarge", "Request exceeded its byte limit"))
-				: HandleRequest(line);
-			output << EditorHostResponsePrefix << response << '\n';
-			output.flush();
-			if (!output) return 1;
-			if (ProcessObserver) {
+			std::optional<PendingLine> Pending;
+			{
+				std::unique_lock Lock(Queue->Mutex);
+				auto Wake = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+				if (ViewportPresentationActive && NextViewportFrame != std::chrono::steady_clock::time_point{})
+					Wake = std::min(Wake, NextViewportFrame);
+				if (ActivePlaySession && NextPlayStep != std::chrono::steady_clock::time_point{})
+					Wake = std::min(Wake, NextPlayStep);
+				Queue->Changed.wait_until(Lock, Wake, [&] { return Queue->End || !Queue->Lines.empty(); });
+				if (!Queue->Lines.empty()) {
+					Pending = std::move(Queue->Lines.front());
+					Queue->Lines.pop_front();
+					Queue->SpaceAvailable.notify_one();
+				} else if (Queue->End) {
+					Queue->Stop = true;
+					Lock.unlock();
+					Queue->SpaceAvailable.notify_all();
+					Reader.join();
+					return 0;
+				}
+			}
+
+			PumpPlaySession();
+			PumpViewportPresentation();
+			if (Pending) {
+				const auto Response = Pending->Status == LineReadStatus::Oversized
+					? SerializeBoundedResponse(ErrorResponse(nullptr, "RequestTooLarge", "Request exceeded its byte limit"))
+					: HandleRequest(Pending->Value);
+				output << EditorHostResponsePrefix << Response << '\n';
+				output.flush();
+				if (!output) {
+					{
+						std::scoped_lock Lock(Queue->Mutex);
+						Queue->Stop = true;
+					}
+					Queue->SpaceAvailable.notify_all();
+					Reader.detach();
+					return 1;
+				}
+			}
+			const auto Now = std::chrono::steady_clock::now();
+			if (ProcessObserver && Now >= NextObserver) {
 				try {
 					ProcessObserver();
 				} catch (...) {
 					// Process observers are optional and cannot affect the protocol loop.
 				}
+				NextObserver = Now + std::chrono::milliseconds(100);
 			}
 		}
 	}
