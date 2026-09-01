@@ -1,5 +1,7 @@
 #pragma once
 
+#include "gargantuan/animation/AnimationRuntime.hpp"
+#include "gargantuan/audio/AudioRuntime.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
@@ -8,13 +10,17 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/ActionMap.hpp"
 #include "gargantuan/services/AssetService.hpp"
+#include "gargantuan/services/EntitlementService.hpp"
 #include "gargantuan/services/InteractionService.hpp"
+#include "gargantuan/services/Lighting.hpp"
 #include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/ProcessService.hpp"
 #include "gargantuan/services/RunService.hpp"
 #include "gargantuan/services/UserInputService.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "gargantuan/runtime/EngineProviderConfiguration.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/runtime/SemanticSpatialResolver.hpp"
 #include "gargantuan/platform/HostEvent.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/gui/GuiRuntime.hpp"
@@ -27,6 +33,15 @@
 #include <type_traits>
 
 namespace gargantuan {
+	struct CharacterRootMotionMetrics {
+		std::uint64_t Requests = 0;
+		std::uint64_t Accepted = 0;
+		std::uint64_t Clipped = 0;
+		std::uint64_t Rejected = 0;
+		std::uint64_t AdmissionCpuNanoseconds = 0;
+		std::uint64_t PhysicsCpuNanoseconds = 0;
+	};
+
 	// TODO: Move much of this into DataModel
 	struct Engine {
 	  public:
@@ -45,7 +60,12 @@ namespace gargantuan {
 		std::shared_ptr<UserInputService> UserInputService;
 		std::shared_ptr<ActionMap> ActionMap;
 		std::shared_ptr<AssetService> Assets;
+		std::unique_ptr<AnimationRuntime> Animation;
+		std::shared_ptr<SemanticSpatialResolver> Spatial;
+		std::unique_ptr<AudioRuntime> Audio;
+		std::shared_ptr<EntitlementService> Entitlements;
 		std::shared_ptr<InteractionService> Interaction;
+		std::shared_ptr<Lighting> Lighting;
 		std::shared_ptr<Players> Players;
 
 		bool IsRunning = true;
@@ -53,19 +73,23 @@ namespace gargantuan {
 		Engine(
 			std::shared_ptr<gargantuan::DataModel> game,
 			BaseRenderer *renderer,
-			std::function<void(std::string, std::string)> RuntimeDiagnostic = {}
+			std::function<void(std::string, std::string)> RuntimeDiagnostic = {},
+			EngineProviderConfiguration ProviderConfiguration = {}
 		);
 		~Engine();
 
 		void Step();
 		float GetDeltaTime();
 		[[nodiscard]] HostEventResult ProcessEvent(const HostEvent &Event);
+		[[nodiscard]] bool ReplaceEntitlementProvider(std::shared_ptr<IEntitlementProvider> Provider);
+		[[nodiscard]] CharacterRootMotionMetrics GetCharacterRootMotionMetrics() const { return RootMotionMetrics; }
 		void Destroy();
 
 	  private:
 		std::chrono::steady_clock::time_point CurrentTick{};
 		std::chrono::steady_clock::time_point LastTick{};
 		bool Destroyed = false;
+		CharacterRootMotionMetrics RootMotionMetrics;
 		std::function<void()> UnbindDescendants;
 		SignalConnection::Pointer DescendantRemovedConnection;
 		SignalConnection::Pointer DataModelDestroyingConnection;

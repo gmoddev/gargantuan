@@ -6,6 +6,7 @@
 #include "gargantuan/render/RenderProjection.hpp"
 
 #include <algorithm>
+#include <glm/geometric.hpp>
 #include <limits>
 #include <stdexcept>
 #include <unordered_set>
@@ -59,11 +60,30 @@ namespace gargantuan {
 			return IsFinite(Vertex.Position) && IsFinite(Vertex.Normal) && IsFinite(Vertex.Tangent) &&
 				IsFinite(Vertex.TextureCoordinate);
 		}
+		bool IsUnitColor(const glm::vec3 &Value) {
+			return IsFinite(Value) && Value.x >= 0.0f && Value.x <= 1.0f && Value.y >= 0.0f &&
+				Value.y <= 1.0f && Value.z >= 0.0f && Value.z <= 1.0f;
+		}
+		bool IsValid(const RenderEnvironmentState &Environment) {
+			if (!IsUnitColor(Environment.AmbientColor) || !IsFinite(Environment.SunDirection) ||
+				!IsUnitColor(Environment.SunColor) || !std::isfinite(Environment.SunIntensity) ||
+				Environment.SunIntensity < 0.0f || Environment.SunIntensity > 8.0f ||
+				!std::isfinite(Environment.ExposureMultiplier) || Environment.ExposureMultiplier < (1.0f / 256.0f) ||
+				Environment.ExposureMultiplier > 256.0f || !IsUnitColor(Environment.EnvironmentColor) ||
+				!IsUnitColor(Environment.Fog.Color) || !std::isfinite(Environment.Fog.Start) ||
+				!std::isfinite(Environment.Fog.End) || Environment.Fog.Start < 0.0f ||
+				Environment.Fog.End < Environment.Fog.Start || Environment.Fog.End > 100000.0f ||
+				std::abs(glm::length(Environment.SunDirection) - 1.0f) > 1e-4f) return false;
+			if (!Environment.Sky) return true;
+			if (Environment.Sky->FaceDimension == 0 || Environment.Sky->FaceDimension > 1024) return false;
+			for (const auto &Face : Environment.Sky->Faces)
+				if (!Face.Texture.IsValid() || Face.ContentRevision == 0) return false;
+			return true;
+		}
 		bool IsValid(const RenderFrameState &Frame) {
 			const auto &Camera = Frame.Camera;
 			return Frame.ViewportWidth != 0 && Frame.ViewportHeight != 0 && std::isfinite(Frame.DpiScale) &&
-				Frame.DpiScale > 0.0f && IsFinite(Frame.LightDirection) &&
-				(Frame.LightDirection.x != 0.0f || Frame.LightDirection.y != 0.0f || Frame.LightDirection.z != 0.0f) &&
+				Frame.DpiScale > 0.0f && IsValid(Frame.Environment) &&
 				IsFinite(Camera.Position) && IsFinite(Camera.RightDirection) && IsFinite(Camera.UpDirection) &&
 				IsFinite(Camera.LookDirection) && std::isfinite(Camera.VerticalFieldOfView) &&
 				Camera.VerticalFieldOfView > 0.0f && Camera.VerticalFieldOfView < 180.0f &&
@@ -98,7 +118,8 @@ namespace gargantuan {
 			throw std::invalid_argument("Render projection requires publication identities to increase");
 		if (Publication.FullResync && (!Publication.Updates.empty() || !Publication.Removes.empty() ||
 			!Publication.MeshVertexUpdates.empty() || !Publication.MeshRemoves.empty() ||
-			!Publication.TextureUpdates.empty() || !Publication.TextureRemoves.empty()))
+			!Publication.AnimationPoseRemoves.empty() || !Publication.TextureUpdates.empty() ||
+			!Publication.TextureRemoves.empty()))
 			throw std::invalid_argument("A full RenderPublication may contain only complete create state");
 		if (!IsValid(Publication.Frame))
 			throw std::invalid_argument("Render publication frame state is invalid");
@@ -122,7 +143,9 @@ namespace gargantuan {
 				static_cast<std::uint32_t>(RenderUpdateDomain::Visibility) |
 				static_cast<std::uint32_t>(RenderUpdateDomain::Geometry) |
 				static_cast<std::uint32_t>(RenderUpdateDomain::DeformableVertices) |
-				static_cast<std::uint32_t>(RenderUpdateDomain::Hierarchy);
+				static_cast<std::uint32_t>(RenderUpdateDomain::Hierarchy) |
+				static_cast<std::uint32_t>(RenderUpdateDomain::Environment) |
+				static_cast<std::uint32_t>(RenderUpdateDomain::AnimationPose);
 			if (!Update.Object.IsValid() || Update.Item.Object != Update.Object || !IsValid(Update.Item) ||
 				!IsValid(Update.Material) || !AreValid(Update.Primitives) || (Update.Mesh && !Update.Mesh->IsValid()) ||
 				Update.Domains == RenderUpdateDomain::None ||
@@ -145,6 +168,26 @@ namespace gargantuan {
 				throw std::invalid_argument("Render publication rejects non-finite mesh vertices");
 			for (const auto Index : *Create.Indices) if (Index >= Create.Vertices->size())
 				throw std::invalid_argument("Render publication rejects out-of-range mesh indices");
+			if (Create.SkinInfluences) {
+				if (!Create.Skeleton.IsValid() || Create.SkeletonJointCount == 0 ||
+					Create.SkeletonJointCount > MaximumRenderSkinPaletteEntries ||
+					Create.SkinInfluences->size() != Create.Vertices->size())
+					throw std::invalid_argument("Render publication skin influence count differs from vertices");
+				for (const auto &Influence : *Create.SkinInfluences) {
+					float Sum = 0.0f;
+					for (std::size_t Index = 0; Index < 4; ++Index) {
+						if (Influence.Joints[Index] >= Create.SkeletonJointCount ||
+							!std::isfinite(Influence.Weights[Index]) ||
+							Influence.Weights[Index] < 0.0f)
+							throw std::invalid_argument("Render publication rejects malformed skin weights");
+						Sum += Influence.Weights[Index];
+					}
+					if (std::abs(Sum - 1.0f) > 1.0e-4f)
+						throw std::invalid_argument("Render publication rejects non-normalized skin weights");
+				}
+			} else if (Create.Skeleton.IsValid() || Create.SkeletonJointCount != 0) {
+				throw std::invalid_argument("Render publication rejects skeleton metadata without skin influences");
+			}
 		}
 		for (const auto &Update : Publication.MeshVertexUpdates) {
 			if (!Update.Mesh.IsValid() || Update.VertexRevision == 0 || !Update.Vertices || Update.Vertices->empty() ||
@@ -185,6 +228,22 @@ namespace gargantuan {
 			if (CreatedTextures.contains(Texture)) return true;
 			return !Publication.FullResync && Textures.contains(Texture) && !RemovedTextures.contains(Texture);
 		};
+		const auto TextureMatchesSkyFace = [&](const RenderSkyFaceState &Face, std::uint32_t Dimension) {
+			for (const auto &Create : Publication.TextureCreates)
+				if (Create.Texture == Face.Texture)
+					return Create.Revision == Face.ContentRevision && Create.Width == Dimension && Create.Height == Dimension;
+			if (Publication.FullResync || RemovedTextures.contains(Face.Texture)) return false;
+			const auto Existing = Textures.find(Face.Texture);
+			if (Existing == Textures.end() || Existing->second.Width != Dimension || Existing->second.Height != Dimension)
+				return false;
+			for (const auto &Update : Publication.TextureUpdates)
+				if (Update.Texture == Face.Texture) return Update.Revision == Face.ContentRevision;
+			return Existing->second.Revision == Face.ContentRevision;
+		};
+		if (Publication.Frame.Environment.Sky)
+			for (const auto &Face : Publication.Frame.Environment.Sky->Faces)
+				if (!TextureMatchesSkyFace(Face, Publication.Frame.Environment.Sky->FaceDimension))
+					throw std::invalid_argument("Render publication Sky references an unavailable or incoherent texture");
 		const auto MaterialTexturesExist = [&](const RenderMaterialState &Material) {
 			return (!Material.BaseColorTexture || TextureExistsAfterPublication(*Material.BaseColorTexture)) &&
 				(!Material.NormalTexture || TextureExistsAfterPublication(*Material.NormalTexture));
@@ -257,6 +316,75 @@ namespace gargantuan {
 				return Primitive.FirstIndex <= *Count && Primitive.IndexCount <= *Count - Primitive.FirstIndex;
 			});
 		};
+		const auto ObjectMeshAfterPublication = [&](ObjectId Object) -> std::optional<RenderMeshIdentity> {
+			for (const auto &Create : Publication.Creates)
+				if (Create.Item.Object == Object) return Create.Mesh;
+			for (const auto &Update : Publication.Updates)
+				if (Update.Object == Object) return Update.Mesh;
+			for (const auto &Remove : Publication.Removes)
+				if (Remove.Object == Object) return std::nullopt;
+			if (!Publication.FullResync) {
+				const auto Existing = Entries.find(Object);
+				if (Existing != Entries.end()) return Existing->second.Mesh;
+			}
+			return std::nullopt;
+		};
+		const auto SkeletonAfterPublication = [&](RenderMeshIdentity Mesh) -> std::optional<RenderSkeletonIdentity> {
+			for (const auto &Create : Publication.MeshCreates)
+				if (Create.Mesh == Mesh && Create.SkinInfluences) return Create.Skeleton;
+			if (!Publication.FullResync) if (const auto Existing = Meshes.find(Mesh);
+				Existing != Meshes.end() && Existing->second.SkinInfluences) return Existing->second.Skeleton;
+			return std::nullopt;
+		};
+		const auto SkeletonJointCountAfterPublication = [&](RenderMeshIdentity Mesh) -> std::uint32_t {
+			for (const auto &Create : Publication.MeshCreates)
+				if (Create.Mesh == Mesh) return Create.SkeletonJointCount;
+			if (!Publication.FullResync) if (const auto Existing = Meshes.find(Mesh); Existing != Meshes.end())
+				return Existing->second.SkeletonJointCount;
+			return 0;
+		};
+		TouchedPoseScratch.clear();
+		TouchedPoseScratch.reserve(Publication.AnimationPoseUpdates.size() + Publication.AnimationPoseRemoves.size());
+		for (const auto &Remove : Publication.AnimationPoseRemoves) {
+			if (!Remove.Object.IsValid() ||
+				(!Publication.FullResync && !AnimationPoses.contains(Remove.Object)))
+				throw std::invalid_argument("Render publication contains an invalid or stale animation pose removal");
+			TouchedPoseScratch.push_back(Remove.Object);
+		}
+		for (const auto &Update : Publication.AnimationPoseUpdates) {
+			const auto SourceSkeleton = SkeletonAfterPublication(Update.SourceMesh);
+			const auto SourceJointCount = SkeletonJointCountAfterPublication(Update.SourceMesh);
+			if (!Update.Object.IsValid() || !Update.SourceMesh.IsValid() || Update.PoseRevision == 0 ||
+				!Update.Palette.Skeleton.IsValid() || !Update.Palette.Entries || Update.Palette.Entries->empty() ||
+				Update.Palette.Entries->size() > MaximumRenderSkinPaletteEntries ||
+				!MeshExistsAfterPublication(Update.SourceMesh) ||
+				!SourceSkeleton || *SourceSkeleton != Update.Palette.Skeleton ||
+				SourceJointCount != Update.Palette.Entries->size())
+				throw std::invalid_argument("Render publication animation pose update is invalid or incoherent");
+			TouchedPoseScratch.push_back(Update.Object);
+			if (Update.Mode == RenderAnimationSkinningMode::GpuPalette) {
+				if (Update.PosedMesh.IsValid() ||
+					ObjectMeshAfterPublication(Update.Object) != std::optional(Update.SourceMesh))
+					throw std::invalid_argument("Render publication GPU pose must retain the source mesh binding");
+			} else if (!Update.PosedMesh.IsValid() || Update.SourceMesh == Update.PosedMesh ||
+				!MeshExistsAfterPublication(Update.PosedMesh) ||
+				ObjectMeshAfterPublication(Update.Object) != std::optional(Update.PosedMesh)) {
+				throw std::invalid_argument("Render publication CPU fallback pose must bind its posed mesh");
+			}
+			for (const auto &Entry : *Update.Palette.Entries)
+				if (!IsFinite(Entry.PositionMatrix) || !IsFinite(Entry.NormalMatrix))
+					throw std::invalid_argument("Render publication rejects a non-finite animation pose palette");
+			// Source influences were validated against SkeletonJointCount at mesh
+			// creation, and the palette count is required to match that exact count.
+			// Re-walking shared source vertices here would multiply validation cost by
+			// the number of rigs without strengthening the shader bounds guarantee.
+			if (!Publication.FullResync) if (const auto Existing = AnimationPoses.find(Update.Object);
+				Existing != AnimationPoses.end() && Update.PoseRevision <= Existing->second.PoseRevision)
+				throw std::invalid_argument("Render publication rejects a stale animation pose update");
+		}
+		std::ranges::sort(TouchedPoseScratch);
+		if (std::ranges::adjacent_find(TouchedPoseScratch) != TouchedPoseScratch.end())
+			throw std::invalid_argument("Render publication contains duplicate animation pose operations");
 		for (const auto &Create : Publication.Creates)
 			if ((Create.Mesh && !MeshExistsAfterPublication(*Create.Mesh)) || !PrimitiveRangesFit(Create))
 				throw std::invalid_argument("Render publication object creation references a missing mesh");
@@ -269,6 +397,13 @@ namespace gargantuan {
 				if (!Existing.Mesh || TouchedObjects.contains(Object)) continue;
 				if (!MeshExistsAfterPublication(*Existing.Mesh))
 					throw std::invalid_argument("Render publication removes a mesh that remains referenced");
+			}
+			for (const auto &[Object, Pose] : AnimationPoses) {
+				if (std::ranges::binary_search(TouchedPoseScratch, Object)) continue;
+				if (!MeshExistsAfterPublication(Pose.SourceMesh) ||
+					(Pose.Mode == RenderAnimationSkinningMode::CpuFallback &&
+						!MeshExistsAfterPublication(Pose.PosedMesh)))
+					throw std::invalid_argument("Render publication removes a mesh that remains referenced by an animation pose");
 			}
 		}
 
@@ -309,9 +444,11 @@ namespace gargantuan {
 			Changes.Removed = Entries.size();
 			Changes.MeshesRemoved = Meshes.size();
 			Changes.TexturesRemoved = Textures.size();
+			Changes.AnimationPosesRemoved = AnimationPoses.size();
 			Entries.clear();
 			Meshes.clear();
 			Textures.clear();
+			AnimationPoses.clear();
 		}
 		for (const auto &Remove : Publication.Removes) { Entries.erase(Remove.Object); ++Changes.Removed; }
 		for (const auto &Remove : Publication.MeshRemoves) { Meshes.erase(Remove.Mesh); ++Changes.MeshesRemoved; }
@@ -331,7 +468,9 @@ namespace gargantuan {
 		}
 		Meshes.reserve(Meshes.size() + Publication.MeshCreates.size());
 		for (const auto &Create : Publication.MeshCreates) {
-			Meshes.emplace(Create.Mesh, MeshEntry{Create.TopologyRevision, Create.VertexRevision, Create.Vertices->size(), Create.Indices->size(), Create.Bounds});
+			Meshes.emplace(Create.Mesh, MeshEntry{Create.TopologyRevision, Create.VertexRevision,
+				Create.Vertices->size(), Create.Indices->size(), Create.Bounds, Create.SkinInfluences,
+				Create.Skeleton, Create.SkeletonJointCount});
 			++Changes.MeshesCreated;
 			Changes.VertexUploadBytes += Create.Vertices->size() * sizeof(RenderVertex) + Create.Indices->size() * sizeof(std::uint32_t);
 		}
@@ -341,6 +480,16 @@ namespace gargantuan {
 			Existing.Bounds = Update.Bounds;
 			++Changes.MeshesUpdated;
 			Changes.VertexUploadBytes += Update.Vertices->size() * sizeof(RenderVertex);
+		}
+		for (const auto &Remove : Publication.AnimationPoseRemoves) {
+			AnimationPoses.erase(Remove.Object);
+			++Changes.AnimationPosesRemoved;
+		}
+		AnimationPoses.reserve(AnimationPoses.size() + Publication.AnimationPoseUpdates.size());
+		for (const auto &Update : Publication.AnimationPoseUpdates) {
+			AnimationPoses.insert_or_assign(Update.Object, Update);
+			++Changes.AnimationPosesUpdated;
+			Changes.PaletteUploadBytes += Update.Palette.Entries->size() * sizeof(RenderSkinPaletteEntry);
 		}
 		for (const auto &Remove : Publication.TextureRemoves) {
 			Textures.erase(Remove.Texture);
@@ -366,6 +515,7 @@ namespace gargantuan {
 			}
 			Ui = Publication.SharedUi ? Publication.SharedUi : std::make_shared<const RenderUiFrame>(PublishedUi);
 		}
+		if (Publication.FullResync || Publication.EnvironmentChanged) ++Changes.EnvironmentsUpdated;
 		Frame = Publication.Frame;
 		LastPublicationId = Publication.Id;
 		return Changes;
@@ -413,7 +563,8 @@ namespace gargantuan {
 		Frame.ViewportWidth = Snapshot.ViewportWidth;
 		Frame.ViewportHeight = Snapshot.ViewportHeight;
 		Frame.Camera = Snapshot.Camera;
-		Frame.LightDirection = Snapshot.LightDirection;
+		Frame.Environment = Snapshot.Environment;
+		++Changes.EnvironmentsUpdated;
 		Ui = std::make_shared<const RenderUiFrame>();
 		return Changes;
 	}
@@ -422,6 +573,7 @@ namespace gargantuan {
 		Entries.clear();
 		Meshes.clear();
 		Textures.clear();
+		AnimationPoses.clear();
 		LastPublicationId = InvalidRenderPublicationId;
 		Frame = {};
 		Ui = std::make_shared<const RenderUiFrame>();
@@ -432,13 +584,74 @@ namespace gargantuan {
 		return Existing == Entries.end() ? nullptr : &Existing->second.Item;
 	}
 
+	const RenderAnimationPoseUpdate *RenderProjection::GetAnimationPose(ObjectId Object) const {
+		const auto Existing = AnimationPoses.find(Object);
+		return Existing == AnimationPoses.end() ? nullptr : &Existing->second;
+	}
+
+	bool RenderProjection::BuildAnimationVisibilityFeedback(
+		std::vector<ObjectId> &VisibleObjects, std::size_t MaximumObjects
+	) const {
+		VisibleObjects.clear();
+		if (AnimationPoses.size() > MaximumObjects) return false;
+		for (const auto &[Object, Pose] : AnimationPoses) {
+			const auto Projected = Entries.find(Object);
+			if (Projected == Entries.end() || !Projected->second.Visible || !Projected->second.Mesh) continue;
+			const auto Mesh = Meshes.find(*Projected->second.Mesh);
+			if (Mesh == Meshes.end()) {
+				VisibleObjects.push_back(Object);
+				continue;
+			}
+			bool AllLeft = true;
+			bool AllRight = true;
+			bool AllBottom = true;
+			bool AllTop = true;
+			bool AllNear = true;
+			bool AllFar = true;
+			bool Finite = true;
+			auto IncludeCorner = [&](const glm::mat4 &PoseMatrix, const glm::vec3 &Corner) {
+				const auto Clip = Frame.Camera.ViewProjectionMatrix * Projected->second.Item.ModelMatrix * PoseMatrix *
+								  glm::vec4(Corner, 1.0f);
+				if (!IsFinite(Clip)) {
+					Finite = false;
+					return;
+				}
+				AllLeft = AllLeft && Clip.x < -Clip.w;
+				AllRight = AllRight && Clip.x > Clip.w;
+				AllBottom = AllBottom && Clip.y < -Clip.w;
+				AllTop = AllTop && Clip.y > Clip.w;
+				AllNear = AllNear && Clip.z < -Clip.w;
+				AllFar = AllFar && Clip.z > Clip.w;
+			};
+			auto IncludeBounds = [&](const glm::mat4 &PoseMatrix) {
+				for (std::uint32_t CornerIndex = 0; CornerIndex < 8; ++CornerIndex) {
+					const glm::vec3 Corner{
+						(CornerIndex & 1u) ? Mesh->second.Bounds.Maximum.x : Mesh->second.Bounds.Minimum.x,
+						(CornerIndex & 2u) ? Mesh->second.Bounds.Maximum.y : Mesh->second.Bounds.Minimum.y,
+						(CornerIndex & 4u) ? Mesh->second.Bounds.Maximum.z : Mesh->second.Bounds.Minimum.z,
+					};
+					IncludeCorner(PoseMatrix, Corner);
+				}
+			};
+			if (Pose.Mode == RenderAnimationSkinningMode::GpuPalette && Pose.Palette.Entries)
+				for (const auto &Entry : *Pose.Palette.Entries)
+					IncludeBounds(Entry.PositionMatrix);
+			else
+				IncludeBounds(glm::mat4(1.0f));
+			if (!Finite || !(AllLeft || AllRight || AllBottom || AllTop || AllNear || AllFar))
+				VisibleObjects.push_back(Object);
+		}
+		std::ranges::sort(VisibleObjects);
+		return true;
+	}
+
 	RenderSnapshotPtr RenderProjection::BuildCompatibilitySnapshot() const {
 		auto Snapshot = std::make_shared<RenderSnapshot>();
 		Snapshot->Id = LastPublicationId;
 		Snapshot->ViewportWidth = Frame.ViewportWidth;
 		Snapshot->ViewportHeight = Frame.ViewportHeight;
 		Snapshot->Camera = Frame.Camera;
-		Snapshot->LightDirection = Frame.LightDirection;
+		Snapshot->Environment = Frame.Environment;
 		std::vector<const RenderProjectedObject *> Ordered;
 		Ordered.reserve(Entries.size());
 		for (const auto &[Object, EntryValue] : Entries) {

@@ -5,6 +5,10 @@ third-person collection course, not a showcase: collect three cyan shards,
 avoid the moving obstacle, and use the on-screen button to restart after the
 win panel appears.
 
+The second collectible requires an unobstructed rigid-physics line of sight.
+Its prompt exercises the same general `Workspace:Raycast` boundary available
+to gameplay rather than a sample-specific visibility shortcut.
+
 ## Controls
 
 - `W`, `A`, `S`, `D`: move through the default `ActionMap` and
@@ -39,9 +43,53 @@ player may be launched from any current working directory. Runtime modules,
 shaders, SDL, canonical assets, and notices are already inside the package; CMake,
 the repository, Studio, and asset source files are not runtime dependencies.
 
-All gameplay content resolves through `AssetService`. The project imports one
-glTF mesh, its material/image dependency graph, and one font; gameplay Luau
-does not read source asset files.
+All gameplay content resolves through `AssetService`. The project imports a
+static glTF mesh with its material/image dependency graph, a two-bone skinned
+glTF mesh with looping `BeaconPulse` and one-shot `BeaconLunge` Animations, one
+font, and one PCM16 WAV.
+Each collectible plays the clip positionally while round completion plays it
+as a non-positional UI sound. Gameplay Luau does not read source asset files,
+and hearing the cues is never required for game correctness.
+
+`AnimatedBeacon` authors an `Animator` directly under its `MeshPart`. The
+`BeaconAnimation` gameplay script loads the canonical Animation asset, enables
+looping, and starts it in Play. `BeaconTipAnchor` binds the canonical
+`BeaconRoot/BeaconTip` joint path with a local socket offset. Its quiet looping
+positional `BeaconTipSound` and small `BeaconTipPrompt` use that same animated
+world position; no script copies a bone position into either consumer. The
+prompt deliberately has a tiny activation range so it demonstrates the moving
+semantic endpoint without competing with the collectible interaction. Stopping
+Play discards the `AnimationTrack` and transient `WorldCFrame` while leaving the
+authored CFrame/JointPath, rig, Animator, script reference, and canonical
+package artifacts unchanged.
+
+On a graphical renderer with GPU-skinning capability, the canonical skinned
+source mesh is uploaded once and `AnimatedBeacon` advances by bounded palette
+uploads; it does not publish a CPU-deformed vertex array every frame. Headless
+Play evaluates the same track and publishes its semantic palette without
+initializing SDL video or deforming the full mesh. Unsupported graphical
+backends use the retained CPU reference/fallback path without a gameplay API
+difference. The packaged GPU gate compares the semantic socket against the
+current joint-model transform and GPU palette oracle, and renderer replacement
+does not reset the socket or track.
+
+`RootMotionShowcase` is ordinary persisted game Luau authored through the
+generic EditorHost Script path. At Play it composes two NPC
+`KinematicCharacter` Instances from the same skinned Mesh and `BeaconLunge`
+clip, opts each track into `RootMotionEnabled`, and assigns a descendant
+`RootPart`. The open NPC completes its lunge, while a rigid authored-at-runtime
+barrier clips the second NPC through the same Character/capsule authority.
+Neither NPC has a Player or Humanoid. Headless validation observes roughly
+0.50 m versus 0.155 m during its fixed observation interval; the packaged
+Vulkan proof independently observes full-versus-clipped displacement while GPU
+palette animation continues. The requested clip delta never writes either
+Character CFrame directly.
+
+The saved fixture also authors the canonical `Lighting` service with afternoon
+sun, ambient light, exposure, bounded fog, and a direct six-face `Sky`. All six
+faces reuse the packaged square Collection Badge Image so save/reopen, local
+Play, headless publication, renderer restart, and package inspection exercise
+the complete environment resource path without adding another source asset.
 
 See [FirstCompleteGame.md](../../devdocs/Validation/FirstCompleteGame.md) for
 the authoring record, automated evidence, and gaps found by this slice.

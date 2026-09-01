@@ -1,7 +1,7 @@
 ---
 status: current
 owner: build-and-test
-last_verified: 2026-08-23
+last_verified: 2026-08-29
 related_code:
   - .github/workflows/native-ci.yml
   - CMakeLists.txt
@@ -86,12 +86,11 @@ executable does not relink. `gargantuan_packaged_shaders` compares that runtime
 directory with the complete source shader set and fails when a compiled output
 is missing.
 
-The Windows production contract contains 33 tests. A local configuration with
-`GARGANTUAN_WITH_GNS=OFF` and renderer benchmarks disabled omits the two
-real-transport and two renderer-headless entries and therefore contains 29;
-that reduced matrix is not the complete Windows gate. The task's earlier
-28-test count predates the standalone packaging contract; current CMake and
-this document are authoritative.
+The Windows production contract contains 42 tests. The Linux sanitizer
+configuration with `GARGANTUAN_WITH_GNS=OFF` and renderer benchmarks disabled
+omits the two real-transport and two renderer-headless entries and therefore
+contains 38; that reduced matrix is not the complete Windows gate. Current
+CMake and this document are authoritative.
 
 | Coverage | Existing CTest entries |
 | --- | --- |
@@ -99,12 +98,13 @@ this document are authoritative.
 | Runtime shader package completeness | `gargantuan_packaged_shaders` |
 | Foundation/runtime, persistence and serialization, EditorHost/protocol, render extraction and backend boundary | `gargantuan_foundation` |
 | Asset import, canonical artifact, dependency graph, and runtime materialization | `gargantuan_asset_foundation` |
+| Skeletal import/artifacts, playback/blending, CPU/GPU/headless pose equivalence, semantic Attachment/Sound/Prompt anchors, reimport/lifecycle/journal behavior, and bounded Release scaling/50K smokes | `gargantuan_animation_foundation`, `gargantuan_animation_foundation_benchmark_smoke` |
 | Optional telemetry dynamic loading, ABI negotiation, consent, privacy, and fail-open lifecycle | `gargantuan_optional_telemetry` |
 | Physics | `gargantuan_physics_backend` |
 | Soft-body runtime and bounded Release smoke | `gargantuan_soft_body_physics`, `gargantuan_soft_body_physics_benchmark_smoke` |
 | Platform input | `gargantuan_platform_input_boundary` |
 | Player runtime | `gargantuan_player_runtime` |
-| Provider-neutral entitlement semantics, Luau authority, vectors, and headless lifecycle | `gargantuan_entitlement_service` |
+| Provider-neutral entitlement semantics, Luau authority, vectors, headless lifecycle, and provider overhead smoke | `gargantuan_entitlement_service`, `gargantuan_entitlement_provider_benchmark_smoke` |
 | GUI retained runtime and bounded Release smoke | `gargantuan_gui_foundation`, `gargantuan_gui_foundation_benchmark_smoke` |
 | PreRun bootstrap | `gargantuan_prerun_bootstrap` |
 | Serialization smoke | `SerializationBenchmarkSmoke` |
@@ -114,10 +114,12 @@ this document are authoritative.
 | Real transport lifecycle and remotes | `gargantuan_real_transport`, `gargantuan_remote_real_transport` |
 | Renderer extraction/projection and renderer interface | `gargantuan_renderer_projection_headless`, `gargantuan_renderer_backend_headless` |
 | Renderer Foundation 2B dirty coalescing/bounds, publication lifecycle, deformable ranges, and UI batches | `gargantuan_renderer_publication` |
+| Environment publication/application scaling, ClockTime, fog, exposure, and Sky reimport smoke | `gargantuan_environment_lighting_benchmark_smoke` |
 | Package format, integrity, relocation, atomicity, cancellation, asset closure, shared packaged-world bootstrap, and packaged gameplay | `gargantuan_packaging` |
 | EditorHost package authority, revision, conflict, Play exclusion, progress, and cancellation | `gargantuan_packaging_editor_host` |
 | Package capture/build bounded-load smoke | `gargantuan_packaging_benchmark_smoke` |
-| FirstCompleteGame CLI build/validate/inspect, relocation, dedicated player startup, and corruption rejection | `gargantuan_first_complete_game_package_smoke` |
+| FirstCompleteGame headless Play/Stop and semantic animated-anchor proof | `gargantuan_first_complete_game` |
+| FirstCompleteGame CLI build/validate/inspect, relocation, dedicated player startup, animated-anchor asset closure, and corruption rejection | `gargantuan_first_complete_game_package_smoke` |
 
 CTest labels mirror those coverage groups so developers can select a subsystem,
 but CI runs the complete registered set rather than maintaining a second list of

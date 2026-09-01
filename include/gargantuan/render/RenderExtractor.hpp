@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 #include <glm/glm.hpp>
@@ -42,8 +43,7 @@ namespace gargantuan {
 			const WorldRoot &world,
 			const RenderCameraInput &camera,
 			std::uint32_t viewportWidth,
-			std::uint32_t viewportHeight,
-			glm::vec3 lightDirection = {0.75f, 1.0f, 0.5f}
+			std::uint32_t viewportHeight
 		);
 
 		[[nodiscard]] RenderSnapshotId GetLastSnapshotId() const { return LastSnapshotId; }
@@ -70,8 +70,7 @@ namespace gargantuan {
 			const WorldRoot &World,
 			const RenderCameraInput &Camera,
 			std::uint32_t ViewportWidth,
-			std::uint32_t ViewportHeight,
-			glm::vec3 LightDirection = {0.75f, 1.0f, 0.5f}
+			std::uint32_t ViewportHeight
 		);
 		void RequestFullResync() { FullResyncRequested = true; }
 		void SetUiFrame(RenderUiFrame UiFrame, ObjectId Source = {}, std::uint64_t SourceGeneration = 0);
@@ -89,6 +88,10 @@ namespace gargantuan {
 			std::vector<RenderTextureRemove> Removes
 		);
 		void SetAssetMeshChanges(std::vector<RenderMeshCreate> Creates, std::vector<RenderMeshRemove> Removes);
+		void SetAnimationPoseChanges(
+			std::span<const RenderAnimationPoseState> Updates,
+			std::span<const RenderAnimationPoseRemove> Removes
+		);
 		[[nodiscard]] RenderPublicationId GetLastPublicationId() const { return LastPublicationId; }
 		[[nodiscard]] std::size_t GetPublishedObjectCount() const { return PublishedItems.size(); }
 		[[nodiscard]] std::size_t GetFullResyncCount() const { return FullResyncCount; }
@@ -114,7 +117,19 @@ namespace gargantuan {
 			std::shared_ptr<const std::vector<RenderVertex>> Vertices;
 			std::shared_ptr<const std::vector<std::uint32_t>> Indices;
 			RenderBounds Bounds;
+			std::shared_ptr<const std::vector<RenderSkinInfluence>> SkinInfluences;
+			RenderSkeletonIdentity Skeleton;
+			std::uint32_t SkeletonJointCount = 0;
 		};
+		struct PublishedSky {
+			ObjectId Source;
+			RenderSkyState State;
+		};
+
+		[[nodiscard]] RenderEnvironmentState BuildEnvironmentState(
+			const WorldRoot &World,
+			std::vector<RenderExtractionDiagnostic> &Diagnostics
+		);
 
 		RenderExtractor FullExtractor;
 		RenderDirtyAccumulator *Dirty = nullptr;
@@ -126,6 +141,12 @@ namespace gargantuan {
 		std::unordered_map<ObjectId, PublishedDeformable> PublishedDeformables;
 		std::unordered_map<RenderTextureIdentity, PublishedTexture, RenderTextureIdentityHash> PublishedTextures;
 		std::unordered_map<RenderMeshIdentity, PublishedAssetMesh, RenderMeshIdentityHash> PublishedAssetMeshes;
+		std::unordered_map<ObjectId, RenderAnimationPoseState> AnimationPoses;
+		std::unordered_map<ObjectId, RenderAnimationPoseState> CommittedAnimationPoses;
+		std::vector<ObjectId> PendingAnimationObjects;
+		RenderEnvironmentState PublishedEnvironment;
+		std::optional<PublishedSky> LastKnownGoodSky;
+		bool HasPublishedEnvironment = false;
 		std::shared_ptr<const RenderUiFrame> PendingUi;
 		std::shared_ptr<const RenderUiFrame> CommittedUi = std::make_shared<const RenderUiFrame>();
 		ObjectId UiSource;

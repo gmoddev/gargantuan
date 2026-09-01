@@ -5,8 +5,11 @@
 
 #pragma once
 
+#include "gargantuan/render/RenderEnvironment.hpp"
 #include "gargantuan/render/RenderSnapshot.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <compare>
 #include <cstdint>
@@ -24,7 +27,7 @@ namespace gargantuan {
 		std::uint32_t ViewportHeight = 0;
 		float DpiScale = 1.0f;
 		RenderCameraSnapshot Camera;
-		glm::vec3 LightDirection{0.0f, 1.0f, 0.0f};
+		RenderEnvironmentState Environment;
 	};
 
 	enum class RenderUpdateDomain : std::uint32_t {
@@ -35,6 +38,8 @@ namespace gargantuan {
 		Geometry = 1u << 3,
 		DeformableVertices = 1u << 4,
 		Hierarchy = 1u << 5,
+		Environment = 1u << 6,
+		AnimationPose = 1u << 7,
 	};
 
 	[[nodiscard]] constexpr RenderUpdateDomain operator|(RenderUpdateDomain Left, RenderUpdateDomain Right) {
@@ -50,19 +55,6 @@ namespace gargantuan {
 		std::uint32_t Generation = 0;
 		auto operator<=>(const RenderMeshIdentity &) const = default;
 		[[nodiscard]] bool IsValid() const { return Slot != 0 && Generation != 0; }
-	};
-
-	struct RenderTextureIdentity {
-		std::uint64_t Slot = 0;
-		std::uint32_t Generation = 0;
-		auto operator<=>(const RenderTextureIdentity &) const = default;
-		[[nodiscard]] bool IsValid() const { return Slot != 0 && Generation != 0; }
-	};
-
-	struct RenderTextureIdentityHash {
-		std::size_t operator()(const RenderTextureIdentity &Value) const noexcept {
-			return std::hash<std::uint64_t>{}(Value.Slot) ^ (std::hash<std::uint32_t>{}(Value.Generation) << 1);
-		}
 	};
 
 	enum class RenderTextureFormat : std::uint8_t { Rgba8Unorm };
@@ -144,10 +136,67 @@ namespace gargantuan {
 		glm::vec3 Maximum{0.0f};
 	};
 
+	struct RenderSkinInfluence {
+		std::array<std::uint16_t, 4> Joints{};
+		glm::vec4 Weights{0.0f};
+	};
+
+	struct RenderSkeletonIdentity {
+		std::array<std::uint8_t, 32> Bytes{};
+		auto operator<=>(const RenderSkeletonIdentity &) const = default;
+		[[nodiscard]] bool IsValid() const {
+			return std::ranges::any_of(Bytes, [](std::uint8_t Value) { return Value != 0; });
+		}
+	};
+
+	struct alignas(16) RenderSkinPaletteEntry {
+		glm::mat4 PositionMatrix{1.0f};
+		glm::mat4 NormalMatrix{1.0f};
+	};
+	static_assert(sizeof(RenderSkinPaletteEntry) == 128,
+		"The renderer-neutral skin palette must remain two tightly packed mat4 values");
+	inline constexpr std::uint32_t MaximumRenderSkinPaletteEntries = 256;
+
+	struct RenderSkinPalette {
+		RenderSkeletonIdentity Skeleton;
+		std::shared_ptr<const std::vector<RenderSkinPaletteEntry>> Entries;
+	};
+
+	enum class RenderAnimationSkinningMode : std::uint8_t {
+		GpuPalette,
+		CpuFallback,
+	};
+
 	struct RenderMeshCreate {
 		RenderMeshIdentity Mesh;
 		std::uint64_t TopologyRevision = 0;
 		std::uint64_t VertexRevision = 0;
+		std::shared_ptr<const std::vector<RenderVertex>> Vertices;
+		std::shared_ptr<const std::vector<std::uint32_t>> Indices;
+		RenderBounds Bounds;
+		std::shared_ptr<const std::vector<RenderSkinInfluence>> SkinInfluences;
+		RenderSkeletonIdentity Skeleton;
+		std::uint32_t SkeletonJointCount = 0;
+	};
+
+	struct RenderAnimationPoseUpdate {
+		ObjectId Object;
+		RenderMeshIdentity SourceMesh;
+		RenderMeshIdentity PosedMesh;
+		std::uint64_t PoseRevision = 0;
+		RenderSkinPalette Palette;
+		RenderAnimationSkinningMode Mode = RenderAnimationSkinningMode::GpuPalette;
+	};
+
+	struct RenderAnimationPoseRemove { ObjectId Object; };
+
+	// Complete renderer-neutral state handed from animation evaluation to the
+	// publisher. The publication separates the semantic palette update from the
+	// optional CPU-skinned mesh fallback. GPU-capable backends consume only the
+	// static source mesh and final position/normal palette.
+	struct RenderAnimationPoseState {
+		RenderAnimationPoseUpdate Pose;
+		std::uint64_t TopologyRevision = 0;
 		std::shared_ptr<const std::vector<RenderVertex>> Vertices;
 		std::shared_ptr<const std::vector<std::uint32_t>> Indices;
 		RenderBounds Bounds;
@@ -197,12 +246,15 @@ namespace gargantuan {
 		RenderPublicationId BaseId = InvalidRenderPublicationId;
 		bool FullResync = false;
 		RenderFrameState Frame;
+		bool EnvironmentChanged = false;
 		std::vector<RenderObjectCreate> Creates;
 		std::vector<RenderObjectUpdate> Updates;
 		std::vector<RenderObjectRemove> Removes;
 		std::vector<RenderMeshCreate> MeshCreates;
 		std::vector<RenderMeshVertexUpdate> MeshVertexUpdates;
 		std::vector<RenderMeshRemove> MeshRemoves;
+		std::vector<RenderAnimationPoseUpdate> AnimationPoseUpdates;
+		std::vector<RenderAnimationPoseRemove> AnimationPoseRemoves;
 		std::vector<RenderTextureCreate> TextureCreates;
 		std::vector<RenderTextureUpdate> TextureUpdates;
 		std::vector<RenderTextureRemove> TextureRemoves;

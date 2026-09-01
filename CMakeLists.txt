@@ -70,7 +70,8 @@ endif()
 set(GARGANTUAN_RUNTIME_LUAU_MODULES
 	"DefaultActionMap.luau"
 	"DefaultInteractionRuntime.luau"
-	"DefaultPlayerController.luau"
+	"DefaultCharacterRuntime.luau"
+	"DefaultLocomotion.luau"
 	"DefaultCamera.luau"
 	"DefaultPlayerRuntime.luau"
 )
@@ -105,6 +106,7 @@ file(GLOB_RECURSE SHADER_SOURCES CONFIGURE_DEPENDS
 	"assets/shaders/*.vert"
 	"assets/shaders/*.frag"
 )
+file(GLOB_RECURSE SHADER_INCLUDE_SOURCES CONFIGURE_DEPENDS "assets/shaders/*.glsl")
 
 set(SHADER_OUTPUTS "")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/shaders")
@@ -115,7 +117,7 @@ foreach(SHADER IN LISTS SHADER_SOURCES)
 	add_custom_command(
 		OUTPUT ${SPIRV_OUTPUT}
 		COMMAND ${GARGANTUAN_GLSLC_EXECUTABLE} ${SHADER} -o ${SPIRV_OUTPUT}
-		DEPENDS ${SHADER}
+		DEPENDS ${SHADER} ${SHADER_INCLUDE_SOURCES}
 		COMMENT "Compiling SPIR-V ${SHADER_NAME}"
 	)
 	list(APPEND SHADER_OUTPUTS ${SPIRV_OUTPUT})
@@ -522,8 +524,18 @@ if(BUILD_TESTING)
 	target_compile_definitions(gargantuan_asset_foundation_benchmark PRIVATE
 		GARGANTUAN_ASSET_TEST_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/vendor/sdl_ttf/external/harfbuzz/perf/fonts/Roboto-Regular.ttf"
 	)
+	add_executable(gargantuan_animation_foundation_tests "tests/AnimationFoundationTests.cpp")
+	target_link_libraries(gargantuan_animation_foundation_tests PRIVATE gargantuan_core nlohmann_json)
+	add_executable(gargantuan_animation_foundation_benchmark "tests/AnimationFoundationBenchmark.cpp")
+	target_link_libraries(gargantuan_animation_foundation_benchmark PRIVATE gargantuan_core nlohmann_json)
+	add_executable(gargantuan_audio_foundation_tests "tests/AudioFoundationTests.cpp")
+	target_link_libraries(gargantuan_audio_foundation_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_audio_foundation_benchmark "tests/AudioFoundationBenchmark.cpp")
+	target_link_libraries(gargantuan_audio_foundation_benchmark PRIVATE gargantuan_core)
 	add_executable(gargantuan_renderer_publication_tests "tests/RendererPublicationTests.cpp")
 	target_link_libraries(gargantuan_renderer_publication_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_environment_lighting_benchmark "tests/EnvironmentLightingBenchmark.cpp")
+	target_link_libraries(gargantuan_environment_lighting_benchmark PRIVATE gargantuan_core)
 	add_library(gargantuan_fake_telemetry SHARED "tests/telemetry/FakeTelemetryLibrary.cpp")
 	target_include_directories(gargantuan_fake_telemetry PRIVATE "src")
 	add_library(gargantuan_fake_telemetry_missing_export SHARED "tests/telemetry/FakeTelemetryMissingExport.cpp")
@@ -543,6 +555,8 @@ if(BUILD_TESTING)
 	endif()
 	add_executable(gargantuan_physics_backend_tests "tests/PhysicsBackendTests.cpp")
 	target_link_libraries(gargantuan_physics_backend_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_physics_query_benchmark "tests/PhysicsQueryBenchmark.cpp")
+	target_link_libraries(gargantuan_physics_query_benchmark PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_soft_body_physics_tests "tests/SoftBodyPhysicsTests.cpp")
 	target_link_libraries(gargantuan_soft_body_physics_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_soft_body_physics_benchmark "tests/SoftBodyPhysicsBenchmark.cpp")
@@ -560,6 +574,8 @@ if(BUILD_TESTING)
 	target_compile_definitions(gargantuan_entitlement_service_tests PRIVATE
 		GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 	)
+	add_executable(gargantuan_entitlement_provider_benchmark "tests/EntitlementProviderBenchmark.cpp")
+	target_link_libraries(gargantuan_entitlement_provider_benchmark PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_gui_foundation_tests "tests/GuiFoundationTests.cpp")
 	target_link_libraries(gargantuan_gui_foundation_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_first_complete_game_tests "tests/FirstCompleteGameTests.cpp")
@@ -629,6 +645,14 @@ if(BUILD_TESTING)
 		add_executable(gargantuan_renderer_foundation2_gpu_benchmark "tests/RendererFoundation2GpuBenchmark.cpp")
 		target_link_libraries(gargantuan_renderer_foundation2_gpu_benchmark PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_renderer_foundation2_gpu_benchmark gargantuan_shaders)
+		add_executable(gargantuan_first_complete_game_gpu_tests "tests/FirstCompleteGameGpuTests.cpp")
+		target_link_libraries(gargantuan_first_complete_game_gpu_tests PRIVATE gargantuan_core)
+		target_compile_definitions(gargantuan_first_complete_game_gpu_tests PRIVATE
+			GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+			GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT="$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
+		)
+		add_dependencies(gargantuan_first_complete_game_gpu_tests
+			gargantuan_shaders gargantuan_packager gargantuan_runtime_distribution)
 		add_executable(gargantuan_editor_viewport_smoke "tests/EditorViewportSmoke.cpp")
 		target_link_libraries(gargantuan_editor_viewport_smoke PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_editor_viewport_smoke gargantuan_shaders)
@@ -676,10 +700,16 @@ if(BUILD_TESTING)
 			gargantuan_foundation_tests
 			gargantuan_asset_foundation_tests
 			gargantuan_asset_foundation_benchmark
+			gargantuan_animation_foundation_tests
+			gargantuan_animation_foundation_benchmark
+			gargantuan_audio_foundation_tests
+			gargantuan_audio_foundation_benchmark
 			gargantuan_renderer_publication_tests
+			gargantuan_environment_lighting_benchmark
 			gargantuan_prerun_bootstrap_tests
 			gargantuan_attributes_tags_profile
 			gargantuan_physics_backend_tests
+			gargantuan_physics_query_benchmark
 			gargantuan_soft_body_physics_tests
 			gargantuan_soft_body_physics_benchmark
 			gargantuan_platform_input_boundary_tests
@@ -687,6 +717,7 @@ if(BUILD_TESTING)
 			gargantuan_interaction_foundation_tests
 			gargantuan_interaction_foundation_benchmark
 			gargantuan_entitlement_service_tests
+			gargantuan_entitlement_provider_benchmark
 			gargantuan_gui_foundation_tests
 			gargantuan_first_complete_game_tests
 			gargantuan_packaging_tests
@@ -739,7 +770,10 @@ if(BUILD_TESTING)
 			list(APPEND GARGANTUAN_SDL_RUNTIME_TARGETS
 				gargantuan_renderer_benchmark
 				gargantuan_renderer_foundation2_benchmark
+				gargantuan_renderer_foundation2_gpu_benchmark
+				gargantuan_first_complete_game_gpu_tests
 				gargantuan_editor_viewport_smoke
+				gargantuan_editor_viewport_presentation_benchmark
 			)
 		endif()
 		if(GARGANTUAN_WITH_FILAMENT)
@@ -751,13 +785,21 @@ if(BUILD_TESTING)
 	endif()
 	add_test(NAME gargantuan_foundation COMMAND gargantuan_foundation_tests)
 	add_test(NAME gargantuan_asset_foundation COMMAND gargantuan_asset_foundation_tests)
+	add_test(NAME gargantuan_animation_foundation COMMAND gargantuan_animation_foundation_tests)
+	add_test(NAME gargantuan_animation_foundation_benchmark_smoke
+		COMMAND gargantuan_animation_foundation_benchmark --quick)
+	add_test(NAME gargantuan_audio_foundation COMMAND gargantuan_audio_foundation_tests)
+	add_test(NAME gargantuan_audio_foundation_benchmark_smoke COMMAND gargantuan_audio_foundation_benchmark --quick)
 	add_test(NAME gargantuan_renderer_publication COMMAND gargantuan_renderer_publication_tests)
+	add_test(NAME gargantuan_environment_lighting_benchmark_smoke
+		COMMAND gargantuan_environment_lighting_benchmark --quick)
 	add_test(NAME gargantuan_optional_telemetry
 		COMMAND gargantuan_optional_telemetry_tests
 			"$<TARGET_FILE:gargantuan_fake_telemetry>"
 			"$<TARGET_FILE:gargantuan_fake_telemetry_missing_export>"
 	)
 	add_test(NAME gargantuan_physics_backend COMMAND gargantuan_physics_backend_tests)
+	add_test(NAME gargantuan_physics_query_benchmark_smoke COMMAND gargantuan_physics_query_benchmark --quick)
 	add_test(NAME gargantuan_soft_body_physics COMMAND gargantuan_soft_body_physics_tests)
 	add_test(NAME gargantuan_soft_body_physics_benchmark_smoke COMMAND gargantuan_soft_body_physics_benchmark --quick)
 	add_test(NAME gargantuan_platform_input_boundary COMMAND gargantuan_platform_input_boundary_tests)
@@ -766,6 +808,8 @@ if(BUILD_TESTING)
 	add_test(NAME gargantuan_interaction_foundation_benchmark_smoke
 		COMMAND gargantuan_interaction_foundation_benchmark --quick)
 	add_test(NAME gargantuan_entitlement_service COMMAND gargantuan_entitlement_service_tests)
+	add_test(NAME gargantuan_entitlement_provider_benchmark_smoke
+		COMMAND gargantuan_entitlement_provider_benchmark --quick)
 	add_test(NAME gargantuan_gui_foundation COMMAND gargantuan_gui_foundation_tests)
 	add_test(NAME gargantuan_first_complete_game COMMAND gargantuan_first_complete_game_tests)
 	add_test(NAME gargantuan_packaging COMMAND gargantuan_packaging_tests)
@@ -796,9 +840,20 @@ if(BUILD_TESTING)
 	set_tests_properties(gargantuan_asset_foundation PROPERTIES
 		LABELS "assets;runtime;serialization;editorhost;renderer;headless" TIMEOUT 180
 	)
+	set_tests_properties(gargantuan_audio_foundation PROPERTIES
+		LABELS "audio;assets;runtime;serialization;headless;lifecycle" TIMEOUT 180
+	)
+	set_tests_properties(gargantuan_audio_foundation_benchmark_smoke PROPERTIES
+		LABELS "audio;assets;runtime;benchmark;headless" TIMEOUT 180
+	)
 	set_tests_properties(gargantuan_renderer_publication PROPERTIES LABELS "renderer;runtime;headless" TIMEOUT 120)
+	set_tests_properties(gargantuan_environment_lighting_benchmark_smoke PROPERTIES
+		LABELS "environment;renderer;benchmark;headless" TIMEOUT 120)
 	set_tests_properties(gargantuan_optional_telemetry PROPERTIES LABELS "telemetry;runtime;fail-open" TIMEOUT 60)
 	set_tests_properties(gargantuan_physics_backend PROPERTIES LABELS "physics;runtime" TIMEOUT 120)
+	set_tests_properties(gargantuan_physics_query_benchmark_smoke PROPERTIES
+		LABELS "physics;query;benchmark;headless" TIMEOUT 180
+	)
 	set_tests_properties(gargantuan_soft_body_physics PROPERTIES LABELS "physics;deformable;renderer;serialization;headless" TIMEOUT 180)
 	set_tests_properties(gargantuan_soft_body_physics_benchmark_smoke PROPERTIES LABELS "physics;deformable;benchmark;headless" TIMEOUT 120)
 	set_tests_properties(gargantuan_platform_input_boundary PROPERTIES LABELS "platform;input;runtime" TIMEOUT 120)
@@ -810,11 +865,12 @@ if(BUILD_TESTING)
 		LABELS "interaction;benchmark;runtime;headless" TIMEOUT 180
 	)
 	set_tests_properties(gargantuan_entitlement_service PROPERTIES LABELS "entitlements;runtime;security;headless" TIMEOUT 120)
+	set_tests_properties(gargantuan_entitlement_provider_benchmark_smoke PROPERTIES LABELS "entitlements;benchmark" TIMEOUT 120)
 	set_tests_properties(gargantuan_first_complete_game PROPERTIES
-		LABELS "game;sample;studio;assets;player;physics;gui;interaction;headless" TIMEOUT 180
+		LABELS "game;sample;studio;assets;audio;player;physics;gui;interaction;headless" TIMEOUT 180
 	)
 	set_tests_properties(gargantuan_packaging PROPERTIES
-		LABELS "packaging;runtime;assets;security;headless" TIMEOUT 240
+		LABELS "packaging;runtime;assets;audio;security;headless" TIMEOUT 240
 	)
 	set_tests_properties(gargantuan_packaging_editor_host PROPERTIES
 		LABELS "packaging;editorhost;protocol;studio;runtime;headless" TIMEOUT 120

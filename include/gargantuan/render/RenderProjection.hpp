@@ -33,6 +33,10 @@ namespace gargantuan {
 		std::size_t TexturesRemoved = 0;
 		std::size_t VertexUploadBytes = 0;
 		std::size_t TextureUploadBytes = 0;
+		std::size_t PaletteUploadBytes = 0;
+		std::size_t AnimationPosesUpdated = 0;
+		std::size_t AnimationPosesRemoved = 0;
+		std::size_t EnvironmentsUpdated = 0;
 		std::size_t UiBatches = 0;
 		std::size_t UiVertices = 0;
 		std::size_t UiIndices = 0;
@@ -45,6 +49,12 @@ namespace gargantuan {
 		void Clear();
 
 		[[nodiscard]] const RenderItem *GetItem(ObjectId Object) const;
+		[[nodiscard]] const RenderAnimationPoseUpdate *GetAnimationPose(ObjectId Object) const;
+		[[nodiscard]] bool
+		BuildAnimationVisibilityFeedback(std::vector<ObjectId> &VisibleObjects, std::size_t MaximumObjects) const;
+		[[nodiscard]] const std::unordered_map<ObjectId, RenderAnimationPoseUpdate> &GetAnimationPoses() const {
+			return AnimationPoses;
+		}
 		[[nodiscard]] std::size_t GetSize() const { return Entries.size(); }
 		[[nodiscard]] std::size_t GetMeshCount() const { return Meshes.size(); }
 		[[nodiscard]] std::size_t GetTextureCount() const { return Textures.size(); }
@@ -62,6 +72,9 @@ namespace gargantuan {
 			std::size_t VertexCount = 0;
 			std::size_t IndexCount = 0;
 			RenderBounds Bounds;
+			std::shared_ptr<const std::vector<RenderSkinInfluence>> SkinInfluences;
+			RenderSkeletonIdentity Skeleton;
+			std::uint32_t SkeletonJointCount = 0;
 		};
 		std::unordered_map<RenderMeshIdentity, MeshEntry, RenderMeshIdentityHash> Meshes;
 		struct TextureEntry {
@@ -71,6 +84,10 @@ namespace gargantuan {
 			RenderTextureFormat Format = RenderTextureFormat::Rgba8Unorm;
 		};
 		std::unordered_map<RenderTextureIdentity, TextureEntry, RenderTextureIdentityHash> Textures;
+		std::unordered_map<ObjectId, RenderAnimationPoseUpdate> AnimationPoses;
+		// Validation scratch is retained so a steady pose-only publication does not
+		// allocate merely to detect duplicate pose operations.
+		std::vector<ObjectId> TouchedPoseScratch;
 		RenderPublicationId LastPublicationId = InvalidRenderPublicationId;
 		RenderFrameState Frame;
 		std::shared_ptr<const RenderUiFrame> Ui = std::make_shared<const RenderUiFrame>();

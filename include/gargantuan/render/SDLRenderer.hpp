@@ -16,6 +16,9 @@ namespace gargantuan {
 		bool Offscreen = false;
 		bool WaitForGpuCompletion = false;
 		bool DebugDevice = true;
+		std::uint32_t InjectPaletteUploadFailures = 0;
+		std::uint32_t InjectShaderCreationFailures = 0;
+		std::uint32_t InjectPipelineCreationFailures = 0;
 	};
 
 	struct SDLRendererMetrics {
@@ -35,13 +38,32 @@ namespace gargantuan {
 		std::uint64_t UiBatches = 0;
 		std::uint64_t ScissorChanges = 0;
 		std::uint64_t PipelineSwitches = 0;
+		std::uint64_t PipelineCreations = 0;
+		std::uint64_t ShaderCreations = 0;
+		std::uint64_t EnvironmentApplications = 0;
+		std::uint64_t SkyDraws = 0;
+		std::uint64_t GpuSkinningRigs = 0;
+		std::uint64_t CpuFallbackRigs = 0;
+		std::uint64_t PaletteBufferCreations = 0;
+		std::uint64_t PaletteTransferBufferCreations = 0;
+		std::uint64_t PaletteUploads = 0;
+		std::uint64_t PaletteUploadBytes = 0;
+		std::uint64_t PaletteResourceReleases = 0;
+		std::uint64_t PaletteScratchAllocations = 0;
+		std::uint64_t FallbackTransitions = 0;
+		std::uint64_t StalePoseDrops = 0;
+		std::uint64_t SkinnedSourceResourceCreations = 0;
+		std::uint64_t CpuSkinnedVertexUploads = 0;
+		std::uint64_t MainShadowPoseMismatches = 0;
 		std::uint64_t CpuProjectionNanoseconds = 0;
+		std::uint64_t CpuVisibilityNanoseconds = 0;
 		std::uint64_t CpuMeshTransferNanoseconds = 0;
 		std::uint64_t CpuTextureTransferNanoseconds = 0;
 		std::uint64_t CpuUiPreparationNanoseconds = 0;
 		std::uint64_t CpuSubmissionNanoseconds = 0;
 		std::uint64_t GpuCompletionWaitNanoseconds = 0;
 		std::uint64_t LastProjectionNanoseconds = 0;
+		std::uint64_t LastVisibilityNanoseconds = 0;
 		std::uint64_t LastMeshTransferNanoseconds = 0;
 		std::uint64_t LastTextureTransferNanoseconds = 0;
 		std::uint64_t LastUiPreparationNanoseconds = 0;
@@ -59,6 +81,8 @@ namespace gargantuan {
 		void Draw(RenderPublicationPtr Publication) override;
 		void Resize(int WidthValue, int HeightValue) override;
 		void Destroy() override;
+		[[nodiscard]] RendererCapabilities GetCapabilities() const override { return {true, true}; }
+		[[nodiscard]] RenderAnimationVisibilityFeedback GetAnimationVisibilityFeedback() const override;
 		[[nodiscard]] std::string GetDriverName() const;
 		[[nodiscard]] SDLRendererMetrics GetMetrics() const;
 		void WaitForIdle();

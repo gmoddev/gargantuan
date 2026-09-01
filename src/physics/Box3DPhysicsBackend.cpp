@@ -7,6 +7,7 @@
 #include <box3d/types.h>
 
 #include <algorithm>
+#include <array>
 #include <cfloat>
 #include <cmath>
 #include <limits>
@@ -263,7 +264,8 @@ namespace gargantuan {
 				};
 				struct PlaneContext {
 					const Box3DPhysicsBackend *Self = nullptr;
-					std::vector<b3CollisionPlane> Planes;
+					std::array<b3CollisionPlane, MaximumKinematicCollisionPlanes> Planes{};
+					std::size_t PlaneCount = 0;
 					glm::vec3 ContactNormal{0.0f};
 					glm::vec3 FloorNormal{0.0f};
 					float ContactScore = 1.0f;
@@ -272,7 +274,6 @@ namespace gargantuan {
 					bool Truncated = false;
 				} Context;
 				Context.Self = this;
-				Context.Planes.reserve(MaximumKinematicCollisionPlanes);
 				Context.MotionDirection = Request.Translation == glm::vec3(0.0f) ? glm::vec3(0.0f)
 																				 : glm::normalize(Request.Translation);
 
@@ -284,16 +285,16 @@ namespace gargantuan {
 						const auto *Record = Context->Self->FindBody(*Owner);
 						if (!Record || !Record->Description.CanCollide) return true;
 						for (int Index = 0; Index < PlaneCount; ++Index) {
-							if (Context->Planes.size() == MaximumKinematicCollisionPlanes) {
+							if (Context->PlaneCount == MaximumKinematicCollisionPlanes) {
 								Context->Truncated = true;
 								return false;
 							}
-							Context->Planes.push_back({
+							Context->Planes[Context->PlaneCount++] = {
 								.plane = Planes[Index].plane,
 								.pushLimit = FLT_MAX,
 								.push = 0.0f,
 								.clipVelocity = true,
-							});
+							};
 							const auto Normal = Box3DConversions::FromBox3(Planes[Index].plane.normal);
 							if (Normal.y > Context->FloorScore) {
 								Context->FloorScore = Normal.y;
@@ -308,7 +309,7 @@ namespace gargantuan {
 						return true;
 					};
 				auto GatherPlanes = [&](const glm::vec3 &Position) {
-					Context.Planes.clear();
+					Context.PlaneCount = 0;
 					Context.ContactNormal = {};
 					Context.FloorNormal = {};
 					Context.ContactScore = 1.0f;
@@ -325,14 +326,14 @@ namespace gargantuan {
 				constexpr float MotionToleranceSquared = 0.0001f;
 				for (std::size_t Iteration = 0; Iteration < MaximumKinematicMotionIterations; ++Iteration) {
 					GatherPlanes(CurrentPosition);
-					Collided = Collided || !Context.Planes.empty();
+					Collided = Collided || Context.PlaneCount != 0;
 					PlanesTruncated = PlanesTruncated || Context.Truncated;
 					const auto TargetDelta = TargetPosition - CurrentPosition;
 					const auto SolvedDelta = Box3DConversions::FromBox3(
 						b3SolvePlanes(
 							Box3DConversions::ToBox3(TargetDelta),
 							Context.Planes.data(),
-							static_cast<int>(Context.Planes.size())
+							static_cast<int>(Context.PlaneCount)
 						).delta
 					);
 					if (glm::dot(SolvedDelta, SolvedDelta) < MotionToleranceSquared) break;
@@ -359,17 +360,17 @@ namespace gargantuan {
 				}
 
 				GatherPlanes(CurrentPosition);
-				Collided = Collided || !Context.Planes.empty();
+				Collided = Collided || Context.PlaneCount != 0;
 				PlanesTruncated = PlanesTruncated || Context.Truncated;
-				if (!Context.Planes.empty()) {
+				if (Context.PlaneCount != 0) {
 					const auto Correction = Box3DConversions::FromBox3(
-						b3SolvePlanes(b3Vec3_zero, Context.Planes.data(), static_cast<int>(Context.Planes.size())).delta
+						b3SolvePlanes(b3Vec3_zero, Context.Planes.data(), static_cast<int>(Context.PlaneCount)).delta
 					);
 					CurrentPosition += Correction;
 					Result.Velocity = Box3DConversions::FromBox3(b3ClipVector(
 						Box3DConversions::ToBox3(Request.Velocity),
 						Context.Planes.data(),
-						static_cast<int>(Context.Planes.size())
+						static_cast<int>(Context.PlaneCount)
 					));
 				}
 				Result.Position = CurrentPosition;
@@ -379,6 +380,109 @@ namespace gargantuan {
 				Result.HasFloor = Context.FloorScore > 0.0f;
 				Result.Collided = Collided;
 				Result.PlanesTruncated = PlanesTruncated;
+				return Result;
+			}
+
+			[[nodiscard]] PhysicsRaycastResult Raycast(const PhysicsRaycastRequest &Request) const override {
+				PhysicsRaycastResult Result;
+				if (!b3World_IsValid(World)) {
+					Result.Status = PhysicsOperationStatus::BackendFailure;
+					Result.Message = "Physics world is unavailable";
+					return Result;
+				}
+				const float Distance = glm::length(Request.Direction);
+				if (!IsFinite(Request.Origin) || !IsFinite(Request.Direction) || !std::isfinite(Distance) ||
+					Distance < MinimumRaycastDistance || Distance > MaximumRaycastDistance ||
+					Request.Filter.Bodies.size() > MaximumRaycastFilterBodies) {
+					Result.Status = PhysicsOperationStatus::InvalidDescription;
+					Result.Message = "Physics raycast request is invalid or exceeds a query bound";
+					return Result;
+				}
+
+				struct RayHit {
+					PhysicsBodyId Body{};
+					glm::vec3 Position{0.0f};
+					glm::vec3 Normal{0.0f};
+					float Fraction = 0.0f;
+				};
+				struct RayContext {
+					const Box3DPhysicsBackend *Self = nullptr;
+					const PhysicsQueryFilter *Filter = nullptr;
+					std::vector<RayHit> Hits;
+					bool Truncated = false;
+				} Context{.Self = this, .Filter = &Request.Filter};
+				Context.Hits.reserve(std::min<std::size_t>(BodySlots.size(), MaximumRaycastCandidates));
+
+				auto CollectHit = [](b3ShapeId Shape,
+									 b3Pos Point,
+									 b3Vec3 Normal,
+									 float Fraction,
+									 std::uint64_t,
+									 int,
+									 int,
+									 void *RawContext) {
+					auto *Context = static_cast<RayContext *>(RawContext);
+					auto Owner = Context->Self->FindShapeOwner(Shape);
+					if (!Owner) return 1.0f;
+					const auto *Record = Context->Self->FindBody(*Owner);
+					if (!Record || !Record->Description.CanCollide) return 1.0f;
+					const bool Listed = std::binary_search(
+						Context->Filter->Bodies.begin(), Context->Filter->Bodies.end(), *Owner
+					);
+					const bool Accepted = Context->Filter->Type == PhysicsQueryFilterType::Include ? Listed : !Listed;
+					if (!Accepted) return 1.0f;
+					if (Context->Hits.size() == MaximumRaycastCandidates) {
+						Context->Truncated = true;
+						return 0.0f;
+					}
+					Context->Hits.push_back({
+						.Body = *Owner,
+						.Position =
+							{static_cast<float>(Point.x), static_cast<float>(Point.y), static_cast<float>(Point.z)},
+						.Normal = Box3DConversions::FromBox3(Normal),
+						.Fraction = Fraction,
+					});
+					return 1.0f;
+				};
+
+				(void)b3World_CastRay(
+					World,
+					b3Pos{Request.Origin.x, Request.Origin.y, Request.Origin.z},
+					Box3DConversions::ToBox3(Request.Direction),
+					b3DefaultQueryFilter(),
+					CollectHit,
+					&Context
+				);
+				if (Context.Truncated) {
+					Result.Status = PhysicsOperationStatus::BackendFailure;
+					Result.Message = "Physics raycast candidate limit reached";
+					Result.CandidatesTruncated = true;
+					return Result;
+				}
+				if (Context.Hits.empty()) return Result;
+
+				std::ranges::sort(Context.Hits, [](const RayHit &Left, const RayHit &Right) {
+					if (Left.Fraction != Right.Fraction) return Left.Fraction < Right.Fraction;
+					return Left.Body < Right.Body;
+				});
+				Result.Candidates.reserve(Context.Hits.size());
+				for (const auto &Hit : Context.Hits) {
+					const float NormalLength = glm::length(Hit.Normal);
+					if (!IsFinite(Hit.Position) || !IsFinite(Hit.Normal) || !std::isfinite(Hit.Fraction) ||
+						Hit.Fraction < 0.0f || Hit.Fraction > 1.0f || !std::isfinite(NormalLength) ||
+						NormalLength < MinimumRaycastDistance) {
+						Result.Status = PhysicsOperationStatus::BackendFailure;
+						Result.Message = "Physics backend returned an invalid raycast hit";
+						Result.Candidates.clear();
+						return Result;
+					}
+					Result.Candidates.push_back({
+						.Body = Hit.Body,
+						.Position = Hit.Position,
+						.Normal = Hit.Normal / NormalLength,
+						.Distance = Hit.Fraction * Distance,
+					});
+				}
 				return Result;
 			}
 

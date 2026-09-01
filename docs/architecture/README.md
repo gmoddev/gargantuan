@@ -101,6 +101,7 @@ The following documents describe recently implemented, source-verified slices:
 - [Platform and input boundary](../../devdocs/CurrentArchitecture/PlatformInputBoundary.md)
 - [Player runtime](../../devdocs/CurrentArchitecture/PlayerRuntime.md)
 - [Entitlement service](../../devdocs/CurrentArchitecture/EntitlementService.md)
+- [Backend Provider Integration Foundation 1](../../devdocs/CurrentArchitecture/BackendProviderIntegration1.md)
 - [Renderer backend boundary](../../devdocs/CurrentArchitecture/RendererBackendBoundary.md)
 - [Renderer Foundation 2 accepted architecture](../../devdocs/CurrentArchitecture/RendererFoundation2.md)
 - [Renderer Foundation 2C final backend decision](../../devdocs/CurrentArchitecture/RendererFoundation2C.md)
@@ -135,6 +136,8 @@ a goal; each migration must verify claims against current code and tests.
 
 - [Future architecture](../src/content/docs/developing/future-architecture.mdx)
   is the broad accepted direction, with implementation status stated per section.
+- [Future architecture concerns](../src/content/docs/developing/future-architecture-concerns.mdx)
+  is a non-normative, evidence-backed risk register for the five-repository system.
 - [Game networking architecture](../src/content/docs/developing/networking-architecture.mdx)
   records accepted boundaries and the evidence-backed GNS transport selection;
   gameplay networking layers remain deferred.

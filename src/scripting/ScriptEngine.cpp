@@ -1,5 +1,6 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/Log.hpp"
+#include "gargantuan/animation/AnimationTrack.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/classes/Script.hpp"
@@ -8,6 +9,7 @@
 #include "gargantuan/datatypes/Color3.hpp"
 #include "gargantuan/datatypes/Enum.hpp"
 #include "gargantuan/datatypes/Random.hpp"
+#include "gargantuan/datatypes/RaycastParams.hpp"
 #include "gargantuan/datatypes/Rect.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
 #include "gargantuan/datatypes/TweenInfo.hpp"
@@ -44,6 +46,7 @@ namespace gargantuan {
 	};
 
 	static const Lib SCRIPT_LIBS[] = {
+		{"AnimationTrack", nullptr, AnimationTrack::CreateUserdataMetatable},
 		{"Axes", OpenLibAxes, Axes::CreateUserdataMetatable},
 		{"CFrame", OpenLibCFrame, CFrame::CreateUserdataMetatable},
 		{"Color3", OpenLibColor3, Color3::CreateUserdataMetatable},
@@ -58,7 +61,7 @@ namespace gargantuan {
 		// {"NumberSequence", OpenLibNumberSequence, NumberSequence::CreateUserdataMetatable},
 		// {"NumberSequenceKeypoint", OpenLibNumberSequenceKeypoint, NumberSequenceKeypoint::CreateUserdataMetatable},
 		{"Random", OpenLibRandom, Random::CreateUserdataMetatable},
-		// {"RaycastParams", OpenLibRaycastParams},
+		{"RaycastParams", OpenLibRaycastParams, RaycastParams::CreateUserdataMetatable},
 		{"Rect", nullptr, Rect::CreateUserdataMetatable},
 		// {"Region3", OpenLibRegion3, Region3::CreateUserdataMetatable},
 		{"UDim", OpenLibUDim, UDim::CreateUserdataMetatable},
@@ -253,5 +256,24 @@ namespace gargantuan {
 				break;
 			}
 		}
+	}
+
+	void ScriptEngine::RunBootstrapScript(const std::shared_ptr<Script> &ScriptValue) {
+		if (!ScriptValue || ScriptValue->GetDestroyed() || ScriptValue->IsDestroying()) return;
+		ManagedScripts.emplace_back(ScriptValue);
+		const auto Status = ScriptValue->Step(L);
+		if (Status == ScriptStatus::Error) {
+			LOG_CRITICAL(
+				Lua,
+				"[Runtime:Luau] [%s] %s",
+				ScriptValue->GetFullName().c_str(),
+				ScriptValue->ErrorMessage.c_str()
+			);
+			if (RuntimeDiagnostic)
+				RuntimeDiagnostic(
+					"Error", "[" + ScriptValue->GetFullName() + "] " + ScriptValue->ErrorMessage);
+		} else if (Status == ScriptStatus::Finished && RuntimeDiagnostic)
+			RuntimeDiagnostic("Information", "[" + ScriptValue->GetFullName() + "] completed");
+		ScriptQueue.erase(ScriptValue);
 	}
 } // namespace gargantuan

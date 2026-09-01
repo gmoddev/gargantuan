@@ -5,10 +5,12 @@
 #include "render/sdl/SDLMeshCache.hpp"
 #include "render/sdl/SDLPipelineBuilder.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
+#include "render/sdl/SDLSkinPaletteCache.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_gpu.h>
+#include <cmath>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <memory>
@@ -24,26 +26,32 @@ namespace gargantuan {
 			glm::mat4 PartMatrix;
 		};
 
-		ShadowPass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat) {
+		ShadowPass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat, SDLRendererMetrics *Metrics) {
 			(void)swapchainFormat;
 			Shader.VertexFilepath = GetSDLShaderPath("shadow.vert");
 			Shader.VertexUniformBufferCount = 1;
+			Shader.VertexStorageBufferCount = 1;
 			Shader.FragmentFilepath = GetSDLShaderPath("shadow.frag");
-			Shader.Init(gpu);
+			Shader.Init(gpu, Metrics);
 			Pipeline = SDLPipelineBuilder()
 						   .SetVertexShader(Shader.VertexShader)
 						   .SetFragmentShader(Shader.FragmentShader)
 						   .SetColorEnabled(false)
 						   .SetDepthEnabled(true)
 						   .SetDepthFormat(SDL_GPU_TEXTUREFORMAT_D32_FLOAT)
-						   .Build(gpu);
+						   .Build(gpu, Metrics);
 		};
 
 		SDL_GPURenderPass *Draw(SDL_GPUDevice *gpu, SDLFrameContext &context) override {
 			(void)gpu;
+			const auto &Environment = context.Projection.GetFrame().Environment;
 			glm::mat4 shadowProjection = glm::ortho<float>(-30.0f, 30.0f, -30.0f, 30.0f, -50.0f, 150.0f);
-			glm::vec3 lightPosition = glm::normalize(context.Projection.GetFrame().LightDirection) * 40.0f;
-			glm::mat4 shadowView = glm::lookAt(lightPosition, glm::vec3(0), glm::vec3(0, 1, 0));
+			const auto SunDirection = glm::normalize(Environment.SunDirection);
+			const auto Up = std::abs(glm::dot(SunDirection, glm::vec3(0.0f, 1.0f, 0.0f))) > 0.99f
+								? glm::vec3(0.0f, 0.0f, 1.0f)
+								: glm::vec3(0.0f, 1.0f, 0.0f);
+			glm::vec3 lightPosition = SunDirection * 40.0f;
+			glm::mat4 shadowView = glm::lookAt(lightPosition, glm::vec3(0), Up);
 			glm::mat4 shadowMatrix = shadowProjection * shadowView;
 			context.ShadowMatrix = shadowMatrix;
 
@@ -57,6 +65,7 @@ namespace gargantuan {
 			};
 
 			SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(context.Commands, nullptr, 0, &depthTarget);
+			if (Environment.SunIntensity <= 0.0f) return pass;
 			SDL_BindGPUGraphicsPipeline(pass, Pipeline);
 			if (context.Metrics) ++context.Metrics->PipelineSwitches;
 
@@ -89,6 +98,11 @@ namespace gargantuan {
 
 				SDL_GPUBufferBinding indexBinding{.buffer = mesh->IndexBuffer, .offset = 0};
 				SDL_BindGPUIndexBuffer(pass, &indexBinding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+				const auto Palette = context.SkinPalettes.Find(
+					item.Object, context.Projection.GetAnimationPose(item.Object));
+				auto *PaletteBuffer = Palette.Buffer;
+				SDL_BindGPUVertexStorageBuffers(pass, 0, &PaletteBuffer, 1);
+				context.ShadowPoseRevisions.insert_or_assign(item.Object, Palette.PoseRevision);
 
 				SDL_DrawGPUIndexedPrimitives(pass, mesh->IndexCount, 1, 0, 0, 0);
 				if (context.Metrics) ++context.Metrics->DrawCalls;
@@ -98,8 +112,10 @@ namespace gargantuan {
 		};
 	};
 
-	std::unique_ptr<SDLRenderPass> CreateShadowPass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat) {
-		return std::make_unique<ShadowPass>(gpu, swapchainFormat);
+	std::unique_ptr<SDLRenderPass> CreateShadowPass(
+		SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat, SDLRendererMetrics *Metrics
+	) {
+		return std::make_unique<ShadowPass>(gpu, swapchainFormat, Metrics);
 	}
 
 } // namespace gargantuan

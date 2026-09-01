@@ -5,11 +5,13 @@
 #include "gargantuan/Log.hpp"
 #include "render/sdl/SDLMeshCache.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
+#include "render/sdl/SDLSkinPaletteCache.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_gpu.h>
 
+#include <atomic>
 #include <chrono>
 #include <format>
 #include <stdexcept>
@@ -25,6 +27,13 @@ namespace gargantuan {
 				std::chrono::duration_cast<std::chrono::nanoseconds>(Duration).count()
 			);
 		}
+
+		std::uint64_t NextVisibilityGeneration() {
+			static std::atomic<std::uint64_t> Next{1};
+			const auto Result = Next.fetch_add(1, std::memory_order_relaxed);
+			if (Result == 0) throw std::overflow_error("Renderer visibility generation exhausted");
+			return Result;
+		}
 	}
 
 	void BaseRenderer::Draw(RenderSnapshotPtr Snapshot) {
@@ -33,8 +42,9 @@ namespace gargantuan {
 		Publication->Id = Snapshot->Id;
 		Publication->FullResync = true;
 		Publication->Frame = {
-			Snapshot->ViewportWidth, Snapshot->ViewportHeight, 1.0f, Snapshot->Camera, Snapshot->LightDirection,
+			Snapshot->ViewportWidth, Snapshot->ViewportHeight, 1.0f, Snapshot->Camera, Snapshot->Environment,
 		};
+		Publication->EnvironmentChanged = true;
 		Publication->Diagnostics = Snapshot->Diagnostics;
 		Publication->Creates.reserve(Snapshot->Items.size());
 		for (const auto &Item : Snapshot->Items) {
@@ -61,14 +71,24 @@ namespace gargantuan {
 		std::vector<std::unique_ptr<SDLRenderPass>> RenderPasses;
 		std::unique_ptr<SDLMeshCache> MeshResources;
 		std::unique_ptr<SDLTextureCache> TextureResources;
+		std::unique_ptr<SDLSkinPaletteCache> SkinPalettes;
 		RenderProjection Projection;
+		std::vector<ObjectId> VisibleAnimationObjects;
+		std::uint64_t VisibilityGeneration = 0;
+		RenderPublicationId VisibilityPublication = InvalidRenderPublicationId;
+		bool VisibilityComplete = false;
+		std::unordered_map<ObjectId, std::uint64_t> ShadowPoseRevisions;
 		SDLRendererMetrics Metrics;
+		std::uint32_t RemainingPaletteUploadFailures = 0;
+		std::uint32_t RemainingShaderCreationFailures = 0;
+		std::uint32_t RemainingPipelineCreationFailures = 0;
 		bool RequiresFullResync = false;
 	};
 
 	const std::vector<SDLRenderPassConstructor> &GetSDLRenderPassConstructors() {
 		static const std::vector<SDLRenderPassConstructor> Constructors{
 			CreateShadowPass,
+			CreateSkyPass,
 			CreateOpaquePass,
 			CreateGuiPass,
 		};
@@ -84,6 +104,11 @@ namespace gargantuan {
 			SDL_GPU_SHADERFORMAT_MSL;
 
 		State->Options = Options;
+		State->VisibilityGeneration = NextVisibilityGeneration();
+		State->VisibleAnimationObjects.reserve(4'096);
+		State->RemainingPaletteUploadFailures = Options.InjectPaletteUploadFailures;
+		State->RemainingShaderCreationFailures = Options.InjectShaderCreationFailures;
+		State->RemainingPipelineCreationFailures = Options.InjectPipelineCreationFailures;
 		State->Gpu = SDL_CreateGPUDevice(ShaderFormats, Options.DebugDevice, nullptr);
 		if (!State->Gpu) throw std::runtime_error(std::format("Failed to create GPU device: {}", SDL_GetError()));
 
@@ -98,6 +123,8 @@ namespace gargantuan {
 			} else State->SwapchainFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 			State->MeshResources = std::make_unique<SDLMeshCache>(State->Gpu, &State->Metrics);
 			State->TextureResources = std::make_unique<SDLTextureCache>(State->Gpu, &State->Metrics);
+			State->SkinPalettes = std::make_unique<SDLSkinPaletteCache>(
+				State->Gpu, &State->Metrics, &State->RemainingPaletteUploadFailures);
 
 			SDL_GPUTextureCreateInfo ShadowMapInfo{
 				.type = SDL_GPU_TEXTURETYPE_2D,
@@ -130,8 +157,17 @@ namespace gargantuan {
 			Resize(InitialWidth, InitialHeight);
 
 			for (const auto &Constructor : GetSDLRenderPassConstructors()) {
-				auto Pass = Constructor(State->Gpu, State->SwapchainFormat);
+				if (State->RemainingShaderCreationFailures > 0) {
+					--State->RemainingShaderCreationFailures;
+					throw std::runtime_error("[Render:Shader] injected shader creation failure");
+				}
+				auto Pass = Constructor(State->Gpu, State->SwapchainFormat, &State->Metrics);
 				if (!Pass) throw std::runtime_error("Failed to construct renderer pass");
+				if (State->RemainingPipelineCreationFailures > 0) {
+					--State->RemainingPipelineCreationFailures;
+					Pass->Destroy(State->Gpu);
+					throw std::runtime_error("[Render:Pipeline] injected pipeline creation failure");
+				}
 				State->RenderPasses.push_back(std::move(Pass));
 			}
 		} catch (...) {
@@ -144,6 +180,8 @@ namespace gargantuan {
 
 	void SDLRenderer::Destroy() {
 		if (!State) return;
+		State->VisibilityComplete = false;
+		State->VisibleAnimationObjects.clear();
 		if (State->Gpu) SDL_WaitForGPUIdle(State->Gpu);
 		if (State->MeshResources) {
 			State->MeshResources->Destroy();
@@ -152,6 +190,10 @@ namespace gargantuan {
 		if (State->TextureResources) {
 			State->TextureResources->Destroy();
 			State->TextureResources.reset();
+		}
+		if (State->SkinPalettes) {
+			State->SkinPalettes->Destroy();
+			State->SkinPalettes.reset();
 		}
 		for (auto &Pass : State->RenderPasses) if (Pass) Pass->Destroy(State->Gpu);
 		State->RenderPasses.clear();
@@ -178,24 +220,32 @@ namespace gargantuan {
 	void SDLRenderer::Draw(RenderPublicationPtr Publication) {
 		if (!Publication) throw std::invalid_argument("SDLRenderer requires an immutable RenderPublication");
 		if (!State || !State->Gpu || (!State->Options.Offscreen && !State->Window) || !State->MeshResources ||
-			!State->TextureResources)
+			!State->TextureResources || !State->SkinPalettes)
 			throw std::logic_error("SDLRenderer is not initialized");
 		if (State->RequiresFullResync && !Publication->FullResync)
 			throw std::logic_error("SDLRenderer requires a full RenderPublication after resource recovery");
 		State->Metrics.LastProjectionNanoseconds = 0;
+		State->Metrics.LastVisibilityNanoseconds = 0;
 		State->Metrics.LastMeshTransferNanoseconds = 0;
 		State->Metrics.LastTextureTransferNanoseconds = 0;
 		State->Metrics.LastUiPreparationNanoseconds = 0;
 		State->Metrics.LastSubmissionNanoseconds = 0;
 		State->Metrics.LastGpuCompletionWaitNanoseconds = 0;
 		try {
+			if (!Publication->FullResync) for (const auto &Update : Publication->AnimationPoseUpdates) {
+				const auto *Existing = State->Projection.GetAnimationPose(Update.Object);
+				if (Existing && Update.PoseRevision <= Existing->PoseRevision)
+					++State->Metrics.StalePoseDrops;
+			}
 			const auto ProjectionStart = Clock::now();
-			(void)State->Projection.Apply(*Publication);
+			const auto Changes = State->Projection.Apply(*Publication);
+			State->Metrics.EnvironmentApplications += Changes.EnvironmentsUpdated;
 			State->Metrics.LastProjectionNanoseconds = Nanoseconds(Clock::now() - ProjectionStart);
 			State->Metrics.CpuProjectionNanoseconds += State->Metrics.LastProjectionNanoseconds;
 			const auto MeshStart = Clock::now();
 			State->MeshResources->ApplyPublication(*Publication);
 			State->MeshResources->UploadToGpu();
+			State->SkinPalettes->ApplyPublication(*Publication);
 			State->Metrics.LastMeshTransferNanoseconds = Nanoseconds(Clock::now() - MeshStart);
 			State->Metrics.CpuMeshTransferNanoseconds += State->Metrics.LastMeshTransferNanoseconds;
 			const auto TextureStart = Clock::now();
@@ -203,13 +253,27 @@ namespace gargantuan {
 			State->Metrics.LastTextureTransferNanoseconds = Nanoseconds(Clock::now() - TextureStart);
 			State->Metrics.CpuTextureTransferNanoseconds += State->Metrics.LastTextureTransferNanoseconds;
 			State->RequiresFullResync = false;
+			if (Publication->FullResync) State->ShadowPoseRevisions.clear();
+			for (const auto &Remove : Publication->Removes)
+				State->ShadowPoseRevisions.erase(Remove.Object);
 		} catch (...) {
 			State->Projection.Clear();
 			State->MeshResources->Destroy();
 			State->TextureResources->Destroy();
+			State->SkinPalettes->Destroy();
+			State->ShadowPoseRevisions.clear();
+			State->VisibilityComplete = false;
+			State->VisibleAnimationObjects.clear();
 			State->RequiresFullResync = true;
 			throw;
 		}
+		const auto VisibilityStart = Clock::now();
+		State->VisibilityComplete = State->Projection.BuildAnimationVisibilityFeedback(
+			State->VisibleAnimationObjects, 4'096
+		);
+		State->VisibilityPublication = State->Projection.GetLastPublicationId();
+		State->Metrics.LastVisibilityNanoseconds = Nanoseconds(Clock::now() - VisibilityStart);
+		State->Metrics.CpuVisibilityNanoseconds += State->Metrics.LastVisibilityNanoseconds;
 		if (!State->DepthTexture || !State->ShadowMapTexture) return;
 
 		const auto SubmissionStart = Clock::now();
@@ -219,7 +283,14 @@ namespace gargantuan {
 			return;
 		}
 
-		SDLFrameContext Frame(State->Projection, *State->MeshResources);
+		State->Metrics.GpuSkinningRigs = State->SkinPalettes->GetGpuRigCount();
+		State->Metrics.CpuFallbackRigs = 0;
+		for (const auto &[Object, Pose] : State->Projection.GetAnimationPoses()) {
+			(void)Object;
+			if (Pose.Mode == RenderAnimationSkinningMode::CpuFallback) ++State->Metrics.CpuFallbackRigs;
+		}
+		SDLFrameContext Frame(
+			State->Projection, *State->MeshResources, *State->SkinPalettes, State->ShadowPoseRevisions);
 		Frame.Commands = Commands;
 		Frame.DepthTexture = State->DepthTexture;
 		Frame.ShadowMapTexture = State->ShadowMapTexture;
@@ -322,6 +393,16 @@ namespace gargantuan {
 
 	SDLRendererMetrics SDLRenderer::GetMetrics() const {
 		return State ? State->Metrics : SDLRendererMetrics{};
+	}
+
+	RenderAnimationVisibilityFeedback SDLRenderer::GetAnimationVisibilityFeedback() const {
+		if (!State) return {};
+		return {
+			State->VisibilityGeneration,
+			State->VisibilityPublication,
+			State->VisibilityComplete,
+			State->VisibleAnimationObjects,
+		};
 	}
 
 	void SDLRenderer::WaitForIdle() {

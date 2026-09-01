@@ -1,5 +1,6 @@
 #include "gargantuan/Engine.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/MeshPart.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/Project.hpp"
 #include "gargantuan/packaging/PackageBuilder.hpp"
@@ -100,6 +101,23 @@ namespace {
 	void ExpectInvalid(const std::filesystem::path &Root, std::string_view Message) {
 		Require(HasError(PackageBuilder::Validate(Root)), Message);
 	}
+
+	void RequireNoPrivateBackendArtifacts(const std::filesystem::path &Root) {
+		for (const auto &Entry : std::filesystem::recursive_directory_iterator(Root)) {
+			auto Relative = Entry.path().lexically_relative(Root).generic_string();
+			std::ranges::transform(Relative, Relative.begin(), [](unsigned char Character) {
+				return static_cast<char>(std::tolower(Character));
+			});
+			Require(
+				Relative.find("gargantuan-node") == std::string::npos &&
+					Relative.find("nodeentitlement") == std::string::npos &&
+					Relative.find("node_entitlement") == std::string::npos &&
+					Relative.find("private-node-entitlements") == std::string::npos &&
+					Relative.find("entitlements.grpc.pb") == std::string::npos && !Relative.ends_with(".proto"),
+				"generic package included a private backend adapter, schema, or configuration artifact"
+			);
+		}
+	}
 }
 
 int main() {
@@ -146,6 +164,19 @@ int main() {
 					Asset.size() == 8,
 				"runtime asset catalog leaked authoring provenance"
 			);
+		Require(std::ranges::any_of(RuntimeCatalog["Assets"], [](const Json &Asset) {
+			return Asset.value("Kind", "") == "Audio" &&
+				Asset.value("Reference", "") == "asset://a0d10f78c368437daac002a4e59fdd64";
+		}), "FirstCompleteGame canonical Audio asset is missing from the runtime package closure");
+		auto AnimationAsset = std::ranges::find_if(RuntimeCatalog["Assets"], [](const Json &Asset) {
+			return Asset.value("Kind", "") == "Animation";
+		});
+		Require(AnimationAsset != RuntimeCatalog["Assets"].end() &&
+			(*AnimationAsset)["Dependencies"].size() == 1 &&
+			std::ranges::any_of(RuntimeCatalog["Assets"], [&](const Json &Asset) {
+				return Asset.value("Kind", "") == "Mesh" &&
+				Asset.value("AssetId", "") == (*AnimationAsset)["Dependencies"][0].get<std::string>();
+			}), "FirstCompleteGame Animation and its compatible skinned Mesh are not a closed package dependency");
 
 		const auto ReleaseA = Workspace.Root / "ReleaseA";
 		const auto ReleaseB = Workspace.Root / "ReleaseB";
@@ -168,6 +199,7 @@ int main() {
 			"package size breakdown does not sum to total bytes"
 		);
 		Require(!HasError(PackageBuilder::Validate(ReleaseA)), "fresh package did not validate");
+		RequireNoPrivateBackendArtifacts(ReleaseA);
 		std::vector<PackageDiagnostic> LoadDiagnostics;
 		auto Loaded = PackageBuilder::Load(ReleaseA, LoadDiagnostics);
 		Require(
@@ -188,9 +220,29 @@ int main() {
 		Engine RuntimeEngine(PackagedWorld, &Renderer);
 		RuntimeEngine.ProcessService->Alive = true;
 		RuntimeEngine.Step();
+		auto InitialRuntimePublication = Renderer.TakeLastPublication();
 		Require(
-			Renderer.TakeLastPublication() != nullptr,
+			InitialRuntimePublication != nullptr,
 			"packaged runtime did not publish its initial assets/scene/GUI frame"
+		);
+		RuntimeEngine.Step();
+		auto AnimationRuntimePublication = Renderer.TakeLastPublication();
+		auto PackagedAnimatedBeacon = std::dynamic_pointer_cast<MeshPart>(
+			PackagedWorld->FindFirstDescendant("AnimatedBeacon")
+		);
+		auto PackagedPose = AnimationRuntimePublication && PackagedAnimatedBeacon
+			? std::ranges::find_if(AnimationRuntimePublication->AnimationPoseUpdates, [&](const auto &Pose) {
+				return Pose.Object == PackagedAnimatedBeacon->GetObjectId();
+			})
+			: decltype(AnimationRuntimePublication->AnimationPoseUpdates)::const_iterator{};
+		Require(AnimationRuntimePublication && PackagedAnimatedBeacon &&
+			PackagedPose != AnimationRuntimePublication->AnimationPoseUpdates.end(),
+			"packaged runtime did not start and publish the canonical animated beacon");
+		Require(
+			PackagedPose->Mode == RenderAnimationSkinningMode::GpuPalette &&
+				!PackagedPose->PosedMesh.IsValid() && PackagedPose->Palette.Entries &&
+				!PackagedPose->Palette.Entries->empty() && AnimationRuntimePublication->MeshVertexUpdates.empty(),
+			"headless packaged runtime must publish a semantic palette without CPU-skinned vertex data"
 		);
 		(void)RuntimeEngine.ProcessEvent(
 			KeyEvent{{1}, PhysicalKey::W, LogicalKey::W, KeyModifier::None, ButtonState::Pressed}

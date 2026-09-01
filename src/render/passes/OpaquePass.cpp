@@ -5,6 +5,7 @@
 #include "render/sdl/SDLMeshCache.hpp"
 #include "render/sdl/SDLPipelineBuilder.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
+#include "render/sdl/SDLSkinPaletteCache.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
 
 #include <SDL3/SDL.h>
@@ -46,23 +47,29 @@ namespace gargantuan {
 			glm::mat4 ViewMatrix;
 			glm::mat4 ProjectionMatrix;
 			glm::mat4 ShadowBiasMatrix;
-			glm::vec4 LightDirection;
+			glm::vec4 SunDirectionIntensity;
+			glm::vec4 AmbientExposure;
+			glm::vec4 SunColorFogEnabled;
+			glm::vec4 FogColorStart;
+			glm::vec4 CameraPositionFogEnd;
 		};
 
 		struct alignas(16) PartUniforms {
 			glm::mat4 ModelMatrix;
+			glm::mat4 NormalMatrix;
 			glm::vec4 Color;
 			glm::vec4 MaterialValues;
 		};
 
-		OpaquePass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat) {
+		OpaquePass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat, SDLRendererMetrics *Metrics) {
 			try {
 				Shader.VertexFilepath = GetSDLShaderPath("opaque.vert");
 				Shader.VertexUniformBufferCount = 2;
+				Shader.VertexStorageBufferCount = 1;
 				Shader.FragmentFilepath = GetSDLShaderPath("opaque.frag");
 				Shader.FragmentUniformBufferCount = 1;
 				Shader.FragmentSamplerCount = 2;
-				Shader.Init(gpu);
+				Shader.Init(gpu, Metrics);
 				auto Builder = SDLPipelineBuilder()
 					.SetVertexShader(Shader.VertexShader)
 					.SetFragmentShader(Shader.FragmentShader)
@@ -71,10 +78,11 @@ namespace gargantuan {
 					.SetBlendingEnabled(true)
 					.SetDepthEnabled(true)
 					.SetDepthFormat(SDL_GPU_TEXTUREFORMAT_D16_UNORM);
-				Pipeline = Builder.Build(gpu);
+				Pipeline = Builder.Build(gpu, Metrics);
 				auto DoubleSidedInfo = Builder.BuildInfo();
 				DoubleSidedInfo.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
 				DoubleSidedPipeline = SDL_CreateGPUGraphicsPipeline(gpu, &DoubleSidedInfo);
+				if (DoubleSidedPipeline && Metrics) ++Metrics->PipelineCreations;
 				SDL_GPUSamplerCreateInfo SamplerInfo{
 					.min_filter = SDL_GPU_FILTER_LINEAR,
 					.mag_filter = SDL_GPU_FILTER_LINEAR,
@@ -107,8 +115,7 @@ namespace gargantuan {
 		SDL_GPURenderPass *Draw(SDL_GPUDevice *gpu, SDLFrameContext &context) override {
 			SDL_GPUColorTargetInfo colorTarget = {
 				.texture = context.SwapchainTexture,
-				.clear_color = SDL_FColor{0.0f, 0.0f, 0.0f, 1.0f},
-				.load_op = SDL_GPU_LOADOP_CLEAR,
+				.load_op = SDL_GPU_LOADOP_LOAD,
 				.store_op = SDL_GPU_STOREOP_STORE,
 			};
 
@@ -131,11 +138,17 @@ namespace gargantuan {
 			SDL_BindGPUGraphicsPipeline(pass, Pipeline);
 			if (context.Metrics) ++context.Metrics->PipelineSwitches;
 
+			const auto &Frame = context.Projection.GetFrame();
+			const auto &Environment = Frame.Environment;
 			WorldUniforms worldUniforms{
-				.ViewMatrix = context.Projection.GetFrame().Camera.ViewMatrix,
-				.ProjectionMatrix = context.Projection.GetFrame().Camera.ProjectionMatrix,
+				.ViewMatrix = Frame.Camera.ViewMatrix,
+				.ProjectionMatrix = Frame.Camera.ProjectionMatrix,
 				.ShadowBiasMatrix = SHADOW_BIAS_MATRIX * context.ShadowMatrix,
-				.LightDirection = glm::vec4(context.Projection.GetFrame().LightDirection, 0.0f),
+				.SunDirectionIntensity = glm::vec4(Environment.SunDirection, Environment.SunIntensity),
+				.AmbientExposure = glm::vec4(Environment.AmbientColor, Environment.ExposureMultiplier),
+				.SunColorFogEnabled = glm::vec4(Environment.SunColor, Environment.Fog.Enabled ? 1.0f : 0.0f),
+				.FogColorStart = glm::vec4(Environment.Fog.Color, Environment.Fog.Start),
+				.CameraPositionFogEnd = glm::vec4(Frame.Camera.Position, Environment.Fog.End),
 			};
 			SDL_PushGPUVertexUniformData(context.Commands, 0, &worldUniforms, sizeof(WorldUniforms));
 			SDL_PushGPUFragmentUniformData(context.Commands, 0, &worldUniforms, sizeof(WorldUniforms));
@@ -162,6 +175,18 @@ namespace gargantuan {
 
 				SDL_GPUBufferBinding indexBinding{.buffer = mesh->IndexBuffer, .offset = 0};
 				SDL_BindGPUIndexBuffer(pass, &indexBinding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+				const auto Palette = context.SkinPalettes.Find(
+					item.Object, context.Projection.GetAnimationPose(item.Object));
+				auto *PaletteBuffer = Palette.Buffer;
+				SDL_BindGPUVertexStorageBuffers(pass, 0, &PaletteBuffer, 1);
+				if (item.CastShadow && Environment.SunIntensity > 0.0f) {
+					const auto ShadowRevision = context.ShadowPoseRevisions.find(item.Object);
+					if (ShadowRevision == context.ShadowPoseRevisions.end() ||
+						ShadowRevision->second != Palette.PoseRevision) {
+						if (context.Metrics) ++context.Metrics->MainShadowPoseMismatches;
+						throw std::logic_error("Opaque and shadow passes resolved different animation pose revisions");
+					}
+				}
 
 				auto DrawPrimitive = [&](std::uint32_t FirstIndex, std::uint32_t IndexCount,
 					const RenderMaterialState &Material) {
@@ -178,6 +203,7 @@ namespace gargantuan {
 					SDL_BindGPUFragmentSamplers(pass, 0, TextureBindings.data(), TextureBindings.size());
 					PartUniforms Uniforms{
 						.ModelMatrix = item.ModelMatrix,
+						.NormalMatrix = glm::transpose(item.InverseModelMatrix),
 						.Color = Material.BaseColorFactor,
 						.MaterialValues = {Material.AlphaCutoff, static_cast<float>(Material.OpacityMode),
 							Material.Metallic, Material.Roughness},
@@ -243,7 +269,9 @@ namespace gargantuan {
 		SDL_GPUSampler *MaterialSampler = nullptr;
 	};
 
-	std::unique_ptr<SDLRenderPass> CreateOpaquePass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat) {
-		return std::make_unique<OpaquePass>(gpu, swapchainFormat);
+	std::unique_ptr<SDLRenderPass> CreateOpaquePass(
+		SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat, SDLRendererMetrics *Metrics
+	) {
+		return std::make_unique<OpaquePass>(gpu, swapchainFormat, Metrics);
 	}
 } // namespace gargantuan

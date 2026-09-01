@@ -6,6 +6,19 @@ defect throughput.
 
 ## Evidence updates
 
+- Animation Foundation 3A establishes a canonical non-Humanoid `Character`,
+  engine-shipped replaceable Luau assembly/locomotion, renderer-neutral root
+  extraction, and collision-authoritative main-thread admission. Headless,
+  offscreen semantic scheduling, loop accumulation, stale jobs, package
+  closure, and 1/10/100/500 plus mixed-policy benchmarks are covered. Network
+  action identity/prediction, motion warping, IK/retargeting, animation graphs,
+  and portal transfer remain future work. The non-normative
+  `SpatialRegionsAndPortalTopology.md` is unchanged.
+- Environment / Lighting Foundation 1 establishes canonical saved Lighting and
+  Sky semantics, renderer-neutral incremental publication, AssetService-owned
+  coherent face residency, and the SDL shadow/Sky/opaque/GUI pipeline. Local
+  lights, atmosphere, probes, HDR color management, and advanced shadows remain
+  Phase 2 renderer expansion rather than implied completion.
 - Standalone Packaging Foundation 1 closes the Windows x64 build-tree/CMake
   usability gap for produced games: Studio and CLI share one PackageBuilder,
   FirstCompleteGame packages into a self-contained hashed directory, and the
@@ -189,6 +202,13 @@ Prioritize from measured creator demand: terrain/large worlds, collaboration,
 mobile, VR, deeper rendering, economy/marketplace integrations, voice/social, and
 cloud services. Each new capability requires schemas, budgets, threat modeling,
 cross-platform tests, and a deprecation/versioning story.
+
+Non-Euclidean world topology is a possible Phase 6 expansion after semantic
+spatial addressing, region streaming, renderer multi-view costs, and
+authoritative multiplayer interest are measured. If creator demand justifies
+it, follow the staged, bounded design in
+[Spatial regions and portal topology](SpatialRegionsAndPortalTopology.md) rather
+than introducing renderer-only portals or a second source of spatial authority.
 
 ## Cross-phase workstreams
 

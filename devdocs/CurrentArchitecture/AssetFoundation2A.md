@@ -22,8 +22,9 @@ related_code:
 
 Foundation 2A extends the single schema-backed `AssetService`; it does not add
 type-specific public services. The exact stable `AssetKind : uint8_t` values are
-`Image = 0`, `Mesh = 1`, `Font = 2`, and `Material = 3`. Retaining the first
-three numeric values is part of artifact version 1 compatibility.
+`Image = 0`, `Mesh = 1`, `Font = 2`, `Material = 3`, and `Audio = 4`. Retaining
+the first three numeric values is part of artifact version 1 compatibility.
+Audio's bounded PCM16/WAV contract is documented in `AudioFoundation1.md`.
 
 One glTF source is a source group containing separately addressable semantic
 assets:
@@ -190,7 +191,8 @@ the geometry/material domains that changed.
 
 Deletion is source-group atomic. It rejects built-ins, in-flight groups, any
 outside catalog dependent, and exact scene references from ImageLabel,
-TextLabel/font use, or MeshPart mesh/material properties. A disappearing child
+TextLabel/font use, MeshPart mesh/material properties, or any of a Sky's six
+Image face properties. A disappearing child
 during reimport applies the same checks. There is no force-delete path and no
 silent dangling reference. Destroying or duplicating a MeshPart affects only
 scene ownership; it never deletes shared asset records.
@@ -224,6 +226,8 @@ rather than being copied into each object every frame.
 Full resync recreates retained mesh/texture resources and all MeshPart objects.
 Incremental mesh reimport updates affected geometry users; image -> material ->
 mesh propagation updates only affected presentation and shared texture state.
+Image content changes also mark exact Sky consumers in the environment domain;
+the environment publisher admits only one coherent six-face revision set.
 Stop and renderer teardown release disposable object/GPU ownership while the
 authoring catalog remains intact.
 
@@ -251,7 +255,7 @@ primary status without vertices or pixels. Compound mutations return nullable
 primary `Asset` plus the complete `Assets` list. Atomic first-import failure has
 no partial asset record; stale reimport returns the previous complete group.
 
-Studio's one Asset Catalog accepts Image, Mesh, Font, and Material. Import now
+Studio's one Asset Catalog accepts Image, Mesh, Font, Material, and Audio. Import now
 offers `.gltf`/`.glb`; Catalog groups generated children by source, shows kind,
 logical key, dependencies, and diagnostics, and reimports/deletes the complete
 source group through the shared command runner. Schema asset-reference editors

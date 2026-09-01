@@ -1,10 +1,15 @@
 #include "gargantuan/Engine.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/Profiler.hpp"
+#include "gargantuan/classes/Attachment.hpp"
+#include "gargantuan/classes/Animator.hpp"
+#include "gargantuan/classes/Character.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/FileLink.hpp"
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/classes/KinematicCharacter.hpp"
 #include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/Sound.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/render/Renderer.hpp"
@@ -23,20 +28,55 @@ namespace gargantuan {
 	Engine::Engine(
 		std::shared_ptr<gargantuan::DataModel> game,
 		BaseRenderer *renderer,
-		std::function<void(std::string, std::string)> RuntimeDiagnostic
+		std::function<void(std::string, std::string)> RuntimeDiagnostic,
+		EngineProviderConfiguration ProviderConfiguration
 	)
-		: DataModel(game), Renderer(renderer), Script(std::make_unique<class ScriptEngine>(game, std::move(RuntimeDiagnostic))),
+		: DataModel(game), Renderer(renderer),
+		  Script(std::make_unique<class ScriptEngine>(game, std::move(RuntimeDiagnostic))),
 		  Workspace(GetService<gargantuan::Workspace>()),
 		  WorldRoot(std::static_pointer_cast<gargantuan::WorldRoot>(Workspace)),
 		  RunService(GetService<gargantuan::RunService>()), ProcessService(GetService<gargantuan::ProcessService>()),
 		  UserInputService(GetService<gargantuan::UserInputService>()), ActionMap(GetService<gargantuan::ActionMap>()),
-		  Assets(GetService<gargantuan::AssetService>()), Interaction(GetService<gargantuan::InteractionService>()),
+		  Assets(GetService<gargantuan::AssetService>()),
+		  Animation(std::make_unique<AnimationRuntime>(
+			  Assets,
+			  [](std::string Code, std::string Message) {
+				  LOG_WARN(App, "[Animation:Runtime] %s: %s", Code.c_str(), Message.c_str());
+			  },
+			  AnimationRuntimeOptions{
+				  .CpuSkinningFallback = Renderer && Renderer->GetCapabilities().Graphical &&
+					  !Renderer->GetCapabilities().GpuSkinning,
+			  }
+		  )),
+		  Spatial(std::make_shared<SemanticSpatialResolver>(
+			  Assets,
+			  Animation.get(),
+			  [](std::string Code, std::string Message) {
+				  LOG_WARN(App, "[Spatial:Semantic] %s: %s", Code.c_str(), Message.c_str());
+			  }
+		  )),
+		  Audio(std::make_unique<AudioRuntime>(
+			  Assets,
+			  ProviderConfiguration.AudioEnabled ? CreateSdlAudioBackend() : nullptr,
+			  [](std::string Code, std::string Message) {
+				  LOG_WARN(App, "[Audio:Runtime] %s: %s", Code.c_str(), Message.c_str());
+			  },
+			  Spatial
+		  )),
+		  Entitlements(GetService<gargantuan::EntitlementService>()),
+		  Interaction(GetService<gargantuan::InteractionService>()), Lighting(GetService<gargantuan::Lighting>()),
 		  Players(GetService<gargantuan::Players>()) {
+		if (ProviderConfiguration.Entitlements &&
+			!Entitlements->ConfigureProvider(std::move(ProviderConfiguration.Entitlements)))
+			LOG_WARN(
+				App, "[Backend:Entitlements] configured provider did not become ready; offline semantics remain active"
+			);
 		const auto DefaultGuiFont = Paths::GetExecutableDirectory() / "runtime" / "GargantuanSans.ttf";
 		ActionMap->AttachInputService(UserInputService);
 		Players->InitializeLocalPlayer();
 		Interaction->AttachRuntime(
-			DataModel, Players, ActionMap, Renderer && dynamic_cast<HeadlessRenderer *>(Renderer) == nullptr
+			DataModel, Players, ActionMap, Spatial,
+			Renderer && dynamic_cast<HeadlessRenderer *>(Renderer) == nullptr
 		);
 		Assets->ConfigureBuiltInFont(DefaultGuiFont);
 		Gui = std::make_unique<GuiRuntime>(DataModel, DefaultGuiFont);
@@ -50,6 +90,11 @@ namespace gargantuan {
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
 				this->Script->ScriptQueue.insert(script);
 			}
+			if (auto SoundValue = std::dynamic_pointer_cast<gargantuan::Sound>(inst)) Audio->RegisterSound(SoundValue);
+			if (auto AnimatorValue = std::dynamic_pointer_cast<gargantuan::Animator>(inst))
+				Animation->RegisterAnimator(AnimatorValue);
+			if (auto AttachmentValue = std::dynamic_pointer_cast<gargantuan::Attachment>(inst))
+				Spatial->RegisterAttachment(AttachmentValue);
 
 			if (auto link = std::dynamic_pointer_cast<gargantuan::FileLink>(inst)) {
 				if (!ProjectSources) {
@@ -75,7 +120,7 @@ namespace gargantuan {
 		});
 		DataModelDestroyingConnection = DataModel->Destroying->Once([this](std::monostate) { Destroy(); });
 
-		Players->StartDefaultRuntime();
+		Script->RunBootstrapScript(Players->StartDefaultRuntime());
 		Interaction->StartDefaultRuntime();
 
 		LOG_INFO(App, "Constructed engine");
@@ -94,6 +139,9 @@ namespace gargantuan {
 		if (Interaction && !Interaction->GetDestroyed()) Interaction->ShutdownRuntime();
 		if (Players && !Players->GetDestroyed()) Players->ShutdownRuntime();
 		if (ActionMap && !ActionMap->GetDestroyed()) ActionMap->Reset();
+		if (Audio) Audio->Shutdown();
+		if (Spatial) Spatial->Shutdown();
+		if (Animation) Animation->Shutdown();
 		if (Gui) Gui->ClearTransientState();
 		Gui.reset();
 		if (Renderer) Renderer->Destroy();
@@ -105,6 +153,10 @@ namespace gargantuan {
 		if (DescendantRemovedConnection) {
 			DescendantRemovedConnection->Disconnect();
 			DescendantRemovedConnection.reset();
+		}
+		if (Entitlements && !Entitlements->GetDestroyed()) {
+			Entitlements->DetachAsyncRuntime();
+			Entitlements->ShutdownProviderRuntime();
 		}
 		Script.reset();
 	}
@@ -143,6 +195,10 @@ namespace gargantuan {
 		return Result;
 	}
 
+	bool Engine::ReplaceEntitlementProvider(std::shared_ptr<IEntitlementProvider> Provider) {
+		return Entitlements && !Entitlements->GetDestroyed() && Entitlements->ConfigureProvider(std::move(Provider));
+	}
+
 	void Engine::Step() {
 		if (!ProcessService->Alive) return;
 		Mutations.Drain();
@@ -160,12 +216,77 @@ namespace gargantuan {
 				WorldRoot->StepPhysics(deltaTime, std::nullopt);
 				Workspace->GetCurrentCamera()->Step(deltaTime);
 				RunService->PostSimulation->Fire(deltaTime);
-				Interaction->Step(CurrentTick);
 			}
 
 			{
 				G_PROFILE("PreRender");
 				RunService->PreRender->Fire(deltaTime);
+				if (Spatial) Spatial->PrepareAnimationRequirements();
+				if (Animation) {
+					AnimationUpdateContext UpdateContext;
+					const auto Capabilities = Renderer ? Renderer->GetCapabilities()
+													   : RendererCapabilities{false, false};
+					UpdateContext.Environment = Capabilities.Graphical ? AnimationRuntimeEnvironment::Graphical
+																	   : AnimationRuntimeEnvironment::Headless;
+					if (Capabilities.Graphical) {
+						const auto CameraValue = Workspace->GetCurrentCamera();
+						UpdateContext.ViewOrigin = CameraValue->GetCFrame().Position;
+						UpdateContext.HasViewOrigin = true;
+						const auto Visibility = Renderer->GetAnimationVisibilityFeedback();
+						UpdateContext.VisibilityGeneration = Visibility.Generation;
+						UpdateContext.VisibilityPublication = Visibility.Publication;
+						UpdateContext.VisibilityComplete = Visibility.Complete;
+						UpdateContext.VisibleObjects = Visibility.VisibleObjects;
+					}
+					if (Spatial) {
+						UpdateContext.SemanticRequirementsComplete = Spatial->AreAnimationRequirementsComplete();
+						UpdateContext.SemanticRequiredObjects = Spatial->GetAnimationRequiredRigs();
+					}
+					Animation->Step(deltaTime, UpdateContext);
+					for (const auto &Request : Animation->GetRootMotionRequests()) {
+						const auto AdmissionStarted = std::chrono::steady_clock::now();
+						++RootMotionMetrics.Requests;
+						auto CharacterValue = Request.Target.lock();
+						if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
+							CharacterValue->GetObjectId() != Request.TargetCharacter ||
+							CharacterValue->GetDataModel() != DataModel) {
+							++RootMotionMetrics.Rejected;
+							RootMotionMetrics.AdmissionCpuNanoseconds += static_cast<std::uint64_t>(
+								std::chrono::duration_cast<std::chrono::nanoseconds>(
+									std::chrono::steady_clock::now() - AdmissionStarted
+								).count()
+							);
+							continue;
+						}
+						const auto Kinematic = std::dynamic_pointer_cast<KinematicCharacter>(CharacterValue);
+						const auto RequestedWorld = CharacterValue->GetCFrame().Rotation * Request.Delta.Translation;
+						auto Result = CharacterValue->AdmitMotion(*WorldRoot, {
+							.Translation = Request.Delta.Translation,
+							.Velocity = Kinematic ? Kinematic->GetVelocity() : glm::vec3(0.0f),
+							.YawRadians = Request.Delta.YawRadians,
+							.Source = CharacterMotionSource::Animation,
+							.LocalSpace = true,
+						});
+						RootMotionMetrics.PhysicsCpuNanoseconds += Result.PhysicsCpuNanoseconds;
+						if (!Result.Succeeded())
+							++RootMotionMetrics.Rejected;
+						else {
+							++RootMotionMetrics.Accepted;
+							if (glm::length(Result.AppliedTranslation - RequestedWorld) > 1.0e-4f)
+								++RootMotionMetrics.Clipped;
+						}
+						RootMotionMetrics.AdmissionCpuNanoseconds += static_cast<std::uint64_t>(
+							std::chrono::duration_cast<std::chrono::nanoseconds>(
+								std::chrono::steady_clock::now() - AdmissionStarted
+							).count()
+						);
+					}
+					RenderPublishing.SetAnimationPoseChanges(
+						Animation->GetPoseUpdates(), Animation->GetPoseRemoves());
+					Animation->ClearChanges();
+				}
+				if (Spatial) Spatial->Step();
+				Interaction->Step(CurrentTick);
 				if (Gui) {
 					auto MeshChanges = Assets->DrainMeshChanges();
 					if (!MeshChanges.Creates.empty() || !MeshChanges.Removes.empty())
@@ -195,7 +316,9 @@ namespace gargantuan {
 
 			{
 				G_PROFILE("Scripts");
+				if (Entitlements) (void)Entitlements->PumpAsyncCompletions();
 				Script->Step();
+				if (Audio) Audio->Step(Workspace->GetCurrentCamera()->GetCFrame());
 			}
 		}
 

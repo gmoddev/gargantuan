@@ -1,8 +1,12 @@
 #include "gargantuan/editor/EditorHost.hpp"
 #include "gargantuan/editor/PlaySession.hpp"
+#include "gargantuan/classes/Attachment.hpp"
+#include "gargantuan/classes/Animator.hpp"
 #include "gargantuan/classes/KinematicCharacter.hpp"
+#include "gargantuan/classes/MeshPart.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/ProximityPrompt.hpp"
+#include "gargantuan/classes/Sound.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/Project.hpp"
 #include "gargantuan/platform/HostEvent.hpp"
@@ -87,6 +91,9 @@ namespace {
 	struct RuntimeEvidence {
 		std::vector<PlayDiagnostic> Diagnostics;
 		double RepresentativeFrameMilliseconds = 0.0;
+		bool SawAnimationPose = false;
+		float OpenRootMotionDistance = 0.0f;
+		float BlockedRootMotionDistance = 0.0f;
 	};
 
 	bool HasDiagnostic(const std::vector<PlayDiagnostic> &Diagnostics, std::string_view Text) {
@@ -127,12 +134,45 @@ namespace {
 			"headless runtime did not publish its initial complete frame");
 		Require(InitialPublication->UiChanged && !InitialPublication->GetUi().Batches.empty(),
 			"headless runtime publication omitted the authored GUI");
+		Evidence.SawAnimationPose = !InitialPublication->AnimationPoseUpdates.empty();
 		auto RuntimeWorld = Session.GetWorld();
 		auto PlayersValue = RuntimeWorld ? std::dynamic_pointer_cast<Players>(RuntimeWorld->GetService("Players")) : nullptr;
 		auto WorkspaceValue = RuntimeWorld ? std::dynamic_pointer_cast<Workspace>(RuntimeWorld->GetService("Workspace")) : nullptr;
 		auto InteractionValue = RuntimeWorld ? std::dynamic_pointer_cast<InteractionService>(
 			RuntimeWorld->GetService("InteractionService")
 		) : nullptr;
+		auto AnimatedBeacon = WorkspaceValue ? std::dynamic_pointer_cast<MeshPart>(
+			WorkspaceValue->FindFirstChild("AnimatedBeacon", true)
+		) : nullptr;
+		auto BeaconAnimator = AnimatedBeacon ? std::dynamic_pointer_cast<Animator>(
+			AnimatedBeacon->FindFirstChildOfClass("Animator", false)
+		) : nullptr;
+		auto BeaconAnchor = AnimatedBeacon ? std::dynamic_pointer_cast<Attachment>(
+			AnimatedBeacon->FindFirstChild("BeaconTipAnchor", false)
+		) : nullptr;
+		auto BeaconSound = BeaconAnchor ? std::dynamic_pointer_cast<Sound>(
+			BeaconAnchor->FindFirstChildOfClass("Sound", false)
+		) : nullptr;
+		auto BeaconPrompt = BeaconAnchor ? std::dynamic_pointer_cast<ProximityPrompt>(
+			BeaconAnchor->FindFirstChildOfClass("ProximityPrompt", false)
+		) : nullptr;
+		auto OpenRootMotionNpc = WorkspaceValue ? std::dynamic_pointer_cast<KinematicCharacter>(
+			WorkspaceValue->FindFirstChild("RootMotionOpenNpc", true)
+		) : nullptr;
+		auto BlockedRootMotionNpc = WorkspaceValue ? std::dynamic_pointer_cast<KinematicCharacter>(
+			WorkspaceValue->FindFirstChild("RootMotionBlockedNpc", true)
+		) : nullptr;
+		auto RootMotionBarrier = WorkspaceValue ? std::dynamic_pointer_cast<Part>(
+			WorkspaceValue->FindFirstChild("RootMotionBarrier", true)
+		) : nullptr;
+		Require(AnimatedBeacon && BeaconAnimator && BeaconAnchor && BeaconSound && BeaconPrompt &&
+			BeaconAnchor->GetJointPath() == "BeaconRoot/BeaconTip" && BeaconSound->GetLooped(),
+			"headless Play did not preserve the authored animated semantic beacon hierarchy");
+		Require(OpenRootMotionNpc && BlockedRootMotionNpc && RootMotionBarrier &&
+			OpenRootMotionNpc->GetRootPart().has_value() && BlockedRootMotionNpc->GetRootPart().has_value(),
+			"headless Play did not assemble both scripted root-motion Characters and their blocker");
+		const auto OpenRootMotionStart = OpenRootMotionNpc->GetPosition();
+		const auto BlockedRootMotionStart = BlockedRootMotionNpc->GetPosition();
 		Require(PlayersValue && PlayersValue->GetLocalPlayer(), "default Players runtime did not create LocalPlayer");
 		auto LocalPlayer = *PlayersValue->GetLocalPlayer();
 		Require(LocalPlayer->GetCharacter().has_value(), "default player runtime did not assemble a character");
@@ -142,6 +182,33 @@ namespace {
 		Require(InteractionValue && !InteractionValue->GetDefaultPresentationEnabled() &&
 			!RuntimeWorld->FindFirstChild("DefaultInteractionGui", false),
 			"headless runtime did not keep default prompt presentation absent");
+		const auto FirstAnchorPosition = BeaconAnchor->GetWorldCFrame().Position;
+		for (int Frame = 0; Frame < 16; ++Frame) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+			Session.Step();
+		}
+		const auto SecondAnchorPosition = BeaconAnchor->GetWorldCFrame().Position;
+		Evidence.OpenRootMotionDistance = glm::length(OpenRootMotionNpc->GetPosition() - OpenRootMotionStart);
+		Evidence.BlockedRootMotionDistance = glm::length(
+			BlockedRootMotionNpc->GetPosition() - BlockedRootMotionStart
+		);
+		Require(Evidence.OpenRootMotionDistance > 0.12f &&
+			Evidence.BlockedRootMotionDistance + 0.08f < Evidence.OpenRootMotionDistance &&
+			Evidence.BlockedRootMotionDistance < 0.20f,
+			"headless root motion did not produce distinct full and collision-clipped displacement");
+		Require((*OpenRootMotionNpc->GetRootPart())->GetCFrame().FuzzyEq(OpenRootMotionNpc->GetCFrame()) &&
+			(*BlockedRootMotionNpc->GetRootPart())->GetCFrame().FuzzyEq(BlockedRootMotionNpc->GetCFrame()),
+			"Character authority did not synchronize accepted root motion to each RootPart");
+		Require(glm::length(SecondAnchorPosition - FirstAnchorPosition) > 0.12f,
+			"animation did not move the semantic prompt anchor");
+		Character->SetPosition(SecondAnchorPosition);
+		Session.Step();
+		Require(InteractionValue->GetActivePrompt() == std::optional(BeaconPrompt),
+			"the sample prompt did not follow the animated Attachment position");
+		Character->SetPosition(FirstAnchorPosition);
+		Session.Step();
+		Require(InteractionValue->GetActivePrompt() != std::optional(BeaconPrompt),
+			"the moving semantic prompt remained at its stale prior position");
 		const auto Start = Character->GetPosition();
 		const auto ForwardDown = KeyEvent{{1}, PhysicalKey::W, LogicalKey::W, KeyModifier::None, ButtonState::Pressed};
 		const auto ForwardUp = KeyEvent{{1}, PhysicalKey::W, LogicalKey::W, KeyModifier::None, ButtonState::Released};
@@ -150,6 +217,21 @@ namespace {
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 			Session.Step();
 		}
+		auto AnimationPublication = TakeLatestRenderPublication(Session);
+		const auto BeaconPose = AnimationPublication
+			? std::ranges::find_if(AnimationPublication->AnimationPoseUpdates, [&](const auto &Pose) {
+				return Pose.Object == AnimatedBeacon->GetObjectId();
+			})
+			: decltype(AnimationPublication->AnimationPoseUpdates)::const_iterator{};
+		const bool HasBeaconPose = AnimationPublication && BeaconPose != AnimationPublication->AnimationPoseUpdates.end();
+		Evidence.SawAnimationPose = Evidence.SawAnimationPose || HasBeaconPose;
+		Require(Evidence.SawAnimationPose, "headless Play did not publish the authored animated beacon pose");
+		if (HasBeaconPose) Require(
+			BeaconPose->Mode == RenderAnimationSkinningMode::GpuPalette && !BeaconPose->PosedMesh.IsValid() &&
+				BeaconPose->Palette.Entries && !BeaconPose->Palette.Entries->empty() &&
+				AnimationPublication->MeshVertexUpdates.empty(),
+			"headless Play must retain the current semantic palette without CPU-skinned vertex data"
+		);
 		(void)Session.ProcessEvent(ForwardUp);
 		Require(glm::length(Character->GetPosition() - Start) > 0.05f,
 			"ActionMap input did not produce default kinematic motion through physics");
@@ -161,6 +243,7 @@ namespace {
 			std::chrono::steady_clock::now() - FrameStart
 		).count();
 		auto ResizedPublication = TakeLatestRenderPublication(Session);
+		if (ResizedPublication && !ResizedPublication->AnimationPoseUpdates.empty()) Evidence.SawAnimationPose = true;
 		Require(ResizedPublication && ResizedPublication->Frame.ViewportWidth == 640 &&
 			ResizedPublication->Frame.ViewportHeight == 360 &&
 			ResizedPublication->GetUi().ViewportWidth == 640 && ResizedPublication->GetUi().ViewportHeight == 360,
@@ -171,7 +254,11 @@ namespace {
 			auto Prompt = Item ? std::dynamic_pointer_cast<ProximityPrompt>(
 				Item->FindFirstChildOfClass("ProximityPrompt", false)
 			) : nullptr;
-			Require(Item && Prompt, "sample collectible is missing its authored ProximityPrompt");
+			auto SoundValue = Item ? std::dynamic_pointer_cast<Sound>(
+				Item->FindFirstChildOfClass("Sound", false)
+			) : nullptr;
+			Require(Item && Prompt && SoundValue && !SoundValue->GetSoundId().empty(),
+				"sample collectible is missing its authored prompt or positional audio cue");
 			Character->SetPosition(Item->GetPosition() + glm::vec3(0.0f, 1.0f, 0.0f));
 			std::this_thread::sleep_for(std::chrono::milliseconds(40));
 			Session.Step();
@@ -191,6 +278,36 @@ namespace {
 				"validated prompt activation did not collect and retire the prompt");
 		};
 		ActivateCollectible("Collectible1", std::chrono::milliseconds(0));
+		auto LosItem = std::dynamic_pointer_cast<Part>(WorkspaceValue->FindFirstChild("Collectible2", true));
+		auto LosPrompt = LosItem ? std::dynamic_pointer_cast<ProximityPrompt>(
+									   LosItem->FindFirstChildOfClass("ProximityPrompt", false)
+								   )
+								 : nullptr;
+		Require(
+			LosItem && LosPrompt && LosPrompt->GetRequiresLineOfSight(),
+			"sample must author Collectible2 as its LOS-enabled interaction"
+		);
+		Character->SetPosition(LosItem->GetPosition() + glm::vec3(0.0f, 1.0f, 0.0f));
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+		Session.Step();
+		Require(InteractionValue->GetActivePrompt() == std::optional(LosPrompt),
+			"clear path did not expose the LOS-enabled sample prompt");
+		auto LosBlocker = std::make_shared<Part>();
+		LosBlocker->SetName("RuntimeLosProof");
+		LosBlocker->SetAnchored(true);
+		LosBlocker->SetCFrame(CFrame(LosItem->GetPosition() + glm::vec3(0.0f, 0.85f, 0.0f)));
+		LosBlocker->SetSize({2.0f, 0.1f, 2.0f});
+		LosBlocker->SetParent(WorkspaceValue);
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+		Session.Step();
+		Require(!InteractionValue->GetAvailable(), "runtime rigid blocker did not hide the LOS-enabled sample prompt");
+		LosBlocker->Destroy();
+		std::this_thread::sleep_for(std::chrono::milliseconds(40));
+		Session.Step();
+		Require(
+			InteractionValue->GetActivePrompt() == std::optional(LosPrompt),
+			"removing the runtime blocker did not restore the LOS-enabled sample prompt"
+		);
 		ActivateCollectible("Collectible2", std::chrono::milliseconds(400));
 		Character->SetPosition({100.0f, 6.0f, 100.0f});
 		std::this_thread::sleep_for(std::chrono::milliseconds(40));
@@ -215,6 +332,7 @@ namespace {
 		Require(!std::ranges::any_of(Evidence.Diagnostics, [](const PlayDiagnostic &Diagnostic) {
 			return Diagnostic.Severity == "Error";
 		}), "headless runtime emitted an error diagnostic");
+		Require(Evidence.SawAnimationPose, "FirstCompleteGame never produced a transient animation pose publication");
 		RuntimeWorld.reset();
 		AuthoringWorld->Destroy();
 		return Evidence;
@@ -254,38 +372,96 @@ int main() {
 			"ProximityPrompt is not available to Studio's schema-driven Insert Object path"
 		);
 		for (const auto PropertyName : {
-			"Enabled", "ActionText", "ObjectText", "MaxActivationDistance", "HoldDuration"
+			"Enabled", "ActionText", "ObjectText", "MaxActivationDistance", "HoldDuration", "RequiresLineOfSight"
 		})
 			Require(std::ranges::any_of((*PromptDefinition)["Properties"], [&](const Json &Property) {
 				return Property.value("Name", "") == PropertyName && Property.value("Editable", false);
 			}), "a ProximityPrompt property is not available to Studio's schema-driven inspector");
+		auto SoundDefinition = std::ranges::find_if(
+			Schema["Result"]["Definitions"],
+			[](const Json &Definition) { return Definition.value("CanonicalName", "") == "Engine.Sound"; }
+		);
+		Require(SoundDefinition != Schema["Result"]["Definitions"].end() &&
+			SoundDefinition->value("Constructible", false),
+			"Sound is not available to Studio's schema-driven Insert Object path");
+		auto AnimatorDefinition = std::ranges::find_if(
+			Schema["Result"]["Definitions"],
+			[](const Json &Definition) { return Definition.value("CanonicalName", "") == "Engine.Animator"; }
+		);
+		Require(AnimatorDefinition != Schema["Result"]["Definitions"].end() &&
+			AnimatorDefinition->value("Constructible", false),
+			"Animator is not available to Studio's schema-driven Insert Object path");
+		auto AttachmentDefinition = std::ranges::find_if(
+			Schema["Result"]["Definitions"],
+			[](const Json &Definition) { return Definition.value("CanonicalName", "") == "Engine.Attachment"; }
+		);
+		Require(AttachmentDefinition != Schema["Result"]["Definitions"].end() &&
+			AttachmentDefinition->value("Constructible", false),
+			"Attachment is not available to Studio's schema-driven Insert Object path");
+		Require(std::ranges::any_of((*AttachmentDefinition)["Properties"], [](const Json &Property) {
+			return Property.value("Name", "") == "JointPath" && Property.value("Editable", false);
+		}) && std::ranges::any_of((*AttachmentDefinition)["Properties"], [](const Json &Property) {
+			return Property.value("Name", "") == "WorldCFrame" && !Property.value("Editable", true);
+		}), "Studio must expose JointPath as authored state and WorldCFrame as read-only runtime state");
+		for (const auto PropertyName : {"SoundId", "Volume", "PlaybackSpeed", "Looped", "RollOffMinDistance", "RollOffMaxDistance"})
+			Require(std::ranges::any_of((*SoundDefinition)["Properties"], [&](const Json &Property) {
+				return Property.value("Name", "") == PropertyName && Property.value("Editable", false);
+			}), "a Sound property is not available to Studio's schema-driven inspector");
 		auto Snapshot = Call("GetSnapshot");
 		Require(Snapshot["Ok"], "sample project snapshot failed");
 		const auto ObjectsBeforePlay = Snapshot["Result"]["Snapshot"]["Objects"];
 
-		const std::array<std::pair<std::string_view, std::string_view>, 15> ExpectedObjects{{
+		const std::array<std::pair<std::string_view, std::string_view>, 23> ExpectedObjects{{
 			{"CollectionCourse", "Folder"}, {"Ground", "Part"}, {"MovingObstacle", "Part"},
-			{"ImportedBeacon", "MeshPart"}, {"Collectibles", "Folder"}, {"Collectible1", "Part"},
+			{"ImportedBeacon", "MeshPart"}, {"AnimatedBeacon", "MeshPart"}, {"BeaconAnimator", "Animator"},
+			{"BeaconTipAnchor", "Attachment"}, {"BeaconTipSound", "Sound"},
+			{"BeaconTipPrompt", "ProximityPrompt"},
+			{"Collectibles", "Folder"}, {"Collectible1", "Part"},
 			{"Collectible2", "Part"}, {"Collectible3", "Part"}, {"CollectionGui", "ScreenGui"},
 			{"Hud", "Frame"}, {"Badge", "ImageLabel"}, {"Progress", "TextLabel"},
-			{"WinPanel", "Frame"}, {"RestartButton", "TextButton"}, {"RoundManager", "Script"},
+			{"WinPanel", "Frame"}, {"RestartButton", "TextButton"}, {"RoundCompleteSound", "Sound"},
+			{"RoundManager", "Script"}, {"BeaconAnimation", "Script"}, {"RootMotionShowcase", "Script"},
 		}};
 		for (const auto &Expected : ExpectedObjects)
 			Require(HasObject(ObjectsBeforePlay, Expected.first, Expected.second), "authored hierarchy is incomplete");
 		Require(std::ranges::count_if(ObjectsBeforePlay, [](const Json &Object) {
 			return Object.value("ClassName", "") == "ProximityPrompt";
-		}) == 3, "sample must author exactly one ProximityPrompt under each collectible");
+		}) == 4, "sample must author three collectible prompts and one animated semantic prompt");
+		Require(std::ranges::count_if(ObjectsBeforePlay, [](const Json &Object) {
+			return Object.value("ClassName", "") == "Sound";
+		}) == 5, "sample must author three pickup sounds, one animated sound, and one completion sound");
 
 		const auto &RoundManager = GetObject(ObjectsBeforePlay, "RoundManager");
 		auto Source = Call("GetScriptSource", {{"Object", RoundManager["Id"]}});
 		Require(Source["Ok"], "RoundManager source could not be read");
 		const auto &SourceText = Source["Result"]["Source"].get_ref<const std::string &>();
 		for (const auto RequiredText : {
-			"ActionMap", "Players", "RunService", "RestartButton.Activated", "CompleteRound", "ProximityPrompt", "Prompt.Triggered"
+			"ActionMap", "Players", "RunService", "RestartButton.Activated", "CompleteRound", "ProximityPrompt",
+			"Prompt.Triggered", "GetSound(Item):Play()", "RoundCompleteSound:Play()"
 		})
 			Require(SourceText.find(RequiredText) != std::string::npos, "RoundManager omits a required public gameplay API");
 		Require(SourceText.find("(Character.Position - Item.Position).Magnitude") == std::string::npos,
 			"FirstCompleteGame still contains its removed Luau distance-polling workaround");
+		const auto &BeaconAnimation = GetObject(ObjectsBeforePlay, "BeaconAnimation");
+		auto BeaconSource = Call("GetScriptSource", {{"Object", BeaconAnimation["Id"]}});
+		Require(BeaconSource["Ok"] &&
+			BeaconSource["Result"]["Source"].get<std::string>().find("Animator:LoadAnimation") != std::string::npos &&
+			BeaconSource["Result"]["Source"].get<std::string>().find("Track.Looped = true") != std::string::npos &&
+			BeaconSource["Result"]["Source"].get<std::string>().find("BeaconTipAnchor") != std::string::npos &&
+			BeaconSource["Result"]["Source"].get<std::string>().find("Sound:Play()") != std::string::npos,
+			"FirstCompleteGame animation script does not use the public Animator and semantic Sound APIs");
+		const auto &RootMotionShowcase = GetObject(ObjectsBeforePlay, "RootMotionShowcase");
+		auto RootMotionSource = Call("GetScriptSource", {{"Object", RootMotionShowcase["Id"]}});
+		Require(RootMotionSource["Ok"], "RootMotionShowcase source could not be read");
+		const auto &RootMotionText = RootMotionSource["Result"]["Source"].get_ref<const std::string &>();
+		for (const auto RequiredText : {
+			"Instance.new(\"KinematicCharacter\")", "Character.RootPart = Rig", "Animator:LoadAnimation",
+			"Track.RootMotionEnabled = true", "RootMotionOpenNpc", "RootMotionBlockedNpc", "RootMotionBarrier"
+		})
+			Require(RootMotionText.find(RequiredText) != std::string::npos,
+				"RootMotionShowcase omits a required generic gameplay API or proof fixture");
+		Require(RootMotionText.find("Character.CFrame +=") == std::string::npos,
+			"RootMotionShowcase bypasses animation-driven Character authority");
 
 		const auto &Collectible1 = GetObject(ObjectsBeforePlay, "Collectible1");
 		const auto &Collectible2 = GetObject(ObjectsBeforePlay, "Collectible2");
@@ -331,11 +507,34 @@ int main() {
 				Call("DestroyInstance", {{"Object", DuplicatedPromptId}})["Ok"],
 			"generic Studio hierarchy command could not delete temporary prompt authoring probes"
 		);
+		const auto &AnimatedBeaconObject = GetObject(ObjectsBeforePlay, "AnimatedBeacon");
+		auto CreatedAttachment = Call("CreateInstance", {
+			{"ClassSchemaId", SchemaId::FromNativeName("Engine", "Attachment").ToString()},
+			{"DefinitionVersion", 1}, {"Parent", AnimatedBeaconObject["Id"]}, {"Name", "SemanticAnchorProbe"},
+		});
+		Require(CreatedAttachment["Ok"], "generic Studio command path could not insert an Attachment");
+		const auto CreatedAttachmentId = CreatedAttachment["Result"]["Object"];
+		Require(Call("SetProperty", {
+			{"Object", CreatedAttachmentId},
+			{"ClassSchemaId", (*AttachmentDefinition)["SchemaId"]},
+			{"ClassDefinitionVersion", (*AttachmentDefinition)["DefinitionVersion"]},
+			{"DeclaringClassSchemaId", (*AttachmentDefinition)["SchemaId"]},
+			{"DeclaringDefinitionVersion", (*AttachmentDefinition)["DefinitionVersion"]},
+			{"Property", "JointPath"},
+			{"Value", {{"Type", "String"}, {"Value", "BeaconRoot/BeaconTip"}}},
+		})["Ok"], "generic Studio property command could not author Attachment.JointPath");
+		auto AttachmentSnapshot = Call("GetSnapshot");
+		Require(AttachmentSnapshot["Ok"] && GetObjectById(
+			AttachmentSnapshot["Result"]["Snapshot"]["Objects"], CreatedAttachmentId
+		)["EditorProperties"]["JointPath"].value("Value", "") == "BeaconRoot/BeaconTip",
+			"Studio snapshot did not preserve the authored semantic joint path");
+		Require(Call("DestroyInstance", {{"Object", CreatedAttachmentId}})["Ok"],
+			"generic Studio hierarchy command could not delete the temporary Attachment probe");
 
 		auto Catalog = Call("GetAssetCatalog", {{"IncludeBuiltIns", false}});
 		Require(Catalog["Ok"], "AssetService catalog could not be read");
 		const auto &Assets = Catalog["Result"]["Assets"];
-		for (const auto Kind : {"Mesh", "Material", "Image", "Font"})
+		for (const auto Kind : {"Mesh", "Material", "Image", "Font", "Audio", "Animation"})
 			Require(std::ranges::any_of(Assets, [&](const Json &Asset) {
 				return Asset.value("Kind", "") == Kind && Asset.value("State", "") == "Ready";
 			}), "a required imported asset is not Ready");
@@ -345,6 +544,15 @@ int main() {
 		Require(std::ranges::any_of(Assets, [](const Json &Asset) {
 			return Asset.value("Kind", "") == "Material" && Asset.contains("Dependencies") && !Asset["Dependencies"].empty();
 		}), "imported material dependency graph is missing");
+		Require(std::ranges::any_of(Assets, [](const Json &Asset) {
+			return Asset.value("Kind", "") == "Animation" && Asset.contains("Dependencies") && Asset["Dependencies"].size() == 1;
+		}), "Animation-to-skeleton-Mesh package dependency is missing");
+		Require(std::ranges::count_if(Assets, [](const Json &Asset) {
+			return Asset.value("Kind", "") == "Animation" && Asset.value("State", "") == "Ready";
+		}) == 2 && std::ranges::any_of(Assets, [](const Json &Asset) {
+			return Asset.value("Name", "") == "BeaconLunge" &&
+				Asset.value("AssetId", "") == "d9d9e9649adbad59588d137c2a642e1d";
+		}), "sample catalog does not contain the Ready BeaconLunge root-motion clip");
 
 		auto Saved = Call("SaveProject");
 		Require(Saved["Ok"] && !Saved["Result"].value("Dirty", true), "sample project did not save cleanly");
@@ -355,26 +563,58 @@ int main() {
 		const auto ReopenedProjectState = Reopened["Result"]["ProjectState"];
 		std::vector<std::string> ReopenedPromptLabels;
 		bool FoundHoldPrompt = false;
+		bool FoundLineOfSightPrompt = false;
+		bool FoundBeaconPrompt = false;
+		bool FoundBeaconAnchor = false;
+		std::size_t ReopenedSoundCount = 0;
 		for (const auto &Object : ReopenedObjects) {
+			if (Object.value("ClassName", "") == "Sound") {
+				++ReopenedSoundCount;
+				const auto &Properties = Object["EditorProperties"];
+				Require(Properties.contains("SoundId") &&
+					Properties["SoundId"].value("Value", "") == "asset://a0d10f78c368437daac002a4e59fdd64",
+					"SoundId did not survive sample save/reopen");
+			}
+			if (Object.value("Name", "") == "BeaconTipAnchor" &&
+				Object.value("ClassName", "") == "Attachment") {
+				const auto &Properties = Object["EditorProperties"];
+				FoundBeaconAnchor = Properties.contains("CFrame") && Properties.contains("JointPath") &&
+					Properties["JointPath"].value("Value", "") == "BeaconRoot/BeaconTip";
+			}
 			if (Object.value("ClassName", "") != "ProximityPrompt") continue;
 			const auto &Properties = Object["EditorProperties"];
+			if (Object.value("Name", "") == "BeaconTipPrompt") {
+				FoundBeaconPrompt = Properties.contains("Enabled") && Properties["Enabled"].value("Value", false) &&
+					Properties.contains("ActionText") && Properties["ActionText"].value("Value", "") == "Observe" &&
+					Properties.contains("ObjectText") &&
+					Properties["ObjectText"].value("Value", "") == "Animated beacon tip" &&
+					Properties.contains("MaxActivationDistance") &&
+					std::abs(Properties["MaxActivationDistance"].value("Value", 0.0) - 0.12) < 1e-6 &&
+					Properties.contains("RequiresLineOfSight") &&
+					!Properties["RequiresLineOfSight"].value("Value", true);
+				continue;
+			}
 			Require(
 				Properties.contains("Enabled") && Properties["Enabled"].value("Value", false) &&
 				Properties.contains("ActionText") && Properties["ActionText"].value("Value", "") == "Collect" &&
 				Properties.contains("ObjectText") && Properties.contains("MaxActivationDistance") &&
 				Properties["MaxActivationDistance"].value("Value", 0.0) == 4.0 &&
-				Properties.contains("HoldDuration"),
+				Properties.contains("HoldDuration") && Properties.contains("RequiresLineOfSight"),
 				"ProximityPrompt authored properties did not survive save/reopen"
 			);
 			ReopenedPromptLabels.push_back(Properties["ObjectText"].value("Value", ""));
 			FoundHoldPrompt = FoundHoldPrompt ||
 				std::abs(Properties["HoldDuration"].value("Value", 0.0) - 0.4) < 1e-6;
+			FoundLineOfSightPrompt = FoundLineOfSightPrompt ||
+									 (Properties["ObjectText"].value("Value", "") == "Collectible2" &&
+									  Properties["RequiresLineOfSight"].value("Value", false));
 		}
 		std::ranges::sort(ReopenedPromptLabels);
 		Require(
 			ReopenedPromptLabels == std::vector<std::string>{"Collectible1", "Collectible2", "Collectible3"} &&
-				FoundHoldPrompt,
-			"reopened prompt labels or hold semantics differ from the authored game"
+				FoundHoldPrompt && FoundLineOfSightPrompt && FoundBeaconPrompt && FoundBeaconAnchor &&
+				ReopenedSoundCount == 5,
+			"reopened collectible or animated semantic anchor state differs from the authored game"
 		);
 		for (const auto Name : {"Hud", "Badge", "Progress", "Hint", "WinPanel", "WinTitle", "WinDetail", "RestartButton"}) {
 			const auto &Object = GetObject(ReopenedObjects, Name);
@@ -418,6 +658,11 @@ int main() {
 
 		Require(HasDiagnostic(FirstCycleDiagnostics, "[Game:FirstCompleteGame] Ready\t3"),
 			"game manager did not start or register three collectibles");
+		Require(HasDiagnostic(FirstCycleDiagnostics, "[Game:FirstCompleteGame] Animated semantic beacon ready"),
+			"authored semantic Animator/Sound script did not start in generic Play");
+		Require(HasDiagnostic(FirstCycleDiagnostics,
+			"[Game:RootMotionShowcase] Open and collision-clipped lunges started"),
+			"authored root-motion showcase did not start in generic Play");
 		Require(HasDiagnostic(HeadlessRuntimeEvidence.Diagnostics, "[Game:FirstCompleteGame] Round complete"),
 			"deterministic completion logic did not run");
 		Require(HasDiagnostic(HeadlessRuntimeEvidence.Diagnostics, "[Game:FirstCompleteGame] Round reset"),
@@ -436,6 +681,8 @@ int main() {
 		std::cout << "[Game:FirstCompleteGameTest] objects=" << ReopenedObjects.size()
 			<< " gui=" << GuiCount << " importedAssets=" << Assets.size()
 			<< " representativeFrameMs=" << HeadlessRuntimeEvidence.RepresentativeFrameMilliseconds
+			<< " openRootMotion=" << HeadlessRuntimeEvidence.OpenRootMotionDistance
+			<< " blockedRootMotion=" << HeadlessRuntimeEvidence.BlockedRootMotionDistance
 			<< " playStopCycles=10\n";
 		return 0;
 	} catch (const std::exception &Error) {

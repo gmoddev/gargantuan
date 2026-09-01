@@ -66,7 +66,8 @@ foreach(GARGANTUAN_RUNTIME_MODULE
 	DefaultActionMap.luau
 	DefaultInteractionRuntime.luau
 	DefaultCamera.luau
-	DefaultPlayerController.luau
+	DefaultCharacterRuntime.luau
+	DefaultLocomotion.luau
 	DefaultPlayerRuntime.luau
 	GargantuanSans.ttf
 )
@@ -84,6 +85,8 @@ foreach(GARGANTUAN_SHADER
 	opaque.vert.spv
 	shadow.frag.spv
 	shadow.vert.spv
+	sky.frag.spv
+	sky.vert.spv
 )
 	GargantuanStageRuntimeFile(
 		"${GARGANTUAN_BINARY_DIR}/shaders/${GARGANTUAN_SHADER}"
