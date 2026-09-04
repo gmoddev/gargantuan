@@ -1,7 +1,7 @@
 ---
 status: current
 owner: networking
-last_verified: 2026-08-15
+last_verified: 2026-09-03
 related_code:
   - include/gargantuan/network/Replication.hpp
   - include/gargantuan/network/ReplicationProtocol.hpp
@@ -40,17 +40,19 @@ authoritative DataModel + ChangeJournal
 The authoritative graph is never mutated by received replication bytes. The
 coordinator is a server-side projection only. The applicator has no upstream
 mutation API and operates on a distinct client graph under change-journal
-suppression. Application remotes, ownership, prediction, and realtime physics
-remain separate future protocols.
+suppression. Application remotes and Character realtime prediction use separate
+implemented protocols; general physics ownership remains future work. See
+`LuauRemotes.md` and `CharacterNetworkingFoundation.md`.
 
 ## Per-peer state and baselines
 
 `ReplicationCoordinator` owns one `PeerState` per generation-safe
-`ConnectionId`. Each state contains a `ReplicationView`, an authoritative
-`ChangeCursor`, and a reliable replication sequence. `AddPeer` captures a
-Snapshot-derived complete baseline and the active runtime-schema compatibility
-manifest. A baseline always starts at reliable sequence 1 and is identified by
-a nonzero `ReplicationEpoch`.
+`ConnectionId`. Each state contains policy-desired objects, a `ReplicationView`,
+an authoritative `ChangeCursor`, and a reliable replication sequence. The
+coordinator maintains one journal-refreshed authoritative object catalog;
+`AddPeer` projects the peer selection plus bounded dependency closure instead
+of recapturing the whole DataModel per peer. A baseline always starts at
+reliable sequence 1 and is identified by a nonzero `ReplicationEpoch`.
 
 The receiver accepts a baseline only when its schema manifest exactly equals
 the active ordered set of `(SchemaId, DefinitionVersion, definition kind)`.
@@ -59,9 +61,11 @@ before object publication. Reconnect establishes a strictly newer epoch and a
 fresh baseline. Old-epoch operations, replayed baselines, stale sequences, and
 out-of-order reliable sequences cannot mutate the replica.
 
-The initial implementation publishes the whole source scope by default.
-`SetRelevant` provides the minimal explicit view transition needed to prove
-publish/unpublish semantics; it is not spatial interest management.
+The legacy direct coordinator API still publishes the whole source scope by
+default for isolated callers. Production `GameSession` supplies the server-only
+selection from `ReplicationRelevance`. See
+`CharacterReplicationFoundation3E.md` for spatial policy, owner requirements,
+dependency closure, and transition bounds.
 
 ## Replication operations
 
@@ -84,10 +88,12 @@ state, coalescing later records for that object in the same batch. The
 `Destroyed` property journal notification is coalesced with its terminal
 `ObjectDestroyedChange` into the one `Destroy` opcode.
 
-References may name only objects already known to that peer. Unpublishing an
-object also unpublishes its descendants and any currently published dependents
-that reference it, reaching a fixed point rather than manufacturing nil
-references. Republishing sends complete current state.
+Hard references and non-nullable references enter dependency closure and may
+name only objects in the resulting materialized view. Nullable soft references
+outside the view encode nil and receive deterministic fixups on target
+enter/leave. Unpublishing removes the peer replica but not authoritative state;
+republishing sends complete current state and never an off-interest journal
+backlog.
 
 ## Binary protocol contract
 
@@ -128,7 +134,9 @@ Serializer errors are normalized through Gargantuan's `SerializationError`.
 
 The current layout favors a small auditable foundation over final compression.
 It intentionally repeats property names and schema identities. Compact indexes,
-property masks, quantization, and realtime state are future versioned work.
+property masks and compression are future versions of this structural format.
+Character realtime state is implemented by the separate bounded `GCHR`
+protocol and never enters a `ReplicationFrame`.
 
 ## Application and transaction semantics
 
@@ -208,7 +216,33 @@ without equivalent workloads.
 ## Deliberately deferred
 
 The following are not part of basic client replication: bounded Luau remotes,
-unreliable/realtime replication, transform or physics replication, prediction,
-ownership leases, correction/interpolation, spatial interest management,
+Character realtime state/prediction/reconciliation, general transform or physics
+replication, ownership leases, interpolation, spatial interest management,
 authentication tickets, negotiated schema-index tables, compression,
-production Node integration, and Studio play-session orchestration.
+production Node integration, and Studio play-session orchestration. The first
+two are now implemented as sibling protocols; their existence does not expand
+this structural layer's authority.
+
+Foundation 3D composes this unchanged one-way structural layer into
+`GameSession`. The server publishes the exact accepted Player identity and
+`Player.Character`; the client applies the baseline before trusted
+`LocalPlayer` selection and GCHR control activation. Runtime Character motion
+still bypasses structural commits, and engine runtime-module source is excluded
+from the replicated graph. This composition does not make client replica
+mutation an upstream replication path.
+
+Foundation 3E.1 preserves this structural protocol and corrects its production
+commit interpretation. `GameSession` checks both serialization and the inner
+scheduler admission result. If a reliable frame is rejected after the
+coordinator prepared its cursor/KnownObjects state, that peer is immediately
+terminal and its entire view is removed before subsequent work. Remote and
+GCHR materialization update only after accepted structural admission. No new
+application acknowledgement or parallel streaming protocol was added.
+
+Foundation 3F does not alter this structural path. Boolean relevance and
+Player/Character-shell visibility remain structural 3E decisions; GCHR
+importance exists only after Character materialization. Runtime transforms,
+tier history, and presentation samples remain transient and cannot enter a
+replication frame or authoring journal. No structural serialization cache was
+added because current frames contain peer-view and materialization-specific
+state.

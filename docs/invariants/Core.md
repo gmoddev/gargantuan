@@ -1,7 +1,7 @@
 ---
 status: current
 owner: engine
-last_verified: 2026-08-16
+last_verified: 2026-09-03
 related_code:
   - include/gargantuan/
   - src/
@@ -134,6 +134,32 @@ Tests should enforce them where practical.
 5. Backend-internal body or shape reconstruction does not unexpectedly change
    Gargantuan physics identity or leave dangling constraint identity.
 
+## Character and gameplay actors
+
+1. `Character` is Gargantuan's permanent canonical gameplay-actor type.
+   `KinematicCharacter : Character` is the current native movement
+   specialization, `Player.Character` is an optional `Character` reference,
+   and an NPC never requires a fake `Player`.
+2. Gargantuan will not introduce `Humanoid`, `HumanoidController`,
+   `HumanoidStateMachine`, or an equivalent health/traversal/combat/locomotion
+   aggregate under another name. Character behavior remains composed from
+   narrow native authority primitives and replaceable game Luau policy.
+3. Native Character code may own identity, validation, control lifetimes,
+   movement admission, physics/controller facts, bounded prediction and
+   reconciliation, and protocol bookkeeping. Walk/run/jump/attack/vault state,
+   action selection, animation selection, health, traversal, combat, and other
+   game semantics remain Luau or game-owned composition.
+4. A client may request bounded semantic movement or actions, but never supplies
+   an authoritative Character transform, velocity, collision result, or
+   root-motion displacement. The server derives and admits those values.
+5. Runtime Character movement and network correction are transient simulation
+   state. They must not create authoring journal records, structural replication
+   property streams, save dirtying, or document reconciliation work.
+6. Character interpolation and correction smoothing are presentation-only.
+   They never alter semantic Character/RootPart transforms, physics, collision,
+   gameplay queries, Attachment/Sound/Prompt anchors, action admission, or
+   server authority, and remote presentation never reapplies root motion.
+
 ## EditorHost and Studio
 
 1. EditorHost is the versioned public process boundary between Studio and the engine.
@@ -161,6 +187,91 @@ Tests should enforce them where practical.
    bounded. Congestion cannot cause unbounded memory growth.
 7. Runtime schema is frozen before gameplay replication begins, and clients never
    receive runtime schema-definition authority.
+8. The authoritative server owns peer relevance. Client Luau cannot force an
+   arbitrary Instance, Character, focus, region, or pin into materialization.
+9. Desired relevance, dependency closure, queued structural work, and known
+   client materialization are distinct states. GCHR publication uses the same
+   Character relevance result and stale materialization lifetimes cannot apply
+   after leave/reentry.
+10. A relevant child retains valid ancestry. Only schema-declared hard or
+    non-nullable references expand dependency closure; nullable soft references
+    may be unresolved without retaining arbitrary reference graphs.
+11. Peer unpublish is not server destruction. Reentry publishes current
+    authoritative state, never historical off-interest backlog, and ObjectId
+    generation rules remain authoritative in both cases.
+12. Every externally registered session callback has explicit scoped ownership.
+    `Failed` and `Closed` sessions own no live external callback, peer, trusted
+    LocalPlayer, exposed client replica, or runtime attachment.
+13. Peer and session failure are distinct. One peer's terminal reliable
+    scheduler, protocol, Remote, GCHR, or materialization failure cannot leave
+    that peer active and does not terminate unrelated server peers.
+14. A reliable replication view may advance before local scheduler admission
+    only when rejection immediately destroys the affected peer. No live peer
+    can derive later work from an undelivered cursor, KnownObjects, or
+    RelevantObjects state.
+15. Remote and Character materialization follow accepted structural
+    materialization. Registry membership implies successful owning-subsystem
+    registration; a failed registration cannot precommit live session state.
+16. Local prediction and replay history change only after the corresponding
+    outbound semantic input was admitted by the local scheduler. A lossy drop
+    does not move the predicted Character.
+17. Every admitted Character action request has at most one authoritative
+    semantic result. Rejection does not cancel an unrelated active action, and
+    root motion integrates every interval in `[StartTick, StartTick + Duration)`.
+18. Client runtime attachment is an atomic Ready commit. Failed bootstrap leaves
+    no control callback, gameplay manager, pending action, prediction history,
+    scheduler peer, trusted LocalPlayer, or falsely visible accepted replica.
+19. Character materialization generations are 64-bit monotonic values that
+    refuse exhaustion instead of wrapping. Exhaustion is terminal only for the
+    affected peer (or the client's one session).
+20. `GameSession` is one-shot: `Start` is valid only from `Created`, `Stop` is
+    idempotent and terminal, and restart after `Closed` or `Failed` is rejected.
+    Status values describe lifecycle but never substitute for resource truth.
+21. `DevelopmentLocal` accepts parsed loopback endpoints only unless the native
+    host explicitly enables the insecure-development override. That override
+    is not authentication or identity proof.
+22. Replication relevance is the sole owner of whether a peer knows a
+    Character. Network importance applies only to an already-materialized
+    Character relationship.
+23. Network importance changes replaceable publication cadence only. It never
+    changes authoritative simulation cadence, grants control, or creates
+    relevance.
+24. Every locally controlled Character receives the full correction tier,
+    including prediction-disabled server-authoritative control.
+25. Reliable semantic Character state, control, materialization, replacement,
+    action result, and teleport transitions never wait for replaceable-state
+    cadence.
+26. Adaptive Character cadence preserves bounded GCHR batching and uses actual
+    authoritative sample ticks for variable-spacing interpolation.
+27. Every healthy relevant Character relationship has a bounded maximum state
+    age, and tier changes cannot starve publication indefinitely.
+28. Character publication scheduling is peer-specific; one Character may have
+    different cadences for different peers.
+29. Character cadence state is destroyed on relevance leave, Character
+    replacement/destruction, and peer disconnect. It cannot survive reconnect.
+30. Remote extrapolation is bounded and presentation-only. Low importance never
+    stops NPC, physics, action, or Luau simulation.
+31. Clients cannot select a Character publication tier or force arbitrary
+    high-rate publication.
+32. Runtime Character state, publication metadata, and presentation samples
+    remain outside structural replication and the authoring journal.
+33. Admission optimization cannot change Player visibility, trusted
+    `LocalPlayer`, `Player.Character`, identity, or generation semantics.
+34. Character publication budget applies only to recurring replaceable GCHR
+    state after materialization. It cannot unmaterialize a Character, reduce
+    authoritative simulation/input work, delay reliable semantics, or create a
+    structural runtime CFrame fallback.
+35. Character publication selection is deterministic and bounded by trusted
+    native state-count limits. Peer rotation, owner priority, accepted-state
+    age, and absolute deadlines prevent fixed-order starvation where configured
+    capacity is feasible; deadline metrics report when it is not.
+36. Selecting, snapshotting, encoding, or attempting a Character state does not
+    advance publication history. Only scheduler acceptance commits that peer's
+    relationship, and rejected replaceable work retains only compact newest-wins
+    scheduling metadata.
+37. Ordinary Character scheduling membership is generation-safe and lifecycle
+    scoped. Relevance leave/re-entry, replacement, destruction, disconnect, and
+    terminal peer failure cannot leave a publishable stale wheel or due entry.
 
 ## Changes requiring architecture review
 

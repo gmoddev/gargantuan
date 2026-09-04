@@ -5,6 +5,12 @@ third-person collection course, not a showcase: collect three cyan shards,
 avoid the moving obstacle, and use the on-screen button to restart after the
 win panel appears.
 
+Character Networking Foundation 3F leaves this sample's gameplay and package
+surface unchanged. `BeaconLunge` remains a reliable semantic action, owner
+corrections remain full-rate, and adaptive cadence applies only to already
+relevant remote Characters. Network tier policy is intentionally not exposed
+to sample Luau.
+
 The second collectible requires an unobstructed rigid-physics line of sight.
 Its prompt exercises the same general `Workspace:Raycast` boundary available
 to gameplay rather than a sample-specific visibility shortcut.
@@ -84,6 +90,19 @@ Neither NPC has a Player or Humanoid. Headless validation observes roughly
 Vulkan proof independently observes full-versus-clipped displacement while GPU
 palette animation continues. The requested clip delta never writes either
 Character CFrame directly.
+
+The headless Character-network acceptance gate reads this sample's actual
+`BeaconLunge` AssetId and immutable catalog content revision, registers that
+known action on a simulated server and client, requests it by semantic token,
+derives its root movement on the server, and reconciles the predicted Character.
+The client never sends CFrame or root displacement. This network proof uses the
+production Character codec/scheduler over deterministic simulated transport;
+the optional localhost gate repeats the same bind/input/action/state path over
+GameNetworkingSockets and verifies disconnect cleanup. The package gate overlays
+role-specific proof Scripts onto a temporary copy, then exercises the same
+default input, movement, action presentation, remote-NPC, camera (graphical),
+and teardown path in separate packaged processes without changing this saved
+fixture. No sample-only RemoteEvent or Humanoid is involved.
 
 The saved fixture also authors the canonical `Lighting` service with afternoon
 sun, ambient light, exposure, bounded fog, and a direct six-face `Sky`. All six

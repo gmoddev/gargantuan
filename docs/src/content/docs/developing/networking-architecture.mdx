@@ -393,10 +393,38 @@ of the accepted decisions above.
    restoration, reentrant peer teardown, Remote publication lifetimes,
    manager-wide resource ceilings, scheduler terminal propagation, aggregate
    reliable queueing, and bounded replication/application fairness.
-- [ ] **Add realtime replication when gameplay requires it.** Introduce sequenced
-   transforms/physics, ownership leases, interpolation, and correction.
-- [ ] **Add interest and streaming when world scale requires it.** Expand
-    per-client views, priorities, relevance, and bandwidth policy.
+- [x] **Add realtime Character replication and production session bootstrap.**
+  GCHR provides semantic input/actions, server authority, bounded prediction,
+  20 Hz batched state, reconciliation, and presentation. GSES and `GameSession`
+  bind the packaged transport lifetime to server-owned Player creation, explicit
+  trusted LocalPlayer identity, structural materialization, and Character control.
+  The accepted identity is deliberately development-local; account tickets and
+  discovery remain later control-plane work.
+- [x] **Add bounded interest and structural streaming.** Server-owned relevance
+  now combines global/mandatory identity, owner-required Character membership,
+  and a bounded replaceable spatial grid. The resulting desired set feeds
+  dependency-closed structural Publish/Unpublish and GCHR materialization.
+  Client Luau cannot request arbitrary objects or pins. Full region topology
+  remains later work.
+- [x] **Harden session transactionality before 3F.** GameSession is explicitly
+  one-shot; runtime callbacks use scoped generation-safe ownership; terminal
+  reliable admission removes only the affected peer; client bootstrap commits
+  at accepted ClientReady; action results remain per request; root motion
+  includes its final interval; materialization epochs are 64-bit; and
+  DevelopmentLocal is loopback-only without an explicit insecure host override.
+- [x] **Add Character publication importance without changing relevance or
+  simulation.** `ReplicationRelevance` remains the sole boolean materialization
+  owner. Its resolved trusted focus feeds server-private, per-relationship
+  20/10/5 Hz GCHR selection with hysteresis, stable phases, a 60-tick absolute
+  age bound, prompt reliable action/teleport state, and bounded variable-rate
+  client presentation. GCHR remains version 4 and exposes no client tier API.
+- [x] **Bound replaceable Character publication under overload.** A server-private
+  64-slot timing wheel discovers due materialized relationships, then trusted
+  per-peer and global state-count limits bound snapshot/assembly work. Persistent
+  peer rotation, owner-first service, tier order, and accepted-state deadlines
+  provide deterministic fairness without changing 3E relevance, 3F tiers,
+  authoritative simulation, GCHR v4, or reliable semantic priority. Scheduler
+  acceptance remains the only publication-history commit point.
 
 Node integration for discovery and join tickets can proceed independently once
 the handshake contract exists. Collaborative editing remains later work.
@@ -409,10 +437,11 @@ The following are intentionally not fixed by this ADR:
 - exact public Instance class names and method spelling for remotes;
 - exact binary field layout, compression, quantization, and varint scheme;
 - sequence widths, wrap rules, acknowledgement layout, and channel granularity;
-- scheduler tick rate, traffic lane count, weights, and default budgets;
+- generic scheduler tick rate, traffic lane count, and weights beyond the
+  Character-specific 3G state-count budget;
 - transport-specific certificate or key distribution;
 - prediction, rollback, physics ownership, and reconciliation algorithms;
-- interest rules and spatial data structures; and
+- later game-facing relevance policy and full region/portal topology; and
 - collaborative editing transport and conflict resolution.
 
 These choices require measurements or later gameplay requirements. Implementations

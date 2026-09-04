@@ -10,10 +10,52 @@ defect throughput.
   engine-shipped replaceable Luau assembly/locomotion, renderer-neutral root
   extraction, and collision-authoritative main-thread admission. Headless,
   offscreen semantic scheduling, loop accumulation, stale jobs, package
-  closure, and 1/10/100/500 plus mixed-policy benchmarks are covered. Network
-  action identity/prediction, motion warping, IK/retargeting, animation graphs,
-  and portal transfer remain future work. The non-normative
-  `SpatialRegionsAndPortalTopology.md` is unchanged.
+  closure, and 1/10/100/500 plus mixed-policy benchmarks are covered. Motion
+  warping, IK/retargeting, animation graphs, and portal transfer remain future
+  work.
+- Character / Animation Foundation 3B completes the first dedicated realtime
+  Character vertical: connection/control-epoch binding, semantic input and
+  action sequences, server-derived movement and pinned root action content,
+  reliable action decisions, sequenced authoritative state/acknowledgement,
+  64-entry prediction/replay, collision correction, NPC/remote state, custom
+  Luau policy, simulated adverse transport, localhost GNS, FirstCompleteGame
+  catalog identity, malformed protocol, lifecycle, Release performance/
+  bandwidth/allocation, and sanitizer gates. Character state remains separate
+  from structural replication and Remote Instances.
+- Character Networking Foundation 3C replaces per-Character 60 Hz state
+  messages with deterministic bounded GCHR v2 absolute-state frames, a measured
+  20 Hz default, compact rotation/controller encoding, unchanged suppression
+  with periodic recovery, four-snapshot remote interpolation, and renderer-only
+  local correction smoothing. At 500 continuously moving Characters it reduces
+  the state stream from 3.36 MB/s and 30,000 state messages/s to 759,040 B/s and
+  680 state frames/s. Spatial relevance, adaptive cadence, and deeper Animator
+  content-readiness remain future work.
+  The non-normative `SpatialRegionsAndPortalTopology.md` is unchanged.
+- Character Networking Foundation 3D makes 3A-3C reachable from packaged
+  `GargantuanPlayer` client/server entrypoints. One `GameSession` composes GNS,
+  scheduling, structural replication, Remotes, GCHR, and Player association on
+  one `ConnectionId` lifetime. GSES admits a bounded development-local session,
+  creates the server Player, explicitly identifies the trusted LocalPlayer,
+  and gates gameplay until client runtime readiness. Engine-shipped Luau owns
+  default server assembly and shared movement policy; game Luau can replace
+  movement/action policy through `CharacterControlService`. This does not claim
+  external account authentication or Node integration.
+- Character / Replication Foundation 3E makes one server-owned relevance result
+  feed structural materialization and GCHR. It adds a bounded replaceable
+  uniform grid, owner-required Character pinning, ancestor/hard-reference
+  closure, soft-reference fixups, safe unpublish/reentry, and a GCHR v3
+  materialization epoch without changing the 28-byte batch header. Player
+  identity remains globally visible; remote Character descendants are spatial.
+  Adaptive cadence and full SpatialAddress/region topology remain future work.
+- Character / Replication Foundation 3E.1 makes GameSession acquisition and
+  teardown transactional, uses generation-scoped CharacterControl callback
+  leases, enforces terminal-peer reliable publication, and bounds transport
+  event polling so admission bursts cannot outrun committed journal cursors.
+  GCHR v4 widens materialization epochs to 64 bits, returns one reliable result
+  per action request, and applies the final root-motion interval.
+  DevelopmentLocal networking is loopback-only unless the native host
+  explicitly opts into the unauthenticated development override. Adaptive
+  cadence remains 3F work.
 - Environment / Lighting Foundation 1 establishes canonical saved Lighting and
   Sky semantics, renderer-neutral incremental publication, AssetService-owned
   coherent face residency, and the SDL shadow/Sky/opaque/GUI pipeline. Local

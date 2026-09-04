@@ -1,7 +1,7 @@
 ---
 status: current
 owner: networking
-last_verified: 2026-08-15
+last_verified: 2026-09-03
 related_code:
   - include/gargantuan/network/
   - src/network/
@@ -33,6 +33,14 @@ Luau remotes -> RemoteManager
     -> NetworkScheduler
     -> NetworkMessageIntent
     -> IGameTransport
+
+semantic Character input/action -> AuthoritativeCharacterNetwork
+    -> Character admission and server-known root motion
+    -> CharacterAuthoritativeState
+    -> NetworkScheduler -> NetworkMessageIntent -> IGameTransport
+
+received CharacterAuthoritativeState
+    -> PredictedCharacterNetwork reconciliation
 ```
 
 The types are internal foundation contracts, not a public API or wire-format
@@ -66,7 +74,9 @@ The send-byte budget can hold either one maximum reliable message or one maximum
 unreliable message, so a valid session never advertises a message size that its
 own scheduler tick cannot submit.
 Negotiation computes the component-wise minimum of two valid advertisements, so
-the result cannot exceed either side. There is no handshake exchange yet.
+the result cannot exceed either side. The production GSES handshake exchanges
+and validates those advertisements; transport does not assign application
+identity by itself.
 
 `NetworkStatistics` uses `std::optional` for every backend-dependent measurement.
 It can distinguish submitted, delivered, and received messages and can report
@@ -90,12 +100,20 @@ wait is the sole outcome representation.
 ## Sequence domains
 
 `ReplicationEpoch`, `ReliableReplicationSequence`, `RealtimeStateSequence`,
-`RemoteEventSequence`, and `RemoteRequestId` are distinct template
-specializations and cannot be implicitly interchanged. Zero is invalid. Local
-increment refuses `uint64_t` exhaustion rather than wrapping. Network width,
-acknowledgement, and wrap protocols remain deferred.
+`CharacterControlEpoch`, `CharacterInputSequence`,
+`CharacterActionSequence`, `CharacterStateFrameSequence`,
+`CharacterMaterializationEpoch`, `RemoteEventSequence`, and `RemoteRequestId` are
+distinct template specializations and cannot be implicitly interchanged. Zero
+is invalid. Local increment refuses `uint64_t` exhaustion rather than wrapping.
+Character state explicitly acknowledges incorporated Character input. A
+session-rekey policy before sequence exhaustion remains deferred.
 
 `ChangeJournal.Sequence` is not used by any of these types.
+
+GCHR v4 encodes `CharacterMaterializationEpoch` as a 64-bit monotonic value and
+adds a reliable per-request `ActionResult`. Exhaustion refuses the transition
+instead of wrapping and is terminal for only the affected peer. The widened
+34-byte state-frame header preserves the 15-state datagram batch ceiling.
 
 ## Replication intent
 
@@ -105,6 +123,14 @@ and optional latest realtime sequences keyed by both `ObjectId` and strong
 overwrite each other's sequence knowledge. Forgetting a known replica clears
 all of its channel sequence entries but removes only peer knowledge; it does not
 destroy the authoritative object or erase relevance intent.
+
+Production peer relevance is server-owned. `ReplicationRelevance` emits a
+deterministic desired set from mandatory/global objects, owner-required
+Character membership, and bounded spatial queries. `ReplicationCoordinator`
+owns the separate ancestor/hard-reference closure and Publish/Unpublish
+mechanism. GCHR consumes the same Character membership; it does not run an
+independent distance policy. No client protocol or Luau API can request an
+arbitrary object, focus, region, or pin.
 
 `ReplicationOperation` is an epoch-scoped variant for publish, property update,
 extension-property update, reparent, attribute update, tag add/remove, and
@@ -141,6 +167,11 @@ replication intent; it cannot grant DataModel authority.
 ticket validation remains deferred; accepting bytes without an authentication
 protocol would falsely imply authority.
 
+The current `DevelopmentLocal` GSES identity is accepted only on parsed IPv4
+loopback or exact IPv6 loopback by default. A native Player CLI override permits
+explicit insecure LAN development and logs `[Network:Security]`; it does not
+turn endpoint reachability into authentication.
+
 `INetworkScheduler`, `SchedulerTickBudget`, structured submit/flush outcomes,
 semantic traffic precedence, and scheduler-only statistics now define the
 pre-transport policy boundary. `Submit` is queue admission, while `Flush` is one
@@ -151,11 +182,20 @@ the production `NetworkScheduler`. See `NetworkSchedulerContract.md`.
 ## Deliberately not implemented
 
 There is now a versioned basic-replication binary codec, production scheduler,
-per-peer coordinator, client replica applicator, and bounded Remote runtime.
-Their scopes are documented in `BasicClientReplication.md` and
-`LuauRemotes.md`. Realtime replication, authentication/ticket validation, the
-player model, spatial interest management, Node integration, and Studio play
-sessions remain unimplemented. The deterministic in-memory
+per-peer coordinator, client replica applicator, bounded Remote runtime, a
+dedicated authoritative Character realtime protocol, and the bounded `GSES`
+game-session acceptance protocol. `GameSession` composes them over one
+generation-safe `ConnectionId` and does not add a second transport identity.
+Their scopes are
+documented in `BasicClientReplication.md`, `LuauRemotes.md`,
+`CharacterNetworkingFoundation3D.md`, and
+`CharacterReplicationFoundation3E.md`. Transactional lifecycle corrections are
+documented in `CharacterNetworkingFoundation3E1.md`. Server-private adaptive
+Character publication cadence is documented in
+`CharacterNetworkingFoundation3F.md` and adds no client or wire-policy
+contract. General realtime physics replication, external account
+authentication/ticket validation, Node integration, and multiplayer Studio
+orchestration remain unimplemented. The deterministic in-memory
 implementation is documented in `SimulatedTransport.md`; the opt-in real GNS
 adapter is documented in `RealGameTransport.md`. Backend contract types remain
 private; only the schema-backed Remote developer surface is exposed to Luau.

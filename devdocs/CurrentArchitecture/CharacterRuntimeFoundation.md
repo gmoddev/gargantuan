@@ -1,7 +1,7 @@
 ---
 status: current
 owner: runtime
-last_verified: 2026-09-01
+last_verified: 2026-09-02
 related_code:
   - assets/classes/Character.luau
   - assets/classes/KinematicCharacter.luau
@@ -10,6 +10,8 @@ related_code:
   - assets/runtime/DefaultLocomotion.luau
   - include/gargantuan/classes/Character.hpp
   - src/classes/Character.cpp
+  - src/classes/KinematicCharacter.cpp
+  - include/gargantuan/network/CharacterNetwork.hpp
   - src/services/Players.cpp
   - tests/PlayerRuntimeTests.cpp
 related_adrs: []
@@ -35,7 +37,7 @@ contracts exist.
 
 | Member | Contract | Why native |
 | --- | --- | --- |
-| `CFrame` | Saved, future-replicated authoritative transform. Authored writes use the normal mutation and journal path. | Physics, render, semantic, persistence, and future replication need one canonical state. |
+| `CFrame` | Saved, structurally replicated authored transform. Authored writes use the normal mutation and journal path; realtime simulation uses a transient native commit. | Physics, render, semantic, persistence, and realtime Character networking need one canonical state. |
 | `Position` | Non-persisted alias of `CFrame.Position`. | Preserves a small ergonomic read/write seam without duplicating state. |
 | `RootPart` | Optional saved, future-replicated descendant `BasePart`; synchronized to accepted Character transforms. | A generation-safe reference is required to publish accepted spatial state. |
 | `Move(Translation, Velocity?)` | Luau request for bounded collision-authoritative movement; returns accepted position, translation, velocity, contact/floor data, and truncation flags. | Luau cannot safely mutate the physics backend or serialize a main-thread controller query. |
@@ -47,6 +49,12 @@ no supported native movement specialization. The C++-only
 for Animation Foundation 3A. The C++-only result distinguishes requested and
 applied motion and records controller/physics time. Those types are an internal
 authority seam, not a second transform API.
+
+Foundation 3B adds C++-only `ApplyRuntimeTransform` and
+`ApplyRuntimeControllerFacts` for server state and client correction. They
+validate live finite state, synchronize RootPart/runtime observers, and emit no
+committed authoring property change. They are not Luau methods and do not accept
+client authority.
 
 Native `Character` is responsible only for:
 
@@ -80,6 +88,14 @@ The shipped Luau layer owns all replaceable default behavior:
 - `DefaultActionMap.luau` names the default physical bindings; and
 - `DefaultCamera.luau` follows `Player.Character` and owns orbit policy.
 
+Network roles preserve the same ownership split. `DefaultCharacterAssembly`
+is the headless-safe server assembler, `DefaultNetworkLocomotion` is the shared
+client/server command-to-motion policy, and the small client/server runtime
+modules attach them through `CharacterControlService`. The client device map
+produces semantic intent; the server consumes already-authorized intent. See
+`CharacterNetworkingFoundation3D.md` for the production session ordering and
+replacement contract.
+
 Walk speed, gravity integration, jump speed, walkable-floor threshold, step
 height, air-jump policy, camera behavior, and future clip selection are not
 native Character state. A game can set `Players.DefaultControllerEnabled =
@@ -94,9 +110,12 @@ before DataModel construction with `DefineSchema` authority and therefore
 cannot create Players, Characters, runtime modules, or signal connections.
 Character's native schema is registered during native schema bootstrap.
 
-After the runtime DataModel exists, Engine initializes `LocalPlayer`, mounts
-the bounded engine-shipped modules, and executes `DefaultPlayerRuntime` as the
-engine bootstrap before the ordinary project Script queue. This is the
+After an offline runtime DataModel exists, Engine initializes `LocalPlayer`,
+mounts the bounded engine-shipped modules, and executes `DefaultPlayerRuntime`
+as the engine bootstrap before the ordinary project Script queue. A network
+server creates Players only after GSES acceptance and runs the server runtime;
+a network client starts project scripts only after the structural baseline and
+trusted exact `LocalPlayer` association. This is the
 runtime-module equivalent of character pre-run, while preserving the security
 boundary of the true schema PreRun. It initializes once; the unarchivable
 `PlayerRuntimeModules` subtree and all connections are destroyed before VM and
@@ -136,7 +155,7 @@ Character descendant. ObjectId plus generation/liveness checks reject stale
 animation work, and teardown invalidates tracks and connections before their
 VM or DataModel disappears.
 
-## Persistence, packaging, headless, and future networking
+## Persistence, packaging, headless, and realtime networking
 
 Characters are ordinary schema Instances. Their authored hierarchy, CFrame,
 RootPart reference, Mesh assets, Animator, and project scripts pass through the
@@ -146,10 +165,12 @@ closure. They are resolved relative to the executable, so relocated packages
 do not depend on the source tree.
 
 Headless/server execution owns the same Character admission path and requires
-no renderer. A future replication layer can publish accepted Character state
-plus animation AssetId/content revision, action identity/start time, and
-control revision. Client prediction and correction must reconcile to accepted
-Character state, never accept a client-supplied root position as authority.
+no renderer. `AuthoritativeCharacterNetwork` now publishes accepted Character
+state plus animation AssetId/content revision, action identity/start tick,
+control epoch, and acknowledged input. `PredictedCharacterNetwork` restores
+that state and replays at most 64 still-pending semantic inputs. Client messages
+contain no CFrame, velocity, or root-motion delta. See
+`CharacterNetworkingFoundation.md` for protocol, delivery, bounds, and evidence.
 The same boundary can later hand accepted motion to region/portal transfer
 without teaching Animator about global topology.
 
@@ -161,7 +182,10 @@ must be finite. Physics contact iteration and planes retain their existing
 bounds. Root-motion request storage is capped by the 4,096-Animator runtime
 bound and reused after warmup.
 
-Foundation 3A does not add Humanoid, health, a native locomotion graph, IK,
-retargeting, motion warping, ragdoll, climbing/vaulting/combat systems, root
-motion prediction, a replication protocol, portal transfer, a Character
-editor, or an animation graph/timeline UI.
+Foundations 3A-3D do not add Humanoid, health, a native locomotion graph, IK,
+retargeting, motion warping, ragdoll, climbing/vaulting/combat systems,
+distributed physics ownership, remote presentation interpolation, portal
+transfer, a Character editor, or an animation graph/timeline UI. Humanoid is a
+permanent architectural exclusion, not a milestone deferral; `Character` plus
+narrow native primitives and replaceable Luau composition is the supported
+direction.
