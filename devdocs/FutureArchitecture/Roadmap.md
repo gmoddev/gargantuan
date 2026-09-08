@@ -46,7 +46,9 @@ defect throughput.
   closure, soft-reference fixups, safe unpublish/reentry, and a GCHR v3
   materialization epoch without changing the 28-byte batch header. Player
   identity remains globally visible; remote Character descendants are spatial.
-  Adaptive cadence and full SpatialAddress/region topology remain future work.
+  Foundations 3F/3G subsequently add adaptive desired cadence and bounded actual
+  publication; 3H canonicalizes derived SpatialCellAddress and region candidates.
+  Public region APIs, content paging, and portal topology remain future work.
 - Character / Replication Foundation 3E.1 makes GameSession acquisition and
   teardown transactional, uses generation-scoped CharacterControl callback
   leases, enforces terminal-peer reliable publication, and bounds transport
@@ -56,6 +58,28 @@ defect throughput.
   DevelopmentLocal networking is loopback-only unless the native host
   explicitly opts into the unauthenticated development override. Adaptive
   cadence remains 3F work.
+- Character Networking Foundations 3F and 3G add peer-specific 20/10/5 Hz
+  desired cadence and bounded age-aware actual publication without changing
+  simulation or reliable semantics. Character / Replication Foundation 3H then
+  promotes 3E's private grid into canonical derived `SpatialCellAddress` semantics,
+  a bounded sparse multi-region index, large-object fallback, dirty-driven
+  membership, and region-assisted candidate discovery. 3E still owns relevance
+  and structural dependency closure; no region protocol, persistence field,
+  public Luau API, content paging, or portal topology was added.
+- Replication Foundation 3I replaces repeated peer-owned structural `Publish`
+  deep copies with immutable revisioned per-object descriptions and bounded
+  peer-specific reference patches. GRPL v1, 3E relevance, LocalPlayer,
+  materialization epochs, GCHR, and reliable scheduler commit remain unchanged.
+  Replication Foundation 3J now schedules the remaining peer-specific work with
+  deterministic per-peer/global limits, dependency-safe groups, critical
+  bootstrap priority, fair peer rotation, compact cancellation, and exact
+  scheduler-accepted peer materialization. It adds no generic QoS system or
+  public spatial/materialization API.
+- Spatial Runtime Projection Foundation 3K separates authoritative semantic
+  pose from derived acceleration-cell addressing, adds generation-safe
+  subsystem-owned spatial projections and explicit space identity, and proves
+  isolated-space query and transfer behavior. Instance semantics, 3H candidate
+  discovery, 3E relevance, and 3J materialization authority remain unchanged.
 - Environment / Lighting Foundation 1 establishes canonical saved Lighting and
   Sky semantics, renderer-neutral incremental publication, AssetService-owned
   coherent face residency, and the SDL shadow/Sky/opaque/GUI pipeline. Local
@@ -148,6 +172,17 @@ Deliver:
 - render extraction, correct primitive meshes, culling/batching baseline,
   materials, lights, textures/meshes, and device failure diagnostics;
 - content-addressed asset importer/resolver/cache;
+- Asset Foundation 2B's mesh-collision slice: establish the separate
+  backend-neutral collision boundary, MeshPart binding, physics-backend
+  projection, bounded lifetime/residency behavior, and measured representation
+  policy needed by imported and generated meshes; other 2B priorities remain
+  separately scoped in current architecture;
+- Geometry Foundation 1A ([research](SolidGeometryCompilerResearch.md)) after
+  that Asset Foundation 2B slice: a bounded, deterministic headless
+  solid-geometry compiler that transactionally emits ordinary canonical Mesh
+  assets and produces collision data only through the established 2B contract;
+  Manifold is the first prototype candidate, not yet a dependency decision, and
+  runtime game-facing CSG remains deferred;
 - basic audio and transform/tween animation;
 - functional Screen UI: layout, text, image, button, clipping, focus, navigation;
 - structured `[System:SubSystem]` diagnostics and performance counters; and
@@ -201,6 +236,9 @@ Deliver:
   atomic save and recovery;
 - Luau editor/language services and runtime source-map integration;
 - asset browser/import queue and GUI inspector/device emulation;
+- Geometry Foundation 1B solid-model authoring for union, intersection,
+  difference, edit/separate, preview, collision inspection, diagnostics, and
+  command-backed undo/redo through the headless compiler;
 - isolated local server/multi-client play orchestration; and
 - capability broker architecture (third-party plugin distribution remains off).
 

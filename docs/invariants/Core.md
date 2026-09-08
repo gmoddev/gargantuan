@@ -272,6 +272,61 @@ Tests should enforce them where practical.
 37. Ordinary Character scheduling membership is generation-safe and lifecycle
     scoped. Relevance leave/re-entry, replacement, destruction, disconnect, and
     terminal peer failure cannot leave a publishable stale wheel or due entry.
+38. `SpatialCellAddress` is deterministic, server-derived acceleration metadata, not
+    `ObjectId`, transport identity, persistence state, or authority. Moving
+    across a region cannot change object/control identity or grant mutation.
+39. The runtime region index is sparse, bounded, generation-safe, and owned by
+    one authoritative world/session. Empty buckets are reclaimed; large bounds
+    use a bounded conservative fallback; query-limit failure cannot return a
+    silently truncated candidate set.
+40. Region queries produce candidates only. 3E remains the sole relevance
+    owner, and structural ancestor/hard-reference closure remains separate. A
+    region crossing alone cannot unpublish an object; owner/global/mandatory
+    reasons bypass locality.
+41. Region membership observes committed authoritative transforms at the
+    server relevance safe point. It cannot change simulation cadence, invoke
+    game Luau, write the authoring journal, depend on renderer/physics indexes,
+    or modify 3F/3G scheduling history.
+42. Structural materialization templates contain only peer-independent
+    authoritative state. Peer relevance, known-object state, materialization
+    epoch, frame sequence, LocalPlayer, and scheduler outcome remain outside.
+43. Template existence implies neither peer relevance nor peer materialization;
+    3E selection and accepted reliable publication remain the respective owners.
+44. A reliable scheduler rejection cannot leave a live peer with advanced
+    structural cursor, KnownObjects, or materialization-dependent Remote/GCHR
+    state. Existing terminal peer failure remains the commit safeguard.
+45. Character materialization epochs remain peer-specific, and trusted
+    LocalPlayer selection remains GameSession metadata rather than shared
+    structural state.
+46. Full ObjectId generation and authoritative world/scope identity participate
+    in template identity. Slot reuse or a new world cannot reuse a stale
+    structural revision.
+47. Relevance enter/leave and region movement do not invalidate an authoritative
+    structural template unless replicated structure itself changed.
+48. Shared structural templates are immutable. Replaced revisions may remain
+    alive only through bounded in-flight users; no unbounded historical revision
+    cache is permitted.
+49. Template construction/invalidation failure cannot publish stale state or a
+    partially refreshed catalog. The uncached owning publication path remains
+    wire-equivalent and available for deterministic verification.
+50. Runtime Character CFrame remains outside structural templates and GRPL;
+    client mutation cannot build, revise, select, or patch a server template.
+51. Peer-specific soft-reference patches may alter only that peer's encoded
+    publication and can never mutate or leak through the shared description.
+52. Instance identity, hierarchy, and reflected properties remain semantic
+    authority. Orthogonal runtime participation may use subsystem-owned
+    projections, but a projection cannot replace or outlive its full ObjectId
+    generation.
+53. Semantic `SpatialPose`, generation-safe `SpatialSpaceId`, and rebuildable
+    `SpatialCellAddress` are distinct. Equal local coordinates in different
+    space generations cannot alias queries, identity, relevance, or authority.
+54. Spatial projection creation, mutation, transfer, and removal preserve a
+    complete projection/index transaction. Failed work leaves the previous
+    committed state, and production consistency checks detect semantic drift.
+55. DefaultSpace preserves current single-space package, protocol, physics,
+    renderer, animation, Character, and replication behavior. Space/projection/
+    cell state is native, transient, non-authoritative, and unavailable to
+    ordinary Luau or client input.
 
 ## Changes requiring architecture review
 

@@ -1,7 +1,7 @@
 ---
 status: current
 owner: networking
-last_verified: 2026-09-03
+last_verified: 2026-09-04
 related_code:
   - include/gargantuan/network/Replication.hpp
   - include/gargantuan/network/ReplicationProtocol.hpp
@@ -53,6 +53,12 @@ coordinator maintains one journal-refreshed authoritative object catalog;
 `AddPeer` projects the peer selection plus bounded dependency closure instead
 of recapturing the whole DataModel per peer. A baseline always starts at
 reliable sequence 1 and is identified by a nonzero `ReplicationEpoch`.
+
+Foundation 3I makes each catalog entry an immutable revisioned per-object
+structural publication template. Peer baseline/enter operations reference that
+description and retain only peer-specific soft-reference nil patches until
+encoding. The encoder still writes ordinary GRPL v1 `Publish` bytes; final
+frames are not shared or cached. See `ReplicationFoundation3I.md`.
 
 The receiver accepts a baseline only when its schema manifest exactly equals
 the active ordered set of `(SchemaId, DefinitionVersion, definition kind)`.
@@ -246,3 +252,15 @@ tier history, and presentation samples remain transient and cannot enter a
 replication frame or authoring journal. No structural serialization cache was
 added because current frames contain peer-view and materialization-specific
 state.
+
+Foundation 3H likewise leaves this protocol unchanged. Its derived
+`SpatialCellAddress` and the bounded region index provide candidates to 3E before
+dependency closure. A region crossing is not an `Unpublish`; only a changed 3E
+desired set can create structural enter/leave work. Spatial cell addresses, region
+membership, and candidate lists are neither serialized nor persisted.
+
+Foundation 3I resolves the previously deferred safe sharing boundary. Only
+peer-independent authoritative object state is shared. Relevance, known-object
+membership, frame/materialization epochs, LocalPlayer, soft-reference patches,
+and scheduler admission remain peer-owned. The prepared and owning publication
+paths are byte-equivalent and require no protocol-version change.

@@ -651,6 +651,13 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_replication_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_replication_relevance_tests "tests/ReplicationRelevanceTests.cpp")
 	target_link_libraries(gargantuan_replication_relevance_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_spatial_region_index_tests "tests/SpatialRegionIndexTests.cpp")
+	target_link_libraries(gargantuan_spatial_region_index_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_content_availability_tests "tests/ContentAvailabilityTests.cpp")
+	target_link_libraries(gargantuan_content_availability_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_content_availability COMMAND gargantuan_content_availability_tests)
+	add_executable(gargantuan_content_availability_benchmark "tests/ContentAvailabilityBenchmark.cpp")
+	target_link_libraries(gargantuan_content_availability_benchmark PRIVATE gargantuan_core)
 	add_executable(gargantuan_remote_tests "tests/RemoteTests.cpp")
 	target_link_libraries(gargantuan_remote_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_remote_luau_tests "tests/RemoteLuauTests.cpp")
@@ -665,6 +672,8 @@ if(BUILD_TESTING)
 	add_test(NAME GameSessionTests COMMAND gargantuan_game_session_tests)
 	add_executable(gargantuan_game_session_benchmark "tests/GameSessionBenchmark.cpp")
 	target_link_libraries(gargantuan_game_session_benchmark PRIVATE gargantuan_core)
+	add_executable(gargantuan_spatial_region_index_benchmark "tests/SpatialRegionIndexBenchmark.cpp")
+	target_link_libraries(gargantuan_spatial_region_index_benchmark PRIVATE gargantuan_core)
 	target_compile_definitions(gargantuan_character_networking_tests PRIVATE
 		GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
 	)
@@ -794,6 +803,8 @@ if(BUILD_TESTING)
 			gargantuan_remote_luau_tests
 			gargantuan_character_networking_tests
 			gargantuan_character_networking_benchmark
+			gargantuan_content_availability_tests
+			gargantuan_content_availability_benchmark
 			gargantuan_game_session_benchmark
 			gargantuan_replication_benchmark
 			gargantuan_remote_benchmark
@@ -907,13 +918,22 @@ if(BUILD_TESTING)
 	add_test(NAME gargantuan_scheduler_contract COMMAND gargantuan_scheduler_contract_tests)
 	add_test(NAME gargantuan_replication COMMAND gargantuan_replication_tests)
 	add_test(NAME gargantuan_replication_relevance COMMAND gargantuan_replication_relevance_tests)
+	add_test(NAME gargantuan_spatial_region_index COMMAND gargantuan_spatial_region_index_tests)
+	add_test(NAME gargantuan_spatial_region_index_benchmark_smoke
+		COMMAND gargantuan_spatial_region_index_benchmark --quick)
 	add_test(NAME gargantuan_remote COMMAND gargantuan_remote_tests)
 	add_test(NAME gargantuan_remote_luau COMMAND gargantuan_remote_luau_tests)
 	add_test(NAME gargantuan_character_networking COMMAND gargantuan_character_networking_tests)
 	add_test(NAME gargantuan_character_networking_benchmark_smoke COMMAND gargantuan_character_networking_benchmark)
+	add_test(NAME gargantuan_content_availability_benchmark_smoke
+		COMMAND gargantuan_content_availability_benchmark --quick)
 	add_test(NAME gargantuan_replication_benchmark_smoke COMMAND gargantuan_replication_benchmark)
 	add_test(NAME gargantuan_remote_benchmark_smoke COMMAND gargantuan_remote_benchmark)
 	set_tests_properties(gargantuan_shader_tool_validation PROPERTIES LABELS "build;shader" TIMEOUT 60)
+	set_tests_properties(gargantuan_content_availability PROPERTIES
+		LABELS "content;packaging;runtime;lifecycle;security" TIMEOUT 180)
+	set_tests_properties(gargantuan_content_availability_benchmark_smoke PROPERTIES
+		LABELS "content;packaging;runtime;benchmark" TIMEOUT 180)
 	set_tests_properties(gargantuan_foundation PROPERTIES
 		LABELS "foundation;runtime;serialization;editorhost;protocol;renderer" TIMEOUT 300
 	)
@@ -963,7 +983,9 @@ if(BUILD_TESTING)
 	)
 	set_tests_properties(gargantuan_prerun_bootstrap PROPERTIES LABELS "prerun;runtime" TIMEOUT 120)
 	set_tests_properties(gargantuan_networking_contracts gargantuan_simulated_transport gargantuan_scheduler_contract
-		gargantuan_replication gargantuan_remote gargantuan_remote_luau gargantuan_character_networking
+		gargantuan_replication gargantuan_replication_relevance gargantuan_spatial_region_index
+		gargantuan_spatial_region_index_benchmark_smoke
+		gargantuan_remote gargantuan_remote_luau gargantuan_character_networking
 		GameSessionTests
 		gargantuan_character_networking_benchmark_smoke
 		gargantuan_replication_benchmark_smoke
