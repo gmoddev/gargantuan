@@ -1,4 +1,6 @@
 #include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/runtime/ServicePolicy.hpp"
+#include "PreparedPropertyCommit.hpp"
 
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
@@ -196,6 +198,24 @@ namespace gargantuan {
 		const auto &securityContext = Authority.GetSecurityContext();
 		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel))
 			return {MutationStatus::Unauthorized, std::nullopt, "Mutation requires MutateDataModel"};
+		if (securityContext.Domain == ScriptExecutionDomain::Client) {
+			auto Shared = [](ObjectId Id) {
+				const auto Object = ObjectRegistry::Get().Lookup(Id);
+				return Object && GetInstanceServicePolicy(*Object) == SchemaServicePolicy::Replicated;
+			};
+			const bool TargetsSharedState = std::visit([&](const auto &CommandValue) {
+				using Command = std::decay_t<decltype(CommandValue)>;
+				if constexpr (requires { CommandValue.Object; })
+					if (Shared(CommandValue.Object)) return true;
+				if constexpr (std::is_same_v<Command, CreateObjectCommand> || std::is_same_v<Command, RestoreSubtreeCommand>)
+					return Shared(CommandValue.Parent);
+				if constexpr (std::is_same_v<Command, ReparentObjectCommand>)
+					return CommandValue.Parent && Shared(*CommandValue.Parent);
+				return false;
+			}, command);
+			if (TargetsSharedState)
+				return {MutationStatus::Unauthorized, std::nullopt, "[Storage:Authority] Replicated service state is server-authoritative"};
+		}
 
 		auto ApplyAuthoringTransaction = [&]<typename Operation, typename BuildChange>(
 											 const std::shared_ptr<DataModel> &World,
@@ -948,7 +968,7 @@ namespace gargantuan {
 							InstanceSerialization::DeserializationState State;
 							{
 								ScopedChangeJournalSuppression Suppression;
-								State = InstanceSerialization::DeserializeDetached(
+								State = InstanceSerialization::DeserializeClone(
 									InstanceSerialization::InstanceFormat::Json, Input
 								);
 							}
@@ -960,6 +980,9 @@ namespace gargantuan {
 								};
 							auto Clone = State.Instance;
 							Clone->MarkPersistenceSubtreeArchivable();
+							// History restores this duplicate's logical resource identities,
+							// rather than reusing the source Script's identities on Redo.
+							Encoded = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Clone);
 							if (Authority.GetOrigin() == MutationCommandOrigin::Studio &&
 								Encoded.size() > MaximumTransactionSubtreeBytes)
 								return {
@@ -1037,6 +1060,8 @@ namespace gargantuan {
 			if (!Transaction)
 				return {.Status = Redo ? TransactionStatus::NothingToRedo : TransactionStatus::NothingToUndo,
 					.Message = Redo ? "There is nothing to redo" : "There is nothing to undo"};
+			if (Transaction->ReplayPolicy == TransactionReplayPolicy::PreparedPropertyBatch)
+				return PreparedPropertyCommit::Replay(World, SecurityContext, Redo);
 			try {
 				World.EnsureAuthoritativeRevisionAvailable();
 			} catch (const std::overflow_error &Error) {

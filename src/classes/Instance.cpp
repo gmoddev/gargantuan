@@ -1,4 +1,5 @@
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/ServiceProvider.hpp"
@@ -13,6 +14,7 @@
 #include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "../runtime/PreparedPropertyCommit.hpp"
 #include "gargantuan/datatypes/CFrame.hpp"
 #include "gargantuan/datatypes/Color3.hpp"
 #include "gargantuan/datatypes/UDim2.hpp"
@@ -362,6 +364,9 @@ namespace gargantuan {
 	void Instance::Destroy() {
 		AssertAuthoritativeMutation("Instance::Destroy");
 		if (Destroyed || DestroyingState) return;
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated)
+			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
 		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 		DestroyingState = true;
 		Destroyed = true;
@@ -415,17 +420,20 @@ namespace gargantuan {
 		AssertAuthoritativeMutation("Instance property mutation");
 		auto *property = FindProperty(std::string(propertyName));
 		if (!property) throw std::runtime_error("Committed property does not exist");
-		auto committedValue = EncodeCommittedProperty(this, *property);
 		const bool replicated = property->ReplicationPolicy == InstanceProperty::Replication::FutureReplicated;
-		ChangeJournal::Get().Commit(
-			replicated ? GetReplicationScopeId() : ObjectId{},
-			GetObjectId(),
-			PropertyUpdatedChange{
-				std::string(propertyName),
-				std::move(committedValue),
-				replicated,
-			}
-		);
+		const auto Scope = replicated ? GetReplicationScopeId() : ObjectId{};
+		if (!ChangeJournal::DiscardsPayload(Scope)) {
+			auto committedValue = EncodeCommittedProperty(this, *property);
+			ChangeJournal::Get().Commit(
+				Scope,
+				GetObjectId(),
+				PropertyUpdatedChange{
+					std::string(propertyName),
+					std::move(committedValue),
+					replicated,
+				}
+			);
+		}
 		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved)
 			if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
 		GetPropertyChangedSignal(std::string(propertyName))->Fire({});
@@ -444,7 +452,7 @@ namespace gargantuan {
 	}
 
 	void Instance::PublishReplicationSubtree(ObjectId scope) {
-		if (!scope.IsValid()) return;
+		if (!scope.IsValid() || ChangeJournal::DiscardsPayload(scope)) return;
 		std::vector<std::pair<ObjectId, ChangePayload>> Changes;
 		std::function<void(Instance *)> Append = [&](Instance *Current) {
 			auto *definition = InstanceClassRegistry::GetDefinition(Current);
@@ -558,7 +566,7 @@ namespace gargantuan {
 		InstanceSerialization::DeserializationState State;
 		{
 			ScopedChangeJournalSuppression Suppression;
-			State = InstanceSerialization::DeserializeDetached(InstanceSerialization::InstanceFormat::Json, Input);
+			State = InstanceSerialization::DeserializeClone(InstanceSerialization::InstanceFormat::Json, Input);
 		}
 		if (!State.Ok || !State.Instance) {
 			const auto Reason = State.Errors.empty() ? std::string("persistent state could not be reconstructed") : State.Errors.front();
@@ -623,6 +631,9 @@ namespace gargantuan {
 	void Instance::AssertCanMutate() const {
 		AssertAuthoritativeMutation("Instance property mutation");
 		AssertIsAlive();
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated)
+			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
 	}
 
 	void Instance::ValidatePropertyMutation(std::string_view propertyName, const std::any &value) const {
@@ -640,6 +651,8 @@ namespace gargantuan {
 		const ScriptSecurityContext &securityContext
 	) {
 		if (Destroyed || DestroyingState) return MutationStatus::StaleObject;
+		if (securityContext.Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		auto *property = FindProperty(std::string(propertyName));
 		if (!property) return MutationStatus::InvalidProperty;
 		if (!property->Write || property->WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
@@ -719,6 +732,8 @@ namespace gargantuan {
 		Enums::Permission Permission,
 		const ScriptSecurityContext &SecurityContext
 	) const {
+		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		if (Destroyed || DestroyingState) return MutationStatus::StaleObject;
 		auto *Property = const_cast<Instance *>(this)->FindProperty(std::string(PropertyName));
 		if (!Property) return MutationStatus::InvalidProperty;
@@ -813,6 +828,8 @@ namespace gargantuan {
 	) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
 		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (securityContext.Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
 		ValidateAttributeName(name);
 		if (value) (void)ValidateAttributeValue(*value);
@@ -884,6 +901,8 @@ namespace gargantuan {
 	) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
 		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (securityContext.Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
 		const auto &registry = GetActiveRuntimeSchemaRegistry();
 		auto *extension = registry.FindExtensionById(extensionId);
@@ -967,6 +986,8 @@ namespace gargantuan {
 	) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
 		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (securityContext.Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
 		const auto &registry = GetActiveRuntimeSchemaRegistry();
 		auto *declaringClass = registry.FindClassById(declaringClassId);
@@ -1113,6 +1134,10 @@ namespace gargantuan {
 		if (!DestroyingState) AssertIsAlive();
 
 		std::shared_ptr<Instance> newParent = value.has_value() ? value.value() : nullptr;
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
+			(GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated ||
+				(newParent && GetInstanceServicePolicy(*newParent) == SchemaServicePolicy::Replicated)))
+			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
 		if (DestroyingState && newParent) throw std::runtime_error("A destroying Instance cannot be reparented");
 		if (newParent) newParent->AssertIsAlive();
 		auto oldParent = ParentReference.lock();
@@ -1319,9 +1344,23 @@ namespace gargantuan {
 	};
 
 	void Instance::ResetPropertyToDefault(std::string propertyName) {
-		auto *property = FindProperty(propertyName);
-		if (!property || property->Signal) throw std::runtime_error("Property does not exist or is a signal");
-		const auto status = ApplyPropertyMutation(propertyName, property->Unmodified, Enums::Permission::Engine);
+		RequireFrozenRuntimeSchema("ResetPropertyToDefault");
+		const auto *Class = InstanceClassRegistry::GetDefinition(this);
+		const auto *Property = FindProperty(propertyName);
+		// The qualified reset surface is persistent generated native state. A
+		// default value alone does not authorize contextual/custom/derived writes.
+		if (!Class || Class->ConstructionKind != SchemaClassConstructionKind::Native || !Property ||
+			(Property->PersistencePolicy != InstanceProperty::Persistence::Saved && propertyName != "Name") ||
+			!PreparedPropertyCommit::SupportsProperty(*Property))
+			throw std::runtime_error("Property has no supported authoritative reset default");
+		const auto *Default = GetActiveRuntimeSchemaRegistry().ResolveEffectivePropertyDefault(
+			Class->Id, Class->DefinitionVersion, Property->DeclaringSchemaId,
+			Property->DeclaringDefinitionVersion, propertyName);
+		const auto Value = Default ? EncodePropertyDefault(*Property, *Default) : std::nullopt;
+		if (!Value) throw std::runtime_error("Effective property default is unavailable");
+		// Ordinary wire mutation preserves enum normalization/no-ops as well as
+		// native validation, permissions, revision, journal and notifications.
+		const auto status = ApplyPropertyWireMutation(propertyName, *Value, Enums::Permission::Engine);
 		if (status != MutationStatus::Success) throw std::runtime_error("Default property mutation rejected");
 	};
 
@@ -1387,6 +1426,14 @@ namespace gargantuan {
 						if (!property->IsStack(L, 3))
 							luaL_error(L, "Cannot set %s.%s: expected %s, got %s",
 								ClassName.c_str(), key, property->ReflectedTypedef.c_str(), luaL_typename(L, 3));
+						// Validate enum identity before native conversion loses the source tag.
+						if (property->NativeEnumType && StackValue<EnumItem>::Is(L, 3)) {
+							const auto Item = StackValue<EnumItem>::From(L, 3);
+							if (!Item.EnumType || Item.EnumType->Name != *property->NativeEnumType ||
+								!Item.EnumType->FromValue(Item.Value))
+								luaL_error(L, "Cannot set %s.%s: expected Enum.%s",
+									ClassName.c_str(), key, property->NativeEnumType->c_str());
+						}
 						auto value = property->FromStack(L, 3);
 						const auto status = self->ApplyPropertyMutation(key, value);
 						if (status != MutationStatus::Success)

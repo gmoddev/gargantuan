@@ -24,7 +24,7 @@ namespace gargantuan {
 	class Workspace;
 
 	inline constexpr std::uint32_t PackageContentManifestVersion = 1;
-	inline constexpr std::uint32_t PackageContentInstanceSchemaVersion = 4;
+	inline constexpr std::uint32_t PackageContentInstanceSchemaVersion = 5;
 	inline constexpr std::size_t MaximumPackageContentUnits = 65'536;
 	inline constexpr std::size_t MaximumPackageContentDependencies = 262'144;
 	inline constexpr std::size_t MaximumPackageContentDependenciesPerUnit = 64;
@@ -40,6 +40,7 @@ namespace gargantuan {
 	inline constexpr std::size_t MaximumContentAvailabilityPendingRequests = 1024;
 	inline constexpr std::size_t MaximumContentAvailabilityCompletedPayloadBytes = 16 * 1024 * 1024;
 	inline constexpr std::size_t MaximumContentAvailabilityCachedPayloadBytes = 32 * 1024 * 1024;
+	inline constexpr std::size_t MaximumContentAvailabilityDecodedDocumentBytes = 16 * 1024 * 1024;
 	inline constexpr std::size_t MaximumContentAvailabilityCompletionsPerTick = 16;
 	inline constexpr std::size_t MaximumContentAvailabilityAdmissionUnitsPerTick = 2;
 	inline constexpr std::size_t MaximumContentAvailabilityAdmissionObjectsPerTick = 512;
@@ -101,6 +102,44 @@ namespace gargantuan {
 	[[nodiscard]] PackageContentManifestResult ParsePackageContentManifest(std::string_view Encoded);
 	[[nodiscard]] bool IsValidPackageContentKey(std::string_view Value);
 
+	inline constexpr std::size_t MaximumPackageCoarseQueryCells = 4'096;
+	inline constexpr std::size_t MaximumPackageCoarseQueryMembershipVisits = 262'144;
+	inline constexpr std::size_t MaximumPackageCoarseIndexMemberships = 1'048'576;
+	inline constexpr std::size_t MaximumPackageCoarseIndexCells = 262'144;
+
+	struct PackageCoarseQueryLimits final {
+		std::size_t MaximumCells = MaximumPackageCoarseQueryCells;
+		std::size_t MaximumMembershipVisits = 4'096;
+		std::size_t MaximumResults = 1'024;
+	};
+
+	enum class PackageCoarseQueryStatus : std::uint8_t {
+		Complete,
+		More,
+		InvalidInput,
+		InvalidCursor,
+		QueryCellLimit,
+		AllocationFailure,
+	};
+
+	// A cursor belongs to one immutable index and one exact query. Reusing it
+	// with a replacement index, space, or volume is rejected.
+	struct PackageCoarseQueryCursor final {
+		std::uint64_t IndexEpoch = 0;
+		std::string PackageSpaceKey;
+		PackageCoarseBounds Bounds;
+		std::size_t NextCell = 0;
+		std::size_t NextMembership = 0;
+	};
+
+	struct PackageCoarseQueryPage final {
+		PackageCoarseQueryStatus Status = PackageCoarseQueryStatus::InvalidInput;
+		std::vector<std::size_t> Entries;
+		std::optional<PackageCoarseQueryCursor> NextCursor;
+		std::size_t CellsVisited = 0;
+		std::size_t MembershipVisits = 0;
+	};
+
 	class PackageContentCoarseIndex final {
 	  public:
 		explicit PackageContentCoarseIndex(const PackageContentManifest &Manifest, float CellSize = 512.0f);
@@ -110,6 +149,15 @@ namespace gargantuan {
 			std::size_t MaximumResults
 		) const;
 		[[nodiscard]] std::size_t GetMembershipCount() const;
+		// Pages are deterministic but may repeat an entry across cells or pages.
+		// Callers that publish a complete candidate set must deduplicate and wait
+		// for Complete before applying a demand/release delta.
+		[[nodiscard]] PackageCoarseQueryPage QueryPage(
+			std::string_view PackageSpaceKey,
+			const PackageCoarseBounds &Bounds,
+			const PackageCoarseQueryLimits &Limits,
+			const std::optional<PackageCoarseQueryCursor> &Cursor = std::nullopt
+		) const;
 
 	  private:
 		struct Impl;
@@ -214,6 +262,7 @@ namespace gargantuan {
 		std::size_t MaximumEvictionUnitsPerTick = 2;
 		std::size_t MaximumEvictionObjectsPerTick = MaximumPackageContentObjectsPerUnit;
 		std::chrono::milliseconds RequestTimeout{10'000};
+		std::size_t MaximumDecodedDocumentBytes = MaximumContentAvailabilityDecodedDocumentBytes;
 	};
 
 	struct ContentAvailabilityConfiguration final {
@@ -276,8 +325,30 @@ namespace gargantuan {
 		std::uint64_t ReservedCompletionPayloadBytes = 0;
 		std::uint64_t CompletedPayloadBytes = 0;
 		std::uint64_t CachedPayloadBytes = 0;
+		// Decoded documents include worker completions, Available, and Main's drain.
+		// Counts conservative STL-owned capacity; allocator bookkeeping is measured by RSS.
+		std::uint64_t DecodedDocumentBytes = 0;
+		std::uint64_t DecodedDocumentBytesHighWater = 0;
+		std::uint64_t DecodedCapacityDeferrals = 0;
+		std::uint64_t AvailableDecodedBytes = 0;
+		std::uint64_t AvailableDecodedBytesHighWater = 0;
+		std::uint64_t DetachedObjectsHighWater = 0;
+		std::uint64_t ResidentPackageObjects = 0;
+		std::uint64_t ResidentPackageObjectsHighWater = 0;
+		std::uint64_t RetainedRecordCount = 0;
 		std::uint64_t OldestRequestAgeMicroseconds = 0;
 		ContentAvailabilityTimingMetrics Timing;
+	};
+
+	// Bounded read-only counters; unlike GetMetrics this never scans unit records.
+	struct ContentAvailabilityDiagnosticCounters final {
+		std::uint64_t Requests = 0, Acquisitions = 0, Admissions = 0, Evictions = 0;
+		std::uint64_t Failures = 0, Cancellations = 0, CacheHits = 0;
+		std::uint64_t CompletionCapacityDeferrals = 0, AdmissionDeferrals = 0, DecodedCapacityDeferrals = 0;
+		std::uint64_t ReservedCompletionBytes = 0, CachedPayloadBytes = 0, DecodedDocumentBytes = 0;
+		std::size_t RetainedRecords = 0;
+		ContentAvailabilityTimingMetrics Timing;
+		bool Stopped = false;
 	};
 
 	class ContentAvailabilityService final {
@@ -303,7 +374,11 @@ namespace gargantuan {
 		[[nodiscard]] bool IsFullyResident() const;
 		[[nodiscard]] std::size_t GetActiveRequestCount() const;
 		[[nodiscard]] ContentAvailabilityMetrics GetMetrics() const;
+		[[nodiscard]] ContentAvailabilityDiagnosticCounters GetDiagnosticCounters() const;
 		[[nodiscard]] const PackageContentManifest *GetManifest() const;
+		// Immutable metadata only. A bounded policy preparation may retain this
+		// snapshot across Stop without retaining any residency or provider state.
+		[[nodiscard]] std::shared_ptr<const PackageContentManifest> GetManifestSnapshot() const;
 
 		ContentAvailabilityService(const ContentAvailabilityService &) = delete;
 		ContentAvailabilityService &operator=(const ContentAvailabilityService &) = delete;

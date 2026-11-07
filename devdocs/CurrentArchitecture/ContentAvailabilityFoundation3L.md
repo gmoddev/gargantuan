@@ -1,5 +1,17 @@
 # Content Availability Foundation 3L
 
+The default trusted server demand composition is described by
+[Foundation 3M](TrustedResidencyDemandFoundation3M.md). It uses the existing
+request/release interface and does not replace this lifecycle or acquisition
+scheduler. The resumable coarse query adds explicit per-page work limits and
+aggregate index storage ceilings; immutable content identity and package format
+remain unchanged.
+
+The internal read-only `GetManifestSnapshot` seam shares the single immutable
+validated manifest for bounded policy preparation across a direct service stop.
+It retains neither provider work nor runtime objects; Stop still retires all
+acquisition/residency state. No historical manifest cache is introduced.
+
 ## Decision
 
 Foundation 3L separates immutable authored package content from its current
@@ -126,8 +138,10 @@ provider may use either mode when selected by trusted host composition.
 
 The compact states are `Unavailable`, `Requested`, `Acquiring`, `Available`,
 `Admitting`, `Resident`, `Evicting`, and `Failed`. Available means verified
-immutable bytes and a worker-validated parsed document are retained without a
-live Instance hierarchy. Resident means the detached hierarchy successfully
+immutable bytes are retained without a live Instance hierarchy. A worker-validated
+parsed document may also be retained within the decoded budget; under pressure or
+blocked dependencies it is released and later prepared again from verified cached
+bytes through the bounded worker path. Resident means the detached hierarchy successfully
 crossed the authoritative commit boundary. Peer structural convergence is later
 3J state and is never represented here.
 
@@ -226,11 +240,13 @@ fetch new content never revokes existing world authority.
 
 ## Node trust boundary
 
-The private Node adapter sends only request correlation, project ID, package
-version, and logical content key. The TLS endpoint, root certificate, workload
-token environment variable, response bounds, and deadlines come only from
-trusted host configuration. Responses must echo the exact request identity.
-Engine still hashes every manifest and payload before admission.
+The Node adapter, promoted from the original private 3L integration fixture to
+the internal production Server-host target by Runtime Host Foundation 1.1,
+sends only request correlation, project ID, package version, and logical content
+key. The TLS endpoint, root certificate, workload token environment variable,
+response bounds, and deadlines come only from trusted host configuration.
+Responses must echo the exact request identity. Engine still hashes every
+manifest and payload before admission.
 
 Node derives tenant exclusively from the authenticated workload principal.
 `GetManifest` requires `content.manifest.read`; `GetContent` requires
@@ -262,8 +278,25 @@ prefixes; payloads, tokens, paths, and provider error internals are not emitted.
 A pending request retains fixed record/counter state and the manifest key; an
 in-flight request retains its exact identity/context. A completed or cached unit
 retains at most its bounded immutable bytes. A Resident unit retains its normal
-live hierarchy plus a pointer set used only to distinguish package-owned objects
-from runtime-created children. Its verified raw bytes may remain in the bounded
+live hierarchy plus an `unordered_set<ObjectId>` of complete slot/generation
+identities used only to distinguish original package lifetimes from runtime
+children. Native address or registry-slot reuse does not confer package ownership.
+Admission snapshots the original detached hierarchy, allocates the bounded set's
+buckets/nodes before commit, and fills them with full identities only after
+successful authoritative `SetParent(Workspace)`. The snapshot excludes runtime
+children added by admission callbacks. Failed commit leaves the record's set
+empty. Eviction compares the current root and descendants' full identities;
+any unknown lifetime pins the root. Eviction, external-root cleanup and Stop
+clear ownership metadata; it holds no owning Instance references.
+
+The bound remains 512 identities per unit and 65,536 manifest units: at 8 bytes
+per ObjectId, at most 4 KiB per unit or 256 MiB of logical identity payload across
+the conservative aggregate ceiling. This adds zero logical payload bytes over
+64-bit pointers on the validated x64 targets. Hash nodes/buckets, allocator
+overhead and transient node-handle storage are not exactly measured. See the
+[SEC-3L-001 closure receipt](ContentAvailabilitySecurityClosure3L.md).
+
+Its verified raw bytes may remain in the bounded
 immutable cache for reload, but the parsed document is dropped after commit;
 the cache never owns mutable Instances or runtime ObjectIds. All caches are
 session-owned.
@@ -362,9 +395,22 @@ exceed the byte high-water.
 Each parsed JSON document is bounded by the 1 MiB protocol document limit and
 protocol depth/node/string limits, while concurrent work is constrained by the
 16 in-flight ceiling and encoded-byte completion reservation. The detached graph
-is additionally bounded by 512 decoded objects. Available records can retain
-parsed documents after leaving the completion queue, and that decoded memory is
-not directly charged to the 32 MiB encoded-byte cache budget.
+is additionally bounded by 512 decoded objects. Foundation 3L.2 adds a separate
+16 MiB retained decoded-document ceiling; this is not charged to the 32 MiB
+encoded-byte cache budget. Worker completions, Main's drain batch, and Available
+records share one RAII charge, released with the final document owner. A blocked
+dependency drops its decoded document while preserving only bounded verified
+cache bytes. Aggregate pressure defers re-preparation through the existing
+worker queue; an individually over-budget document fails before materialization.
+The charge conservatively counts STL-owned container/string capacity, not
+allocator bookkeeping or transient parser memory. See
+[`ContentAvailabilityFoundation3L_2.md`](ContentAvailabilityFoundation3L_2.md)
+for the memory attribution and measured validation status.
+The [final-correctness closure report](ContentAvailabilityFoundation3L_2Closure.md)
+records the corrected exception ownership/client preflight defects and the
+remaining reliable-service and healthy-workload degradation. These measured
+failures keep Foundation 3M gated; finite content convergence is not a latency
+acceptance result.
 There is no historical event queue, per-object future, or timer. The benchmark
 executable replaces global allocation only for the benchmark process and
 records requested allocation count, peak live requested bytes, and bytes still

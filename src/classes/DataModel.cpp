@@ -2,11 +2,14 @@
 
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
+#include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/services/ActionMap.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/CharacterControlService.hpp"
 #include "gargantuan/services/EntitlementService.hpp"
 #include "gargantuan/services/InteractionService.hpp"
+#include "gargantuan/services/InputService.hpp"
 #include "gargantuan/services/Lighting.hpp"
 #include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/ProcessService.hpp"
@@ -16,6 +19,8 @@
 #include "gargantuan/services/Workspace.hpp"
 
 #include <limits>
+#include <algorithm>
+#include <vector>
 #include <stdexcept>
 
 namespace gargantuan {
@@ -23,9 +28,23 @@ namespace gargantuan {
 		thread_local DataModel *DeferredRevisionWorld = nullptr;
 		thread_local bool *DeferredRevisionChanged = nullptr;
 	}
+	DataModel::~DataModel() {
+		// Destroy() must leave final records readable while consumers own this
+		// world. Only the final shared-owner release retires the process caches.
+		// Do not publish a new identity from a destructor.
+		if (Id.IsValid()) {
+			ChangeJournal::Get().ReleaseScope(Id);
+			RenderDirtyAccumulator::Get().ReleaseScope(Id);
+		}
+	}
+
 	void DataModel::EnsureAuthoritativeRevisionAvailable() const {
 		if (AuthoritativeRevision == std::numeric_limits<std::uint64_t>::max())
 			throw std::overflow_error("Authoritative project revision is exhausted");
+	}
+
+	bool DataModel::HasDeferredRevision() const noexcept {
+		return RevisionBatchActive || DeferredRevisionWorld == this;
 	}
 
 	void DataModel::AdvanceAuthoritativeRevision() {
@@ -100,6 +119,18 @@ namespace gargantuan {
 		(void)GetService("Workspace");
 		(void)GetService("AssetService");
 		(void)GetService("Lighting");
+		(void)GetService("ReplicatedStorage");
+		std::vector<std::string> CustomServices;
+		for (const auto &[Name, Id] : GetServiceDefinitions()) {
+			const auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(Id);
+			if (Definition && Definition->ConstructionKind == SchemaClassConstructionKind::CustomData)
+				CustomServices.push_back(Name);
+		}
+		std::ranges::sort(CustomServices);
+		for (const auto &Name : CustomServices) (void)GetService(Name);
+		// The editor cannot insert protected services through CreateInstance.
+		// Establish a visible, persistent input root before publishing revision 1.
+		GetService("InputService")->SetArchivable(true);
 		AuthoritativeRevision = InitialProjectRevision;
 		Transactions.Reset();
 	}
@@ -125,14 +156,27 @@ namespace gargantuan {
 			{"CharacterControlService", SchemaId::FromNativeName("Engine", "CharacterControlService")},
 			{"EntitlementService", SchemaId::FromNativeName("Engine", "EntitlementService")},
 			{"InteractionService", SchemaId::FromNativeName("Engine", "InteractionService")},
+			{"InputService", SchemaId::FromNativeName("Engine", "InputService")},
 			{"Lighting", SchemaId::FromNativeName("Engine", "Lighting")},
 			{"Players", SchemaId::FromNativeName("Engine", "Players")},
 			{"ProcessService", SchemaId::FromNativeName("Engine", "ProcessService")},
+			{"ReplicatedStorage", SchemaId::FromNativeName("Engine", "ReplicatedStorage")},
 			{"RunService", SchemaId::FromNativeName("Engine", "RunService")},
 			{"Tags", SchemaId::FromNativeName("Engine", "Tags")},
 			{"UserInputService", SchemaId::FromNativeName("Engine", "UserInputService")},
 			{"Workspace", SchemaId::FromNativeName("Engine", "Workspace")},
 		};
-		return CONSTRUCTORS;
+		const auto Generation = GetRuntimeSchemaLifecycle().GetActiveGeneration();
+		if (RegisteredServices.empty() || ServiceSchemaGeneration != Generation) {
+			auto Definitions = CONSTRUCTORS;
+			for (const auto *Definition : GetActiveRuntimeSchemaRegistry().EnumerateClasses()) {
+				if (Definition->ConstructionKind == SchemaClassConstructionKind::CustomData &&
+					Definition->ServicePolicy != SchemaServicePolicy::None)
+					Definitions.emplace(Definition->CanonicalName, Definition->Id);
+			}
+			RegisteredServices = std::move(Definitions);
+			ServiceSchemaGeneration = Generation;
+		}
+		return RegisteredServices;
 	};
 }

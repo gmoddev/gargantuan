@@ -2,6 +2,13 @@
 
 ## Implemented contract
 
+The bounded prepared-property coordinator is qualified separately
+from the ordinary paths described below. EditorHost's optional `SetPropertyBatch`
+version 1 delegates to that coordinator once after bounded protocol admission;
+it does not loop over ordinary setters or generalize transactions.
+See [implementation and qualification evidence](PreparedPropertyCommitValidation.md)
+for its raw stores, reserved journal/history installation, and prepared replay.
+
 The `Instance`/`DataModel` graph is authoritative state owned by the `Main`
 execution domain. The runtime now has two supported mutation flows:
 
@@ -51,6 +58,12 @@ which preserves synchronous native mutation without making the queue optional.
 Failure results retain a narrow `MutationStatus`; one bounded formatter converts
 that status into Luau and EditorHost diagnostics rather than collapsing it to a
 generic property-rejected message.
+Native reset resolves the concrete effective default, encodes it, and enters
+ordinary wire mutation (including enum no-op normalization). Editor reset sends
+the same resolved value through existing semantic SetProperty or one complete
+SetPropertyBatch; see [reset semantics](AuthoritativePropertyResetToDefault.md).
+Runtime resets retain runtime history policy; editor requests retain ordinary
+authoring history. No reset-specific authority or transaction exists.
 The atomic wire-property command is restricted to Studio authority and at most
 eight distinct properties. It validates every target property and history bound
 before changing state, applies under one implicit authoritative transaction,
@@ -90,7 +103,7 @@ part of the authoritative hierarchy contract.
 
 Property update records contain an owned `WireValue` snapshot captured after
 assignment, so consumers do not need to reread the live object and `std::any`
-cannot leak across the serialization boundary. `ChangeJournal` retains 4,096
+cannot leak across the serialization boundary. `ChangeJournal` retains 16,384
 records per scope by default. Capacity is configurable and
 old records are evicted from the front. `CreateCursor` starts at the next commit.
 `Read` returns a bounded batch and an advanced cursor. If a cursor predates the
@@ -100,6 +113,12 @@ The older `ReadSince` API reads the unscoped diagnostic stream and remains for c
 cannot report retention loss and must not be used by reliable replication.
 Capacity changes and snapshot construction are Main-domain policy decisions even
 though journal reads and commits are internally synchronized.
+
+The final DataModel owner releases that world's retained stream. Ordinary
+`Destroy()` leaves records available until consumers release their world
+ownership; it is not a global journal clear. This retires history for an ended
+generation without changing any active scope's ordering. See
+`FoundationRuntime.md` for the associated render-dirty retirement contract.
 
 ## Future work
 

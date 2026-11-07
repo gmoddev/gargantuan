@@ -2,6 +2,7 @@
 #include "gargantuan/classes/Cloth.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Folder.hpp"
+#include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/RubberBody.hpp"
 #include "gargantuan/classes/SoftBodyAttachment.hpp"
 #include "gargantuan/classes/SoftBodyMaterial.hpp"
@@ -11,17 +12,27 @@
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
+#include "physics/SoftBodyTestHooks.hpp"
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
+#include <exception>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <glm/gtc/quaternion.hpp>
@@ -33,6 +44,123 @@ namespace {
 		if (Condition) return;
 		std::cerr << "FAIL: " << Message << '\n';
 		++Failures;
+	}
+
+	class StepGate final {
+	  public:
+		void Arm() { Armed.store(true); }
+
+		void Pause(const gargantuan::SoftBodyStepProfile &ProfileValue = {}) {
+			if (!Armed.load()) return;
+			std::unique_lock Lock(Mutex);
+			Profile = ProfileValue;
+			Arrived = true;
+			Changed.notify_all();
+			if (!Changed.wait_for(Lock, std::chrono::seconds(5), [this] { return Released; }))
+				throw std::runtime_error("[Physics:SoftBodyTest] Lifecycle barrier was not released");
+		}
+
+		[[nodiscard]] bool Wait() {
+			std::unique_lock Lock(Mutex);
+			return Changed.wait_for(Lock, std::chrono::seconds(5), [this] { return Arrived; });
+		}
+
+		void Release() {
+			std::scoped_lock Lock(Mutex);
+			Released = true;
+			Changed.notify_all();
+		}
+
+		[[nodiscard]] gargantuan::SoftBodyStepProfile GetProfile() {
+			std::scoped_lock Lock(Mutex);
+			return Profile;
+		}
+
+	  private:
+		std::atomic<bool> Armed = false;
+		std::mutex Mutex;
+		std::condition_variable Changed;
+		bool Arrived = false;
+		bool Released = false;
+		gargantuan::SoftBodyStepProfile Profile;
+	};
+
+	class HeldSoftBodyStep final {
+	  public:
+		explicit HeldSoftBodyStep(
+			bool AtAdmission = false,
+			std::function<void()> BeforeAttachmentCommit = {},
+			bool ThrowAfterMergeBarrier = false
+		)
+			: World(gargantuan::detail::CreateSoftBodyBackendForTesting(
+				MakeHooks(Gate, AtAdmission, std::move(BeforeAttachmentCommit), ThrowAfterMergeBarrier))) {}
+
+		~HeldSoftBodyStep() {
+			Gate.Release();
+			if (Worker.joinable()) Worker.join();
+		}
+
+		void Start() {
+			Gate.Arm();
+			Worker = std::thread([this] {
+				try {
+					Result = World.Step({.DeltaTime = gargantuan::SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+				} catch (...) {
+					Failure = std::current_exception();
+				}
+			});
+		}
+
+		void Finish() {
+			Gate.Release();
+			if (Worker.joinable()) Worker.join();
+			if (Failure) std::rethrow_exception(Failure);
+		}
+
+		StepGate Gate;
+		gargantuan::SoftBodyWorld World;
+		gargantuan::SoftBodyStepResult Result;
+
+	  private:
+		static gargantuan::detail::SoftBodyStepTestHooks MakeHooks(
+			StepGate &GateValue,
+			bool AtAdmission,
+			std::function<void()> BeforeAttachmentCommit,
+			bool ThrowAfterMergeBarrier
+		) {
+			gargantuan::detail::SoftBodyStepTestHooks Hooks;
+			Hooks.BeforeAttachmentCommit = std::move(BeforeAttachmentCommit);
+			if (AtAdmission)
+				Hooks.StepAdmitted = [&GateValue] { GateValue.Pause(); };
+			else
+				Hooks.BeforeMerge = [&GateValue, ThrowAfterMergeBarrier](const auto &Profile) mutable {
+					GateValue.Pause(Profile);
+					if (ThrowAfterMergeBarrier) {
+						ThrowAfterMergeBarrier = false;
+						throw std::runtime_error("synthetic pre-merge failure");
+					}
+				};
+			return Hooks;
+		}
+
+		std::exception_ptr Failure;
+		std::thread Worker;
+	};
+
+	bool AwaitMerge(HeldSoftBodyStep &Step, std::size_t Vertices) {
+		if (!Step.Gate.Wait()) {
+			Check(false, "the real solver must reach the bounded pre-merge barrier");
+			Step.Finish();
+			return false;
+		}
+		const auto Profile = Step.Gate.GetProfile();
+		const bool Captured = Step.World.HasInFlightStep() && Profile.JobsDispatched == 1 &&
+			Profile.QueuedResultBytes == Vertices * sizeof(glm::vec3);
+		Check(Captured, "the old body snapshot and completed real solver job must be held before mutation");
+		std::cout << "[Physics:SoftBodyTest] BeforeMerge SnapshotVertices=" << Vertices
+			<< " JobsDispatched=" << Profile.JobsDispatched << " QueuedResultBytes=" << Profile.QueuedResultBytes
+			<< " WorkerWaitNs=" << Profile.WorkerWaitNanoseconds << " Captured=" << Captured << '\n';
+		return Captured;
 	}
 
 	bool Near(float Left, float Right, float Epsilon = 0.001f) {
@@ -57,6 +185,160 @@ namespace {
 			{X - 1, {4.0f, 12.0f, 0.0f}},
 		};
 		return Definition;
+	}
+
+	void TestMovingAttachmentAndBoundedInspection() {
+		using namespace gargantuan;
+		SoftBodyWorld World;
+		auto Definition = ClothDefinition();
+		const auto Body = World.CreateBody(Definition);
+		Check(Body.IsValid(), "moving-attachment fixture creates a cloth body");
+		for (int Step = 0; Step < 12; ++Step)
+			(void)World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -196.2f, 0.0f}});
+		auto Before = World.GetBodyState(Body);
+		Check(Before && Before->Positions && Before->Positions->size() == 64,
+			"moving-attachment fixture retains accepted cloth vertices");
+		if (!Before || !Before->Positions) return;
+		const auto Center = (*Before->Positions)[36];
+		Definition.Attachments[0].Position.y += 2.0f;
+		Check(World.UpdateBody(Body, Definition).Succeeded(), "moving an existing pin is accepted");
+		auto After = World.GetBodyState(Body);
+		Check(After && After->Positions && Distance((*After->Positions)[36], Center) < 0.0001f,
+			"moving a pin preserves the deformation of unpinned vertices");
+		Check(After && After->TopologyRevision == Before->TopologyRevision &&
+			After->VertexRevision > Before->VertexRevision &&
+			Near((*After->Positions)[0].y, Definition.Attachments[0].Position.y),
+			"pin movement changes only vertex state and keeps stable topology");
+		auto Info = World.GetBodyInspection(Body);
+		Check(Info && Info->VertexCount == 64 && Info->ConstraintCount > 0 && Info->AttachmentCount == 2 &&
+			Info->Enabled && Info->TopologyRevision == After->TopologyRevision,
+			"read-only inspection returns bounded counts and revisions");
+		auto Invalid = Definition;
+		Invalid.Attachments.push_back(Invalid.Attachments.front());
+		Check(World.UpdateBody(Body, Invalid).Status == PhysicsOperationStatus::InvalidDescription &&
+			World.GetBodyState(Body)->VertexRevision == After->VertexRevision,
+			"duplicate pin update rejects atomically");
+		Invalid = Definition;
+		Invalid.Attachments[0].Position.x = std::numeric_limits<float>::infinity();
+		Check(World.UpdateBody(Body, Invalid).Status == PhysicsOperationStatus::InvalidDescription &&
+			World.GetBodyState(Body)->VertexRevision == After->VertexRevision,
+			"non-finite pin update rejects atomically");
+		Definition.Attachments.erase(Definition.Attachments.begin());
+		Check(World.UpdateBody(Body, Definition).Succeeded() && World.GetBodyInspection(Body)->AttachmentCount == 1,
+			"removing a pin releases it without rebuilding the cloth");
+		(void)World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -196.2f, 0.0f}});
+		Check(World.DestroyBody(Body).Succeeded() && !World.GetBodyInspection(Body),
+			"destroy invalidates bounded inspection");
+	}
+
+	void TestAttachmentCommitFailureIsAtomic() {
+		using namespace gargantuan;
+		detail::SoftBodyStepTestHooks Hooks;
+		Hooks.BeforeAttachmentCommit = [] { throw std::bad_alloc(); };
+		SoftBodyWorld World(detail::CreateSoftBodyBackendForTesting(std::move(Hooks)));
+		auto Definition = ClothDefinition();
+		const auto Body = World.CreateBody(Definition);
+		(void)World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		const auto Before = World.GetBodyState(Body);
+		Definition.Attachments[0].Position.y += 3.0f;
+		const auto Failure = World.UpdateBody(Body, Definition);
+		const auto After = World.GetBodyState(Body);
+		Check(Failure.Status == PhysicsOperationStatus::BackendFailure && Before && After &&
+			Before->VertexRevision == After->VertexRevision &&
+			*Before->Positions == *After->Positions && World.GetBodyInspection(Body)->AttachmentCount == 2,
+			"failure after attachment allocation staging leaves live nodes and publication unchanged");
+		(void)World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		Check(World.GetBodyState(Body)->VertexRevision > Before->VertexRevision,
+			"a failed attachment update leaves the original body operational");
+	}
+
+	void TestMovingRigidColliderThroughWorldRoot() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->SetGravity(0.0f);
+		auto ClothBody = std::make_shared<Cloth>();
+		ClothBody->SetResolutionX(8);
+		ClothBody->SetResolutionY(8);
+		ClothBody->SetPosition({0.0f, 5.0f, 0.0f});
+		ClothBody->SetSize({2.0f, 2.0f, 0.5f});
+		ClothBody->SetParent(World);
+		auto Collider = std::make_shared<Part>();
+		Collider->SetAnchored(true);
+		Collider->SetSize({1.0f, 4.0f, 1.0f});
+		Collider->SetCFrame(CFrame(0.0f, 5.0f, 2.0f));
+		Collider->SetParent(World);
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		const auto Before = World->GetDeformableVertex(ClothBody->GetObjectId(), 27);
+		Collider->SetCFrame(CFrame(0.0f, 5.0f, 0.3f));
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		const auto After = World->GetDeformableVertex(ClothBody->GetObjectId(), 27);
+		Check(Before && After && std::isfinite(After->z) && Distance(*Before, *After) > 0.05f &&
+			World->GetLastSoftBodyProfile().CandidateColliders > 0,
+			"WorldRoot feeds a moved rigid primitive to the cloth contact step");
+		Game->Destroy();
+	}
+
+	void TestRubberPointImpulseThroughWorldRoot() {
+		using namespace gargantuan;
+		auto Game=std::make_shared<DataModel>();
+		auto World=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->SetGravity(0);
+		auto Rubber=std::make_shared<RubberBody>();
+		Rubber->SetName("GameplayRubber");
+		Rubber->SetResolutionX(4); Rubber->SetResolutionY(4); Rubber->SetResolutionZ(4);
+		Rubber->SetPosition({0,5,0}); Rubber->SetSize({2,2,2}); Rubber->SetParent(World);
+		World->StepPhysics(SoftBodyStepInterval,std::nullopt);
+		{
+			ScriptEngine Engine(Game);
+			const auto Bytecode=Luau::compile(R"(
+				local W=game:GetService("Workspace")
+				local R=W.GameplayRubber
+				local Info=W:GetDeformableInfo(R)
+				assert(Info.VertexCount==64 and Info.ConstraintCount>0 and Info.Enabled)
+				assert(not pcall(function() Info.VertexCount=0 end))
+				assert(W:GetDeformableVertex(R,0)~=nil)
+				assert(W:GetDeformableVertex(R,-1)==nil and W:GetDeformableVertex(R,65536)==nil)
+				assert(W:GetDeformableVertex(R,1.5)==nil and W:GetDeformableInfo(W)==nil)
+				local Step=W:GetSoftBodyStepInfo()
+				assert(Step.SimulatedVertices==64 and Step.SimulatedBodies==1)
+				assert(not pcall(function() Step.FrozenBodies=0 end))
+			)");
+			const int Loaded=luau_load(Engine.L,"soft-diagnostics",Bytecode.data(),Bytecode.size(),0);
+			ScriptSecurityScope Security(ScriptSecurityContext::ClientRuntime());
+			const int Status=Loaded==LUA_OK?lua_pcall(Engine.L,0,0,0):Loaded;
+			if(Status!=LUA_OK) std::cerr << "[Physics:SoftDiagnostics] " << lua_tostring(Engine.L,-1) << '\n';
+			Check(Status==LUA_OK,"gameplay Luau reads bounded immutable deformable diagnostics");
+			const auto DeniedBytecode=Luau::compile(R"(
+				local W=game:GetService("Workspace")
+				local R=W.GameplayRubber
+				assert(not pcall(function() R:ApplyForce(Vector3.new(0,0,1)) end))
+				assert(not pcall(function() R:ApplyImpulse(Vector3.new(0,0,1)) end))
+				assert(not pcall(function() R:ApplyImpulseAtPosition(Vector3.new(0,0,1),Vector3.zero) end))
+				assert(not pcall(function() W:StepPhysics(1/60) end))
+			)");
+			const int DeniedLoaded=luau_load(Engine.L,"soft-authority",DeniedBytecode.data(),DeniedBytecode.size(),0);
+			ScriptSecurityScope ReadOnly({ScriptExecutionDomain::Studio,{ScriptCapability::ReadDataModel}});
+			const int DeniedStatus=DeniedLoaded==LUA_OK?lua_pcall(Engine.L,0,0,0):DeniedLoaded;
+			if(DeniedStatus!=LUA_OK) std::cerr << "[Physics:Authority] " << lua_tostring(Engine.L,-1) << '\n';
+			Check(DeniedStatus==LUA_OK,"read-only Luau cannot queue soft controls or advance authoritative physics");
+		}
+		const auto Before=World->GetDeformableVertex(Rubber->GetObjectId(),63);
+		Rubber->ApplyImpulseAtPosition({0,0,2},{1,6,1});
+		World->StepPhysics(SoftBodyStepInterval,std::nullopt);
+		const auto After=World->GetDeformableVertex(Rubber->GetObjectId(),63);
+		Check(Before && After && std::isfinite(After->z) && Distance(*Before,*After)>.001f,"WorldRoot rubber point impulse produces observable bounded vertex motion");
+		for(int Cycle=0;Cycle<12;++Cycle) {
+			Rubber->SetEnabled(false); World->StepPhysics(SoftBodyStepInterval,std::nullopt);
+			auto Frozen=World->GetDeformableInspection(Rubber->GetObjectId());
+			Check(Frozen && !Frozen->Enabled && !Frozen->Simulated,"disabled authored rubber remains inspectable without simulation");
+			Rubber->SetEnabled(true); World->StepPhysics(SoftBodyStepInterval,std::nullopt);
+			auto Enabled=World->GetDeformableInspection(Rubber->GetObjectId());
+			Check(Enabled && Enabled->Enabled && Enabled->VertexCount==64,"re-enabled rubber retains bounded authored topology");
+		}
+		const auto Removed=Rubber->GetObjectId(); Rubber->Destroy(); World->StepPhysics(0,std::nullopt);
+		Check(!World->GetDeformableInspection(Removed) && !World->GetDeformableVertex(Removed,63),"destroyed rubber retires inspection and vertex identity");
+		Game->Destroy();
 	}
 
 	void TestIdentityBoundsAndDeterminism() {
@@ -261,6 +543,8 @@ namespace {
 				!TierResult.States.front().Simulated,
 			"low quality freezes topology that cannot fit its hard active-vertex budget"
 		);
+		Check(TierWorld.GetBodyInspection(TierBody) && !TierWorld.GetBodyInspection(TierBody)->Simulated,
+			"read-only status reports a body frozen by the quality budget");
 	}
 
 	void TestJobifiedDeterminismAndLifecycle() {
@@ -290,6 +574,114 @@ namespace {
 			"jobified same-body solve is byte-equivalent to the synchronous reference"
 		);
 
+		HeldSoftBodyStep MovingPin;
+		SoftBodyWorld MovingReference;
+		auto MovingDefinition = ClothDefinition(16, 16);
+		const auto MovingBody = MovingPin.World.CreateBody(MovingDefinition);
+		const auto MovingReferenceBody = MovingReference.CreateBody(MovingDefinition);
+		for (int Step = 0; Step < 12; ++Step) {
+			(void)MovingPin.World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+			(void)MovingReference.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		}
+		const auto BeforeMovingStep = MovingPin.World.GetBodyState(MovingBody);
+		MovingPin.Start();
+		if (!AwaitMerge(MovingPin, 16 * 16)) return;
+		(void)MovingReference.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		const auto ExpectedSolved = MovingReference.GetBodyState(MovingReferenceBody);
+		MovingDefinition.Attachments[0].Position.y += 1.0f;
+		Check(MovingPin.World.UpdateBody(MovingBody, MovingDefinition).Succeeded(),
+			"first attachment update while a solve is in flight is accepted");
+		MovingDefinition.Attachments[0].Position.y += 1.0f;
+		Check(MovingPin.World.UpdateBody(MovingBody, MovingDefinition).Succeeded(),
+			"latest of two in-flight attachment targets is accepted");
+		const auto PendingState = MovingPin.World.GetBodyState(MovingBody);
+		Check(PendingState && BeforeMovingStep &&
+			Distance((*PendingState->Positions)[136], (*BeforeMovingStep->Positions)[136]) < 0.0001f,
+			"pending pin update preserves the last published unpinned deformation");
+		MovingPin.Finish();
+		const auto Merged = MovingPin.World.GetBodyState(MovingBody);
+		Check(MovingPin.Result.Profile.StaleResults == 0 && Merged && ExpectedSolved && Merged->Simulated &&
+			Distance((*Merged->Positions)[136], (*ExpectedSolved->Positions)[136]) < 0.0001f &&
+			Near((*Merged->Positions)[0].y, MovingDefinition.Attachments[0].Position.y),
+			"completed solve preserves unpinned deformation while publishing the latest pin target");
+		Check(MovingReference.UpdateBody(MovingReferenceBody, MovingDefinition).Succeeded(),
+			"reference applies the same pin movement after its step");
+		(void)MovingPin.World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		(void)MovingReference.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		Check(*MovingPin.World.GetBodyState(MovingBody)->Positions ==
+			*MovingReference.GetBodyState(MovingReferenceBody)->Positions,
+			"post-merge motion matches a reference with preserved unpinned velocities");
+
+		HeldSoftBodyStep PendingFault(false, [] { throw std::bad_alloc(); });
+		auto PendingFaultDefinition = ClothDefinition(16, 16);
+		const auto PendingFaultBody = PendingFault.World.CreateBody(PendingFaultDefinition);
+		PendingFault.Start();
+		if (!AwaitMerge(PendingFault, 16 * 16)) return;
+		const auto BeforePendingFault = PendingFault.World.GetBodyState(PendingFaultBody);
+		PendingFaultDefinition.Attachments[0].Position.y += 1.0f;
+		const auto PendingFailure = PendingFault.World.UpdateBody(PendingFaultBody, PendingFaultDefinition);
+		const auto AfterPendingFault = PendingFault.World.GetBodyState(PendingFaultBody);
+		Check(PendingFailure.Status == PhysicsOperationStatus::BackendFailure && BeforePendingFault &&
+			AfterPendingFault && BeforePendingFault->VertexRevision == AfterPendingFault->VertexRevision &&
+			*BeforePendingFault->Positions == *AfterPendingFault->Positions,
+			"failed in-flight attachment staging leaves the previous publication unchanged");
+		PendingFault.Finish();
+		Check(PendingFault.Result.Profile.StaleResults == 0 &&
+			PendingFault.World.GetBodyState(PendingFaultBody)->Simulated,
+			"failed in-flight attachment update still accepts the original completed solve");
+
+		HeldSoftBodyStep FailedMerge(false, {}, true);
+		auto FailedMergeDefinition = ClothDefinition(16, 16);
+		const auto FailedMergeBody = FailedMerge.World.CreateBody(FailedMergeDefinition);
+		FailedMerge.Start();
+		if (!AwaitMerge(FailedMerge, 16 * 16)) return;
+		FailedMergeDefinition.Attachments[0].Position.y += 1.0f;
+		Check(FailedMerge.World.UpdateBody(FailedMergeBody, FailedMergeDefinition).Succeeded(),
+			"pending pin target is staged before a pre-merge failure");
+		bool MergeFailed = false;
+		try {
+			FailedMerge.Finish();
+		} catch (const std::runtime_error &) {
+			MergeFailed = true;
+		}
+		Check(MergeFailed && !FailedMerge.World.HasInFlightStep() &&
+			Near((*FailedMerge.World.GetBodyState(FailedMergeBody)->Positions)[0].y,
+				FailedMergeDefinition.Attachments[0].Position.y),
+			"pre-merge failure restores a current record with the pending pin target");
+		(void)FailedMerge.World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		Check(FailedMerge.World.GetBodyState(FailedMergeBody)->Simulated,
+			"restored record continues simulating after the pre-merge failure");
+
+		for (int Cancellation = 0; Cancellation < 3; ++Cancellation) {
+			HeldSoftBodyStep Held;
+			auto Definition = ClothDefinition(16, 16);
+			const auto Body = Held.World.CreateBody(Definition);
+			Held.Start();
+			if (!AwaitMerge(Held, 16 * 16)) return;
+			Definition.Attachments[0].Position.y += 1.0f;
+			Check(Held.World.UpdateBody(Body, Definition).Succeeded(),
+				"pending attachment target is staged before a superseding change");
+			if (Cancellation == 0) {
+				Definition.Enabled = false;
+				Check(Held.World.UpdateBody(Body, Definition).Succeeded(),
+					"disable supersedes a pending attachment update");
+			} else if (Cancellation == 1) {
+				Definition.ResolutionX = 8;
+				Definition.Attachments.clear();
+				Check(Held.World.UpdateBody(Body, Definition).Succeeded(),
+					"topology change supersedes a pending attachment update");
+			} else {
+				Check(Held.World.DestroyBody(Body).Succeeded(),
+					"destroy cancels a pending attachment update");
+			}
+			Held.Finish();
+			const auto State = Held.World.GetBodyState(Body);
+			Check(Held.Result.Profile.StaleResults == 1 && Held.Result.States.empty() &&
+				(Cancellation == 2 ? !State :
+					State && State->Positions->size() == (Cancellation == 1 ? 128u : 256u) && !State->Simulated),
+				"superseding lifecycle change rejects the old worker result and pending pin target");
+		}
+
 		SoftBodyWorld Multiple;
 		const auto First = Multiple.CreateBody(ClothDefinition(8, 8));
 		const auto Second = Multiple.CreateBody(ClothDefinition(16, 16));
@@ -302,98 +694,154 @@ namespace {
 			"multiple independently completed bodies merge in deterministic identity order"
 		);
 
-		SoftBodyWorld Lifecycle;
 		auto Large = ClothDefinition(256, 256);
 		Large.Attachments.clear();
 		Large.Quality = SoftBodyQuality::High;
-		const auto Old = Lifecycle.CreateBody(Large);
-		SoftBodyStepResult InFlightResult;
-		std::thread Worker([&] {
-			InFlightResult = Lifecycle.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
-		});
-		for (int Attempt = 0; Attempt < 1000 && !Lifecycle.HasInFlightStep(); ++Attempt)
-			std::this_thread::yield();
-		std::this_thread::sleep_for(std::chrono::milliseconds(2));
-		auto Dropped = Lifecycle.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
+		HeldSoftBodyStep Lifecycle;
+		const auto Old = Lifecycle.World.CreateBody(Large);
+		Lifecycle.Start();
+		if (!AwaitMerge(Lifecycle, 256 * 256)) return;
+		auto Dropped = Lifecycle.World.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
 		Check(Dropped.Profile.BacklogDrops == 1, "a second in-flight batch is rejected instead of queued");
 		auto Disabled = Large;
 		Disabled.Enabled = false;
 		Disabled.ResolutionX = 8;
 		Disabled.ResolutionY = 8;
 		Check(
-			Lifecycle.UpdateBody(Old, Disabled).Succeeded(),
+			Lifecycle.World.UpdateBody(Old, Disabled).Succeeded(),
 			"disable and topology reconfiguration can supersede in-flight work"
 		);
-		Worker.join();
-		const auto DisabledState = Lifecycle.GetBodyState(Old);
+		const auto ExpectedDisabled = Lifecycle.World.GetBodyState(Old);
+		Lifecycle.Finish();
+		const auto DisabledState = Lifecycle.World.GetBodyState(Old);
 		Check(
 			DisabledState && DisabledState->Positions->size() == 64 && !DisabledState->Simulated &&
-				InFlightResult.Profile.StaleResults >= 1,
+				Lifecycle.Result.Profile.StaleResults >= 1 && Lifecycle.Result.States.empty() &&
+				DisabledState->VertexRevision == ExpectedDisabled->VertexRevision &&
+				*DisabledState->Positions == *ExpectedDisabled->Positions,
 			"stale in-flight work cannot overwrite a disabled, topology-reconfigured body"
 		);
 
-		SoftBodyWorld ReconfigureWorld;
-		const auto ReconfiguredBody = ReconfigureWorld.CreateBody(Large);
-		SoftBodyStepResult ReconfigureResult;
-		std::thread ReconfigureWorker([&] {
-			ReconfigureResult =
-				ReconfigureWorld.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
-		});
-		for (int Attempt = 0; Attempt < 1000 && !ReconfigureWorld.HasInFlightStep(); ++Attempt)
-			std::this_thread::yield();
-		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		HeldSoftBodyStep Reconfigure;
+		const auto ReconfiguredBody = Reconfigure.World.CreateBody(Large);
+		Reconfigure.Start();
+		if (!AwaitMerge(Reconfigure, 256 * 256)) return;
 		auto Reconfigured = Large;
 		Reconfigured.ResolutionX = 8;
 		Reconfigured.ResolutionY = 8;
 		Reconfigured.Material.Damping = 0.25f;
 		Check(
-			ReconfigureWorld.UpdateBody(ReconfiguredBody, Reconfigured).Succeeded(),
+			Reconfigure.World.UpdateBody(ReconfiguredBody, Reconfigured).Succeeded(),
 			"enabled topology and material reconfiguration can supersede in-flight work"
 		);
-		ReconfigureWorker.join();
-		const auto ReconfiguredState = ReconfigureWorld.GetBodyState(ReconfiguredBody);
+		const auto ExpectedReconfigured = Reconfigure.World.GetBodyState(ReconfiguredBody);
+		Reconfigure.Finish();
+		const auto ReconfiguredState = Reconfigure.World.GetBodyState(ReconfiguredBody);
 		Check(
 			ReconfiguredState && ReconfiguredState->Positions->size() == 64 && !ReconfiguredState->Simulated &&
-				ReconfigureResult.Profile.StaleResults >= 1,
+				Reconfigure.Result.Profile.StaleResults >= 1 && Reconfigure.Result.States.empty() &&
+				ReconfiguredState->VertexRevision == ExpectedReconfigured->VertexRevision &&
+				*ReconfiguredState->Positions == *ExpectedReconfigured->Positions,
 			"stale in-flight work cannot overwrite a newer enabled topology or material"
 		);
 
-		SoftBodyWorld DestroyWorld;
-		const auto DestroyedBody = DestroyWorld.CreateBody(Large);
-		SoftBodyStepResult DestroyResult;
-		std::thread DestroyWorker([&] {
-			DestroyResult = DestroyWorld.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
-		});
-		for (int Attempt = 0; Attempt < 1000 && !DestroyWorld.HasInFlightStep(); ++Attempt)
-			std::this_thread::yield();
-		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		HeldSoftBodyStep Destroy;
+		const auto DestroyedBody = Destroy.World.CreateBody(Large);
+		Destroy.Start();
+		if (!AwaitMerge(Destroy, 256 * 256)) return;
 		Check(
-			DestroyWorld.DestroyBody(DestroyedBody).Succeeded(),
+			Destroy.World.DestroyBody(DestroyedBody).Succeeded(),
 			"destroy while a deformable worker is in flight succeeds safely"
 		);
-		const auto Replacement = DestroyWorld.CreateBody(ClothDefinition(8, 8));
-		DestroyWorker.join();
-		const auto ReplacementState = DestroyWorld.GetBodyState(Replacement);
+		const auto Replacement = Destroy.World.CreateBody(ClothDefinition(8, 8));
+		const auto ExpectedReplacement = Destroy.World.GetBodyState(Replacement);
+		Destroy.Finish();
+		const auto ReplacementState = Destroy.World.GetBodyState(Replacement);
 		Check(
 			Replacement.Slot == DestroyedBody.Slot && Replacement.Generation != DestroyedBody.Generation &&
 				ReplacementState && ReplacementState->Positions->size() == 64 &&
-				!DestroyWorld.IsBodyValid(DestroyedBody) && DestroyResult.Profile.StaleResults >= 1,
+				!Destroy.World.IsBodyValid(DestroyedBody) && Destroy.Result.Profile.StaleResults >= 1 &&
+				Destroy.Result.States.empty() && ReplacementState->VertexRevision == ExpectedReplacement->VertexRevision &&
+				*ReplacementState->Positions == *ExpectedReplacement->Positions,
 			"stale in-flight work cannot resurrect a destroyed body or overwrite a reused slot generation"
 		);
 
-		SoftBodyWorld ShutdownWorld;
+		HeldSoftBodyStep Shutdown;
 		auto ShutdownDefinition = ClothDefinition(128, 128);
 		ShutdownDefinition.Attachments.clear();
 		ShutdownDefinition.Quality = SoftBodyQuality::High;
-		(void)ShutdownWorld.CreateBody(ShutdownDefinition);
-		std::thread ShutdownWorker([&] {
-			(void)ShutdownWorld.Step({.DeltaTime = SoftBodyStepInterval, .Gravity = {0.0f, -20.0f, 0.0f}});
-		});
-		for (int Attempt = 0; Attempt < 1000 && !ShutdownWorld.HasInFlightStep(); ++Attempt)
+		(void)Shutdown.World.CreateBody(ShutdownDefinition);
+		Shutdown.Start();
+		if (!AwaitMerge(Shutdown, 128 * 128)) return;
+		std::jthread ShutdownWorker([&] { Shutdown.World.Shutdown(); });
+		const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (Shutdown.World.IsValid() && std::chrono::steady_clock::now() < Deadline)
 			std::this_thread::yield();
-		ShutdownWorld.Shutdown();
+		Check(!Shutdown.World.IsValid(), "shutdown must start before the held completed batch can merge");
+		Shutdown.Finish();
 		ShutdownWorker.join();
-		Check(!ShutdownWorld.IsValid(), "world shutdown drains active worker jobs and rejects future work");
+		Check(
+			!Shutdown.World.IsValid() && Shutdown.Result.Profile.StaleResults >= 1 && Shutdown.Result.States.empty(),
+			"world shutdown drains active worker jobs and rejects future work"
+		);
+		std::cout << "[Physics:SoftBodyTest] BeforeMerge CompletedCases=Disable,Reconfigure,DestroyReuse,Shutdown\n";
+	}
+
+	void TestAdmissionDoesNotProveCapturedWork() {
+		using namespace gargantuan;
+		HeldSoftBodyStep Admitted(true);
+		auto Large = ClothDefinition(256, 256);
+		Large.Attachments.clear();
+		Large.Quality = SoftBodyQuality::High;
+		const auto Old = Admitted.World.CreateBody(Large);
+		Admitted.Start();
+		if (!Admitted.Gate.Wait()) {
+			Check(false, "the admitted-only premise reproduction must reach its bounded barrier");
+			Admitted.Finish();
+			return;
+		}
+		const bool InFlightObserved = Admitted.World.HasInFlightStep();
+		Check(InFlightObserved, "Step admission is observable before the old body snapshot exists");
+		Check(Admitted.World.DestroyBody(Old).Succeeded(), "admitted-only reproduction destroys the old body");
+		const auto Replacement = Admitted.World.CreateBody(ClothDefinition(8, 8));
+		Admitted.Finish();
+		const bool CapturedReplacement = Replacement.Slot == Old.Slot && Replacement.Generation != Old.Generation &&
+				!Admitted.World.IsBodyValid(Old) && Admitted.World.IsBodyValid(Replacement) &&
+				Admitted.Result.States.size() == 1 && Admitted.Result.States.front().Body == Replacement &&
+				Admitted.Result.States.front().Positions->size() == 64 && Admitted.Result.Profile.StaleResults == 0;
+		Check(
+			CapturedReplacement,
+			"an admitted-only step correctly captures the replacement: zero stale results does not imply resurrection"
+		);
+		std::cout << "[Physics:SoftBodyTest] AdmittedOnly InFlightObserved=" << InFlightObserved << " StaleResults="
+			<< Admitted.Result.Profile.StaleResults << " CapturedReplacement=" << CapturedReplacement
+			<< " OldStaleAssertionWouldFail=" << (CapturedReplacement && InFlightObserved) << '\n';
+	}
+
+	void TestPrivateHookFailureAndUnhookedEquivalence() {
+		using namespace gargantuan;
+		detail::SoftBodyStepTestHooks Throwing;
+		Throwing.StepAdmitted = [] { throw std::runtime_error("synthetic lifecycle hook failure"); };
+		SoftBodyWorld Failed(detail::CreateSoftBodyBackendForTesting(std::move(Throwing)));
+		const auto FailedBody = Failed.CreateBody(ClothDefinition());
+		bool Rejected = false;
+		try { (void)Failed.Step({}); } catch (const std::runtime_error &) { Rejected = true; }
+		Check(Rejected && !Failed.HasInFlightStep() && Failed.IsBodyValid(FailedBody),
+			"an admitted hook failure clears the in-flight flag without corrupting the body");
+
+		std::size_t Visits = 0;
+		detail::SoftBodyStepTestHooks Observed;
+		Observed.BeforeMerge = [&](const SoftBodyStepProfile &) { ++Visits; };
+		SoftBodyWorld Hooked(detail::CreateSoftBodyBackendForTesting(std::move(Observed)));
+		SoftBodyWorld Ordinary;
+		const auto HookedBody = Hooked.CreateBody(ClothDefinition());
+		const auto OrdinaryBody = Ordinary.CreateBody(ClothDefinition());
+		for (int Step = 0; Step < 3; ++Step) {
+			(void)Hooked.Step({});
+			(void)Ordinary.Step({});
+		}
+		Check(Visits == 3 && *Hooked.GetBodyState(HookedBody)->Positions == *Ordinary.GetBodyState(OrdinaryBody)->Positions,
+			"the private observation seam preserves byte-exact ordinary solver output");
 	}
 
 	void TestBroadphaseAndPrimitiveCoverage() {
@@ -703,6 +1151,20 @@ namespace {
 		Check(
 			RuntimeState && RuntimeState->Positions->size() == 64, "WorldRoot owns post-step semantic deformation state"
 		);
+		const auto RuntimeInfo = WorkspaceValue->GetDeformableInspection(Body->GetObjectId());
+		Check(RuntimeInfo && RuntimeInfo->VertexCount == 64 && RuntimeInfo->AttachmentCount == 2 &&
+			WorkspaceValue->GetDeformableVertex(Body->GetObjectId(), 64) == std::nullopt &&
+			WorkspaceValue->GetDeformableVertex(Body->GetObjectId(), 0).has_value(),
+			"WorldRoot exposes one bounded vertex and read-only body counts");
+		for (int Step = 0; Step < 8; ++Step)
+			WorkspaceValue->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		const auto BeforePinMove = WorkspaceValue->GetDeformableVertex(Body->GetObjectId(), 36);
+		LeftPin->SetPosition({-4.0f, 14.0f, 0.0f});
+		WorkspaceValue->StepPhysics(0.0, std::nullopt);
+		const auto AfterPinMove = WorkspaceValue->GetDeformableVertex(Body->GetObjectId(), 36);
+		Check(BeforePinMove && AfterPinMove && Distance(*BeforePinMove, *AfterPinMove) < 0.0001f &&
+			Near(WorkspaceValue->GetDeformableVertex(Body->GetObjectId(), 0)->y, 14.0f),
+			"reflected attachment Position update moves its target without resetting cloth motion");
 
 		RenderPublisher Publisher;
 		RenderProjection Projection;
@@ -858,9 +1320,15 @@ int main() {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
 		TestIdentityBoundsAndDeterminism();
+		TestMovingAttachmentAndBoundedInspection();
+		TestAttachmentCommitFailureIsAtomic();
+		TestMovingRigidColliderThroughWorldRoot();
+		TestRubberPointImpulseThroughWorldRoot();
 		TestPinnedClothAndRigidCollision();
 		TestRubberRecoveryAndQualityTier();
 		TestJobifiedDeterminismAndLifecycle();
+		TestAdmissionDoesNotProveCapturedWork();
+		TestPrivateHookFailureAndUnhookedEquivalence();
 		TestBroadphaseAndPrimitiveCoverage();
 		TestRotationAwareRubberAndVolume();
 		TestRuntimeRenderAndPersistenceLifecycle();

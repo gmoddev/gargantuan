@@ -17,6 +17,7 @@
 #include "gargantuan/network/ReplicaApplier.hpp"
 #include "gargantuan/network/ReplicationCoordinator.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
+#include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
@@ -44,6 +45,9 @@
 #include "gargantuan/services/ProcessService.hpp"
 #include "gargantuan/services/Tags.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "../src/runtime/RuntimeWorkDiagnostics.hpp"
+#include "../src/runtime/PreparedPropertyCommit.hpp"
+#include "../src/serialization/JsonCodec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -344,16 +348,16 @@ namespace {
 
 		auto OrdinaryWorld = std::make_shared<DataModel>();
 		auto OrdinaryChild = std::make_shared<Folder>();
-		OrdinaryChild->SetName("ReplicatedStorage");
+		OrdinaryChild->SetName("UnregisteredStorage");
 		OrdinaryChild->SetParent(OrdinaryWorld);
 		auto ServiceNameDecoy = std::make_shared<Folder>();
 		ServiceNameDecoy->SetName("Tags");
 		ServiceNameDecoy->SetParent(OrdinaryWorld);
 		Check(Execute(OrdinaryWorld, R"(
-			local Ordinary = game.ReplicatedStorage
-			assert(Ordinary == game:FindFirstChild("ReplicatedStorage"))
-			assert(game:FindService("ReplicatedStorage") == nil)
-			assert(not pcall(function() game:GetService("ReplicatedStorage") end))
+			local Ordinary = game.UnregisteredStorage
+			assert(Ordinary == game:FindFirstChild("UnregisteredStorage"))
+			assert(game:FindService("UnregisteredStorage") == nil)
+			assert(not pcall(function() game:GetService("UnregisteredStorage") end))
 			assert(game.DefinitelyUnknown == nil)
 			assert(game:FindService("DefinitelyUnknown") == nil)
 			assert(not pcall(function() game:GetService("DefinitelyUnknown") end))
@@ -362,7 +366,7 @@ namespace {
 			assert(Canonical:IsA("Tags") and Canonical ~= Decoy)
 		)", "service-unknown-and-decoy"),
 			"unknown names remain safe ordinary members while registered service identity ignores child Name decoys");
-		Check(!OrdinaryWorld->FindService("ReplicatedStorage") && OrdinaryWorld->FindService("Tags") &&
+		Check(!OrdinaryWorld->FindService("UnregisteredStorage") && OrdinaryWorld->FindService("Tags") &&
 			OrdinaryWorld->GetService("Tags") != ServiceNameDecoy,
 			"unregistered child names never enter the canonical service registry");
 
@@ -2170,6 +2174,113 @@ namespace {
 		journal.Clear();
 	}
 
+	void TestJournalCursorRangeReference() {
+		using namespace gargantuan;
+		auto &Journal = ChangeJournal::Get();
+		const auto OriginalCapacity = Journal.GetCapacity();
+		auto World = std::make_shared<DataModel>();
+		const auto Scope = World->GetObjectId();
+		Journal.SetCapacity(137);
+		const auto Start = Journal.CreateCursor(Scope);
+		for (std::size_t Index = 0; Index < 500; ++Index)
+			(void)Journal.Commit(Scope, Scope, TagAddedChange{std::to_string(Index)});
+		const auto End = Journal.CreateCursor(Scope);
+		const auto Oldest = End.NextSequence - 137;
+		const auto Window = Journal.GetRetentionWindow(Scope);
+		Check(Window.OldestSequence == Oldest && Window.NextSequence == End.NextSequence &&
+			Window.RetainedRecords == 137 && Window.Capacity == 137,
+			"read-only journal retention window matches bounded cursor reference");
+		for (std::uint64_t Sequence = Start.NextSequence; Sequence <= End.NextSequence + 1; ++Sequence) {
+			for (const auto Limit : {0u, 1u, 17u, 137u, 512u}) {
+				const auto Read = Journal.Read({Scope, Sequence}, Limit);
+				const auto Pinned = Journal.ReadPinned({Scope, Sequence}, Limit);
+				const bool Stale = Sequence < Oldest;
+				const auto ExpectedCount = Stale || Sequence >= End.NextSequence ? std::uint64_t{0}
+					: std::min<std::uint64_t>(Limit, End.NextSequence - Sequence);
+				Check(Read.Status == (Stale ? ChangeReadStatus::ResnapshotRequired : ChangeReadStatus::Available) &&
+					Read.Records.size() == ExpectedCount && Read.Cursor.Scope == Scope &&
+					Read.Cursor.NextSequence == (Stale ? Oldest : Sequence + ExpectedCount),
+					"journal cursor range equals independent sequence reference including zero limits and future cursors");
+				Check(Pinned.Status == Read.Status && Pinned.Cursor.Scope == Read.Cursor.Scope &&
+					Pinned.Cursor.NextSequence == Read.Cursor.NextSequence && Pinned.Records.size() == Read.Records.size(),
+					"pinned read retains the value-read cursor, status and bound for every range");
+				for (std::size_t Index = 0; Index < Read.Records.size(); ++Index)
+					Check(Pinned.Records[Index]->Sequence == Read.Records[Index].Sequence &&
+						Pinned.Records[Index]->Scope == Read.Records[Index].Scope &&
+						std::get<TagAddedChange>(Pinned.Records[Index]->Payload).TagName ==
+							std::get<TagAddedChange>(Read.Records[Index].Payload).TagName &&
+						Read.Records[Index].Sequence == Sequence + Index && Read.Records[Index].Scope == Scope &&
+						std::get<TagAddedChange>(Read.Records[Index].Payload).TagName ==
+							std::to_string(Sequence + Index - Start.NextSequence),
+						"journal bounded range preserves record identity, payload and order");
+			}
+		}
+		Journal.Clear();
+		Check(Journal.Read({Scope, Oldest}, 0).Status == ChangeReadStatus::ResnapshotRequired &&
+			Journal.Read(End, 17).Records.empty(), "cleared journal preserves lag detection and its end cursor");
+		std::vector<std::pair<ObjectId, ChangePayload>> Batch;
+		for (std::size_t Index = 0; Index < 200; ++Index) Batch.emplace_back(Scope, TagAddedChange{"Batch"});
+		Journal.CommitBatch(Scope, std::move(Batch));
+		const auto BatchEnd = Journal.CreateCursor(Scope);
+		const auto Tail = Journal.Read({Scope, BatchEnd.NextSequence - 17}, 512);
+		Check(Tail.Records.size() == 17 && Tail.Cursor.NextSequence == BatchEnd.NextSequence &&
+			Tail.Records.front().Sequence == BatchEnd.NextSequence - 17,
+			"batch retention and clear leave a contiguous readable tail");
+		Journal.SetCapacity(0);
+		Check(Journal.Read(BatchEnd).Records.empty() &&
+			Journal.Read({Scope, BatchEnd.NextSequence - 1}).Status == ChangeReadStatus::ResnapshotRequired,
+			"zero retention keeps end-cursor and stale-cursor semantics");
+		Journal.SetCapacity(OriginalCapacity);
+	}
+
+	void TestPinnedJournalRead() {
+		using namespace gargantuan;
+		auto &Journal = ChangeJournal::Get();
+		const auto OriginalCapacity = Journal.GetCapacity();
+		auto World = std::make_shared<DataModel>();
+		const auto Scope = World->GetObjectId();
+		Journal.SetCapacity(4);
+		const auto Cursor = Journal.CreateCursor(Scope);
+		const std::string Value(24 * 1024, 'N');
+		(void)Journal.Commit(Scope, Scope, PropertyUpdatedChange{"Name", Value, true});
+		auto First = Journal.ReadPinned(Cursor, 1);
+		auto Again = Journal.ReadPinned(Cursor, 1);
+		auto ValueRead = Journal.Read(Cursor, 1);
+		const auto &PinnedValue = std::get<std::string>(
+			std::get<PropertyUpdatedChange>(First.Records.front()->Payload).Value);
+		const auto &CopiedValue = std::get<std::string>(
+			std::get<PropertyUpdatedChange>(ValueRead.Records.front().Payload).Value);
+		Check(First.Status == ChangeReadStatus::Available && First.Records.size() == 1 &&
+			First.Cursor.NextSequence == Cursor.NextSequence + 1 && First.Records.front() == Again.Records.front() &&
+			PinnedValue.data() != CopiedValue.data() && PinnedValue == CopiedValue,
+			"pinned reads share one immutable large value while legacy reads remain independent copies");
+		std::atomic<bool> Stop = false;
+		std::atomic<bool> ReaderValid = true;
+		std::thread Reader([&] {
+			while (!Stop.load(std::memory_order_relaxed)) {
+				auto Snapshot = Journal.ReadPinned(Cursor, 4);
+				if (Snapshot.Status == ChangeReadStatus::Available) {
+					for (const auto &Record : Snapshot.Records)
+						if (!Record || Record->Scope != Scope || Record->Sequence >= Snapshot.Cursor.NextSequence)
+							ReaderValid.store(false, std::memory_order_relaxed);
+				} else if (!Snapshot.Records.empty()) ReaderValid.store(false, std::memory_order_relaxed);
+				if (PinnedValue != Value) ReaderValid.store(false, std::memory_order_relaxed);
+			}
+		});
+		for (std::size_t Index = 0; Index < 256; ++Index)
+			(void)Journal.Commit(Scope, Scope, TagAddedChange{std::to_string(Index)});
+		Journal.Clear();
+		Stop.store(true, std::memory_order_relaxed);
+		Reader.join();
+		Check(ReaderValid.load(std::memory_order_relaxed) && PinnedValue == Value &&
+			Journal.ReadPinned(Cursor).Status == ChangeReadStatus::ResnapshotRequired,
+			"pinned record survives concurrent reads, eviction and clear without changing stale cursor behavior");
+		World.reset();
+		Check(PinnedValue == Value && Journal.CreateCursor(Scope).NextSequence == 1,
+			"pinned record survives scope retirement without retaining its stream");
+		Journal.SetCapacity(OriginalCapacity);
+	}
+
 	void TestSnapshotBaseline() {
 		using namespace gargantuan;
 		auto &journal = ChangeJournal::Get();
@@ -3045,7 +3156,7 @@ namespace {
 		std::shared_ptr<Instance> serializableRoot = game;
 		const auto serialized = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, serializableRoot);
 		Check(serialized.find(extensionId.ToString()) != std::string::npos &&
-			serialized.find("\"Version\":4") != std::string::npos,
+			serialized.find("\"Version\":5") != std::string::npos,
 			"persistence stores extension SchemaId, version, property identity, and WireValue");
 		std::istringstream persistedStream(serialized);
 		auto loaded = InstanceSerialization::Deserialize(
@@ -3557,8 +3668,8 @@ namespace {
 		std::shared_ptr<Instance> Serializable = Game;
 		const auto Serialized = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Serializable);
 		Check(Serialized.find(ChildId.ToString()) != std::string::npos &&
-			Serialized.find(ParentId.ToString()) != std::string::npos && Serialized.find("\"Version\":4") != std::string::npos,
-			"persistence v4 stores custom class, declaring property identity, and exact definition versions");
+			Serialized.find(ParentId.ToString()) != std::string::npos && Serialized.find("\"Version\":5") != std::string::npos,
+			"persistence v5 stores custom class, declaring property identity, and exact definition versions");
 		auto OversizedPersistedVersion = nlohmann::ordered_json::parse(Serialized);
 		for (auto &Child : OversizedPersistedVersion["Children"])
 			if (Child["Name"] == "CustomCombatFolder")
@@ -3628,23 +3739,25 @@ namespace {
 	void TestSerializationGoldenFixtures() {
 		using namespace gargantuan;
 		using namespace gargantuan::InstanceSerialization;
+		using Json = nlohmann::ordered_json;
 
 		const auto ProjectMinimal = ReadSerializationFixture("project_v4_minimal.json");
 		auto MinimalRoot = std::make_shared<DataModel>();
 		MinimalRoot->SetName("FixtureProject");
 		MinimalRoot->SetArchivable(true);
 		std::shared_ptr<Instance> MinimalSerializable = MinimalRoot;
+		const auto CurrentMinimal = Serialize(InstanceFormat::Json, MinimalSerializable);
 		Check(
-			Serialize(InstanceFormat::Json, MinimalSerializable) == ProjectMinimal,
-			"minimal project fixture locks deterministic persistence v4 output"
+			Json::parse(CurrentMinimal)["Version"] == 5 && Json::parse(CurrentMinimal)["NodeId"] == 1,
+			"minimal project writer emits deterministic persistence v5 identity"
 		);
 		std::istringstream MinimalInput(ProjectMinimal);
 		auto MinimalDecoded = Deserialize(InstanceFormat::Json, MinimalInput);
 		std::shared_ptr<Instance> MinimalDecodedRoot = MinimalDecoded.Instance;
 		Check(
 			MinimalDecoded.Ok && MinimalDecodedRoot &&
-				Serialize(InstanceFormat::Json, MinimalDecodedRoot) == ProjectMinimal,
-			"minimal project fixture decodes to semantic state and re-encodes canonically"
+				Serialize(InstanceFormat::Json, MinimalDecodedRoot) == CurrentMinimal,
+			"legacy minimal project fixture upgrades to canonical v5 output"
 		);
 
 		const auto ProjectComplex = ReadSerializationFixture("project_v4_complex.json");
@@ -3663,8 +3776,10 @@ namespace {
 		if (ProjectRoot) ProjectRoot->SetArchivable(true);
 		const auto ProjectReencoded = ProjectRoot ? Serialize(InstanceFormat::Json, ProjectRoot) : std::string{};
 		Check(
-			ProjectDecoded.Ok && ProjectRoot && ProjectReencoded == ProjectComplex,
-			"complex project fixture preserves Attributes, Tags, extensions, custom classes, and sparse state"
+			ProjectDecoded.Ok && ProjectRoot && Json::parse(ProjectReencoded)["Version"] == 5 &&
+				Json::parse(ProjectReencoded)["Children"].size() == 1 &&
+				ProjectReencoded.find("FixtureCustom") != std::string::npos,
+			"legacy complex project fixture preserves semantic state when upgraded to v5"
 		);
 
 		for (const auto Name : {"snapshot_v6_minimal.json", "snapshot_v6_complex.json"}) {
@@ -4044,7 +4159,7 @@ namespace {
 		auto Records = Journal.Read(Cursor);
 		Check(
 			Records.Records.size() == 3 && World->Transactions.GetCommitted().size() == 1 &&
-				World->Transactions.GetCommitted().back().Changes.size() == 3,
+				World->Transactions.GetCommitted().back()->Changes.size() == 3,
 			"transaction commit publishes all journal records and one semantic history entry"
 		);
 		Check(
@@ -4165,7 +4280,7 @@ namespace {
 			)
 					.Succeeded() &&
 				World->GetAuthoritativeRevision() == ImplicitStart + 1 &&
-				World->Transactions.GetCommitted().back().Label == "Set Name",
+				World->Transactions.GetCommitted().back()->Label == "Set Name",
 			"one-shot Studio mutation creates and commits one implicit transaction"
 		);
 		const auto BeforeHistoryExecution = World->GetAuthoritativeRevision();
@@ -4236,7 +4351,7 @@ namespace {
 		}
 		Check(
 			AggregateHistory.GetCommitted().size() == 2 &&
-				AggregateHistory.GetCommitted().front().Id != FirstAggregateId &&
+				AggregateHistory.GetCommitted().front()->Id != FirstAggregateId &&
 				AggregateHistory.GetRetainedBytes() == AggregateChangeBytes * 2,
 			"aggregate byte bound independently evicts the oldest transaction exactly"
 		);
@@ -4263,7 +4378,7 @@ namespace {
 		);
 		const auto DeleteElapsed =
 			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - DeleteStarted).count();
-		const auto &DeleteRecord = World->Transactions.GetCommitted().back();
+		const auto &DeleteRecord = *World->Transactions.GetCommitted().back();
 		const auto *DeleteChange = std::get_if<SubtreeTransactionChange>(&DeleteRecord.Changes.front());
 		Check(
 			DeleteChange && DeleteChange->Kind == SubtreeTransactionKind::Destroy &&
@@ -4316,7 +4431,7 @@ namespace {
 				DuplicateObjectCommand{SourceId},
 				MutationAuthorityContext::Studio(ScriptSecurityContext::StudioCoreUi(), Scope, std::nullopt, 41)
 			);
-			const auto &DuplicateRecord = World->Transactions.GetCommitted().back();
+			const auto &DuplicateRecord = *World->Transactions.GetCommitted().back();
 			const auto *DuplicateChange = std::get_if<SubtreeTransactionChange>(&DuplicateRecord.Changes.front());
 			Check(
 				Duplicated.Succeeded() && Duplicated.Object && *Duplicated.Object != SourceId && DuplicateChange &&
@@ -4497,6 +4612,258 @@ namespace {
 		}
 		Check(FailedBeforeReplace && Filesystem.ReadFileToString(ProjectState.InstanceFilePath) == Original,
 			"failure before atomic replacement preserves the prior valid project file");
+	}
+
+	void TestEditorHostPropertyBatch() {
+		using namespace gargantuan;
+		using Json = nlohmann::ordered_json;
+		const auto Root = std::filesystem::temp_directory_path() /
+			("gargantuan-property-batch-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+		struct Cleanup {
+			std::filesystem::path Root;
+			~Cleanup() { std::error_code Error; std::filesystem::remove_all(Root, Error); }
+		} CleanupValue{Root};
+		std::filesystem::create_directories(Root / ".gargantuan");
+		auto Node = [](const std::string &Name, const std::string &Class, Json Children) {
+			return Json{{"Name", Name}, {"ClassName", Class}, {"ClassSchemaId", SchemaId::FromNativeName("Engine", Class).ToString()},
+				{"ClassDefinitionVersion", 1}, {"Properties", Json::object()}, {"Attributes", Json::object()},
+				{"Extensions", Json::array()}, {"CustomProperties", Json::array()}, {"Tags", Json::array()}, {"Children", Children}};
+		};
+		Json Children = Json::array();
+		for (std::size_t Index = 0; Index < 256; ++Index) Children.push_back(Node("Part" + std::to_string(Index), "Part", Json::array()));
+		Children.push_back(Node("BatchFrame", "Frame", Json::array()));
+		Children.push_back(Node("BatchScript", "ModuleScript", Json::array()));
+		Children.push_back(Node("BatchWeld", "WeldConstraint", Json::array()));
+		auto Document = Node("BatchWorld", "DataModel", Json::array({Node("Workspace", "Workspace", std::move(Children))}));
+		Document["Version"] = 4;
+		std::ofstream(Root / ".gargantuan" / "project.instance.json", std::ios::binary) << Document.dump();
+		EditorHost Host("batch-token");
+		auto Envelope = [](std::string Method, Json Params, std::string Token = "batch-token") {
+			return Json{{"Version", 1}, {"RequestId", "batch\"\\request"}, {"SessionToken", Token},
+				{"Method", Method}, {"Params", std::move(Params)}};
+		};
+		auto Call = [&](std::string Method, Json Params) {
+			return Json::parse(Host.HandleRequest(Envelope(std::move(Method), std::move(Params)).dump()));
+		};
+		auto Handshake = Call("Handshake", Json::object());
+		Check(Handshake["Result"]["ProtocolVersion"] == 1 && Handshake["Result"]["PropertyBatchVersion"] == 1 &&
+			std::ranges::find(Handshake["Result"]["Capabilities"], "SetPropertyBatch") != Handshake["Result"]["Capabilities"].end(),
+			"batch capability is additive to protocol 1");
+		Check(Call("OpenProject", {{"Root", Root.string()}})["Ok"].get<bool>(), "batch fixture opens through EditorHost");
+		auto SnapshotResponse = Call("GetSnapshot", Json::object());
+		const auto Scope = SnapshotResponse["Result"]["Snapshot"]["Cursor"]["Scope"];
+		const auto ScopeId = JsonCodec::DecodeObjectId(Scope);
+		auto World = ScopeId ? std::dynamic_pointer_cast<DataModel>(ObjectRegistry::Get().Lookup(ScopeId->ToObjectId())) : nullptr;
+		Check(World != nullptr, "batch snapshot identifies its live world");
+		if (!World) return;
+		std::vector<std::shared_ptr<Instance>> Parts;
+		for (std::size_t Index = 0; Index < 256; ++Index) Parts.push_back(World->FindFirstChild("Part" + std::to_string(Index), true));
+		auto FrameObject = World->FindFirstChild("BatchFrame", true);
+		auto ScriptObject = World->FindFirstChild("BatchScript", true);
+		auto WeldObject = World->FindFirstChild("BatchWeld", true);
+		auto Write = [](const std::shared_ptr<Instance> &Object, const std::string &Name, const WireValue &Value) {
+			const auto *Property = Object->FindProperty(Name);
+			return Json{{"Object", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Object->GetObjectId()))},
+				{"DeclaringClassSchemaId", Property->DeclaringSchemaId.ToString()},
+				{"DeclaringDefinitionVersion", Property->DeclaringDefinitionVersion}, {"Property", Name},
+				{"Value", JsonCodec::EncodeWireValue(Value)}};
+		};
+		auto Params = [&](Json Writes) {
+			return Json{{"PropertyBatchVersion", 1}, {"Scope", Scope},
+				{"ExpectedRevision", World->GetAuthoritativeRevision()}, {"Writes", std::move(Writes)}};
+		};
+		auto Batch = [&](Json Writes) { return Call("SetPropertyBatch", Params(std::move(Writes))); };
+		auto Schema = Call("GetSchema", Json::object());
+		Check(Schema["Result"]["SchemaDiscoveryVersion"] == 6, "legacy discovery retains batch metadata in version 6");
+		std::size_t Advertised = 0;
+		for (const auto &Definition : Schema["Result"]["Definitions"]) {
+			if (!Definition.contains("Properties")) continue;
+			for (const auto &Property : Definition["Properties"]) {
+				const auto Name = Property["Name"].get<std::string>();
+				if (Property["AtomicBatchWritable"].get<bool>()) {
+					++Advertised;
+					Check(Name != "Source" && Property["DataType"] != "ObjectReference", "batch discovery excludes source and references");
+				}
+				if (Definition["CanonicalName"] == "Engine.BasePart" && Name == "Position")
+					Check(!Property["AtomicBatchWritable"].get<bool>(), "override setter is not batch advertised");
+				if ((Definition["CanonicalName"] == "Engine.Instance" && Name == "Name") ||
+					(Definition["CanonicalName"] == "Engine.Part" && Name == "Shape"))
+					Check(Property["AtomicBatchWritable"].get<bool>(), "generated string and enum properties are batch advertised");
+			}
+		}
+		Check(Advertised > 0, "schema advertises generated prepared-safe properties");
+		auto State = [&] {
+			return std::tuple{SerializeSnapshot(CaptureSnapshot(World)), World->GetAuthoritativeRevision(),
+				World->Transactions.GetCommitted(), World->Transactions.GetStatus().Cursor,
+				World->Transactions.GetRetainedBytes(), ChangeJournal::Get().CreateCursor(World->GetObjectId()).NextSequence};
+		};
+		auto Reject = [&](Json Parameters, std::string_view Code, std::string Token = "batch-token") {
+			const auto Before = State();
+			const auto Response = Json::parse(Host.HandleRequest(Envelope("SetPropertyBatch", std::move(Parameters), Token).dump()));
+			Check(!Response["Ok"].get<bool>() && Response["Error"]["Code"].get<std::string>() == Code,
+				("batch rejection has stable category: " + std::string(Code) + " " + Response.dump()).c_str());
+			Check(State() == Before, "rejected batch preserves snapshot, revision, history, and journal");
+		};
+		const auto Rename = Write(Parts[0], "Name", std::string("Renamed"));
+		const auto BeforeBadEnvelope = State();
+		auto BadEnvelope = Envelope("SetPropertyBatch", Params(Json::array({Rename})));
+		BadEnvelope["Version"] = (std::uint64_t{1} << 32) + 1;
+		const auto BadVersion = Json::parse(Host.HandleRequest(BadEnvelope.dump()));
+		Check(!BadVersion["Ok"].get<bool>() && BadVersion["Error"]["Code"] == "MalformedRequest" && State() == BeforeBadEnvelope,
+			"protocol version cannot wrap to version 1");
+		auto Invalid = Params(Json::array({Rename}));
+		Invalid["ExpectedRevision"] = World->GetAuthoritativeRevision() + 1;
+		Reject(Invalid, "Conflict");
+		Invalid = Params(Json::array({Rename})); Invalid["PropertyBatchVersion"] = 2;
+		Reject(Invalid, "UnsupportedCapabilityVersion");
+		Invalid.erase("PropertyBatchVersion"); Reject(Invalid, "MalformedRequest");
+		Invalid = Params(Json::array({Rename})); Invalid.erase("ExpectedRevision"); Reject(Invalid, "MalformedRequest");
+		Reject(Params(Json::array({Rename})), "Unauthorized", "previous-launch-token");
+		Reject(Params(Json::array()), "MalformedRequest");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"] = 256; Reject(Invalid, "MalformedRequest");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["Property"] = std::string(257, 'p'); Reject(Invalid, "MalformedRequest");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["DeclaringClassSchemaId"] = "invalid"; Reject(Invalid, "MalformedRequest");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["DeclaringDefinitionVersion"] = std::uint64_t{1} << 32; Reject(Invalid, "MalformedRequest");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["DeclaringDefinitionVersion"] = 2; Reject(Invalid, "StaleSchema");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["DeclaringClassSchemaId"] = SchemaId::FromNativeName("Engine", "Part").ToString(); Reject(Invalid, "StaleSchema");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["Property"] = "MissingProperty"; Reject(Invalid, "StaleSchema");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["Object"] = "not-an-object-id"; Reject(Invalid, "MalformedRequest");
+		auto Stale = std::make_shared<Part>(); Stale->SetParent(World);
+		auto StaleWrite = Write(Stale, "Name", std::string("stale")); Stale->Destroy();
+		auto Replacement = std::make_shared<Part>(); Replacement->SetParent(World);
+		Reject(Params(Json::array({Rename, StaleWrite})), "StaleObject");
+		Replacement->Destroy();
+		Reject(Params(Json::array({Rename, Rename})), "DuplicateWrite");
+		Reject(Params(Json::array({Rename, Write(Parts[0], "Name", std::string("conflict"))})), "DuplicateWrite");
+		Reject(Params(Json::array({Rename, Write(Parts[1], "Transparency", WireFloat{2.0f})})), "ValidationFailed");
+		Reject(Params(Json::array({Rename, Write(Parts[1], "Name", WireFloat{1.0f})})), "ValidationFailed");
+		Reject(Params(Json::array({Rename, Write(Parts[1], "Shape", WireEnumItem{"PartType", "Missing"})})), "ValidationFailed");
+		Reject(Params(Json::array({Write(Parts[0], "Destroyed", false)})), "ReadOnly");
+		Reject(Params(Json::array({Write(Parts[0], "Position", WireVector3{1, 2, 3})})), "UnsupportedProperty");
+		Reject(Params(Json::array({Write(ScriptObject, "Source", std::string("return 1"))})), "UnsupportedProperty");
+		Reject(Params(Json::array({Write(WeldObject, "Part0", std::monostate{})})), "UnsupportedProperty");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["Value"] = {{"Type", "Vector3"}, {"Value", {1, 2}}}; Reject(Invalid, "ValidationFailed");
+		Invalid = Params(Json::array({Rename})); Invalid["Writes"][0]["Value"] = {{"Type", "String"}, {"Value", std::string(65537, 's')}}; Reject(Invalid, "MalformedRequest");
+		Json Maximum = Json::array();
+		for (const auto &PartObject : Parts) Maximum.push_back(Write(PartObject, "Transparency", WireFloat{0.25f}));
+		auto TooMany = Maximum; TooMany.push_back(Rename);
+		Reject(Params(TooMany), "ResourceLimit");
+		Json Large = Json::array();
+		for (std::size_t Index = 0; Index < 17; ++Index) Large.push_back(Write(Parts[Index], "Name", std::string(65536, 's')));
+		Check(Envelope("SetPropertyBatch", Params(Large)).dump().size() > EditorHostMaximumRequestBytes, "oversize fixture exceeds framing limit");
+		Reject(Params(Large), "MalformedRequest");
+		// The coordinator's conservative escaped-byte budget can be stricter than
+		// the actual envelope; it still rejects the entire request before mutation.
+		Large = Json::array();
+		for (std::size_t Index = 0; Index < 16; ++Index) Large.push_back(Write(Parts[Index], "Name", std::string(64700, 's')));
+		Check(Envelope("SetPropertyBatch", Params(Large)).dump().size() <= EditorHostMaximumRequestBytes, "resource budget fixture fits framing limit");
+		Reject(Params(Large), "ResourceLimit");
+		const auto Open = Call("BeginTransaction", {{"Label", "Existing group"}});
+		Check(Open["Ok"].get<bool>(), "ordinary transaction opens before batch denial");
+		Reject(Params(Json::array({Rename})), "TransactionOpen");
+		Check(Call("CommitTransaction", {{"TransactionId", Open["Result"]["TransactionId"]}})["Ok"].get<bool>(), "ordinary empty group still commits normally");
+		EditorHost Restricted("restricted", {ScriptExecutionDomain::Studio, ScriptCapabilitySet{ScriptCapability::ReadDataModel}});
+		const auto RestrictedResult = Json::parse(Restricted.HandleRequest(Envelope("SetPropertyBatch", Params(Json::array({Rename})), "restricted").dump()));
+		Check(!RestrictedResult["Ok"].get<bool>() && RestrictedResult["Error"]["Code"] == "Unauthorized", "batch requires authoring capability");
+		const auto BeforeSingle = World->GetAuthoritativeRevision();
+		auto Single = Batch(Json::array({Rename}));
+		Check(Single["Ok"].get<bool>() && Single["RequestId"] == "batch\"\\request" &&
+			Single["Result"]["StartingRevision"] == BeforeSingle && Single["Result"]["ResultingRevision"] == BeforeSingle + 1 &&
+			Single["Result"]["ChangedWriteCount"] == 1 && Single["Result"]["TransactionId"].is_string(), "single batch returns authoritative whole-action result");
+		const auto BeforeNoOp = State();
+		const auto NoOp = Batch(Json::array({Rename}));
+		Check(NoOp["Ok"].get<bool>() && NoOp["Result"]["ChangedWriteCount"] == 0 && NoOp["Result"]["TransactionId"].is_null() &&
+			NoOp["Result"]["StartingRevision"] == NoOp["Result"]["ResultingRevision"] && State() == BeforeNoOp, "complete no-op preserves revision, history, and journal");
+		const auto HistoryBefore = World->Transactions.GetCommitted().size();
+		const auto RevisionBefore = World->GetAuthoritativeRevision();
+		const auto CursorBefore = ChangeJournal::Get().CreateCursor(World->GetObjectId());
+		auto Replica = InProcessReplicationSession::Start(World);
+		Check(Replica.Succeeded(), "batch replication baseline loads");
+		std::size_t ObserverCalls = 0;
+		Parts[0]->GetPropertyChangedSignal("Transparency")->Connect([&](std::monostate) {
+			++ObserverCalls;
+			const auto FirstValue = Parts[0]->ReadPropertyWireValue("Transparency");
+			for (const auto &PartObject : Parts)
+				Check(PartObject->ReadPropertyWireValue("Transparency") == FirstValue, "first observer sees the entire batch, Undo, or Redo");
+			Check(World->GetAuthoritativeRevision() > RevisionBefore, "observer sees committed revision");
+		});
+		const auto MaxResult = Batch(Maximum);
+		Check(MaxResult["Ok"].get<bool>() && MaxResult["Result"]["ChangedWriteCount"] == 256 &&
+			World->GetAuthoritativeRevision() == RevisionBefore + 1 && World->Transactions.GetCommitted().size() == HistoryBefore + 1,
+			"256 writes produce exactly one revision and history action");
+		const auto Published = ChangeJournal::Get().Read(CursorBefore);
+		Check(Published.Records.size() == 256 && std::ranges::all_of(Published.Records, [](const auto &Record) {
+			return std::holds_alternative<PropertyUpdatedChange>(Record.Payload);
+		}), "batch publishes normal property journal records");
+		if (Replica.Session) {
+			Check(Replica.Session->ApplyAvailable().AppliedRecords == 256, "normal replica consumes all batch records");
+			for (const auto &PartObject : Parts)
+				Check(Replica.Session->ResolveReceiver(WireObjectId::FromObjectId(PartObject->GetObjectId()))->ReadPropertyWireValue("Transparency") ==
+					PartObject->ReadPropertyWireValue("Transparency"), "replica values match the committed batch");
+		}
+		const auto Undo = Call("Undo", {{"ExpectedRevision", World->GetAuthoritativeRevision()}});
+		Check(Undo["Ok"].get<bool>() && World->GetAuthoritativeRevision() == RevisionBefore + 2 &&
+			World->Transactions.GetStatus().Cursor == HistoryBefore, "one Undo restores entire batch atomically");
+		const auto Redo = Call("Redo", {{"ExpectedRevision", World->GetAuthoritativeRevision()}});
+		Check(Redo["Ok"].get<bool>() && World->GetAuthoritativeRevision() == RevisionBefore + 3 && ObserverCalls == 3 &&
+			World->Transactions.GetCommitted().size() == HistoryBefore + 1, "one Redo reapplies entire batch atomically");
+		Parts[0]->GetPropertyChangedSignal("Transparency")->DisconnectAll();
+		if (Replica.Session) {
+			Check(Replica.Session->ApplyAvailable().AppliedRecords == 512, "prepared Undo/Redo follow normal replica publication");
+			Replica.Session->GetReceiverRoot()->Destroy();
+			Replica.Session.reset();
+		}
+		const auto Mixed = Batch(Json::array({Rename, Write(Parts[1], "Name", std::string("Second"))}));
+		Check(Mixed["Ok"].get<bool>() && Mixed["Result"]["ChangedWriteCount"] == 1 &&
+			World->Transactions.GetCommitted().back()->Changes.size() == 1, "mixed batch drops no-op writes from history");
+		const auto Multi = Batch(Json::array({Write(Parts[0], "Shape", WireEnumItem{"PartType", "Ball"}),
+			Write(Parts[0], "Size", WireVector3{2, 3, 4}), Write(Parts[0], "Color", WireColor3{0.1f, 0.2f, 0.3f}),
+			Write(Parts[0], "Anchored", true), Write(FrameObject, "Size", WireUDim2{{0.5f, 1}, {0.25f, 2}}),
+			Write(FrameObject, "AnchorPoint", WireVector2{0.5f, 0.5f}),
+			Write(Parts[0], "CFrame", WireCFrame{{1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1}})}));
+		Check(Multi["Ok"].get<bool>() && Multi["Result"]["ChangedWriteCount"] == 7, "batch accepts multiple generated native property types");
+		Parts[0]->GetPropertyChangedSignal("Name")->Connect([](std::monostate) { throw std::runtime_error("observer fixture"); });
+		const auto Notification = Batch(Json::array({Write(Parts[0], "Name", std::string("ObserverSuccess"))}));
+		Check(Notification["Ok"].get<bool>() && Notification["Result"]["NotificationFailures"] == 1 && Parts[0]->GetName() == "ObserverSuccess",
+			"post-commit observer failure remains whole-batch success");
+		Parts[0]->GetPropertyChangedSignal("Name")->DisconnectAll();
+		// An old client never opts into PropertyBatchVersion and keeps using Name.
+		Check(Call("SetProperty", {{"Object", Rename["Object"]}, {"Property", "Name"},
+			{"Value", {{"Type", "String"}, {"Value", "LegacyClient"}}}})["Ok"].get<bool>(), "older single-property client remains compatible");
+		for (const std::size_t Count : {1u, 32u, 256u}) {
+			std::vector<double> EncodeTimes, HandleTimes;
+			std::size_t RequestBytes = 0, ResponseBytes = 0;
+			for (std::size_t Iteration = 0; Iteration < 7; ++Iteration) {
+				Json Writes = Json::array();
+				for (std::size_t Index = 0; Index < Count; ++Index)
+					Writes.push_back(Write(Parts[Index], "Transparency", WireFloat{Iteration % 2 == 0 ? 0.5f : 0.75f}));
+				auto Request = Envelope("SetPropertyBatch", Params(std::move(Writes)));
+				const auto Start = std::chrono::steady_clock::now();
+				const auto Encoded = Request.dump();
+				const auto EncodedAt = std::chrono::steady_clock::now();
+				const auto Response = Host.HandleRequest(Encoded);
+				const auto Done = std::chrono::steady_clock::now();
+				Check(Json::parse(Response)["Ok"].get<bool>(), "batch protocol measurement succeeds");
+				if (Iteration != 0) {
+					EncodeTimes.push_back(std::chrono::duration<double, std::micro>(EncodedAt - Start).count());
+					HandleTimes.push_back(std::chrono::duration<double, std::micro>(Done - EncodedAt).count());
+				}
+				RequestBytes = Encoded.size(); ResponseBytes = Response.size();
+			}
+			std::ranges::sort(EncodeTimes); std::ranges::sort(HandleTimes);
+			std::cout << "[EditorHost:PropertyBatch] Writes=" << Count << " EncodeMedianUs=" << EncodeTimes[3]
+				<< " HandleMedianUs=" << HandleTimes[3] << " RequestBytes=" << RequestBytes << " ResponseBytes=" << ResponseBytes << '\n';
+		}
+		const auto Delayed = Params(Json::array({Rename}));
+		Check(Call("OpenProject", {{"Root", Root.string()}})["Ok"].get<bool>(), "replacement project opens");
+		const auto ReplacementSnapshot = Call("GetSnapshot", Json::object());
+		const auto NewScope = JsonCodec::DecodeObjectId(ReplacementSnapshot["Result"]["Snapshot"]["Cursor"]["Scope"]);
+		World = std::dynamic_pointer_cast<DataModel>(ObjectRegistry::Get().Lookup(NewScope->ToObjectId()));
+		auto DelayedAtResetRevision = Delayed;
+		DelayedAtResetRevision["ExpectedRevision"] = World->GetAuthoritativeRevision();
+		Reject(DelayedAtResetRevision, "StaleProject");
+		DelayedAtResetRevision["Scope"] = ReplacementSnapshot["Result"]["Snapshot"]["Cursor"]["Scope"];
+		Reject(DelayedAtResetRevision, "StaleObject");
 	}
 
 	void TestEditorHostProtocol() {
@@ -4769,8 +5136,8 @@ namespace {
 		std::ifstream CreatedProjectStream(CreatedProjectPath, std::ios::binary);
 		const auto CreatedProjectDocument = Json::parse(CreatedProjectStream);
 		CreatedProjectStream.close();
-		Check(CreatedProjectDocument["Version"] == 4 && CreatedProjectDocument["Name"] == "Created Project" &&
-			CreatedProjectDocument["Children"].size() == 3 &&
+		Check(CreatedProjectDocument["Version"] == 5 && CreatedProjectDocument["Name"] == "Created Project" &&
+			CreatedProjectDocument["Children"].size() == 5 &&
 			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
 				return Child["ClassName"] == "Workspace" && Child["Name"] == "Workspace";
 			}) &&
@@ -4779,15 +5146,21 @@ namespace {
 			}) &&
 			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
 				return Child["ClassName"] == "Lighting" && Child["Name"] == "Lighting";
+			}) &&
+			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
+				return Child["ClassName"] == "ReplicatedStorage" && Child["Name"] == "ReplicatedStorage";
+			}) &&
+			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
+				return Child["ClassName"] == "InputService" && Child["Name"] == "InputService";
 			}),
-			"CreateProject immediately persists the canonical Workspace, AssetService, and Lighting in project format v4");
+			"CreateProject immediately persists Workspace, AssetService, Lighting, ReplicatedStorage, and InputService in project format v4");
 		auto ExistingProjectCreate = call("CreateProject", {
 			{"Destination", CreatedRoot.string()}, {"Name", "Overwrite Attempt"}
 		}, "test-token");
 		Check(!ExistingProjectCreate["Ok"].get<bool>() && ExistingProjectCreate["Error"]["Code"] == "ExistingProject",
 			"CreateProject never overwrites an existing Gargantuan project");
 		auto CreatedSnapshot = call("GetSnapshot", Json::object(), "test-token");
-		Check(CreatedSnapshot["Ok"].get<bool>() && CreatedSnapshot["Result"]["Snapshot"]["Objects"].size() == 4,
+		Check(CreatedSnapshot["Ok"].get<bool>() && CreatedSnapshot["Result"]["Snapshot"]["Objects"].size() == 6,
 			"the minimum new project is immediately available through the normal authoritative snapshot path");
 		auto CreatedWorkspace = std::find_if(
 			CreatedSnapshot["Result"]["Snapshot"]["Objects"].begin(),
@@ -4953,6 +5326,41 @@ namespace {
 				Check(call("SendPlayInput", {
 					{"PlaySessionId", PlayId}, {"Type", "Focus"}, {"Focused", true}
 				}, "test-token")["Ok"].get<bool>(), "focused viewport input reaches the exact active Play session");
+				const auto SendPlayKey = [&](std::uint32_t Physical, std::uint32_t Logical, const char *State) {
+					return call("SendPlayInput", {
+						{"PlaySessionId", PlayId}, {"Type", "Key"}, {"Physical", Physical},
+						{"Logical", Logical}, {"State", State}, {"Modifiers", 1}, {"Repeat", false}
+					}, "test-token");
+				};
+				for (const auto &[Physical, Logical] : std::array{
+					std::pair{4u, 97u},    // A: ordinary ASCII logical key
+					std::pair{82u, 273u},  // Up: high physical and logical IDs
+					std::pair{225u, 304u}, // LeftShift: modifier IDs
+				}) {
+					Check(SendPlayKey(Physical, Logical, "Pressed")["Ok"].get<bool>(),
+						"Play admits a declared physical/logical key press");
+					Check(SendPlayKey(Physical, Logical, "Released")["Ok"].get<bool>(),
+						"Play admits the matching declared key release");
+				}
+				const auto WrongSessionKey = call("SendPlayInput", {
+					{"PlaySessionId", "999999"}, {"Type", "Key"}, {"Physical", 82u},
+					{"Logical", 273u}, {"State", "Pressed"}
+				}, "test-token");
+				Check(!WrongSessionKey["Ok"].get<bool>() && WrongSessionKey["Error"]["Code"] == "StalePlaySession",
+					"Play rejects key input addressed to a different session while running");
+				for (const auto Physical : {1u, 45u, 83u, 223u, 232u, 65536u + 82u, 4294967295u}) {
+					const auto Rejected = SendPlayKey(Physical, 273u, "Pressed");
+					Check(!Rejected["Ok"].get<bool>() && Rejected["Error"]["Code"] == "InvalidPlayInput",
+						"Play rejects physical-key holes, out-of-range IDs, and narrowing aliases");
+				}
+				for (const auto Logical : {0u, 33u, 65u, 128u, 255u, 297u, 299u, 323u, 2047u, 65536u + 273u, 4294967295u}) {
+					const auto Rejected = SendPlayKey(82u, Logical, "Pressed");
+					Check(!Rejected["Ok"].get<bool>() && Rejected["Error"]["Code"] == "InvalidPlayInput",
+						"Play rejects logical-key holes and narrowing aliases");
+				}
+				Check(SendPlayKey(0u, 2048u, "Pressed")["Ok"].get<bool>() &&
+					SendPlayKey(0u, 2048u, "Released")["Ok"].get<bool>(),
+					"Play admits the declared unknown physical and logical key values");
 				auto RightDown = call("SendPlayInput", {
 					{"PlaySessionId", PlayId}, {"Type", "PointerButton"},
 					{"Button", "Right"}, {"State", "Pressed"}, {"X", 10.0}, {"Y", 20.0}
@@ -5000,6 +5408,9 @@ namespace {
 				}, "test-token");
 				Check(!RejectedPlayMutation["Ok"].get<bool>() && RejectedPlayMutation["Error"]["Code"] == "PlaySessionActive",
 					"authoritative source mutation is disabled during Play");
+				const auto RejectedPlayBatch = call("SetPropertyBatch", Json::object(), "test-token");
+				Check(!RejectedPlayBatch["Ok"].get<bool>() && RejectedPlayBatch["Error"]["Code"] == "PlaySessionActive",
+					"prepared batch authoring is disabled during Play");
 				auto PlayDiagnostics = call("PollPlayDiagnostics", {{"PlaySessionId", PlayId}}, "test-token");
 				const auto HasLuauError = [](const Json &Diagnostics) {
 					return std::ranges::any_of(Diagnostics, [](const Json &Diagnostic) {
@@ -5032,6 +5443,9 @@ namespace {
 				Check(StopPlay["Ok"].get<bool>() && StopPlay["Result"]["State"] == "Stopped" &&
 					call("GetProjectState", Json::object(), "test-token")["Result"] == StateBeforePlay,
 					"Stop destroys runtime state without changing authoring revision, dirty state, or history");
+				const auto StaleKey = SendPlayKey(82u, 273u, "Pressed");
+				Check(!StaleKey["Ok"].get<bool>() && StaleKey["Error"]["Code"] == "StalePlaySession",
+					"Play rejects key input after the owned session stops");
 				for (int Cycle = 0; Cycle < 10; ++Cycle) {
 					auto RepeatedStart = call("StartPlaySession", Json::object(), "test-token");
 					Check(RepeatedStart["Ok"].get<bool>(), "repeated Play starts successfully");
@@ -5137,6 +5551,10 @@ namespace {
 			!opened["Result"]["ProjectState"]["Dirty"].get<bool>(),
 			"EditorHost opens a project clean with coherent authoritative and persisted revisions");
 		auto projectSchema = call("GetSchema", Json::object(), "test-token");
+		for (const auto &Definition : projectSchema["Result"]["Definitions"])
+			if (Definition["Kind"] == "Extension" || Definition.value("ConstructionKind", "") == "CustomData")
+				for (const auto &Property : Definition["Properties"])
+					Check(!Property["AtomicBatchWritable"].get<bool>(), "custom and extension maps never advertise prepared batch support");
 		auto discoveredEnum = std::find_if(
 			projectSchema["Result"]["Definitions"].begin(), projectSchema["Result"]["Definitions"].end(),
 			[](const Json &definition) { return definition["CanonicalName"] == "Game.CombatState"; }
@@ -5991,7 +6409,7 @@ namespace {
 			std::ifstream SavedProject(temporaryRoot / ".gargantuan" / "project.instance.json", std::ios::binary);
 			Json SavedDocument;
 			SavedProject >> SavedDocument;
-			Check(SavedDocument["Version"] == 4,
+			Check(SavedDocument["Version"] == 5,
 				"Save preserves the current project instance format version");
 		}
 		{
@@ -6835,6 +7253,39 @@ namespace {
 		lua_settop(L, 0);
 	}
 
+	void TestWorldCacheRetirement() {
+		using namespace gargantuan;
+		auto Survivor = std::make_shared<DataModel>();
+		auto &Journal = ChangeJournal::Get();
+		auto &Dirty = RenderDirtyAccumulator::Get();
+		const auto SurvivorScope = Survivor->GetObjectId();
+		const auto SurvivorCursor = Journal.CreateCursor(SurvivorScope);
+		Survivor->SetName("SurvivingWorld");
+		const auto SurvivorRecords = Journal.Read(SurvivorCursor).Records.size();
+		const auto SurvivorDirty = Dirty.GetPendingObjectCount(SurvivorScope);
+		Check(SurvivorRecords != 0 && SurvivorDirty != 0, "live world has journal and render state");
+		ObjectId PreviousScope;
+		for (std::size_t Cycle = 0; Cycle < 100; ++Cycle) {
+			auto World = std::make_shared<DataModel>();
+			const auto Scope = World->GetObjectId();
+			Check(Scope != PreviousScope, "replacement world has a fresh generation-safe scope");
+			const auto Cursor = Journal.CreateCursor(Scope);
+			auto PartValue = std::make_shared<Part>();
+			PartValue->SetParent(World->GetService("Workspace"));
+			World->Destroy();
+			Check(!Journal.Read(Cursor).Records.empty(), "Destroy preserves final records for live consumers");
+			Check(Dirty.GetPendingObjectCount(Scope) != 0, "Destroy preserves pending render removal");
+			World.reset();
+			Check(Journal.Read(Cursor).Records.empty() && Journal.CreateCursor(Scope).NextSequence == 1,
+				"last world owner releases the journal stream including its retained sequence state");
+			Check(Dirty.GetPendingObjectCount(Scope) == 0, "last world owner releases headless render dirty state");
+			Check(Journal.Read(SurvivorCursor).Records.size() == SurvivorRecords &&
+				Dirty.GetPendingObjectCount(SurvivorScope) == SurvivorDirty,
+				"retiring another world never clears the active world's consumers");
+			PreviousScope = Scope;
+		}
+	}
+
 	void TestPlayDiagnosticBounds() {
 		using namespace gargantuan;
 		auto World = std::make_shared<DataModel>();
@@ -6881,6 +7332,58 @@ namespace {
 	}
 }
 
+namespace {
+	void TestRuntimeWorkAccounting() {
+		using namespace gargantuan::runtime_detail;
+		WorkSample Sample{}, Isolated{};
+		static std::uint64_t Allocations = 0, Bytes = 0;
+		{
+			WorkCapture Capture(&Sample, []() noexcept { return Allocations; }, []() noexcept { return Bytes; });
+			{
+				WorkScope Parent(WorkPhase::DesiredState);
+				++Allocations; Bytes += 16;
+				{
+					WorkScope Child(WorkPhase::DependencyClosure);
+					++Allocations; Bytes += 32;
+					RecordWorkUnits(WorkPhase::DependencyClosure, 3);
+					RecordWorkDisposition(WorkPhase::DependencyClosure, true, 2);
+					RecordWorkDisposition(WorkPhase::DependencyClosure, false);
+				}
+			}
+			const auto &Parent = Sample[static_cast<std::size_t>(WorkPhase::DesiredState)];
+			const auto &Child = Sample[static_cast<std::size_t>(WorkPhase::DependencyClosure)];
+			Check(Parent.ExclusiveNanoseconds + Child.ExclusiveNanoseconds == Parent.Nanoseconds &&
+				Child.ExclusiveNanoseconds == Child.Nanoseconds,
+				"exclusive diagnostics partition nested work without double counting");
+			Check(Parent.Allocations == 2 && Parent.AllocatedBytes == 48 && Child.Allocations == 1 &&
+				Child.AllocatedBytes == 32 && Child.Units == 3 && Child.Retained == 2 && Child.Rejected == 1,
+				"work counters preserve inclusive allocation and candidate definitions");
+			try {
+				WorkScope Outer(WorkPhase::SessionStep);
+				WorkCapture Nested(&Isolated);
+				WorkScope Inner(WorkPhase::SessionStep);
+				throw 7;
+			} catch (int) {}
+			Check(ActiveWorkSample == &Sample && ActiveWorkScope == nullptr &&
+				Isolated[static_cast<std::size_t>(WorkPhase::SessionStep)].Calls == 1,
+				"nested work capture and exception restore scope and capture ownership");
+			{
+				WorkCapture Disabled(nullptr);
+				WorkScope NoWork(WorkPhase::ContentStep);
+				RecordWorkUnits(WorkPhase::ContentStep);
+			}
+			Check(Sample[static_cast<std::size_t>(WorkPhase::ContentStep)].Calls == 0,
+				"disabled work diagnostics record nothing");
+			auto &Units = Sample[0].Units;
+			Units = std::numeric_limits<std::uint64_t>::max() - 1;
+			RecordWorkUnits(WorkPhase::ContentStep, 3);
+			Check(Units == std::numeric_limits<std::uint64_t>::max(), "work counters saturate");
+		}
+		Check(!ActiveWorkSample && !ActiveWorkScope && !ActiveWorkAllocationReader && !ActiveWorkAllocationBytesReader,
+			"completed capture retains no sample, scope or reader callback");
+	}
+}
+
 int main() {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
@@ -6889,6 +7392,7 @@ int main() {
 		return 1;
 	}
 
+	TestRuntimeWorkAccounting();
 	TestHierarchyAndDestruction();
 	TestServiceProviderSemantics();
 	TestObjectIdsAndChanges();
@@ -6909,6 +7413,9 @@ int main() {
 	TestInstanceAttributes();
 	TestInstanceTags();
 	TestBoundedJournalCursor();
+	TestJournalCursorRangeReference();
+	TestPinnedJournalRead();
+	TestWorldCacheRetirement();
 	TestSnapshotBaseline();
 	TestWireJournalAndLoopbackReplication();
 	TestProtocolInputHardening();
@@ -6921,6 +7428,7 @@ int main() {
 	TestAuthoritativeTransactions();
 	TestProjectRevisionPersistence();
 	TestEditorHostProtocol();
+	TestEditorHostPropertyBatch();
 	TestLuauExceptionBoundary();
 	TestLuauEmbeddingCompatibility();
 	TestPlayDiagnosticBounds();

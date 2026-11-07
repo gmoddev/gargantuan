@@ -1,10 +1,14 @@
 #include "gargantuan/content/ContentAvailability.hpp"
+#include "../runtime/RuntimeWorkDiagnostics.hpp"
 
 #include "assets/PreparedInstanceSerialization.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/JobSystem.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
+#include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "serialization/JsonCodec.hpp"
@@ -340,12 +344,13 @@ namespace gargantuan {
 				throw std::runtime_error("manifest shape or version is invalid");
 			auto Project = ProjectId::Parse(Parsed["ProjectId"].get_ref<const std::string &>());
 			const auto PackageVersion = Parsed["PackageVersion"].get<std::uint64_t>();
-			const auto SchemaVersion = Parsed["InstanceSchemaVersion"].get<std::uint32_t>();
+			const auto SchemaVersion = Parsed["InstanceSchemaVersion"].get<std::uint64_t>();
 			const auto &WireEntries = Parsed["Entries"];
-			if (!Project || PackageVersion == 0 || SchemaVersion != PackageContentInstanceSchemaVersion ||
+			if (!Project || PackageVersion == 0 ||
+				(SchemaVersion != 4 && SchemaVersion != PackageContentInstanceSchemaVersion) ||
 				WireEntries.size() > MaximumPackageContentUnits)
 				throw std::runtime_error("manifest identity or entry count is invalid");
-			PackageContentManifest Result{{*Project, PackageVersion}, SchemaVersion, {}};
+			PackageContentManifest Result{{*Project, PackageVersion}, static_cast<std::uint32_t>(SchemaVersion), {}};
 			Result.Entries.reserve(WireEntries.size());
 			std::unordered_set<std::string> Seen;
 			std::size_t EdgeCount = 0;
@@ -444,6 +449,7 @@ namespace gargantuan {
 		float CellSize = 512.0f;
 		std::map<Cell, std::vector<std::size_t>> Cells;
 		std::size_t Memberships = 0;
+		std::uint64_t Epoch = 0;
 	};
 
 	PackageContentCoarseIndex::PackageContentCoarseIndex(const PackageContentManifest &Manifest, float CellSize) {
@@ -451,6 +457,14 @@ namespace gargantuan {
 		if (Manifest.Entries.size() > MaximumPackageContentUnits)
 			throw std::length_error("Package coarse index exceeds the content-unit limit");
 		auto Mutable = std::make_shared<Impl>();
+		static std::atomic<std::uint64_t> NextEpoch{1};
+		auto Epoch = NextEpoch.load(std::memory_order_relaxed);
+		for (;;) {
+			if (Epoch == std::numeric_limits<std::uint64_t>::max())
+				throw std::length_error("Package coarse index epoch exhausted");
+			if (NextEpoch.compare_exchange_weak(Epoch, Epoch + 1, std::memory_order_relaxed)) break;
+		}
+		Mutable->Epoch = Epoch;
 		Mutable->CellSize = CellSize;
 		for (std::size_t Index = 0; Index < Manifest.Entries.size(); ++Index) {
 			const auto &Entry = Manifest.Entries[Index];
@@ -459,8 +473,9 @@ namespace gargantuan {
 			std::array<std::int32_t, 3> Minimum{}, Maximum{};
 			std::uint64_t MembershipCount = 1;
 			for (std::size_t Axis = 0; Axis < 3; ++Axis) {
-				const auto MinimumCell = std::floor(Entry.CoarseBounds->Minimum[Axis] / CellSize);
-				const auto MaximumCell = std::floor(Entry.CoarseBounds->Maximum[Axis] / CellSize);
+				// Double preserves the exact int32 upper bound in the check below.
+				const auto MinimumCell = std::floor(static_cast<double>(Entry.CoarseBounds->Minimum[Axis]) / CellSize);
+				const auto MaximumCell = std::floor(static_cast<double>(Entry.CoarseBounds->Maximum[Axis]) / CellSize);
 				if (MinimumCell < std::numeric_limits<std::int32_t>::min() ||
 					MaximumCell > std::numeric_limits<std::int32_t>::max())
 					throw std::length_error("Package coarse bounds exceed the addressable range");
@@ -473,13 +488,18 @@ namespace gargantuan {
 					throw std::length_error("Package content overlaps too many coarse cells");
 				MembershipCount *= Extent;
 			}
+			if (MembershipCount > MaximumPackageCoarseIndexMemberships - Mutable->Memberships)
+				throw std::length_error("[Content:CoarseIndex] aggregate membership limit exceeded");
 			for (std::int64_t X = Minimum[0]; X <= Maximum[0]; ++X)
 				for (std::int64_t Y = Minimum[1]; Y <= Maximum[1]; ++Y)
 					for (std::int64_t Z = Minimum[2]; Z <= Maximum[2]; ++Z) {
-						Mutable->Cells[{
+						Impl::Cell Cell{
 							Entry.PackageSpaceKey,
 							{static_cast<std::int32_t>(X), static_cast<std::int32_t>(Y), static_cast<std::int32_t>(Z)},
-						}].push_back(Index);
+						};
+						if (!Mutable->Cells.contains(Cell) && Mutable->Cells.size() >= MaximumPackageCoarseIndexCells)
+							throw std::length_error("[Content:CoarseIndex] populated cell limit exceeded");
+						Mutable->Cells[std::move(Cell)].push_back(Index);
 						++Mutable->Memberships;
 					}
 		}
@@ -496,8 +516,8 @@ namespace gargantuan {
 		std::array<std::int32_t, 3> Minimum{}, Maximum{};
 		std::uint64_t CellCount = 1;
 		for (std::size_t Axis = 0; Axis < 3; ++Axis) {
-			const auto A = std::floor(Bounds.Minimum[Axis] / State->CellSize);
-			const auto B = std::floor(Bounds.Maximum[Axis] / State->CellSize);
+			const auto A = std::floor(static_cast<double>(Bounds.Minimum[Axis]) / State->CellSize);
+			const auto B = std::floor(static_cast<double>(Bounds.Maximum[Axis]) / State->CellSize);
 			if (A < std::numeric_limits<std::int32_t>::min() || B > std::numeric_limits<std::int32_t>::max()) return Result;
 			Minimum[Axis] = static_cast<std::int32_t>(A);
 			Maximum[Axis] = static_cast<std::int32_t>(B);
@@ -527,6 +547,90 @@ namespace gargantuan {
 	}
 
 	std::size_t PackageContentCoarseIndex::GetMembershipCount() const { return State ? State->Memberships : 0; }
+
+	PackageCoarseQueryPage PackageContentCoarseIndex::QueryPage(
+		std::string_view PackageSpaceKey,
+		const PackageCoarseBounds &Bounds,
+		const PackageCoarseQueryLimits &Limits,
+		const std::optional<PackageCoarseQueryCursor> &Cursor
+	) const {
+		PackageCoarseQueryPage Page;
+		if (!State || PackageSpaceKey.empty() || PackageSpaceKey.size() > MaximumPackageSpaceKeyBytes ||
+			!BoundsValid(Bounds) || Limits.MaximumCells == 0 || Limits.MaximumCells > MaximumPackageCoarseQueryCells ||
+			Limits.MaximumMembershipVisits == 0 ||
+			Limits.MaximumMembershipVisits > MaximumPackageCoarseQueryMembershipVisits ||
+			Limits.MaximumResults == 0 || Limits.MaximumResults > MaximumPackageContentUnits)
+			return Page;
+		std::array<std::int32_t, 3> Minimum{};
+		std::array<std::size_t, 3> Extents{};
+		std::size_t TotalCells = 1;
+		for (std::size_t Axis = 0; Axis < 3; ++Axis) {
+			const auto First = std::floor(static_cast<double>(Bounds.Minimum[Axis]) / State->CellSize);
+			const auto Last = std::floor(static_cast<double>(Bounds.Maximum[Axis]) / State->CellSize);
+			if (First < std::numeric_limits<std::int32_t>::min() ||
+				Last > std::numeric_limits<std::int32_t>::max()) return Page;
+			Minimum[Axis] = static_cast<std::int32_t>(First);
+			Extents[Axis] = static_cast<std::size_t>(Last - First + 1);
+			if (Extents[Axis] > MaximumPackageCoarseQueryCells / TotalCells) {
+				Page.Status = PackageCoarseQueryStatus::QueryCellLimit;
+				return Page;
+			}
+			TotalCells *= Extents[Axis];
+		}
+		if (Cursor && (Cursor->IndexEpoch != State->Epoch || Cursor->PackageSpaceKey != PackageSpaceKey ||
+			Cursor->Bounds.Minimum != Bounds.Minimum || Cursor->Bounds.Maximum != Bounds.Maximum ||
+			Cursor->NextCell >= TotalCells)) {
+			Page.Status = PackageCoarseQueryStatus::InvalidCursor;
+			return Page;
+		}
+		try {
+			const std::string Space(PackageSpaceKey);
+			std::size_t NextCell = Cursor ? Cursor->NextCell : 0;
+			std::size_t NextMembership = Cursor ? Cursor->NextMembership : 0;
+			while (NextCell < TotalCells && Page.CellsVisited < Limits.MaximumCells &&
+				Page.MembershipVisits < Limits.MaximumMembershipVisits && Page.Entries.size() < Limits.MaximumResults) {
+				const auto X = NextCell / (Extents[1] * Extents[2]);
+				const auto Y = (NextCell / Extents[2]) % Extents[1];
+				const auto Z = NextCell % Extents[2];
+				auto Found = State->Cells.find({Space, {
+					static_cast<std::int32_t>(static_cast<std::int64_t>(Minimum[0]) + static_cast<std::int64_t>(X)),
+					static_cast<std::int32_t>(static_cast<std::int64_t>(Minimum[1]) + static_cast<std::int64_t>(Y)),
+					static_cast<std::int32_t>(static_cast<std::int64_t>(Minimum[2]) + static_cast<std::int64_t>(Z)),
+				}});
+				++Page.CellsVisited;
+				if (Found == State->Cells.end()) {
+					if (NextMembership != 0) {
+						Page.Status = PackageCoarseQueryStatus::InvalidCursor;
+						return Page;
+					}
+					++NextCell;
+					continue;
+				}
+				const auto &Members = Found->second;
+				if (NextMembership > Members.size()) {
+					Page.Status = PackageCoarseQueryStatus::InvalidCursor;
+					return Page;
+				}
+				while (NextMembership < Members.size() &&
+					Page.MembershipVisits < Limits.MaximumMembershipVisits && Page.Entries.size() < Limits.MaximumResults) {
+					Page.Entries.push_back(Members[NextMembership++]);
+					++Page.MembershipVisits;
+				}
+				if (NextMembership != Members.size()) break;
+				++NextCell;
+				NextMembership = 0;
+			}
+			if (NextCell == TotalCells) Page.Status = PackageCoarseQueryStatus::Complete;
+			else {
+				Page.NextCursor = PackageCoarseQueryCursor{
+					State->Epoch, Space, Bounds, NextCell, NextMembership};
+				Page.Status = PackageCoarseQueryStatus::More;
+			}
+		} catch (const std::bad_alloc &) {
+			return {.Status = PackageCoarseQueryStatus::AllocationFailure};
+		}
+		return Page;
+	}
 
 	bool ContentRequestContext::IsCancelled() const {
 		return Cancelled && Cancelled->load(std::memory_order_acquire);
@@ -647,10 +751,26 @@ namespace gargantuan {
 			AvailabilityTimePoint PreparationStarted{};
 			AvailabilityTimePoint WorkerPreparationFinished{};
 		};
+		struct DecodedAccounting final {
+			std::atomic<std::size_t> Bytes{0};
+			std::atomic<std::size_t> HighWater{0};
+			std::atomic<std::uint64_t> Deferrals{0};
+		};
+		struct DecodedDocument final {
+			InstanceSerialization::Internal::PreparedInstanceDocumentPtr Document;
+			std::shared_ptr<DecodedAccounting> Accounting;
+			std::size_t Bytes = 0;
+			~DecodedDocument() {
+				Document.reset();
+				if (Accounting) Accounting->Bytes.fetch_sub(Bytes, std::memory_order_relaxed);
+			}
+		};
+		using DecodedDocumentPtr = std::shared_ptr<const DecodedDocument>;
 		struct PreparedContent final {
 			std::string Key;
 			std::shared_ptr<const std::vector<std::uint8_t>> Bytes;
-			InstanceSerialization::Internal::PreparedInstanceDocumentPtr Document;
+			DecodedDocumentPtr Document;
+			bool PreparationDeferred = false;
 			std::size_t EncodedBytes = 0;
 			bool CacheHit = false;
 			ContentTimes Times;
@@ -662,16 +782,16 @@ namespace gargantuan {
 			std::uint32_t Pins = 0;
 			std::shared_ptr<std::atomic_bool> RequestCancelled;
 			std::shared_ptr<const std::vector<std::uint8_t>> CachedPayload;
-			InstanceSerialization::Internal::PreparedInstanceDocumentPtr Prepared;
+			DecodedDocumentPtr Prepared;
 			std::size_t EncodedBytes = 0;
 			std::optional<AvailabilityTimePoint> AcceptedAt;
 			std::optional<AvailabilityTimePoint> QueuedAt;
 			ContentTimes Times;
 			std::shared_ptr<Instance> Root;
-			std::unordered_set<const Instance *> PackageObjects;
+			std::unordered_set<ObjectId> PackageObjects;
 		};
 		struct PreparedManifest final {
-			PackageContentManifest Manifest;
+			std::shared_ptr<PackageContentManifest> Manifest;
 			std::unordered_map<std::string, std::size_t> Indices;
 			std::vector<std::vector<std::size_t>> Dependents;
 			std::vector<Record> Records;
@@ -690,6 +810,7 @@ namespace gargantuan {
 		std::shared_ptr<DataModel> World;
 		std::shared_ptr<Workspace> WorkspaceValue;
 		ContentAvailabilityConfiguration Configuration;
+		std::shared_ptr<const RuntimeSchemaRegistry> SchemaSnapshot;
 		std::function<void(std::string, std::string)> Diagnostic;
 		JobSystem Jobs;
 		std::shared_ptr<std::atomic_bool> Cancelled = std::make_shared<std::atomic_bool>(false);
@@ -698,11 +819,12 @@ namespace gargantuan {
 		std::vector<Completion> Completions;
 		std::size_t CompletionBytes = 0;
 		std::size_t CompletionBytesHighWater = 0;
-		std::optional<PackageContentManifest> Manifest;
+		std::shared_ptr<const PackageContentManifest> Manifest;
 		std::unordered_map<std::string, std::size_t> Indices;
 		std::vector<std::vector<std::size_t>> Dependents;
 		std::vector<Record> Records;
 		ContentAvailabilityMetrics Metrics;
+		std::shared_ptr<DecodedAccounting> Decoded = std::make_shared<DecodedAccounting>();
 		std::size_t InFlight = 0;
 		std::size_t ReservedCompletionBytes = 0;
 		std::size_t Pending = 0;
@@ -715,9 +837,11 @@ namespace gargantuan {
 			std::shared_ptr<DataModel> WorldValue,
 			std::shared_ptr<Workspace> WorkspaceInput,
 			ContentAvailabilityConfiguration Input,
+			std::shared_ptr<const RuntimeSchemaRegistry> CapturedSchema,
 			std::function<void(std::string, std::string)> DiagnosticInput
 		) : World(std::move(WorldValue)), WorkspaceValue(std::move(WorkspaceInput)),
-			Configuration(std::move(Input)), Diagnostic(std::move(DiagnosticInput)), Jobs(Configuration.Limits.WorkerCount) {}
+			Configuration(std::move(Input)), SchemaSnapshot(std::move(CapturedSchema)),
+			Diagnostic(std::move(DiagnosticInput)), Jobs(Configuration.Limits.WorkerCount) {}
 
 		void Report(std::string Code, std::string Message) {
 			if (Diagnostic) Diagnostic(std::move(Code), std::move(Message));
@@ -725,6 +849,52 @@ namespace gargantuan {
 
 		ContentRequestContext Context() const {
 			return {Cancelled, std::chrono::steady_clock::now() + Configuration.Limits.RequestTimeout, Generation};
+		}
+
+		void FinishPreparation(PreparedContent &Prepared,
+			InstanceSerialization::Internal::PreparedInstanceDocumentResult Document,
+			const ContentRequestContext &RequestContext, Completion &Result) {
+			if (RequestContext.IsCancelled() || RequestContext.IsExpired()) {
+				Result.Content = std::unexpected(CancelledError(RequestContext));
+				return;
+			}
+			if (!Document) {
+				Result.Content = std::unexpected(ContentProviderError{
+					ContentProviderErrorCode::InvalidResponse, std::move(Document.error())});
+				return;
+			}
+			const auto Bytes = InstanceSerialization::Internal::GetPreparedDocumentRetainedBytes(*Document) +
+				sizeof(DecodedDocument) + 2 * sizeof(void *);
+			const auto Limit = Configuration.Limits.MaximumDecodedDocumentBytes;
+			if (Bytes > Limit) {
+				Result.Content = std::unexpected(ContentProviderError{
+					ContentProviderErrorCode::ResourceExhausted, "decoded content document exceeds its byte limit"});
+				return;
+			}
+			auto Current = Decoded->Bytes.load(std::memory_order_relaxed);
+			while (Bytes <= Limit - Current) {
+				if (!Decoded->Bytes.compare_exchange_weak(Current, Current + Bytes, std::memory_order_relaxed)) continue;
+				auto HighWater = Decoded->HighWater.load(std::memory_order_relaxed);
+				while (HighWater < Current + Bytes && !Decoded->HighWater.compare_exchange_weak(
+					HighWater, Current + Bytes, std::memory_order_relaxed)) {}
+				try {
+					auto Retained = std::make_shared<DecodedDocument>();
+					Retained->Accounting = Decoded;
+					Retained->Bytes = Bytes;
+					Retained->Document = std::move(*Document);
+					Prepared.Document = std::move(Retained);
+				} catch (...) {
+					Decoded->Bytes.fetch_sub(Bytes, std::memory_order_relaxed);
+					throw;
+				}
+				Result.Content = std::move(Prepared);
+				return;
+			}
+			// Keep verified immutable bytes, not another decoded DOM. A ready unit
+			// retries preparation from cache through the same bounded worker queue.
+			Decoded->Deferrals.fetch_add(1, std::memory_order_relaxed);
+			Prepared.PreparationDeferred = true;
+			Result.Content = std::move(Prepared);
 		}
 
 		std::size_t Desire(const Record &Value) const {
@@ -762,14 +932,14 @@ namespace gargantuan {
 					} else {
 						PreparedManifest Prepared;
 						Prepared.EncodedBytes = Encoded->size();
-						Prepared.Manifest = std::move(*Parsed);
-						Prepared.Records.resize(Prepared.Manifest.Entries.size());
-						Prepared.Dependents.resize(Prepared.Manifest.Entries.size());
-						Prepared.Indices.reserve(Prepared.Manifest.Entries.size());
-						for (std::size_t Index = 0; Index < Prepared.Manifest.Entries.size(); ++Index)
-							Prepared.Indices.emplace(Prepared.Manifest.Entries[Index].Key, Index);
-						for (std::size_t Index = 0; Index < Prepared.Manifest.Entries.size(); ++Index)
-							for (const auto &Dependency : Prepared.Manifest.Entries[Index].Dependencies)
+						Prepared.Manifest = std::make_shared<PackageContentManifest>(std::move(*Parsed));
+						Prepared.Records.resize(Prepared.Manifest->Entries.size());
+						Prepared.Dependents.resize(Prepared.Manifest->Entries.size());
+						Prepared.Indices.reserve(Prepared.Manifest->Entries.size());
+						for (std::size_t Index = 0; Index < Prepared.Manifest->Entries.size(); ++Index)
+							Prepared.Indices.emplace(Prepared.Manifest->Entries[Index].Key, Index);
+						for (std::size_t Index = 0; Index < Prepared.Manifest->Entries.size(); ++Index)
+							for (const auto &Dependency : Prepared.Manifest->Entries[Index].Dependencies)
 								Prepared.Dependents[Prepared.Indices.at(Dependency)].push_back(Index);
 						Result.Manifest = std::move(Prepared);
 					}
@@ -790,11 +960,14 @@ namespace gargantuan {
 			auto Provider = Configuration.Provider;
 			auto Identity = PackageContentIdentity{Configuration.Package, Manifest->Entries[Index].Key};
 			const auto ExpectedDigest = Manifest->Entries[Index].Digest;
+			const auto ExpectedObjects = Manifest->Entries[Index].ObjectCount;
 			const auto ExpectedBytes = static_cast<std::size_t>(Manifest->Entries[Index].CompressedBytes);
+			auto CapturedSchema = SchemaSnapshot;
 			ReservedCompletionBytes += ExpectedBytes;
 			auto RequestContext = Context();
 			RequestContext.Cancelled = RecordValue.RequestCancelled;
-			Jobs.Submit([this, Provider = std::move(Provider), Identity = std::move(Identity), ExpectedDigest, ExpectedBytes, RequestContext] {
+			Jobs.Submit([this, Provider = std::move(Provider), Identity = std::move(Identity), ExpectedDigest,
+				ExpectedBytes, ExpectedObjects, RequestContext, CapturedSchema = std::move(CapturedSchema)] {
 				Completion Result;
 				Result.Kind = CompletionKind::Content;
 				Result.Generation = RequestContext.SessionGeneration;
@@ -819,18 +992,10 @@ namespace gargantuan {
 					Prepared.Bytes = Payload->Bytes;
 					Prepared.Times.VerificationFinished = AvailabilityClock::now();
 					Prepared.Times.PreparationStarted = Prepared.Times.VerificationFinished;
-					auto Document = InstanceSerialization::Internal::PrepareDetachedJson(*Payload->Bytes);
+					auto Document = InstanceSerialization::Internal::PrepareDetachedJson(
+						*Payload->Bytes, ExpectedObjects, CapturedSchema);
 					Prepared.Times.WorkerPreparationFinished = AvailabilityClock::now();
-					if (RequestContext.IsCancelled() || RequestContext.IsExpired()) {
-						Result.Content = std::unexpected(CancelledError(RequestContext));
-					} else if (!Document) {
-						Result.Content = std::unexpected(ContentProviderError{
-							ContentProviderErrorCode::InvalidResponse, std::move(Document.error())
-						});
-					} else {
-						Prepared.Document = std::move(*Document);
-						Result.Content = std::move(Prepared);
-					}
+					FinishPreparation(Prepared, std::move(Document), RequestContext, Result);
 				}
 				std::scoped_lock Lock(CompletionMutex);
 				if (Result.Content &&
@@ -851,9 +1016,9 @@ namespace gargantuan {
 
 		void SubmitCachedContent(std::size_t Index) {
 			auto &RecordValue = Records[Index];
+			if (RecordValue.Residency == ContentResidencyState::Requested) --Pending;
 			RecordValue.Residency = ContentResidencyState::Acquiring;
 			RecordValue.RequestCancelled = std::make_shared<std::atomic_bool>(false);
-			--Pending;
 			++InFlight;
 			++Metrics.CacheHits;
 			Metrics.InFlightHighWater = std::max<std::uint64_t>(Metrics.InFlightHighWater, InFlight);
@@ -861,9 +1026,12 @@ namespace gargantuan {
 			ReservedCompletionBytes += ExpectedBytes;
 			auto Bytes = RecordValue.CachedPayload;
 			auto Key = Manifest->Entries[Index].Key;
+			const auto ExpectedObjects = Manifest->Entries[Index].ObjectCount;
+			auto CapturedSchema = SchemaSnapshot;
 			auto RequestContext = Context();
 			RequestContext.Cancelled = RecordValue.RequestCancelled;
-			Jobs.Submit([this, Bytes = std::move(Bytes), Key = std::move(Key), ExpectedBytes, RequestContext] {
+			Jobs.Submit([this, Bytes = std::move(Bytes), Key = std::move(Key), ExpectedBytes,
+				ExpectedObjects, RequestContext, CapturedSchema = std::move(CapturedSchema)] {
 				Completion Result;
 				Result.Kind = CompletionKind::Content;
 				Result.Generation = RequestContext.SessionGeneration;
@@ -878,18 +1046,10 @@ namespace gargantuan {
 				Prepared.Times.BytesReceived = Prepared.Times.ProviderStarted;
 				Prepared.Times.VerificationFinished = Prepared.Times.BytesReceived;
 				Prepared.Times.PreparationStarted = Prepared.Times.VerificationFinished;
-				auto Document = InstanceSerialization::Internal::PrepareDetachedJson(*Bytes);
+				auto Document = InstanceSerialization::Internal::PrepareDetachedJson(
+					*Bytes, ExpectedObjects, CapturedSchema);
 				Prepared.Times.WorkerPreparationFinished = AvailabilityClock::now();
-				if (RequestContext.IsCancelled() || RequestContext.IsExpired()) {
-					Result.Content = std::unexpected(CancelledError(RequestContext));
-				} else if (!Document) {
-					Result.Content = std::unexpected(ContentProviderError{
-						ContentProviderErrorCode::InvalidResponse, std::move(Document.error())
-					});
-				} else {
-					Prepared.Document = std::move(*Document);
-					Result.Content = std::move(Prepared);
-				}
+				FinishPreparation(Prepared, std::move(Document), RequestContext, Result);
 				std::scoped_lock Lock(CompletionMutex);
 				if (Result.Content) {
 					CompletionBytes += Result.Content->EncodedBytes;
@@ -1026,6 +1186,7 @@ namespace gargantuan {
 		ContentAvailabilityConfiguration Configuration,
 		std::function<void(std::string, std::string)> Diagnostic
 	) {
+		AssertAuthoritativeMutation("ContentAvailabilityService schema snapshot");
 		if (!World || !WorkspaceValue || WorkspaceValue->GetDataModel() != World || !Configuration.Provider ||
 			!Configuration.Package.Project.IsValid() || Configuration.Package.PackageVersion == 0 ||
 			!Configuration.ManifestDigest.IsValid() || Configuration.Limits.WorkerCount == 0 ||
@@ -1038,6 +1199,8 @@ namespace gargantuan {
 			Configuration.Limits.MaximumCompletedPayloadBytes > MaximumContentAvailabilityCompletedPayloadBytes ||
 			Configuration.Limits.MaximumCachedPayloadBytes < MaximumPackageContentPayloadBytes ||
 			Configuration.Limits.MaximumCachedPayloadBytes > MaximumContentAvailabilityCachedPayloadBytes ||
+			Configuration.Limits.MaximumDecodedDocumentBytes < MaximumPackageContentPayloadBytes ||
+			Configuration.Limits.MaximumDecodedDocumentBytes > MaximumContentAvailabilityDecodedDocumentBytes ||
 			Configuration.Limits.MaximumCompletionsPerTick == 0 ||
 			Configuration.Limits.MaximumCompletionsPerTick > MaximumContentAvailabilityCompletionsPerTick ||
 			Configuration.Limits.MaximumAdmissionUnitsPerTick == 0 ||
@@ -1054,7 +1217,8 @@ namespace gargantuan {
 			Configuration.Limits.RequestTimeout > std::chrono::seconds(10))
 			throw std::invalid_argument("Content availability configuration is invalid");
 		State = std::make_unique<Impl>(
-			std::move(World), std::move(WorkspaceValue), std::move(Configuration), std::move(Diagnostic)
+			std::move(World), std::move(WorkspaceValue), std::move(Configuration),
+			GetRuntimeSchemaLifecycle().GetActiveRegistry(), std::move(Diagnostic)
 		);
 		auto Started = State->Configuration.Provider->Start(State->Context());
 		if (!Started) throw std::runtime_error("Content provider could not start: " + Started.error().Message);
@@ -1064,6 +1228,7 @@ namespace gargantuan {
 	ContentAvailabilityService::~ContentAvailabilityService() { Stop(); }
 
 	void ContentAvailabilityService::Step() {
+		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::ContentStep);
 		if (!State || State->Stopped) return;
 		DurationScope StepDuration(State->Metrics.Timing.Step);
 		std::vector<Impl::Completion> Completed;
@@ -1132,8 +1297,9 @@ namespace gargantuan {
 				continue;
 			}
 			const auto &Entry = State->Manifest->Entries[Found->second];
-			const auto &Prepared = *Completion.Content;
-			if (Prepared.Key != Entry.Key || !Prepared.Document || Prepared.EncodedBytes != Entry.CompressedBytes) {
+			auto &Prepared = *Completion.Content;
+			if (Prepared.Key != Entry.Key || (!Prepared.Document && !Prepared.PreparationDeferred) ||
+				Prepared.EncodedBytes != Entry.CompressedBytes) {
 				RecordValue.Residency = ContentResidencyState::Failed;
 				++State->Metrics.Failures;
 				State->Report("PayloadRejected", "Content payload identity or size is invalid");
@@ -1155,7 +1321,10 @@ namespace gargantuan {
 					State->Metrics.CachedPayloadBytesHighWater, State->CachedBytes
 				);
 			}
-			RecordValue.Prepared = Prepared.Document;
+			RecordValue.Prepared = std::move(Prepared.Document);
+			// A dependent must not occupy decoded capacity needed by its dependency.
+			// Retain its verified raw cache entry; prepare again only when it can admit.
+			if (!State->DependenciesResident(Found->second)) RecordValue.Prepared.reset();
 			RecordValue.Times = Prepared.Times;
 			if (!Prepared.CacheHit) {
 				State->Metrics.BytesAcquired += Prepared.EncodedBytes;
@@ -1163,19 +1332,24 @@ namespace gargantuan {
 			}
 			RecordValue.Residency = ContentResidencyState::Available;
 		}
+		Completed.clear();
 
 		State->StartRequests();
 		if (!State->Manifest) return;
-		State->Metrics.AdmissionPendingHighWater = std::max<std::uint64_t>(
-			State->Metrics.AdmissionPendingHighWater,
-			std::ranges::count_if(State->Records, [](const Impl::Record &RecordValue) {
-				return RecordValue.Residency == ContentResidencyState::Available ||
-					RecordValue.Residency == ContentResidencyState::Admitting;
-			})
-		);
 		std::size_t Units = 0;
 		std::size_t Objects = 0;
 		std::size_t Bytes = 0;
+		std::size_t AvailableDecodedBytes = 0;
+		std::size_t AdmissionPending = 0;
+		for (const auto &RecordValue : State->Records) {
+			if (RecordValue.Prepared) AvailableDecodedBytes += RecordValue.Prepared->Bytes;
+			if (RecordValue.Residency == ContentResidencyState::Available ||
+				RecordValue.Residency == ContentResidencyState::Admitting) ++AdmissionPending;
+		}
+		State->Metrics.AdmissionPendingHighWater = std::max<std::uint64_t>(
+			State->Metrics.AdmissionPendingHighWater, AdmissionPending);
+		State->Metrics.AvailableDecodedBytesHighWater = std::max<std::uint64_t>(
+			State->Metrics.AvailableDecodedBytesHighWater, AvailableDecodedBytes);
 		for (std::size_t Index = 0; Index < State->Records.size() && Units < State->Configuration.Limits.MaximumAdmissionUnitsPerTick; ++Index) {
 			auto &RecordValue = State->Records[Index];
 			const auto &Entry = State->Manifest->Entries[Index];
@@ -1186,8 +1360,19 @@ namespace gargantuan {
 				++State->Metrics.AdmissionDeferrals;
 				continue;
 			}
+			if (!RecordValue.Prepared) {
+				if (State->InFlight < State->Configuration.Limits.MaximumInFlight &&
+					State->Decoded->Bytes.load(std::memory_order_relaxed) < State->Configuration.Limits.MaximumDecodedDocumentBytes &&
+					RecordValue.EncodedBytes <= State->Configuration.Limits.MaximumCompletedPayloadBytes -
+						std::min(State->ReservedCompletionBytes, State->Configuration.Limits.MaximumCompletedPayloadBytes))
+					State->SubmitCachedContent(Index);
+				continue;
+			}
 			RecordValue.Residency = ContentResidencyState::Admitting;
-			auto Prepared = InstanceSerialization::Internal::MaterializeDetachedJson(RecordValue.Prepared);
+			auto Prepared = runtime_detail::MeasureWork(runtime_detail::WorkPhase::DetachedPreparation,
+				[&] { return InstanceSerialization::Internal::MaterializeDetachedJson(RecordValue.Prepared->Document); });
+			State->Metrics.DetachedObjectsHighWater = std::max<std::uint64_t>(
+				State->Metrics.DetachedObjectsHighWater, Prepared.ObjectsDecoded);
 			const auto PreparationFinished = AvailabilityClock::now();
 			if (!Prepared.Ok || !Prepared.Instance || Prepared.Instance->IsA("DataModel") ||
 				Prepared.ObjectsDecoded != Entry.ObjectCount) {
@@ -1206,11 +1391,19 @@ namespace gargantuan {
 			}
 			auto Descendants = Prepared.Instance->GetDescendants();
 			RecordValue.PackageObjects.clear();
-			RecordValue.PackageObjects.reserve(Descendants.size() + 1);
-			RecordValue.PackageObjects.insert(Prepared.Instance.get());
-			for (const auto &Object : Descendants) RecordValue.PackageObjects.insert(Object.get());
+			// Allocate buckets and nodes before commit without publishing detached IDs.
+			// The snapshot excludes runtime children created by admission callbacks.
+			std::unordered_set<ObjectId> PackageObjects;
+			PackageObjects.reserve(Descendants.size() + 1);
+			std::vector<decltype(PackageObjects)::node_type> PackageNodes;
+			PackageNodes.reserve(Descendants.size() + 1);
+			for (std::size_t Index = 0; Index <= Descendants.size(); ++Index) {
+				PackageObjects.insert(ObjectId{});
+				PackageNodes.push_back(PackageObjects.extract(PackageObjects.begin()));
+			}
 			const auto CommitStarted = AvailabilityClock::now();
 			try {
+				runtime_detail::WorkScope CommitWork(runtime_detail::WorkPhase::ContentCommit);
 				Prepared.Instance->SetParent(State->WorkspaceValue);
 			} catch (const std::exception &Error) {
 				State->CachedBytes -= RecordValue.EncodedBytes;
@@ -1223,6 +1416,15 @@ namespace gargantuan {
 				State->Report("AdmissionCommitRejected", Error.what());
 				continue;
 			}
+			// SetParent has published the original hierarchy's full runtime identities.
+			// Reinsert the prepared nodes without a new allocation after commit.
+			PackageNodes.front().value() = Prepared.Instance->GetObjectId();
+			PackageObjects.insert(std::move(PackageNodes.front()));
+			for (std::size_t Index = 0; Index < Descendants.size(); ++Index) {
+				PackageNodes[Index + 1].value() = Descendants[Index]->GetObjectId();
+				PackageObjects.insert(std::move(PackageNodes[Index + 1]));
+			}
+			RecordValue.PackageObjects.swap(PackageObjects);
 			RecordValue.Root = std::move(Prepared.Instance);
 			RecordValue.Residency = ContentResidencyState::Resident;
 			const auto ResidentAt = AvailabilityClock::now();
@@ -1244,6 +1446,9 @@ namespace gargantuan {
 			Bytes += static_cast<std::size_t>(Entry.UncompressedBytes);
 			++State->Metrics.Admissions;
 			State->Metrics.ObjectsAdmitted += Entry.ObjectCount;
+			State->Metrics.ResidentPackageObjects += Entry.ObjectCount;
+			State->Metrics.ResidentPackageObjectsHighWater = std::max(
+				State->Metrics.ResidentPackageObjectsHighWater, State->Metrics.ResidentPackageObjects);
 		}
 
 		Units = 0;
@@ -1255,15 +1460,16 @@ namespace gargantuan {
 				State->HasResidentDependent(Index) ||
 				Objects + Entry.ObjectCount > State->Configuration.Limits.MaximumEvictionObjectsPerTick) continue;
 			if (!RecordValue.Root || RecordValue.Root->GetDestroyed()) {
+				State->Metrics.ResidentPackageObjects -= RecordValue.PackageObjects.size();
 				RecordValue.Root.reset();
 				RecordValue.PackageObjects.clear();
 				RecordValue.Residency = RecordValue.Prepared ? ContentResidencyState::Available : ContentResidencyState::Unavailable;
 				continue;
 			}
 			auto Live = RecordValue.Root->GetDescendants();
-			bool RuntimeChild = !RecordValue.PackageObjects.contains(RecordValue.Root.get());
+			bool RuntimeChild = !RecordValue.PackageObjects.contains(RecordValue.Root->GetObjectId());
 			for (const auto &Object : Live)
-				if (!RecordValue.PackageObjects.contains(Object.get())) {
+				if (!RecordValue.PackageObjects.contains(Object->GetObjectId())) {
 					RuntimeChild = true;
 					break;
 				}
@@ -1277,6 +1483,7 @@ namespace gargantuan {
 			Objects += Entry.ObjectCount;
 			++State->Metrics.Evictions;
 			State->Metrics.ObjectsEvicted += Entry.ObjectCount;
+			State->Metrics.ResidentPackageObjects -= Entry.ObjectCount;
 		}
 		State->StartRequests();
 	}
@@ -1289,8 +1496,8 @@ namespace gargantuan {
 			if (RecordValue.RequestCancelled) RecordValue.RequestCancelled->store(true, std::memory_order_release);
 		++State->Generation;
 		State->Metrics.Cancellations += State->InFlight + State->Pending;
-		State->Jobs.Shutdown(false);
 		State->Configuration.Provider->Stop();
+		State->Jobs.Shutdown(false);
 		for (auto &RecordValue : State->Records) {
 			if (RecordValue.Root && !RecordValue.Root->GetDestroyed()) RecordValue.Root->Destroy();
 			RecordValue.Root.reset();
@@ -1304,8 +1511,13 @@ namespace gargantuan {
 		State->ReservedCompletionBytes = 0;
 		State->Pending = 0;
 		State->CachedBytes = 0;
+		State->Metrics.ResidentPackageObjects = 0;
+		State->Manifest.reset();
+		decltype(State->Records){}.swap(State->Records);
+		decltype(State->Indices){}.swap(State->Indices);
+		decltype(State->Dependents){}.swap(State->Dependents);
 		std::scoped_lock Lock(State->CompletionMutex);
-		State->Completions.clear();
+		decltype(State->Completions){}.swap(State->Completions);
 		State->CompletionBytes = 0;
 	}
 
@@ -1363,7 +1575,7 @@ namespace gargantuan {
 		return Found == State->Indices.end() ? std::nullopt : std::optional(State->Records[Found->second].Residency);
 	}
 
-	bool ContentAvailabilityService::IsManifestAvailable() const { return State && State->Manifest.has_value(); }
+	bool ContentAvailabilityService::IsManifestAvailable() const { return State && static_cast<bool>(State->Manifest); }
 	bool ContentAvailabilityService::IsBootstrapComplete() const {
 		if (!State || !State->Manifest) return false;
 		for (std::size_t Index = 0; Index < State->Manifest->Entries.size(); ++Index)
@@ -1385,6 +1597,7 @@ namespace gargantuan {
 		auto Result = State->Metrics;
 		const auto Now = AvailabilityClock::now();
 		for (const auto &RecordValue : State->Records) {
+			if (RecordValue.Prepared) Result.AvailableDecodedBytes += RecordValue.Prepared->Bytes;
 			switch (RecordValue.Residency) {
 			case ContentResidencyState::Requested:
 				++Result.RequestedUnits;
@@ -1417,6 +1630,10 @@ namespace gargantuan {
 			}
 		}
 		Result.ReservedCompletionPayloadBytes = State->ReservedCompletionBytes;
+		Result.RetainedRecordCount = State->Records.size();
+		Result.DecodedDocumentBytes = State->Decoded->Bytes.load(std::memory_order_relaxed);
+		Result.DecodedDocumentBytesHighWater = State->Decoded->HighWater.load(std::memory_order_relaxed);
+		Result.DecodedCapacityDeferrals = State->Decoded->Deferrals.load(std::memory_order_relaxed);
 		Result.CachedPayloadBytes = State->CachedBytes;
 		{
 			std::scoped_lock Lock(State->CompletionMutex);
@@ -1424,7 +1641,20 @@ namespace gargantuan {
 		}
 		return Result;
 	}
+	ContentAvailabilityDiagnosticCounters ContentAvailabilityService::GetDiagnosticCounters() const {
+		if (!State) return {};
+		const auto &Metrics = State->Metrics;
+		return {Metrics.Requests, Metrics.Acquisitions, Metrics.Admissions, Metrics.Evictions,
+			Metrics.Failures, Metrics.Cancellations, Metrics.CacheHits,
+			Metrics.CompletionCapacityDeferrals, Metrics.AdmissionDeferrals,
+			State->Decoded->Deferrals.load(std::memory_order_relaxed), State->ReservedCompletionBytes,
+			State->CachedBytes, State->Decoded->Bytes.load(std::memory_order_relaxed),
+			State->Records.size(), Metrics.Timing, State->Stopped};
+	}
 	const PackageContentManifest *ContentAvailabilityService::GetManifest() const {
 		return State && State->Manifest ? &*State->Manifest : nullptr;
+	}
+	std::shared_ptr<const PackageContentManifest> ContentAvailabilityService::GetManifestSnapshot() const {
+		return State ? State->Manifest : nullptr;
 	}
 }

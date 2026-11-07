@@ -1,4 +1,6 @@
 #include "gargantuan/Engine.hpp"
+#include "runtime/PublicationLatencyDiagnostics.hpp"
+#include "runtime/RuntimeWorkDiagnostics.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/Profiler.hpp"
 #include "gargantuan/classes/Animator.hpp"
@@ -12,9 +14,11 @@
 #include "gargantuan/classes/Sound.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/UserInputService.hpp"
+#include "gargantuan/services/InputService.hpp"
 #include "gargantuan/services/Workspace.hpp"
 
 #include <chrono>
@@ -39,6 +43,7 @@ namespace gargantuan {
 		  WorldRoot(std::static_pointer_cast<gargantuan::WorldRoot>(Workspace)),
 		  RunService(GetService<gargantuan::RunService>()), ProcessService(GetService<gargantuan::ProcessService>()),
 		  UserInputService(GetService<gargantuan::UserInputService>()), ActionMap(GetService<gargantuan::ActionMap>()),
+		  Input(GetService<gargantuan::InputService>()),
 		  Assets(GetService<gargantuan::AssetService>()),
 		  CharacterControl(GetService<gargantuan::CharacterControlService>()),
 		  Animation(
@@ -75,6 +80,14 @@ namespace gargantuan {
 		  Entitlements(GetService<gargantuan::EntitlementService>()),
 		  Interaction(GetService<gargantuan::InteractionService>()), Lighting(GetService<gargantuan::Lighting>()),
 		  Players(GetService<gargantuan::Players>()) {
+		// All members exist here, but ~Engine does not run if this body throws.
+		// Unwind runtime bindings while their Engine/VM/renderer are still alive,
+		// before automatic member destruction can leave callbacks in the world.
+		struct ConstructionLifetime final {
+			Engine &Runtime;
+			bool Complete = false;
+			~ConstructionLifetime() { if (!Complete) Runtime.Destroy(); }
+		} Construction{*this};
 		if (ProviderConfiguration.Entitlements &&
 			!Entitlements->ConfigureProvider(std::move(ProviderConfiguration.Entitlements)))
 			LOG_WARN(
@@ -101,6 +114,7 @@ namespace gargantuan {
 		if (DataModel->Filesystem) ProjectSources = std::make_unique<SourceMount>(*DataModel->Filesystem);
 
 		UnbindDescendants = DataModel->BindDescendants([this](std::shared_ptr<Instance> inst) {
+			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineActivation);
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
 				this->Script->ScriptQueue.insert(script);
 			}
@@ -139,6 +153,10 @@ namespace gargantuan {
 		DataModelDestroyingConnection = DataModel->Destroying->Once([this](std::monostate) { Destroy(); });
 		const bool PreloadAllContent = ProviderConfiguration.Content &&
 			ProviderConfiguration.Content->Mode == ContentResidencyMode::FullyResident;
+		StreamingDiagnosticsEnabled = ProviderConfiguration.EnableStreamingDiagnostics;
+		ResidencyPolicyEnabled = ProviderConfiguration.Mode == RuntimeMode::NetworkServer &&
+			ProviderConfiguration.EnableResidencyDemandPolicy && ProviderConfiguration.Content &&
+			ProviderConfiguration.Content->Mode == ContentResidencyMode::OnDemand;
 		const auto ContentStartupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
 		if (ProviderConfiguration.Content) {
 			Content = std::make_unique<ContentAvailabilityService>(
@@ -153,8 +171,7 @@ namespace gargantuan {
 				while (!Content->IsFullyResident()) {
 					Content->Step();
 					if (std::chrono::steady_clock::now() >= ContentStartupDeadline ||
-						(Content->IsManifestAvailable() && Content->GetActiveRequestCount() == 0 &&
-						 !Content->IsFullyResident()))
+						Content->GetMetrics().Failures != 0)
 						throw std::runtime_error("[Content:Availability] fully resident package bootstrap failed");
 					std::this_thread::yield();
 				}
@@ -165,6 +182,7 @@ namespace gargantuan {
 		Interaction->StartDefaultRuntime();
 
 		LOG_INFO(App, "Constructed engine");
+		Construction.Complete = true;
 	}
 
 	Engine::~Engine() {
@@ -175,6 +193,15 @@ namespace gargantuan {
 		if (Destroyed) return;
 		Destroyed = true;
 		LOG_INFO(App, "Destroying engine");
+		if (ResidencyPolicy) ResidencyPolicy->Stop(Content.get());
+		ResidencyPolicy.reset();
+		// Preparation owns immutable metadata only. Join before Engine teardown;
+		// stopped work never publishes even if native code stopped Content first.
+		if (ResidencyPolicyPreparation.valid()) {
+			ResidencyPolicyPreparation.wait();
+			ResidencyPolicyPreparation = {};
+		}
+		ResidencyPolicyManifest.reset();
 		if (Content) Content->Stop();
 		if (DataModelDestroyingConnection) {
 			DataModelDestroyingConnection->Disconnect();
@@ -229,12 +256,7 @@ namespace gargantuan {
 
 		Result.Consumed = UserInputService->ProcessEvent(Event);
 		const bool GuiConsumed = Gui && Gui->ProcessEvent(Event);
-		if (!GuiConsumed)
-			Result.Consumed = ActionMap->ProcessEvent(Event) || Result.Consumed;
-		else {
-			ActionMap->ProcessConsumedRelease(Event);
-			Result.Consumed = true;
-		}
+		Result.Consumed = Input->ProcessEvent(Event, GuiConsumed) || GuiConsumed || Result.Consumed;
 		if (!Result.Consumed) Result.Command = Workspace->GetCurrentCamera()->ProcessEvent(Event);
 		if (auto InputCommand = UserInputService->SynchronizeMouseBehavior()) Result.Command = InputCommand;
 		if (Gui)
@@ -246,10 +268,94 @@ namespace gargantuan {
 		return Entitlements && !Entitlements->GetDestroyed() && Entitlements->ConfigureProvider(std::move(Provider));
 	}
 
+	void Engine::SetStreamingDiagnosticsEnabled(bool Enabled) {
+		if (ResidencyPolicy) ResidencyPolicy->SetDiagnosticsEnabled(Enabled);
+		StreamingDiagnosticsEnabled = Enabled;
+		if (!Enabled) LastContentStepNanoseconds = 0;
+	}
+
+	StreamingDiagnostics Engine::GetStreamingDiagnostics(ResidencyDiagnosticQuery Query) const {
+		if (Query.MaximumUnits > MaximumResidencyDiagnosticUnits ||
+			Query.MaximumTimingSamples > MaximumResidencyDiagnosticSamples || Query.StartIndex > MaximumPackageContentUnits)
+			throw std::invalid_argument("[Content:StreamingDiagnostics] query exceeds native limits");
+		StreamingDiagnostics Result;
+		Result.Enabled = StreamingDiagnosticsEnabled;
+		if (!StreamingDiagnosticsEnabled) return Result;
+		Result.SimulationTick = SimulationTick;
+		Result.ContentConfigured = Content != nullptr;
+		Result.ManifestAvailable = Content && Content->IsManifestAvailable();
+		Result.LastContentStepNanoseconds = LastContentStepNanoseconds;
+		if (Content) Result.Content = Content->GetDiagnosticCounters();
+		if (Destroyed || Result.Content.Stopped) Result.Status = StreamingDiagnosticStatus::Stopped;
+		else if (ResidencyPreparationFailed) Result.Status = StreamingDiagnosticStatus::PreparationFailed;
+		else if (ResidencyPolicy) Result.Status = StreamingDiagnosticStatus::Active;
+		else if (!ResidencyPolicyEnabled) Result.Status = StreamingDiagnosticStatus::NotConfigured;
+		else if (ResidencyPolicyPreparation.valid()) Result.Status = StreamingDiagnosticStatus::Preparing;
+		else Result.Status = StreamingDiagnosticStatus::AwaitingManifest;
+		if (ResidencyPolicy && Result.Status == StreamingDiagnosticStatus::Active) {
+			Result.Policy = ResidencyPolicy->GetDiagnostics(Query);
+			if (Content) for (auto &Unit : Result.Policy.Units) Unit.AvailabilityState = Content->GetState(Unit.Demand.Key);
+		}
+		return Result;
+	}
+
 	void Engine::Step() {
-		if (!ProcessService->Alive) return;
+		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineStep);
+		if (Destroyed || !ProcessService->Alive) return;
 		Mutations.Drain();
-		if (Content) Content->Step();
+		if (Content) {
+			if (ResidencyPolicy && !Content->IsManifestAvailable()) {
+				ResidencyPolicy->Stop(Content.get());
+				ResidencyPolicy.reset();
+				ResidencyPolicyEnabled = false;
+			}
+			if (ResidencyPolicyEnabled && !ResidencyPolicy) {
+				try {
+					if (!ResidencyPolicyPreparation.valid() && Content->GetManifest()) {
+						ResidencyPolicyManifest = Content->GetManifestSnapshot();
+						ResidencyPolicyPreparation = std::async(std::launch::async, [Manifest = ResidencyPolicyManifest] {
+							ExecutionDomainScope Domain(ExecutionDomain::Worker);
+						return std::make_unique<ResidencyDemandPolicy>(std::move(Manifest));
+						});
+					}
+					if (ResidencyPolicyPreparation.valid() &&
+						ResidencyPolicyPreparation.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+						auto PreparedPolicy = ResidencyPolicyPreparation.get();
+						const auto CurrentManifest = Content->GetManifestSnapshot();
+						if (CurrentManifest && ResidencyPolicyManifest &&
+							CurrentManifest.get() == ResidencyPolicyManifest.get() &&
+							!CurrentManifest.owner_before(ResidencyPolicyManifest) &&
+							!ResidencyPolicyManifest.owner_before(CurrentManifest))
+							ResidencyPolicy = std::move(PreparedPolicy);
+						else ResidencyPolicyEnabled = false;
+						ResidencyPolicyManifest.reset();
+						if (ResidencyPolicy && StreamingDiagnosticsEnabled) {
+							try { ResidencyPolicy->SetDiagnosticsEnabled(true); }
+							catch (const std::exception &) {
+								StreamingDiagnosticsEnabled = false;
+								LOG_WARN(App, "[Content:StreamingDiagnostics] collection unavailable");
+							}
+						}
+					}
+				} catch (const std::exception &Error) {
+					ResidencyPolicyEnabled = false;
+					ResidencyPreparationFailed = true;
+					// get() consumes a failed preparation; a launch failure has no future.
+					// Keep any still-running future for Destroy to join off this path.
+					ResidencyPolicyManifest.reset();
+					LOG_WARN(App, "[Content:ResidencyPolicy] preparation failed: %s", Error.what());
+				}
+			}
+			if (ResidencyPolicy)
+				ResidencyPolicy->Step(Content.get(), SimulationTick == std::numeric_limits<std::uint64_t>::max()
+					? SimulationTick : SimulationTick + 1);
+			if (StreamingDiagnosticsEnabled) {
+				const auto ContentStarted = std::chrono::steady_clock::now();
+				Content->Step();
+				LastContentStepNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - ContentStarted).count());
+			} else Content->Step();
+		}
 
 		CurrentTick = std::chrono::steady_clock::now();
 		if (LastTick.time_since_epoch().count() == 0) LastTick = CurrentTick;
@@ -264,7 +370,8 @@ namespace gargantuan {
 			{
 				G_PROFILE("Simulation");
 				RunService->PreSimulation->Fire(deltaTime);
-				WorldRoot->StepPhysics(deltaTime, std::nullopt);
+				runtime_detail::MeasureWork(runtime_detail::WorkPhase::Physics,
+					[&] { WorldRoot->StepPhysics(deltaTime, std::nullopt); });
 				Workspace->GetCurrentCamera()->Step(deltaTime);
 				RunService->PostSimulation->Fire(deltaTime);
 			}
@@ -293,9 +400,13 @@ namespace gargantuan {
 						UpdateContext.SemanticRequirementsComplete = Spatial->AreAnimationRequirementsComplete();
 						UpdateContext.SemanticRequiredObjects = Spatial->GetAnimationRequiredRigs();
 					}
-					Animation->Step(deltaTime, UpdateContext);
+					runtime_detail::MeasureWork(runtime_detail::WorkPhase::Animation,
+						[&] { Animation->Step(deltaTime, UpdateContext); });
 					for (const auto &Request : Animation->GetRootMotionRequests()) {
+						runtime_detail::WorkScope Work(runtime_detail::WorkPhase::RootMotion);
 						const auto AdmissionStarted = std::chrono::steady_clock::now();
+						runtime_detail::RecordPublicationLatency({.Stage = "RootRequest", .Object = Request.TargetCharacter,
+							.Tick = SimulationTick, .Kind = 301});
 						++RootMotionMetrics.Requests;
 						auto CharacterValue = Request.Target.lock();
 						if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
@@ -327,6 +438,8 @@ namespace gargantuan {
 							++RootMotionMetrics.Rejected;
 						else {
 							++RootMotionMetrics.Accepted;
+							runtime_detail::RecordPublicationLatency({.Stage = "RootCommit", .Object = Request.TargetCharacter,
+								.Tick = SimulationTick, .Kind = 301});
 							if (glm::length(Result.AppliedTranslation - RequestedWorld) > 1.0e-4f)
 								++RootMotionMetrics.Clipped;
 						}
@@ -353,16 +466,16 @@ namespace gargantuan {
 				}
 			}
 
-			ActionMap->EndFrame();
+			Input->EndFrame();
 			UserInputService->EndFrame();
 
 			{
 				G_PROFILE("Draw");
 				const auto [viewportWidth, viewportHeight] = Renderer->GetViewportSize();
 				auto camera = Workspace->GetCurrentCamera();
-				auto Publication = RenderPublishing.Publish(
-					*WorldRoot, MakeRenderCameraInput(*camera), viewportWidth, viewportHeight
-				);
+				auto Publication = runtime_detail::MeasureWork(runtime_detail::WorkPhase::RenderPublication,
+					[&] { return RenderPublishing.Publish(
+						*WorldRoot, MakeRenderCameraInput(*camera), viewportWidth, viewportHeight); });
 				try {
 					Renderer->Draw(std::move(Publication));
 				} catch (...) {

@@ -69,6 +69,7 @@ Authoritative DataModel / live Instance graph
 | Platform input or renderer backend isolation | `devdocs/CurrentArchitecture/PlatformInputBoundary.md` and `RendererBackendBoundary.md` |
 | Player input actions, LocalPlayer, character lifecycle, default controller/camera, or kinematic motion | `devdocs/CurrentArchitecture/PlayerRuntime.md`, then `PlatformInputBoundary.md` and `PhysicsBackend.md` as needed |
 | Rigid physics bodies, constraints, stepping, or touch events | `devdocs/CurrentArchitecture/PhysicsBackend.md` |
+| Imported mesh collision, collision residency, or headless solid compilation | `devdocs/CurrentArchitecture/AssetCollisionGeometryDecisions.md`, `AssetCollisionFoundation2B.md`, and `SolidGeometryFoundation1A.md` |
 | Cloth, rubber, deformable physics, soft-body jobs, broadphase, materials/attachments, or deformable tiers | `devdocs/CurrentArchitecture/SoftBodyPhysicsFoundation2.md`, then `SoftBodyPhysicsFoundation.md`, `PhysicsBackend.md`, and `render-extraction.mdx` as needed |
 | Studio, EditorHost, snapshots, journals, viewport IPC | `editor-host.mdx` plus the relevant `devdocs/CurrentArchitecture` protocol document |
 | Luau execution or permissions | `devdocs/CurrentArchitecture/ScriptSecurity.md` |
@@ -78,6 +79,12 @@ Authoritative DataModel / live Instance graph
 | Game networking | `devdocs/CurrentArchitecture/ProtocolInputHardening.md`, `NetworkingContracts.md`, `SimulatedTransport.md`, `NetworkSchedulerContract.md`, `NetworkingFoundationValidation.md`, `RealGameTransport.md`, `BasicClientReplication.md`, `CharacterNetworkingFoundation3C.md`, `CharacterNetworkingFoundation3D.md`, `CharacterReplicationFoundation3E.md`, `CharacterNetworkingFoundation3E1.md`, `CharacterNetworkingFoundation3F.md`, `CharacterNetworkingFoundation3G.md`, `CharacterReplicationFoundation3H.md`, `ReplicationFoundation3I.md`, `ReplicationFoundation3J.md`, and `SpatialRuntimeProjectionFoundation3K.md`, then `networking-architecture.mdx`; current foundations include a production scheduler, pinned GNS adapter, reliable structural replication with immutable revisioned per-object materialization templates, dependency-safe bounded structural admission with scheduler-accepted commit and peer fairness, bounded Remotes, batched authoritative Character prediction/reconciliation, subsystem-owned spatial runtime projections with generation-safe spaces and distinct semantic pose/cell-address types, bounded server-owned relevance/materialization, failure-atomic one-shot session ownership, peer-specific 20/10/5 Hz Character importance, and bounded age-aware fair publication with variable-rate presentation |
 
 ## Current implementation landmarks
+
+- Generic physical-agent coordination is owned by
+  [GantriaEngine Agent Coordinator](https://github.com/GantriaEngine/agent-coordinator).
+  Read [ownership/pinning/migration](devdocs/CurrentArchitecture/PhysicalAgentCoordination.md)
+  and `tools/physical-qualifier/README.md` for qualification tooling work. Keep
+  Gargantuan's probe/capture/evidence policy local and installed tools intact.
 
 - Schema lifecycle is `Bootstrap -> NativeRegistration -> CoreRegistration ->
   PreRunRegistration -> Validation -> Frozen -> Runtime`. PreRun is narrowly

@@ -7,6 +7,7 @@
 
 #include "render/sdl/SDLMeshCache.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
+#include "render/sdl/SDLSceneDepth.hpp"
 #include "render/sdl/SDLSkinPaletteCache.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
 
@@ -151,11 +152,7 @@ namespace gargantuan {
 				.type = SDL_GPU_TEXTURETYPE_2D, .format = ColorFormat, .usage = SDL_GPU_TEXTUREUSAGE_COLOR_TARGET,
 				.width = Width, .height = Height, .layer_count_or_depth = 1, .num_levels = 1,
 			};
-			SDL_GPUTextureCreateInfo DepthInfo{
-				.type = SDL_GPU_TEXTURETYPE_2D, .format = SDL_GPU_TEXTUREFORMAT_D16_UNORM,
-				.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, .width = Width, .height = Height,
-				.layer_count_or_depth = 1, .num_levels = 1,
-			};
+			const auto DepthInfo = GetSDLSceneDepthTargetInfo(Gpu, Width, Height);
 			SDL_GPUTransferBufferCreateInfo DownloadInfo{
 				.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = static_cast<std::uint32_t>(DownloadBytes),
 			};
@@ -182,11 +179,11 @@ namespace gargantuan {
 		: State(std::make_unique<Backend>()) {
 		State->Width = Width;
 		State->Height = Height;
-		if ((SDL_WasInit(SDL_INIT_VIDEO) & SDL_INIT_VIDEO) == 0) {
-			if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
-				throw std::runtime_error(std::format("Failed to initialize SDL video: {}", SDL_GetError()));
-			State->OwnsVideoSubsystem = true;
-		}
+		// Each offscreen renderer holds its own SDL subsystem reference. A preview
+		// must survive recreation/destruction of the authoring viewport, and vice versa.
+		if (!SDL_InitSubSystem(SDL_INIT_VIDEO))
+			throw std::runtime_error(std::format("Failed to initialize SDL video: {}", SDL_GetError()));
+		State->OwnsVideoSubsystem = true;
 		State->Gpu = SDL_CreateGPUDevice(ShaderFormats, true, nullptr);
 		if (!State->Gpu) {
 			State->Destroy();

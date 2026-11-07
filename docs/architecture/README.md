@@ -32,9 +32,23 @@ append-only history: later decisions supersede earlier ADRs rather than rewritin
 them. An accepted ADR may lead implementation, so it is not evidence that every
 described facility already exists.
 
-The repository does not yet have a canonical `docs/adr/` series. Until that
-series is introduced, documents explicitly labeled accepted design direction,
-including the game networking architecture, have ADR-like authority.
+The Foundation 3L [D01 pooled service-curve decision](../adr/D01-pooled-service-curve.md)
+starts the canonical `docs/adr/` series. Its historical F1 amendment governed finite
+accepted-grant drain capacity and supersedes D01's earlier cross-grant
+deficit and the short-window POOLED_SERVICE health/qualification models.
+The [D02 product-contract review](../adr/D02-pooled-service-product-contract-review.md)
+preserves the reviewed proposal and its deterministic capacity failures.
+The accepted [D03 hybrid service and permit ownership decision](../adr/D03-hybrid-pooled-service-and-permit-ownership.md)
+is the current D01 amendment. Its final `POOLED_CORRECTNESS_V1` revision keeps
+exact ownership, native-positive attribution, FIFO, bounded resources,
+algorithmic fairness and causal recovery mandatory. Elapsed service, gameplay,
+turnover and recovery targets remain measured nonfatal diagnostics. Funding is
+separate from delivered capacity. Core correctness qualification and deferred
+physical/provider certification have separate acceptance scopes; historical
+failures retain their original contracts and verdicts.
+Other documents explicitly
+labeled accepted design direction, including the game networking architecture,
+retain ADR-like authority until migrated into that series.
 
 ### Protocol specifications
 
@@ -94,25 +108,43 @@ them in scope rather than silently selecting one source.
 
 ## Current architecture routing
 
+- [Cross-foundation package spatial integration](../../devdocs/CurrentArchitecture/CrossFoundationPackageSpatialIntegration.md)
+  records the accepted producer/consumer composition being implemented and
+  qualified; its dependency ledger preserves exact geometry/streaming sources.
+
+- [Trusted residency demand Foundation 3M](../../devdocs/CurrentArchitecture/TrustedResidencyDemandFoundation3M.md)
+  documents bounded default-space policy layered over the existing 3L lifecycle;
+  qualification scope is stated separately from physical/provider certification.
+- [Trusted residency streaming readiness 3M](../../devdocs/CurrentArchitecture/TrustedResidencyStreamingReadiness3M.md)
+  documents exact shared-manifest startup, detached metadata compatibility and
+  bounded Engine/EditorHost diagnostics. KI-3M-001 remains open.
+
 The following documents describe recently implemented, source-verified slices:
 
 - [Runtime schema](../src/content/docs/developing/runtime-schema.mdx)
+- [Concrete-class property default foundation](../../devdocs/CurrentArchitecture/ConcreteClassPropertyDefaults.md)
 - [Render extraction](../src/content/docs/developing/render-extraction.mdx)
 - [Platform and input boundary](../../devdocs/CurrentArchitecture/PlatformInputBoundary.md)
 - [Player runtime](../../devdocs/CurrentArchitecture/PlayerRuntime.md)
+- [Persistent input actions](../../devdocs/CurrentArchitecture/InputActions.md)
 - [Entitlement service](../../devdocs/CurrentArchitecture/EntitlementService.md)
 - [Backend Provider Integration Foundation 1](../../devdocs/CurrentArchitecture/BackendProviderIntegration1.md)
 - [Renderer backend boundary](../../devdocs/CurrentArchitecture/RendererBackendBoundary.md)
 - [Renderer Foundation 2 accepted architecture](../../devdocs/CurrentArchitecture/RendererFoundation2.md)
 - [Renderer Foundation 2C final backend decision](../../devdocs/CurrentArchitecture/RendererFoundation2C.md)
 - [Physics backend](../../devdocs/CurrentArchitecture/PhysicsBackend.md)
+- [Asset collision and solid compiler decisions](../../devdocs/CurrentArchitecture/AssetCollisionGeometryDecisions.md)
+- [Canonical mesh collision](../../devdocs/CurrentArchitecture/AssetCollisionFoundation2B.md)
+- [Headless solid geometry compiler](../../devdocs/CurrentArchitecture/SolidGeometryFoundation1A.md)
 - [Soft-body Physics Foundation 2](../../devdocs/CurrentArchitecture/SoftBodyPhysicsFoundation2.md)
 - [Soft-body Physics Foundation 1](../../devdocs/CurrentArchitecture/SoftBodyPhysicsFoundation.md)
 - [Instance attributes](../src/content/docs/developing/instance-attributes.mdx)
 - [Instance tags](../src/content/docs/developing/instance-tags.mdx)
 - [EditorHost and Studio boundary](../src/content/docs/developing/editor-host.mdx)
+- [Durable Script document bindings](../../devdocs/CurrentArchitecture/ScriptDocumentBindings.md)
 - [Runtime foundation](../../devdocs/CurrentArchitecture/FoundationRuntime.md)
 - [Mutation gateway](../../devdocs/CurrentArchitecture/MutationGateway.md)
+- [Authoritative reset-to-default](../../devdocs/CurrentArchitecture/AuthoritativePropertyResetToDefault.md)
 - [Snapshot baseline](../../devdocs/CurrentArchitecture/SnapshotBaseline.md)
 - [Loopback replication](../../devdocs/CurrentArchitecture/LoopbackReplication.md)
 - [Networking contracts](../../devdocs/CurrentArchitecture/NetworkingContracts.md)
@@ -129,6 +161,8 @@ The following documents describe recently implemented, source-verified slices:
 - [Script security](../../devdocs/CurrentArchitecture/ScriptSecurity.md)
 - [SourceMount and FileLink compatibility](../../devdocs/CurrentArchitecture/SourceMount.md)
 - [Continuous native build and test contract](../../devdocs/CurrentArchitecture/ContinuousIntegration.md)
+- [Physical agent coordination ownership and migration](../../devdocs/CurrentArchitecture/PhysicalAgentCoordination.md)
+  routes the project adapter to the pinned GantriaEngine implementation.
 - [Optional telemetry host integration](../../devdocs/CurrentArchitecture/TelemetryIntegration.md)
 - [EditorHost protocol](../../devdocs/CurrentArchitecture/EditorHostProtocol.md)
 - [Editor viewport](../../devdocs/CurrentArchitecture/EditorViewport.md)
@@ -139,6 +173,17 @@ a goal; each migration must verify claims against current code and tests.
 
 ## Accepted and future direction
 
+- [Gargantuan physical readiness profile](../../tools/physical-qualifier/docs/PROTOCOL.md)
+  retains project-specific probe/capture/evidence policy; generic coordination is
+  owned by [GantriaEngine Agent Coordinator](https://github.com/GantriaEngine/agent-coordinator).
+  Production transport and Foundation 3L acceptance gates are unchanged.
+
+- [Gargantuan Studio Authoring and UX Architecture](https://github.com/gmoddev/gargantuan-studio/blob/docs/studio-authoring-ux-architecture/devdocs/AcceptedArchitecture/StudioAuthoringAndUXArchitecture.md)
+  is an accepted Studio-owned product/ownership decision (private repository
+  access required), not a claim that generalized documents, PreRun editing or
+  multi-client testing are implemented. The public
+  [Studio checkpoint and order](../src/content/docs/developing/roadmap.mdx#studio-authoring-checkpoint)
+  routes implementation status; Engine retains EditorHost/schema/history authority.
 - [Future architecture](../src/content/docs/developing/future-architecture.mdx)
   is the broad accepted direction, with implementation status stated per section.
 - [Future architecture concerns](../src/content/docs/developing/future-architecture-concerns.mdx)
@@ -147,6 +192,12 @@ a goal; each migration must verify claims against current code and tests.
   records accepted boundaries and the evidence-backed GNS transport selection;
   gameplay networking layers remain deferred.
 - [Roadmap](../src/content/docs/developing/roadmap.mdx) is non-normative ordering.
+- [Architectural discipline and subsystem boundaries](../../devdocs/FutureArchitecture/ArchitecturalDisciplineAndSubsystemBoundaries.md)
+  is future design input for dependency enforcement, admission, service/resource
+  envelopes, trusted 3M demand policy, and later hardening/topology.
+- [Cross-repository roadmap evidence review](../../devdocs/FutureArchitecture/RoadmapEvidence20260912.md)
+  records the 2026-09-12 source/test basis for completed and partial roadmap
+  slices across main, Node, MCP, Telemetry, and Studio; it is not release qualification.
 - Files under `devdocs/FutureArchitecture/` are design input and must be
   reconciled with newer accepted documents before implementation.
 

@@ -12,6 +12,17 @@
 #include <string>
 
 namespace gargantuan {
+	std::string LuaSourceContainer::GetSourceId() const { return SourceId; }
+	void LuaSourceContainer::SetSourceId(std::string Value) {
+		AssertCanMutate();
+		if (!ProjectId::Parse(Value)) throw std::invalid_argument("Script SourceId must be canonical nonzero 128-bit hex");
+		// Only hydration of an unadopted native Instance may restore identity.
+		// Public Luau and EditorHost property writes also fail Engine permission.
+		if (GetDataModel() || SourceIdLoaded) throw std::invalid_argument("Script SourceId is immutable after hydration");
+		SourceId = std::move(Value);
+		SourceIdLoaded = true;
+	}
+
 	std::string LuaSourceContainer::GetSource() const {
 		return Source;
 	}
@@ -29,21 +40,33 @@ namespace gargantuan {
 	}
 
 	void LuaSourceContainer::SetSource(std::string Value) {
+		AssignSource(std::move(Value), true);
+	}
+
+	void LuaSourceContainer::ApplyReplicatedSource(std::string Value) {
+		// SourceVersion is a separate exact server-owned wire value. Applying
+		// projected source must not advance it again or depend on property order.
+		AssignSource(std::move(Value), false);
+	}
+
+	void LuaSourceContainer::AssignSource(std::string Value, bool Authoritative) {
 		AssertCanMutate();
 		ValidateProtocolString(Value, MaximumScriptSourceBytes, "Script source");
 		ValidatePropertyMutation("Source", Value);
 		if (Source == Value) return;
-		if (SourceVersion == std::numeric_limits<int>::max())
+		if (Authoritative && SourceVersion == std::numeric_limits<int>::max())
 			throw std::overflow_error("Script source version is exhausted");
 
 		Source = std::move(Value);
-		++SourceVersion;
+		if (Authoritative) ++SourceVersion;
 		Bytecode.clear();
 		BytecodeSize = 0;
 		BytecodeCompileStatus = BytecodeCompileStatus::Uncompiled;
 		BytecodeCompileError.reset();
-		NotifyPropertyCommitted("SourceVersion");
-		if (auto DataModelValue = GetDataModel()) DataModelValue->AdvanceAuthoritativeRevision();
+		if (Authoritative) {
+			NotifyPropertyCommitted("SourceVersion");
+			if (auto DataModelValue = GetDataModel()) DataModelValue->AdvanceAuthoritativeRevision();
+		}
 		GetPropertyChangedSignal("Source")->Fire({});
 	}
 
