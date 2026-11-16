@@ -4,7 +4,7 @@ owner: runtime-networking
 last_verified: 2026-10-12
 ---
 
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `e94965de13900e32aee218bd6714c28d3ca331b8d01a5a5d5098dc742b012000`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `ae824d65a48d264f2b7130d88d2aa43e75b65655303fc35f6e9b458281afcb9c`.
 
 
 # Foundation 3L.3 diagnostic validation ledger
@@ -249,7 +249,7 @@ Windows 96+387 each, Linux 53 each and GNS 11 each, zero failures/skips.
 
 ## Post-wake decision A: native candidate qualified, provider evidence pending (2026-10-06)
 
-The [decision receipt](PooledPhysicalQualification3L.md#post-wake-decision-a-keep-f1-strict-2026-10-06)
+The [decision receipt](PooledPhysicalQualification3L.md#post-wake-decision-a--keep-f1-strict-2026-10-06)
 adopts KEEP F1 STRICT on native source `c916b7d4f`: old-fail/new-pass wake
 regressions, native 13/13, fixed clean 14/14 and all six original hosted jobs
 pass. Windows passes 96 native +382 Python each; Linux 53 each; GNS 11 each,
