@@ -140,6 +140,20 @@ namespace {
 		World->InitializeLoadedProjectRevision();
 		const auto Revision = World->GetAuthoritativeRevision();
 		const auto Payload = PackageBuilder::Capture(ProjectValue, World, Revision, Revision);
+		const auto Managed = PackageBuilder::Capture(ProjectValue, World, Revision, Revision, PackageAudience::Trusted,
+			RuntimeDistributionRequest{.Preset = RuntimeDistributionPreset::Compiled});
+		for (const auto Target : {RuntimeDistributionTarget::DistributedPlayer, RuntimeDistributionTarget::DedicatedServer}) {
+			const auto Audience = Target == RuntimeDistributionTarget::DistributedPlayer
+				? PackageAudience::DistributedPlayer : PackageAudience::Trusted;
+			bool UnsupportedTarget = false;
+			try {
+				(void)PackageBuilder::Capture(ProjectValue, World, Revision, Revision, Audience,
+					RuntimeDistributionRequest{.Target = Target});
+			} catch (const RuntimeDistributionError &Error) {
+				UnsupportedTarget = Error.Code == "UnsupportedTerrainTarget";
+			}
+			Require(UnsupportedTarget, "managed network terrain must fail before projecting or packaging project content");
+		}
 		World->Destroy();
 		Require(Payload.TerrainArtifacts.size() == 3, "capture exactly two terrain leaves and one manifest");
 		const auto Development = Root / "TerrainDevelopment";
@@ -168,6 +182,21 @@ namespace {
 		};
 		const auto Leaf = Relative(Payload.TerrainArtifacts.front());
 		const auto Manifest = Relative(Payload.TerrainArtifacts.back());
+		const auto ManagedOutput = Root / "TerrainManagedOffline";
+		const auto ManagedBuild = Build(Managed, Runtime, ManagedOutput, PackageConfiguration::Development);
+		Require(ManagedBuild.Ok && !ManagedBuild.ManifestSha256.empty(), "build managed compiled Offline Player with terrain");
+		const RuntimeDistributionAdmission Pinned{.ExpectedManifestSha256 = ManagedBuild.ManifestSha256};
+		const auto ManagedPackage = PackageBuilder::Load(ManagedOutput, Diagnostics, Pinned,
+			PackageRuntimeLoadMode::LoopbackDevelopmentClient);
+		Require(ManagedPackage && ManagedPackage->RuntimeCode && ManagedPackage->TerrainArtifacts.size() == 3 &&
+			ManagedPackage->LoadMode == PackageRuntimeLoadMode::Complete, "managed Offline Player must always load complete terrain");
+		const auto ManagedWorld = PackageBuilder::LoadWorld(*ManagedPackage, ManagedOutput);
+		const auto ManagedSpace = std::dynamic_pointer_cast<Workspace>(ManagedWorld->GetService("Workspace"));
+		Require(ManagedSpace && ManagedSpace->GetTerrain()->GetField().Read(Writes[1].Point) == Writes[1].Value,
+			"managed catalog binding preserves the same distant terrain value");
+		ManagedWorld->Destroy();
+		Require(std::filesystem::remove(ManagedOutput / Leaf) && !PackageBuilder::Load(ManagedOutput, Diagnostics, Pinned,
+			PackageRuntimeLoadMode::LoopbackDevelopmentClient), "managed Offline Player rejects missing terrain leaves");
 		for (const auto &Artifact : Payload.TerrainArtifacts)
 			if (Artifact.Id.Purpose == terrain::TerrainArtifactPurpose::Chunk)
 				Require(std::filesystem::remove(Development / Relative(Artifact)), "remove local dormant GTCH fixture");
@@ -860,16 +889,27 @@ int main() {
 			"package manifest omitted player/runtime/notices"
 		);
 #if defined(_WIN32)
-		for (const auto *RuntimeFile : {"msvcp140.dll", "vcruntime140.dll", "vcruntime140_1.dll"})
-			Require(
-				std::ranges::any_of(
-					Manifest["Content"],
-					[RuntimeFile](const Json &Entry) {
-						return Entry["Path"] == RuntimeFile && Entry["Category"] == "Runtime";
-					}
-				),
-				"package manifest omitted an explicit MSVC runtime dependency"
-			);
+		constexpr std::array MicrosoftRuntimeFiles{
+			"concrt140.dll", "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll",
+			"msvcp140_codecvt_ids.dll", "vccorlib140.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+			"vcruntime140_threads.dll", "vc_redist.x64.exe",
+		};
+		Require(std::ranges::any_of(Manifest["Content"], [](const Json &Entry) {
+			return Entry["Path"] == "notices/MSVC-Runtime.txt" && Entry["Category"] == "Notice";
+		}), "Windows package manifest omitted the centrally serviced VC++ prerequisite notice");
+		const auto Prerequisite = ReadText(ReleaseA / "notices/MSVC-Runtime.txt");
+		Require(Prerequisite.contains("requires version ") && !Prerequisite.contains("@GARGANTUAN_MSVC_RUNTIME_MINIMUM@"),
+			"Windows package prerequisite notice omitted the required toolset version");
+		for (const auto *RuntimeFile : MicrosoftRuntimeFiles) {
+			const auto Present = std::ranges::any_of(Manifest["Content"], [RuntimeFile](const Json &Entry) {
+				auto Name = std::filesystem::path(Entry["Path"].get<std::string>()).filename().string();
+				std::ranges::transform(Name, Name.begin(), [](unsigned char Character) {
+					return static_cast<char>(std::tolower(Character));
+				});
+				return Name == RuntimeFile;
+			});
+			Require(!Present, "game package bundled a separately acquired Microsoft runtime component");
+		}
 #endif
 		for (const auto &Entry : Manifest["Content"])
 			Require(

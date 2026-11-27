@@ -205,6 +205,12 @@ does not receive `DefineSchema`, the PreRun facade, candidate registry access,
 or mutable native metadata. The top-level EditorHost protocol remains version
 1; schema discovery is independently versioned.
 
+Project roots and destinations are bounded UTF-8 strings. EditorHost decodes
+them to native filesystem paths before canonicalization and rejects embedded
+NUL. `CurrentDestination` returns canonical UTF-8 with forward separators.
+The disk backend passes UTF-8 to SDL without converting through the Windows
+ANSI code page.
+
 `OpenProject` stages a replacement that uses the active frozen schema
 generation and identical PreRun source, including a pair of absent sources.
 The candidate must load and validate before the host retires the open
@@ -265,7 +271,7 @@ A supporting host advertises `PlayPersistence` in
 in the build. The token-bound owner must have `EditorCommands` and
 `ReadDataModel` for each command.
 
-`StartPlaySession.Params` accepts one optional field, `PersistenceMode`,
+`StartPlaySession.Params` accepts the optional field `PersistenceMode`,
 with the closed values `Disabled`, `Disposable`, or `Persistent`. An omitted
 mode defaults to `Disabled`. The start result echoes the accepted mode.
 Unknown fields and modes return `MalformedRequest`. If the requested local
@@ -287,6 +293,50 @@ required inspected `Revision`. It returns the provider's conditional delete
 `PlayPersistenceBusy` during Play or Animation Preview, and have a
 150-millisecond provider deadline. They do not create a database, accept
 storage locators, or advance the authoring revision or transaction history.
+
+## Local Play script failure locations, version 1
+
+Local `Handshake` advertises `PlayScriptFailureLocation` with
+`PlayScriptFailureLocationVersion` 1. Set `IncludeScriptFailureLocations`
+to true in `StartPlaySession` to request source locations. Authoring binding
+and source version capture is limited to 4,096 persistent Script resources.
+A snapshot exceeding the bound still launches with ordinary diagnostics.
+
+An eligible Error row from Start, Poll or Stop has additive `Source` fields
+`Binding` (the existing version-1 Script binding), `Scope`, `Object`,
+`LaunchAuthoritativeRevision`, `SourceVersion`, and one-based `Line`.
+The enclosing result supplies the exact `PlaySessionId`. The runtime
+reports a line only when Luau's failing frame is the exact root closure
+loaded for a launch-cloned Script whose source version remains unchanged.
+Print output, runtime-created Scripts, nested closure failures and later
+scheduled resumes retain ordinary diagnostic rows. Names and exception
+strings are display text.
+
+For navigation, call `ResolveScriptBinding` with the captured `Binding`
+and the three fence fields `ExpectedScope`, `ExpectedObject`, and
+`ExpectedSourceVersion`. An expired scope returns `StaleProject`. A replaced
+live object returns `StaleObject`, including a restored resource binding. A changed source
+returns `SourceVersionConflict`. A consumer still validates the resolved
+authoritative source version after opening the document and before moving
+the caret. The ordinary binding protocol and authoring permissions apply.
+
+## Local root Script debugger, version 1
+
+Local `Handshake` advertises `PlayRootDebug` with `PlayRootDebugVersion` 1.
+Pass `DebugRoot` with `Object` and `SourceVersion` to `StartPlaySession`
+for an enabled, persistent top-level Script owned by the current project.
+This launch mode uses the local offline runtime with audio and persistence
+disabled. Normal Play uses its existing configuration.
+
+`StartPlaySession`, `GetPlayRootDebugState`, and `ResumePlayRootDebug`
+return `DebugPause`, either null or a value with `Serial`, `CanResume`,
+and the authored source location shape above. A read supplies the owned
+`PlaySessionId`. A resume also supplies the exact `PauseSerial` and
+`Action` of `NextLine` or `Continue`. An expired session ID returns
+`StalePlaySession`. A stale pause serial or spent execution budget returns
+`DebugPauseUnavailable`. The existing Stop command retires all ownership
+for a paused runtime. An enabled Script with no executable entry continues
+with a diagnostic and no pause.
 
 ## Streaming diagnostics extension, version 1
 
@@ -604,3 +654,38 @@ bounded latest-state diagnostics, separately scoped from authoring identity.
 The next creator-loop increment may build a first playable vertical slice on that
 boundary; project revision remains separate from play identity, transaction identity,
 source version, and journal sequence.
+
+## Private Node-backed Play persistence
+
+Build with GARGANTUAN_WITH_NODE_PERSISTENCE and
+GARGANTUAN_WITH_STUDIO_NODE_DEVELOPMENT enabled against the opted-in Node
+development protocol. The private build cannot enable external distribution.
+The normal creator build uses its existing local storage modes.
+
+A trusted owner launches an exact numeric loopback TLS Node service and one
+disposable PostgreSQL tenant before starting EditorHost. It supplies
+GARGANTUAN_STUDIO_NODE_DEVELOPMENT_PROFILE with an absolute local path to a
+version 1 JSON profile outside the authored project. The required fields are
+Version, ProjectId, ProjectRoot, Endpoint, RootCertificateFile,
+RootCertificateSha256, WorkloadTokenFile, TenantId, Database,
+DatabaseGeneration and NodeInstance. The certificate SHA-256 pins the
+unique TLS root prepared by the launcher. The credential and certificate
+remain in private local files outside the project.
+
+The local owner handshake advertises PlayNodeDevelopmentPersistence
+with PlayNodeDevelopmentPersistenceVersion 1 and the allowed
+PlayNodeDevelopmentProjectId. StartPlaySession may select
+PersistenceMode NodeDevelopment only when the loaded project UUID and its
+local root match that binding. The native provider acquires a fresh opaque
+admission on the same certificate-pinned channel that will carry DataStore v1.
+It includes that grant on each call. Studio or project data cannot supply
+the endpoint, credentials or grant. An unavailable or mismatched binding
+returns PlayNodeDevelopmentUnavailable without selecting another provider.
+Team Create and debugger launch remain outside this private composition.
+
+The Play runtime owns the provider and its credential. Stop releases the
+matching Node grant after cancelling and retiring local persistence work.
+Failure to reach a stopped service during release leaves the server's
+bounded idle expiry in effect. A credential change or authority denial
+retires old local admission. Project replacement requires Stop and a
+matching fresh admission before a subsequent Play run can use Node.

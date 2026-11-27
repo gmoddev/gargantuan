@@ -1,4 +1,4 @@
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `33999b9df0eedd9a70c54d8b154de66eabf6020ff90672cb11783ed9b36c138d`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `eee50c0cf902f65ed84ee5f567af6815858bc88a045b6632dc647c6cf804e6d5`.
 
 # Known issues
 
@@ -17,6 +17,11 @@ open until its resolution criteria are implemented and verified.
 
 [Terrain campaign ledger](devdocs/Validation/TerrainCampaign.md)
 
+The native Offline Player could report walking speed while making almost no
+progress across flat terrain or a Part on very short frames. The unified
+candidate applies the first collision-tested capsule step at those frame
+durations. The physics regression covers accumulated travel and wall blocking.
+
 ## Foundation 10B development entries
 
 The November 24 strategic reconciliation at `0195d658d` records the original
@@ -32,6 +37,9 @@ observations. These dispositions apply to the 10B development branch.
 | Reliable remote callback order | Resolved on the independent 10B candidate at `39b747402`. Per-peer FIFOs keep their ordering across pump exhaustion and the outbound dependency queue preserves same-stream event and request order. Permanent regressions cover reentry, retirement, sustained saturation, simulated delivery and two-client GNS. |
 
 Public multiplayer package confidentiality remains a separate release gate.
+The unified private candidate uses a dedicated terrain handshake. Managed
+network packages reject authored terrain pending an independently qualified
+content audience and startup path.
 
 ## Team Create Foundation 1
 
