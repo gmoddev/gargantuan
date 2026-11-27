@@ -14,10 +14,16 @@
 #include "gargantuan/classes/BasePart.hpp"
 #include "gargantuan/classes/Character.hpp"
 #include "gargantuan/classes/LuaSourceContainer.hpp"
+#include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/filesystem/Project.hpp"
+#include "terrain/RenderStage.hpp"
+#include "terrain/ScenePersistence.hpp"
+#include "terrain/TerrainMutation.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
+#include "gargantuan/gui/GuiRuntime.hpp"
 #include "gargantuan/packaging/PackageBuilder.hpp"
+#include "gargantuan/persistence/LocalPersistenceProvider.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
@@ -33,6 +39,8 @@
 #include "runtime/PreparedPropertyCommit.hpp"
 #include "editor/StreamingDiagnosticsEncoding.hpp"
 
+#include <SDL3/SDL_filesystem.h>
+#include <SDL3/SDL_stdinc.h>
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -53,10 +61,71 @@
 #include <unordered_set>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <Windows.h>
+#endif
+
 namespace gargantuan {
 	namespace {
 		using Json = JsonCodec::Json;
 		constexpr std::size_t MaximumGasTransferBytes = 512 * 1024;
+		constexpr std::size_t MaximumGuiPreviewFrames = 8;
+
+		struct GuiPreviewPlacement {
+			std::uint32_t Width = 0;
+			std::uint32_t Height = 0;
+			std::uint32_t SurfaceWidth = 0;
+			std::uint32_t SurfaceHeight = 0;
+			float Scale = 0.0f;
+			GuiRect Bounds;
+
+			bool operator==(const GuiPreviewPlacement &Other) const {
+				return Width == Other.Width && Height == Other.Height &&
+					SurfaceWidth == Other.SurfaceWidth && SurfaceHeight == Other.SurfaceHeight;
+			}
+		};
+
+		GuiPreviewPlacement GetGuiPreviewPlacement(std::uint32_t Width, std::uint32_t Height,
+			std::uint32_t SurfaceWidth, std::uint32_t SurfaceHeight) {
+			GuiPreviewPlacement Result{Width ? Width : SurfaceWidth, Height ? Height : SurfaceHeight,
+				SurfaceWidth, SurfaceHeight, 0.0f, {}};
+			if (SurfaceWidth == 0 || SurfaceHeight == 0) return Result;
+			Result.Scale = std::min(static_cast<float>(SurfaceWidth) / Result.Width,
+				static_cast<float>(SurfaceHeight) / Result.Height);
+			const float DisplayWidth = Result.Width * Result.Scale;
+			const float DisplayHeight = Result.Height * Result.Scale;
+			Result.Bounds = {(SurfaceWidth - DisplayWidth) * 0.5f, (SurfaceHeight - DisplayHeight) * 0.5f,
+				DisplayWidth, DisplayHeight};
+			return Result;
+		}
+
+		GuiRect PlaceGuiRect(const GuiRect &Rect, const GuiPreviewPlacement &Placement) {
+			return {Placement.Bounds.X + Rect.X * Placement.Scale, Placement.Bounds.Y + Rect.Y * Placement.Scale,
+				Rect.Width * Placement.Scale, Rect.Height * Placement.Scale};
+		}
+
+		std::shared_ptr<const RenderUiFrame> PlaceGuiPreview(const GuiPresentationSnapshot &Presentation,
+			const GuiPreviewPlacement &Placement) {
+			auto Frame = std::make_shared<RenderUiFrame>(Presentation.Frame);
+			Frame->ViewportWidth = Placement.SurfaceWidth;
+			Frame->ViewportHeight = Placement.SurfaceHeight;
+			for (auto &Batch : Frame->Batches) {
+				auto Clip = Placement.Bounds;
+				if (Batch.Clip) {
+					const auto PlacedClip = PlaceGuiRect({Batch.Clip->X, Batch.Clip->Y, Batch.Clip->Width, Batch.Clip->Height}, Placement);
+					Clip = GuiRect::Intersect(Clip, PlacedClip).value_or(GuiRect{});
+				}
+				Batch.Clip = RenderUiClipRect{Clip.X, Clip.Y, Clip.Width, Clip.Height};
+				for (auto &Vertex : Batch.Vertices) {
+					Vertex.Position.x = Placement.Bounds.X + Vertex.Position.x * Placement.Scale;
+					Vertex.Position.y = Placement.Bounds.Y + Vertex.Position.y * Placement.Scale;
+				}
+			}
+			return Frame;
+		}
 
 		enum class LineReadStatus { Complete, End, Oversized };
 
@@ -422,12 +491,14 @@ namespace gargantuan {
 				Method == "ImportGasModel" || Method == "OpenGasPlace" ||
 				Method == "DuplicateInstance" || Method == "ReparentInstance" ||
 				Method == "ImportAsset" || Method == "ReimportAsset" || Method == "DeleteAsset" ||
-				Method == "StartPackageBuild";
+				Method == "StartPackageBuild" || Method == "SubmitTerrainBrush" ||
+				Method == "UndoTerrainEdit" || Method == "RedoTerrainEdit" || Method == "CancelTerrainEdit";
 		}
 
-		std::optional<std::uint64_t> DecodeCanonicalJobId(const Json &Value) {
+		std::optional<std::uint64_t> DecodeCanonicalJobId(const Json &Value, bool AllowZero = false) {
 			if (!Value.is_string()) return std::nullopt;
 			const auto &Encoded = Value.get_ref<const std::string &>();
+			if (AllowZero && Encoded == "0") return 0;
 			std::uint64_t Parsed = 0;
 			const auto [End, Error] = std::from_chars(Encoded.data(), Encoded.data() + Encoded.size(), Parsed);
 			if (Encoded.empty() || Encoded.front() == '0' || Error != std::errc{} ||
@@ -449,14 +520,19 @@ namespace gargantuan {
 			return Result;
 		}
 
-		std::optional<PlaySessionId> DecodePlaySessionId(const Json &Value) {
+		std::optional<std::uint64_t> DecodeNonzeroDecimal(const Json &Value) {
 			if (!Value.is_string()) return std::nullopt;
 			const auto &Encoded = Value.get_ref<const std::string &>();
 			std::uint64_t Parsed = 0;
 			const auto [End, Error] = std::from_chars(Encoded.data(), Encoded.data() + Encoded.size(), Parsed);
 			if (Encoded.empty() || Encoded.front() == '0' || Error != std::errc{} ||
 				End != Encoded.data() + Encoded.size() || Parsed == 0) return std::nullopt;
-			return PlaySessionId{Parsed};
+			return Parsed;
+		}
+
+		std::optional<PlaySessionId> DecodePlaySessionId(const Json &Value) {
+			const auto Parsed = DecodeNonzeroDecimal(Value);
+			return Parsed ? std::optional(PlaySessionId{*Parsed}) : std::nullopt;
 		}
 
 		struct ScriptResourceLookup {
@@ -857,19 +933,114 @@ namespace gargantuan {
 			return result;
 		}
 
-		void SynchronizeEditorViewportAssets(const std::shared_ptr<DataModel> &World, RenderPublisher &Publisher) {
-			if (!World) return;
+		constexpr std::size_t MaximumTerrainBrushSamples = 4096;
+
+		struct EditorTerrainBrush {
+			terrain::EditRequest Edit;
+			terrain::SampleBox Bounds;
+		};
+
+		std::optional<terrain::WorldPoint> DecodeTerrainWorldPoint(const Json &Value) {
+			if (!Value.is_array() || Value.size() != 3) return std::nullopt;
+			std::array<double, 3> Point;
+			for (std::size_t Axis = 0; Axis < Point.size(); ++Axis) {
+				if (!Value[Axis].is_number()) return std::nullopt;
+				Point[Axis] = Value[Axis].get<double>();
+				if (!std::isfinite(Point[Axis])) return std::nullopt;
+			}
+			return terrain::WorldPoint{Point[0], Point[1], Point[2]};
+		}
+
+		std::optional<terrain::SamplePoint> DecodeTerrainSamplePoint(const Json &Value) {
+			if (!Value.is_array() || Value.size() != 3) return std::nullopt;
+			std::array<std::int64_t, 3> Point;
+			constexpr auto Bound = terrain::MaximumSampleCoordinate + 1;
+			for (std::size_t Axis = 0; Axis < Point.size(); ++Axis) {
+				if (!Value[Axis].is_number_integer()) return std::nullopt;
+				const auto Component = Value[Axis].get<double>();
+				if (Component < -Bound || Component > Bound) return std::nullopt;
+				Point[Axis] = Value[Axis].get<std::int64_t>();
+			}
+			return terrain::SamplePoint{Point[0], Point[1], Point[2]};
+		}
+
+		std::expected<EditorTerrainBrush, std::string_view> DecodeTerrainBrush(const Json &Value, terrain::GridSpec Grid) {
+			using namespace terrain;
+			if (!Value.is_object() || !Value.contains("Shape") || !Value["Shape"].is_string())
+				return std::unexpected("Terrain brush needs a Shape");
+			const auto &Shape = Value["Shape"].get_ref<const std::string &>();
+			if (Shape == "Smooth") {
+				if (!HasOnlyFields(Value, {"Shape", "Min", "MaxExclusive", "Strength"}) || Value.size() != 4)
+					return std::unexpected("Smooth requires Min, MaxExclusive and Strength");
+				const auto Min = DecodeTerrainSamplePoint(Value["Min"]);
+				const auto Max = DecodeTerrainSamplePoint(Value["MaxExclusive"]);
+				const auto Strength = JsonCodec::DecodeUnsigned32(Value["Strength"]);
+				if (!Min || !Max || !Strength || *Strength == 0 || *Strength > 255)
+					return std::unexpected("Smooth requires integer lattice bounds and strength from 1 to 255");
+				const SampleBox Bounds{*Min, *Max};
+				if (auto Keys = GetRegionChunks(Bounds, 1); !Keys)
+					return std::unexpected(GetFieldErrorText(Keys.error()));
+				return EditorTerrainBrush{SmoothEdit{Bounds, static_cast<std::uint8_t>(*Strength)}, Bounds};
+			}
+			const bool Sphere = Shape == "Sphere";
+			if ((!Sphere && Shape != "Box") ||
+				!HasOnlyFields(Value, {"Shape", "Mode", "Center", Sphere ? "Radius" : "HalfExtent", "Material"}) ||
+				!Value.contains("Mode") || !Value["Mode"].is_string() || !Value.contains("Center"))
+				return std::unexpected("Sphere and Box require Mode, Center and their size");
+			const auto &ModeValue = Value["Mode"].get_ref<const std::string &>();
+			const auto Mode = ModeValue == "Add" ? std::optional(BrushMode::Add) :
+				ModeValue == "Subtract" ? std::optional(BrushMode::Subtract) :
+				ModeValue == "Paint" ? std::optional(BrushMode::Paint) : std::nullopt;
+			if (!Mode) return std::unexpected("Terrain brush Mode must be Add, Subtract or Paint");
+			MaterialId Material = 0;
+			if (*Mode == BrushMode::Subtract) {
+				if (Value.contains("Material")) return std::unexpected("Subtract clears material from excavated samples");
+			} else {
+				const auto Id = Value.contains("Material") ? JsonCodec::DecodeUnsigned32(Value["Material"]) : std::nullopt;
+				if (!Id || *Id == 0) return std::unexpected("Add and Paint require a nonzero material ID");
+				Material = *Id;
+			}
+			const auto Center = DecodeTerrainWorldPoint(Value["Center"]);
+			if (!Center) return std::unexpected("Terrain brush Center must contain three finite world coordinates");
+			if (Sphere) {
+				if (!Value.contains("Radius") || !Value["Radius"].is_number())
+					return std::unexpected("Sphere requires Radius in world units");
+				const SphereBrush Brush{*Center, Value["Radius"].get<double>(), *Mode, Material};
+				const auto Bounds = GetBrushBounds(Grid, Brush);
+				if (!Bounds) return std::unexpected(GetFieldErrorText(Bounds.error()));
+				return EditorTerrainBrush{Brush, *Bounds};
+			}
+			const auto HalfExtent = Value.contains("HalfExtent") ? DecodeTerrainWorldPoint(Value["HalfExtent"]) : std::nullopt;
+			if (!HalfExtent) return std::unexpected("Box requires three finite HalfExtent components in world units");
+			const BoxBrush Brush{*Center, *HalfExtent, *Mode, Material};
+			const auto Bounds = GetBrushBounds(Grid, Brush);
+			if (!Bounds) return std::unexpected(GetFieldErrorText(Bounds.error()));
+			return EditorTerrainBrush{Brush, *Bounds};
+		}
+
+		std::optional<std::size_t> CountTerrainBrushSamples(terrain::SampleBox Bounds) {
+			std::size_t Count = 1;
+			for (const auto Size : {Bounds.MaxExclusive.X - Bounds.Min.X, Bounds.MaxExclusive.Y - Bounds.Min.Y,
+				Bounds.MaxExclusive.Z - Bounds.Min.Z}) {
+				if (Size <= 0 || static_cast<std::uint64_t>(Size) > MaximumTerrainBrushSamples / Count)
+					return std::nullopt;
+				Count *= static_cast<std::size_t>(Size);
+			}
+			return Count;
+		}
+
+		GuiTextureChanges CollectEditorViewportAssets(const std::shared_ptr<DataModel> &World, RenderPublisher &Publisher,
+			std::span<const RenderTextureRemove> RetiredTextures) {
 			auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
 			if (!Assets) throw std::runtime_error("Editor viewport has no canonical AssetService");
 
 			auto Textures = Assets->DrainTextureChanges();
-			if (!Textures.Creates.empty() || !Textures.Updates.empty() || !Textures.Removes.empty())
-				Publisher.SetUiTextureChanges(
-					std::move(Textures.Creates), std::move(Textures.Updates), std::move(Textures.Removes)
-				);
+			if (!RetiredTextures.empty())
+				Textures.Removes.insert(Textures.Removes.end(), RetiredTextures.begin(), RetiredTextures.end());
 			auto Meshes = Assets->DrainMeshChanges();
 			if (!Meshes.Creates.empty() || !Meshes.Removes.empty())
 				Publisher.SetAssetMeshChanges(std::move(Meshes.Creates), std::move(Meshes.Removes));
+			return {std::move(Textures.Creates), std::move(Textures.Updates), std::move(Textures.Removes), Textures.UploadBytes};
 		}
 
 		std::string EncodeBase64(const std::vector<std::uint8_t> &bytes) {
@@ -888,6 +1059,83 @@ namespace gargantuan {
 				result.push_back(index + 2 < bytes.size() ? Alphabet[value & 0x3f] : '=');
 			}
 			return result;
+		}
+
+		void RequirePlainPlayStorageDirectory(const std::filesystem::path &Path) {
+			if (!Path.is_absolute() || !std::filesystem::is_directory(std::filesystem::symlink_status(Path)))
+				throw std::runtime_error("Invalid Play storage directory");
+#if defined(_WIN32)
+			const auto Attributes = GetFileAttributesW(Path.c_str());
+			if (Attributes == INVALID_FILE_ATTRIBUTES || (Attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)
+				throw std::runtime_error("Invalid Play storage directory");
+#endif
+		}
+
+		std::filesystem::path GetPlayStorageRoot() {
+			// This optional override is a trusted launch environment input, never a wire parameter.
+			if (const auto *Override = SDL_getenv("GARGANTUAN_STUDIO_PLAY_DATA_ROOT"); Override && *Override)
+				return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(Override)));
+			const std::unique_ptr<char, decltype(&SDL_free)> Root(SDL_GetPrefPath("Gargantuan", "Studio"), SDL_free);
+			if (!Root) throw std::runtime_error("No Studio user-data directory");
+			return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t *>(Root.get())));
+		}
+
+		std::shared_ptr<IPersistenceProvider> OpenPersistentPlayStorage(const Project &ProjectValue, bool Create) {
+			const auto CanonicalProjectRoot = std::filesystem::canonical(ProjectValue.Root);
+			const auto ProjectRoot = Paths::ToUtf8(CanonicalProjectRoot);
+			const auto Identity = ProjectValue.Identity.ToString();
+			const auto Digest = AssetContentId::Hash(
+				std::span(reinterpret_cast<const std::uint8_t *>(ProjectRoot.data()), ProjectRoot.size())).ToString();
+			auto Root = GetPlayStorageRoot();
+			while (!Root.has_filename() && Root.has_relative_path()) Root = Root.parent_path();
+			RequirePlainPlayStorageDirectory(Root);
+			const auto Directory = std::filesystem::canonical(Root) / "PlayPersistence-v1";
+			const auto Common = std::mismatch(CanonicalProjectRoot.begin(), CanonicalProjectRoot.end(),
+				Directory.begin(), Directory.end());
+			if (Common.first == CanonicalProjectRoot.end() || Common.second == Directory.end())
+				throw std::runtime_error("Play storage and authored project roots overlap");
+			if (Create) std::filesystem::create_directory(Directory);
+			else if (!std::filesystem::exists(std::filesystem::symlink_status(Directory))) return {};
+			RequirePlainPlayStorageDirectory(Directory);
+			return MakeDurableLocalPersistenceProvider({
+				.Path = Directory / (Identity + "-" + Digest + ".sqlite3"),
+				.ProfileId = Identity + ":" + ProjectRoot,
+				.Limits = {},
+				.CreateIfMissing = Create,
+			});
+		}
+
+		Json EncodePlayStorageDocument(const PersistenceDocumentValue &Value) {
+			return std::visit([](const auto &Entry) -> Json {
+				using EntryType = std::decay_t<decltype(Entry)>;
+				if constexpr (std::is_same_v<EntryType, std::monostate>) {
+					return nullptr;
+				} else if constexpr (std::is_same_v<EntryType, PersistenceDocumentValue::Array>) {
+					Json Array = Json::array();
+					for (const auto &Item : Entry) Array.push_back(EncodePlayStorageDocument(Item));
+					return Array;
+				} else if constexpr (std::is_same_v<EntryType, PersistenceDocumentValue::Object>) {
+					Json Object = Json::object();
+					for (const auto &Field : Entry) Object[Field.Name] = EncodePlayStorageDocument(Field.Value);
+					return Object;
+				} else {
+					return Entry;
+				}
+			}, Value.Data);
+		}
+
+		Json EncodePlayStorageRecord(const PersistenceRecord &Record) {
+			Json Result = {{"Revision", std::to_string(Record.Revision)}};
+			if (const auto *Bytes = std::get_if<PersistenceBytes>(&Record.Payload)) {
+				std::vector<std::uint8_t> BytesForWire;
+				BytesForWire.reserve(Bytes->size());
+				for (const auto Byte : *Bytes) BytesForWire.push_back(std::to_integer<std::uint8_t>(Byte));
+				Result["ByteCount"] = Bytes->size();
+				Result["BytesBase64"] = EncodeBase64(BytesForWire);
+			} else {
+				Result["Document"] = EncodePlayStorageDocument(std::get<PersistenceDocumentValue>(Record.Payload));
+			}
+			return Result;
 		}
 
 		std::string PreRunRevision(const std::optional<std::string> &Source) {
@@ -961,6 +1209,49 @@ namespace gargantuan {
 		Json Rig;
 	};
 
+	struct EditorHost::GuiPreviewState final {
+		struct DisplayedFrame {
+			std::uint64_t Number = 0;
+			GuiPreviewPlacement Placement;
+			std::shared_ptr<const GuiLayoutSnapshot> Layout;
+		};
+
+		GuiRuntime Runtime;
+		std::uint32_t Width = 0;
+		std::uint32_t Height = 0;
+		std::uint64_t LayoutGeneration = 0;
+		std::uint64_t PlacementGeneration = 0;
+		GuiPreviewPlacement Placement;
+		std::shared_ptr<const RenderUiFrame> PlacedFrame;
+		std::shared_ptr<const GuiLayoutSnapshot> DisplayedLayout;
+		std::deque<DisplayedFrame> DisplayedFrames;
+
+		explicit GuiPreviewState(const std::shared_ptr<DataModel> &World)
+			: Runtime(World, Paths::GetExecutableDirectory() / "runtime" / "GargantuanSans.ttf",
+				GuiRuntimeMode::AuthoringPreview) {}
+	};
+
+	struct EditorHost::TerrainAuthoringState final {
+		enum class Action { Brush, Undo, Redo };
+
+		struct BrushHistory {
+			terrain::Revision AtRevision{};
+			bool Undone{};
+			std::vector<terrain::SampleWrite> Before;
+			std::vector<terrain::SampleWrite> After;
+		};
+
+		struct Work {
+			terrain::EditTicket Ticket{};
+			terrain::Revision StartingRevision{};
+			Action Operation{Action::Brush};
+			std::optional<BrushHistory> Patch;
+		};
+
+		std::optional<Work> Pending;
+		std::optional<BrushHistory> History;
+	};
+
 	struct EditorHost::PackageJob final {
 		std::uint64_t Id = 0;
 		std::uint64_t CapturedRevision = 0;
@@ -989,6 +1280,7 @@ namespace gargantuan {
 
 	EditorHost::~EditorHost() {
 		ActiveAnimationPreview.reset();
+		GuiPreview.reset();
 		ResetViewportSpatial();
 		ViewportPresentationActive = false;
 		ViewportLatestFrameMailbox.reset();
@@ -1016,9 +1308,20 @@ namespace gargantuan {
 	}
 
 	void EditorHost::ResetViewportSpatial() {
-		ViewportPublisher.SetSpatialResolver(nullptr);
+		ViewportPublisher->SetSpatialResolver(nullptr);
 		if (ViewportSpatial) ViewportSpatial->Shutdown();
 		ViewportSpatial.reset();
+	}
+
+	void EditorHost::ResetEditorViewportDocument() {
+		auto NewPublisher = std::make_unique<RenderPublisher>();
+		TerrainAuthoring.reset();
+		ResetViewportSpatial();
+		GuiPreview.reset();
+		RetiredGuiPreviewTextures.clear();
+		GuiPreviewFramePublished = false;
+		ViewportRenderer.reset();
+		ViewportPublisher = std::move(NewPublisher);
 	}
 
 	void EditorHost::StepViewportSpatial() {
@@ -1028,14 +1331,71 @@ namespace gargantuan {
 			const auto Assets = ExistingAssets ? std::dynamic_pointer_cast<AssetService>(*ExistingAssets) : nullptr;
 			if (!Assets) return;
 			ViewportSpatial = std::make_shared<SemanticSpatialResolver>(Assets);
-			ViewportPublisher.SetSpatialResolver(ViewportSpatial);
+			ViewportPublisher->SetSpatialResolver(ViewportSpatial);
 		}
 		// The bounded visual producer registers required attachments on extraction.
 		// Existing observations then update without another whole-scene walk.
 		ViewportSpatial->Step();
 	}
 
+	void EditorHost::ResetGuiPreview() {
+		if (!GuiPreview) return;
+		auto Retired = GuiPreview->Runtime.GetPreviewTextureRemovals();
+		RetiredGuiPreviewTextures.insert(RetiredGuiPreviewTextures.end(), Retired.begin(), Retired.end());
+		GuiPreview.reset();
+	}
+
+	void EditorHost::PublishEditViewport(Workspace &WorkspaceService, const RenderCameraInput &Camera) {
+		if (GuiPreview) {
+			auto &Preview = *GuiPreview;
+			const auto Placement = GetGuiPreviewPlacement(Preview.Width, Preview.Height, ViewportWidth, ViewportHeight);
+			const GuiViewportConfiguration Configuration{Placement.Width, Placement.Height, 1.0f, {}};
+			Preview.Runtime.SetViewport(Configuration);
+			(void)Preview.Runtime.Reconcile();
+			const auto Presentation = Preview.Runtime.GetCommittedPresentation();
+			if (!Preview.PlacedFrame || Preview.LayoutGeneration != Presentation->Generation || Preview.Placement != Placement) {
+				const auto Layout = Preview.Runtime.GetPresentedLayout();
+				if (Layout && Layout->Viewport == Configuration) {
+					Preview.PlacedFrame = PlaceGuiPreview(*Presentation, Placement);
+					Preview.DisplayedLayout = Layout;
+				} else {
+					Preview.PlacedFrame = std::make_shared<const RenderUiFrame>();
+					Preview.DisplayedLayout.reset();
+				}
+				Preview.LayoutGeneration = Presentation->Generation;
+				Preview.Placement = Placement;
+				Preview.PlacementGeneration = NextGuiPreviewPlacementGeneration++;
+			}
+			Preview.Runtime.Publish(*ViewportPublisher, Preview.PlacedFrame, Preview.PlacementGeneration,
+				CollectEditorViewportAssets(World, *ViewportPublisher, RetiredGuiPreviewTextures));
+			GuiPreviewFramePublished = true;
+		} else {
+			if (GuiPreviewFramePublished) {
+				ViewportPublisher->SetUiFrame(RenderUiFrame{});
+				ViewportPublisher->SetViewportScenes(nullptr);
+				GuiPreviewFramePublished = false;
+			}
+			auto Textures = CollectEditorViewportAssets(World, *ViewportPublisher, RetiredGuiPreviewTextures);
+			if (!Textures.Creates.empty() || !Textures.Updates.empty() || !Textures.Removes.empty())
+				ViewportPublisher->SetUiTextureChanges(std::move(Textures.Creates),
+					std::move(Textures.Updates), std::move(Textures.Removes));
+		}
+		RetiredGuiPreviewTextures.clear();
+		StepViewportSpatial();
+		LastViewportPublication = ViewportPublisher->Publish(
+			WorkspaceService, Camera, ViewportWidth, ViewportHeight
+		);
+	}
+
+	void EditorHost::RecordGuiPreviewFrame(std::uint64_t FrameNumber) {
+		if (!GuiPreview || ActivePlaySession || !GuiPreview->DisplayedLayout) return;
+		auto &Frames = GuiPreview->DisplayedFrames;
+		if (Frames.size() == MaximumGuiPreviewFrames) Frames.pop_front();
+		Frames.push_back({FrameNumber, GuiPreview->Placement, GuiPreview->DisplayedLayout});
+	}
+
 	void EditorHost::AdvanceViewportGeneration() {
+		if (GuiPreview) GuiPreview->DisplayedFrames.clear();
 		ViewportGeneration = ViewportGeneration == std::numeric_limits<std::uint64_t>::max()
 			? 1 : ViewportGeneration + 1;
 		ViewportFrameNumber = 0;
@@ -1045,7 +1405,7 @@ namespace gargantuan {
 		ViewportLastMode = LatestFrameMailboxLayout::Mode::Edit;
 		LastViewportPublication.reset();
 		ViewportProjection.Clear();
-		ViewportPublisher.RequestFullResync();
+		ViewportPublisher->RequestFullResync();
 		if (ActivePlaySession && ActivePlaySession->GetState() == PlaySessionState::Running)
 			ActivePlaySession->RequestRenderFullResync();
 		NextViewportFrame = std::chrono::steady_clock::now();
@@ -1055,7 +1415,7 @@ namespace gargantuan {
 		if (ViewportRenderer) return;
 		ViewportRenderer = std::make_unique<EditorViewportRenderer>(ViewportWidth, ViewportHeight);
 		if (!ActivePlaySession || ActivePlaySession->GetState() != PlaySessionState::Running) {
-			ViewportPublisher.RequestFullResync();
+			ViewportPublisher->RequestFullResync();
 			return;
 		}
 		// A CPU-only consumer may have advanced past the full publication before
@@ -1115,11 +1475,7 @@ namespace gargantuan {
 				Metadata.Mode = LatestFrameMailboxLayout::Mode::Play;
 				Metadata.PlaySessionId = ActivePlaySession->GetId().Value;
 			} else {
-				SynchronizeEditorViewportAssets(World, ViewportPublisher);
-				StepViewportSpatial();
-				LastViewportPublication = ViewportPublisher.Publish(
-					*WorkspaceService, *ViewportCamera, ViewportWidth, ViewportHeight
-				);
+				PublishEditViewport(*WorkspaceService, *ViewportCamera);
 				Metadata.Mode = LatestFrameMailboxLayout::Mode::Edit;
 			}
 			if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
@@ -1139,6 +1495,7 @@ namespace gargantuan {
 			ViewportFrameNumber = ViewportLatestFrameMailbox->Publish(
 				Captured.Width, Captured.Height, Captured.BgraPixels, Metadata
 			);
+			if (Metadata.Mode == LatestFrameMailboxLayout::Mode::Edit) RecordGuiPreviewFrame(ViewportFrameNumber);
 			++ViewportProducedFrames;
 			ViewportLastRenderSubmissionUs = static_cast<std::uint64_t>(Captured.RenderSubmission.count());
 			ViewportLastGpuReadbackUs = static_cast<std::uint64_t>(Captured.GpuReadbackWait.count());
@@ -1155,7 +1512,7 @@ namespace gargantuan {
 			ViewportRenderer.reset();
 			LastViewportPublication.reset();
 			ViewportProjection.Clear();
-			ViewportPublisher.RequestFullResync();
+			ViewportPublisher->RequestFullResync();
 			if (ActivePlaySession) ActivePlaySession->RequestRenderFullResync();
 		}
 	}
@@ -1163,6 +1520,7 @@ namespace gargantuan {
 	void EditorHost::PumpViewportPresentationForTesting() {
 		NextPlayStep = {};
 		NextViewportFrame = {};
+		PumpTerrainAuthoring();
 		PumpPlaySession();
 		PumpViewportPresentation();
 	}
@@ -1170,6 +1528,51 @@ namespace gargantuan {
 	void EditorHost::PumpPlaySessionForTesting() {
 		NextPlayStep = {};
 		PumpPlaySession();
+	}
+
+	void EditorHost::PumpTerrainAuthoring() {
+		if (!TerrainAuthoring || !TerrainAuthoring->Pending || !World) return;
+		const auto Space = std::dynamic_pointer_cast<Workspace>(World->FindFirstChildOfClass("Workspace", false));
+		const auto Owner = Space ? Space->GetTerrain() : nullptr;
+		if (!Owner) {
+			TerrainAuthoring.reset();
+			return;
+		}
+		Space->PollTerrainWork();
+		auto &Pending = *TerrainAuthoring->Pending;
+		const auto Receipt = Space->GetTerrainTicket(Pending.Ticket);
+		if (Receipt && Receipt->Status == "Pending") return;
+		const auto &Field = Owner->GetField();
+		const auto Revision = Field.GetRevision();
+		if (Revision != Pending.StartingRevision) {
+			World->AdvanceAuthoritativeRevision();
+			if (Receipt && Receipt->Revision) {
+				if (Pending.Patch) {
+					auto &Patch = *Pending.Patch;
+					std::size_t Changed = 0;
+					for (const auto Original : Patch.Before) {
+						const auto Value = Field.Read(Original.Point);
+						if (!Value || *Value == Original.Value) continue;
+						Patch.Before[Changed] = Original;
+						Patch.After[Changed++] = {Original.Point, *Value};
+					}
+					Patch.Before.resize(Changed);
+					Patch.After.resize(Changed);
+					Patch.AtRevision = Revision;
+					if (Changed) TerrainAuthoring->History = std::move(Patch);
+					else TerrainAuthoring->History.reset();
+				} else if (TerrainAuthoring->History) {
+					TerrainAuthoring->History->AtRevision = Revision;
+					TerrainAuthoring->History->Undone = Pending.Operation == TerrainAuthoringState::Action::Undo;
+				}
+				ViewportPublisher->SetTerrainRenderState(Space->GetTerrainRenderState());
+				NextViewportFrame = std::chrono::steady_clock::now();
+			} else {
+				// A provider violation after the field commit still makes the scene dirty.
+				TerrainAuthoring->History.reset();
+			}
+		}
+		TerrainAuthoring->Pending.reset();
 	}
 
 	std::string EditorHost::HandleRequest(std::string_view request) {
@@ -1207,6 +1610,7 @@ namespace gargantuan {
 			// expired legacy group. These diagnostics do not edit document state.
 			if (World && method != "SetPropertyBatch" && method != "GetStreamingDiagnostics" &&
 				method != "ConfigureStreamingDiagnostics" && method != "GetPlayInputSnapshot" &&
+				method != "InspectPlayPersistenceRecord" && method != "ResetPlayPersistenceRecord" &&
 				method != "GetCharacterComposition" && method != "GetAnimationRig" &&
 				method != "OpenAnimationPreview" && method != "ControlAnimationPreview" &&
 				method != "CaptureAnimationPreview" && method != "CloseAnimationPreview")
@@ -1216,6 +1620,10 @@ namespace gargantuan {
 				return SerializeBoundedResponse(ErrorResponse(
 					requestId, "PlaySessionActive", "Stop Play before changing the authoritative project"
 				));
+			if (TerrainAuthoring && TerrainAuthoring->Pending && method != "CancelTerrainEdit" &&
+				(IsAuthoringMethodWhilePlaying(method) || method == "StartPlaySession" || method == "ExportGasPlace"))
+				return SerializeBoundedResponse(ErrorResponse(requestId, "TerrainEditPending",
+					"Wait for the terrain edit to finish or cancel it first"));
 			std::optional<TransactionId> RequestTransaction;
 			if (parameters.contains("TransactionId")) {
 				if (!parameters["TransactionId"].is_string())
@@ -1251,7 +1659,8 @@ namespace gargantuan {
 			const bool viewportMethod = method == "OpenViewportTransport" || method == "CloseViewportTransport" ||
 				method == "ConfigureViewport" || method == "SetViewportCamera" ||
 				method == "StartViewportPresentation" || method == "StopViewportPresentation" ||
-				method == "GetViewportPresentationState" || method == "CaptureViewport" || method == "PickViewport";
+				method == "GetViewportPresentationState" || method == "CaptureViewport" || method == "PickViewport" ||
+				method == "SetGuiPreview" || method == "GetGuiPreview" || method == "PickGuiPreview";
 			if (viewportMethod && !StudioSecurity.HasCapability(ScriptCapability::ViewportControl))
 				return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Viewport access requires ViewportControl"));
 			if (method == "Handshake") {
@@ -1262,6 +1671,9 @@ namespace gargantuan {
 					"AddTag", "RemoveTag", "SaveProject", "SaveProjectAs", "AuthoritativeRevision",
 					"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance",
 					"ExportGasModel", "ImportGasModel", "ExportGasPlace", "OpenGasPlace",
+					"TerrainGasPlaceV2", "TerrainMaterialBindingsV1", "TerrainProjectGridV1",
+					"TerrainAuthoringV1", "GetTerrainAuthoringState", "SubmitTerrainBrush",
+					"GetTerrainEditStatus", "CancelTerrainEdit", "UndoTerrainEdit", "RedoTerrainEdit", "RaycastTerrainSurface",
 					"BeginTransaction",
 					"CommitTransaction",
 					"AuthoritativeTransactions",
@@ -1269,13 +1681,13 @@ namespace gargantuan {
 					"OptimisticProjectRevision", "CreateInstanceInitialProperties", "CreateScriptWithSource",
 					"ReadScriptSource", "WriteScriptSource", "ScriptDocumentBinding", "PreRunSource", "ValidatePreRun",
 					"CustomServiceDeclarations", "ReplicatedStorage",
-					"PlaySession", "DiagnosticStream", "SendPlayInput", "StreamingDiagnostics", "PlayInputInspection",
+					"PlaySession", "DiagnosticStream", "SendPlayInput", "StreamingDiagnostics", "PlayInputInspection", "PlayPersistence",
 					"AssetCatalog", "ImportAsset", "ReimportAsset", "DeleteAsset", "StrictAssetReferences",
 					"AdvancedMaterialMetadata",
 					"AnimationRig", "AnimationPreview", "AnimationPreviewBlend", "CharacterComposition",
 					"PackageBuild", "PackageBuildProgress", "PackageBuildCancellation",
 					"ConfigureViewport", "SetViewportCamera", "CaptureViewport", "PickViewport",
-					"ViewportLatestFrame", "ViewportPresentationDiagnostics"
+					"ViewportLatestFrame", "ViewportPresentationDiagnostics", "GuiPreview"
 				};
 				Json viewportTransports = Json::array({{
 					{"Name", "Base64"}, {"Version", 1}, {"PixelFormats", {"RGB8"}}
@@ -1307,6 +1719,8 @@ namespace gargantuan {
 						{"StreamingDiagnosticsVersion", 1},
 						{"AnimationPreviewBlendVersion", 1},
 						{"CharacterCompositionVersion", 1},
+						{"PlayPersistenceVersion", 1},
+						{"PlayPersistentStorage", SupportsDurableLocalPersistence()},
 						{"Capabilities", std::move(capabilities)},
 						{"ViewportWireVersion", 2},
 						{"ViewportTransports", std::move(viewportTransports)},
@@ -1534,8 +1948,12 @@ namespace gargantuan {
 			}
 
 			if (method == "StartPlaySession") {
-				if (!parameters.empty())
-					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "StartPlaySession takes no parameters"));
+				if (!HasOnlyFields(parameters, {"PersistenceMode"}) ||
+					(parameters.contains("PersistenceMode") && !parameters["PersistenceMode"].is_string()))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Invalid Play persistence parameters"));
+				const auto PersistenceMode = parameters.value("PersistenceMode", std::string("Disabled"));
+				if (PersistenceMode != "Disabled" && PersistenceMode != "Disposable" && PersistenceMode != "Persistent")
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Unknown Play persistence mode"));
 				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands) ||
 					!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Play requires EditorCommands and ReadDataModel"));
@@ -1549,14 +1967,33 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionActive", "One local Play session is already active"));
 				if (NextPlaySessionId == 0)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionExhausted", "Play session identity is exhausted"));
+				std::shared_ptr<IPersistenceProvider> Persistence;
+				if (PersistenceMode != "Disabled") {
+					try {
+						if (PersistenceMode == "Disposable")
+							Persistence = MakeMemoryPersistenceProvider();
+						else if (SupportsDurableLocalPersistence())
+							Persistence = OpenPersistentPlayStorage(*CurrentProject, true);
+					} catch (const std::exception &) {
+						return SerializeBoundedResponse(ErrorResponse(requestId, "PlayPersistenceUnavailable", "Local Play data could not be opened"));
+					}
+					if (!Persistence)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "PlayPersistenceUnavailable", "Requested local Play storage is unavailable"));
+				}
 				const auto Id = PlaySessionId{NextPlaySessionId++};
 				try {
 					auto Snapshot = CurrentProject->CaptureGame(World, World->GetAuthoritativeRevision());
+					const auto AdmitTerrain = terrain::GetSceneTerrainAdmission(CurrentProject->Identity,
+						[&Snapshot](const terrain::TerrainArtifactId &Artifact, std::size_t Maximum) {
+							const auto Artifacts = Snapshot.Terrain ? std::span<const terrain::TerrainArtifact>(Snapshot.Terrain->Artifacts)
+								: std::span<const terrain::TerrainArtifact>{};
+							return terrain::ReadCapturedTerrainArtifact(Artifacts, Artifact, Maximum);
+						});
 					auto NewPlaySession = std::make_unique<PlaySession>(
 						Id, std::move(Snapshot.Contents), CurrentProject->InstanceFileFormat,
 						CurrentProject->Root, ViewportWidth == 0 ? 720 : ViewportWidth,
 						ViewportHeight == 0 ? 540 : ViewportHeight, Snapshot.Revision, std::move(Snapshot.Assets),
-						AudioEnabled
+						AudioEnabled, std::move(Persistence), AdmitTerrain
 					);
 					AdvanceViewportGeneration();
 					ActivePlaySession = std::move(NewPlaySession);
@@ -1567,6 +2004,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(SuccessResponse(requestId, {
 						{"PlaySessionId", std::to_string(Id.Value)},
 						{"State", GetPlaySessionStateName(LastPlaySessionState)},
+						{"PersistenceMode", PersistenceMode},
 						{"LaunchAuthoritativeRevision", Snapshot.Revision},
 						{"ViewportGeneration", ViewportGeneration},
 						{"Diagnostics", EncodePlayDiagnostics(ActivePlaySession->DrainDiagnostics())},
@@ -1576,6 +2014,60 @@ namespace gargantuan {
 					LastPlaySessionId = Id;
 					LastPlaySessionState = PlaySessionState::Failed;
 					return SerializeBoundedResponse(ErrorResponse(requestId, "PlayStartFailed", Error.what()));
+				}
+			}
+
+			if (method == "InspectPlayPersistenceRecord" || method == "ResetPlayPersistenceRecord") {
+				const bool Reset = method == "ResetPlayPersistenceRecord";
+				if (!StudioSecurity.HasCapability(ScriptCapability::EditorCommands) ||
+					!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Play storage inspection requires owner access"));
+				if (!World || !CurrentProject)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectRequired", "OpenProject must succeed first"));
+				if (ActivePlaySession || ActiveAnimationPreview)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlayPersistenceBusy", "Stop Play and Preview before inspecting local data"));
+				if (!HasOnlyFields(parameters, Reset ? std::initializer_list<std::string_view>{"Kind", "Store", "Key", "Revision"} :
+					std::initializer_list<std::string_view>{"Kind", "Store", "Key"}) ||
+					!parameters.contains("Kind") || !parameters["Kind"].is_string() ||
+					!parameters.contains("Store") || !parameters["Store"].is_string() ||
+					!parameters.contains("Key") || !parameters["Key"].is_string())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Play storage record fields are invalid"));
+				const auto &Kind = parameters["Kind"].get_ref<const std::string &>();
+				const auto &Store = parameters["Store"].get_ref<const std::string &>();
+				const auto &Key = parameters["Key"].get_ref<const std::string &>();
+				if ((Kind != "KeyValue" && Kind != "Document") || !IsPersistenceStoreName(Store) || !IsPersistenceKey(Key))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Play storage record identity is invalid"));
+				std::optional<std::uint64_t> Revision;
+				if (Reset) {
+					Revision = parameters.contains("Revision") ? DecodeNonzeroDecimal(parameters["Revision"]) : std::nullopt;
+					if (!Revision)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "Reset requires the inspected revision"));
+				}
+				try {
+					auto Provider = SupportsDurableLocalPersistence() ? OpenPersistentPlayStorage(*CurrentProject, false) : nullptr;
+					const PersistenceRequest Request{
+						.Kind = Kind == "KeyValue" ? PersistenceStoreKind::KeyValue : PersistenceStoreKind::Document,
+						.Operation = Reset ? PersistenceOperation::Delete : PersistenceOperation::Get,
+						.Store = Store,
+						.Key = Key,
+						.ExpectedRevision = Revision,
+						.Deadline = PersistenceClock::now() + std::chrono::milliseconds(150),
+					};
+					PersistenceResult Result;
+					if (Provider) {
+						try {
+							Result = Provider->Execute(Request, {});
+						} catch (...) {
+							Result = {.Status = Reset ? PersistenceStatus::UnknownOutcome : PersistenceStatus::Unavailable};
+						}
+						if (!IsPersistenceResultValid(Request, Result))
+							Result = {.Status = Reset ? PersistenceStatus::UnknownOutcome : PersistenceStatus::Unavailable};
+					}
+					Json Reply = {{"Status", GetPersistenceStatusName(Result.Status)}};
+					if (Result.Record) Reply["Record"] = EncodePlayStorageRecord(*Result.Record);
+					return SerializeBoundedResponse(SuccessResponse(requestId, std::move(Reply)));
+				} catch (const std::exception &) {
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlayPersistenceUnavailable", "Local Play data is unavailable"));
 				}
 			}
 
@@ -1973,12 +2465,73 @@ namespace gargantuan {
 					parameters["Root"].get_ref<const std::string &>().size() > 32768)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "OpenProject requires a bounded Root"));
 
-				auto root = std::filesystem::weakly_canonical(std::filesystem::path(parameters["Root"].get<std::string>()));
-				if (!std::filesystem::is_directory(root))
+				const auto Root = std::filesystem::weakly_canonical(std::filesystem::path(parameters["Root"].get<std::string>()));
+				if (!std::filesystem::is_directory(Root))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ProjectNotFound", "Project root is not a directory"));
-				ResetViewportSpatial();
+
+				auto CandidateFilesystem = std::make_unique<DiskFilesystem>(Root);
+				std::optional<Project> CandidateProject = Project::fromExisting(CandidateFilesystem.get());
+				auto CandidatePreRun = ReadProjectPreRunSource(Root);
+				const bool MatchingSchema = World && CandidatePreRun == ActivePreRunSource &&
+					ActivePreRunSchemaGeneration == GetRuntimeSchemaLifecycle().GetActiveGeneration();
+				auto Prepared = CandidateProject->PrepareGameLoad();
+				terrain::TerrainRenderPreview Preview;
+				if (const auto *Field = Prepared.GetTerrain()) {
+					auto Ready = terrain::TerrainRenderPreview::Prepare(*Field);
+					if (!Ready && Ready.error() == terrain::EditStatus::ReopenCapacityExceeded)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "TerrainReopenCapacityExceeded",
+							"Editable terrain supports up to 512 stored pages and 1024 contour candidates."));
+					if (!Ready)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "TerrainPreviewUnavailable",
+							"The project exceeds the edit viewport terrain budget or could not be prepared."));
+					Preview = std::move(*Ready);
+				}
+				struct StagedWorld {
+					std::shared_ptr<DataModel> Value;
+					void Retire() {
+						if (!Value) return;
+						ScopedChangeJournalSuppression Suppression;
+						Value->Destroy();
+						Value.reset();
+					}
+					~StagedWorld() {
+						try {
+							Retire();
+						} catch (...) {}
+					}
+				} CandidateWorld;
+				std::string Response;
+				ObjectId TerrainOwner;
+				const auto LoadDocument = [&] {
+					ScopedChangeJournalSuppression Suppression;
+					CandidateWorld.Value = CandidateProject->DeserializeGame(std::move(Prepared));
+					auto &Document = CandidateWorld.Value;
+					Document->InitializeLoadedProjectRevision();
+					const auto Space = std::dynamic_pointer_cast<Workspace>(Document->GetService("Workspace"));
+					if (!Space || !Space->GetTerrain()) {
+						Response = SerializeBoundedResponse(ErrorResponse(requestId, "InvalidProject", "Project has no valid Workspace"));
+						return false;
+					}
+					TerrainOwner = Space->GetTerrain()->GetObjectId();
+					auto Encoded = JsonCodec::Encode(SuccessResponse(requestId, {
+						{"Root", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Document->GetObjectId()))},
+						{"ProjectState", EncodeProjectState(Document, Document->GetAuthoritativeRevision(), CandidateProject)},
+					}), "EditorHost OpenProject response");
+					if (!Encoded || Encoded->size() > EditorHostMaximumResponseBytes) {
+						Response = SerializeBoundedResponse(ErrorResponse(requestId, "ResponseTooLarge",
+							"EditorHost response exceeded its byte limit"));
+						return false;
+					}
+					Response = std::move(*Encoded);
+					return true;
+				};
+
+				if (MatchingSchema && !LoadDocument()) return Response;
+
+				ResetEditorViewportDocument();
 				if (World) {
-					(void)World->Transactions.TerminateOwner(*World, TransactionOwner); World->Destroy();
+					(void)World->Transactions.TerminateOwner(*World, TransactionOwner);
+					World->Destroy();
 				}
 				ActiveAnimationPreview.reset();
 				World.reset();
@@ -1988,34 +2541,25 @@ namespace gargantuan {
 				ViewportCamera.reset();
 				LastViewportPublication.reset();
 				ViewportProjection.Clear();
-				ViewportPublisher.RequestFullResync();
+				ViewportPublisher->RequestFullResync();
 				Cursor.reset();
 				ViewportWidth = 0;
 				ViewportHeight = 0;
 				ViewportPresentationActive = false;
 				AdvanceViewportGeneration();
-				ActivePreRunSource = BootstrapProjectRuntimeSchema(root);
-				ActivePreRunSchemaGeneration = GetRuntimeSchemaLifecycle().GetActiveGeneration();
-				auto filesystem = std::make_unique<DiskFilesystem>(root);
-				auto project = Project::fromExisting(filesystem.get());
-				auto world = project.DeserializeGame();
-				world->InitializeLoadedProjectRevision();
-				Filesystem = std::move(filesystem);
-				CurrentProject = std::move(project);
-				World = std::move(world);
+				if (!MatchingSchema) {
+					ActivePreRunSource = BootstrapProjectRuntimeSchema(Root);
+					ActivePreRunSchemaGeneration = GetRuntimeSchemaLifecycle().GetActiveGeneration();
+					if (!LoadDocument()) return Response;
+				}
+				Filesystem = std::move(CandidateFilesystem);
+				CurrentProject = std::move(CandidateProject);
+				World = std::move(CandidateWorld.Value);
 				World->Filesystem = Filesystem.get();
+				ViewportPublisher->SetTerrainRenderState(std::move(Preview).Bind(TerrainOwner));
 				PersistedRevision = World->GetAuthoritativeRevision();
-				auto workspace = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
-				if (!workspace)
-					return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidProject", "Project has no valid Workspace"));
 				ViewportCamera = RenderCameraInput{};
-				return SerializeBoundedResponse(SuccessResponse(
-					requestId,
-					{
-						{"Root", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(World->GetObjectId()))},
-						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
-					}
-				));
+				return Response;
 			}
 
 			if (method == "CreateProject") {
@@ -2023,12 +2567,22 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "Unauthorized", "Project creation requires EditorCommands"
 					));
-				if (!HasOnlyFields(parameters, {"Destination", "Name"}) ||
+				if (!HasOnlyFields(parameters, {"Destination", "Name", "TerrainSampleSpacing"}) ||
 					!parameters.contains("Destination") || !parameters.contains("Name") ||
 					!parameters["Name"].is_string())
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "MalformedRequest", "CreateProject requires Destination and Name"
 					));
+				terrain::GridSpec Grid;
+				if (parameters.contains("TerrainSampleSpacing")) {
+					const auto &Value = parameters["TerrainSampleSpacing"];
+					const auto Spacing = Value.is_number() ? Value.get<double>() : 0.0;
+					if (Spacing != 0.5 && Spacing != 1.0 && Spacing != 2.0)
+						return SerializeBoundedResponse(ErrorResponse(
+							requestId, "InvalidTerrainSpacing", "Terrain sample spacing must be 0.5, 1 or 2 world units"
+						));
+					Grid.SpacingShift = Spacing == 0.5 ? -1 : (Spacing == 2.0 ? 1 : 0);
+				}
 				const auto Name = parameters["Name"].get<std::string>();
 				if (!IsValidProjectName(Name))
 					return SerializeBoundedResponse(ErrorResponse(
@@ -2071,8 +2625,11 @@ namespace gargantuan {
 					);
 					auto NewWorld = std::make_shared<DataModel>();
 					NewWorld->SetName(Name);
-					if (!std::dynamic_pointer_cast<Workspace>(NewWorld->GetService("Workspace")))
+					const auto Space = std::dynamic_pointer_cast<Workspace>(NewWorld->GetService("Workspace"));
+					if (!Space)
 						throw std::runtime_error("The canonical new project could not create Workspace");
+					if (Grid != terrain::GridSpec{})
+						Space->RestoreTerrainField(std::make_unique<terrain::Field>(Grid));
 					NewWorld->MarkPersistenceSubtreeArchivable();
 					NewWorld->Root = Staging;
 					NewWorld->Filesystem = StagingFilesystem.get();
@@ -2102,7 +2659,7 @@ namespace gargantuan {
 				}
 
 				try {
-					ResetViewportSpatial();
+					ResetEditorViewportDocument();
 					if (World) {
 						(void)World->Transactions.TerminateOwner(*World, TransactionOwner);
 						World->Destroy();
@@ -2115,7 +2672,7 @@ namespace gargantuan {
 					ViewportCamera.reset();
 					LastViewportPublication.reset();
 					ViewportProjection.Clear();
-					ViewportPublisher.RequestFullResync();
+					ViewportPublisher->RequestFullResync();
 					Cursor.reset();
 					ViewportWidth = 0;
 					ViewportHeight = 0;
@@ -2573,21 +3130,48 @@ namespace gargantuan {
 				auto &project = saveAs ? *destinationProject : *CurrentProject;
 				Project::PersistenceSnapshot snapshot;
 				try {
-					snapshot = project.CaptureGame(World, World->GetAuthoritativeRevision());
+					snapshot = project.CaptureGame(World, World->GetAuthoritativeRevision(), !saveAs);
 				} catch (const std::exception &) {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "SerializationFailure", "The authoritative project could not be serialized"
 					));
 				}
 				try {
-					if (saveAs && project.Root != CurrentProject->Root) {
-						if (auto Source = ReadProjectPreRunSource(CurrentProject->Root)) {
-							std::filesystem::create_directories(project.Root);
-							if (!project.ReplacePreRunSource(ReadProjectPreRunSource(project.Root), *Source))
-								throw PreRunSourceConflict("PreRun destination changed during Save As");
+					const bool CopyProject = saveAs && project.Root != CurrentProject->Root;
+					const auto PreRun = CopyProject ? ReadProjectPreRunSource(CurrentProject->Root) : std::nullopt;
+					const auto Persist = [&](const Project &Candidate) {
+						Candidate.ValidatePersistenceDestination();
+						if (CopyProject) {
+							const auto ExistingPreRun = ReadProjectPreRunSource(Candidate.Root);
+							if (ExistingPreRun != PreRun) {
+								// An already saved scene must keep the schema with which it was written.
+								if (!PreRun || std::filesystem::exists(Candidate.InstanceFilePath) ||
+									!Candidate.ReplacePreRunSource(ExistingPreRun, *PreRun))
+									throw PreRunSourceConflict("PreRun destination conflicts with the project being saved");
+							}
 						}
+						Candidate.PersistGameAtomically(snapshot, PersistenceCheckpointForTesting);
+					};
+					if (CopyProject && !std::filesystem::exists(project.Root)) {
+						// Publish a new destination only after the complete project closure is present.
+						std::filesystem::create_directories(project.Root.parent_path());
+						const auto Staging = CreateOwnedStagingDirectory(project.Root);
+						try {
+							DiskFilesystem StagingFilesystem(Staging);
+							auto Candidate = Project::forDestination(&StagingFilesystem, project.InstanceFileFormat);
+							Candidate.Identity = project.Identity;
+							Persist(Candidate);
+							if (std::filesystem::exists(project.Root))
+								throw std::runtime_error("Save As destination appeared during persistence");
+							std::filesystem::rename(Staging, project.Root);
+						} catch (...) {
+							std::error_code Ignored;
+							std::filesystem::remove_all(Staging, Ignored);
+							throw;
+						}
+					} else {
+						Persist(project);
 					}
-					project.PersistGameAtomically(snapshot, PersistenceCheckpointForTesting);
 					PersistedRevision = snapshot.Revision;
 					if (saveAs) {
 						Filesystem = std::move(destinationFilesystem);
@@ -2844,12 +3428,181 @@ namespace gargantuan {
 				);
 			};
 
+			if (method == "GetTerrainAuthoringState" || method == "SubmitTerrainBrush" ||
+				method == "GetTerrainEditStatus" || method == "CancelTerrainEdit" ||
+				method == "UndoTerrainEdit" || method == "RedoTerrainEdit" || method == "RaycastTerrainSurface") {
+				using Action = TerrainAuthoringState::Action;
+				using namespace terrain;
+				const auto Fail = [&](std::string Code, std::string Message) {
+					return SerializeBoundedResponse(ErrorResponse(requestId, std::move(Code), std::move(Message)));
+				};
+				const auto Reply = [&](Json Value) {
+					return SerializeBoundedResponse(SuccessResponse(requestId, std::move(Value)));
+				};
+				const bool GetState = method == "GetTerrainAuthoringState";
+				const bool GetStatus = method == "GetTerrainEditStatus";
+				const bool Cancel = method == "CancelTerrainEdit";
+				const bool Query = method == "RaycastTerrainSurface";
+				if (StudioSecurity.Domain != ScriptExecutionDomain::Studio ||
+					!StudioSecurity.HasCapability(ScriptCapability::EditorCommands) ||
+					!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel) ||
+					(Query && !StudioSecurity.HasCapability(ScriptCapability::ViewportControl)) ||
+					(!GetState && !GetStatus && !Query && !StudioSecurity.HasCapability(ScriptCapability::MutateDataModel)))
+					return Fail("Unauthorized", "Terrain authoring requires trusted Studio capabilities");
+				const auto Space = std::dynamic_pointer_cast<Workspace>(World->FindFirstChildOfClass("Workspace", false));
+				const auto Owner = Space ? Space->GetTerrain() : nullptr;
+				if (!Owner || !CurrentProject) return Fail("TerrainUnavailable", "The project has no canonical Workspace terrain");
+				const auto Scope = World->GetObjectId();
+				if (!GetState) {
+					const auto Requested = parameters.contains("Scope") ?
+						JsonCodec::DecodeObjectId(parameters["Scope"]) : std::nullopt;
+					if (!Requested) return Fail("MalformedRequest", "Terrain requests need a valid Scope");
+					if (Requested->ToObjectId() != Scope) return Fail("StaleTerrainScope", "The project scope changed");
+				}
+				if (GetState || GetStatus) PumpTerrainAuthoring();
+				const auto &Field = Owner->GetField();
+				const auto Revision = Field.GetRevision();
+				const auto IsBusy = [&] { return TerrainAuthoring && TerrainAuthoring->Pending.has_value(); };
+				const auto HasHistory = [&] {
+					return TerrainAuthoring && TerrainAuthoring->History && TerrainAuthoring->History->AtRevision == Revision;
+				};
+				const auto State = [&] {
+					const bool HasUndo = HasHistory() && !TerrainAuthoring->History->Undone;
+					const bool HasRedo = HasHistory() && TerrainAuthoring->History->Undone;
+					return Json{
+						{"Scope", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Scope))},
+						{"TerrainRevision", std::to_string(Revision)},
+						{"SampleSpacing", Field.GetGrid().GetSpacing()},
+						{"MaximumBrushSamples", MaximumTerrainBrushSamples},
+						{"EditingAvailable", !ActivePlaySession && !ActiveAnimationPreview && !GuiPreview &&
+							StudioSecurity.HasCapability(ScriptCapability::MutateDataModel)},
+						{"Busy", IsBusy()},
+						{"CanUndo", !IsBusy() && !ActivePlaySession && HasUndo},
+						{"CanRedo", !IsBusy() && !ActivePlaySession && HasRedo},
+						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
+					};
+				};
+				if (GetState) {
+					if (!parameters.empty()) return Fail("MalformedRequest", "GetTerrainAuthoringState takes no parameters");
+					return Reply(State());
+				}
+				if (GetStatus || Cancel) {
+					const auto Ticket = parameters.contains("Ticket") ? DecodeCanonicalJobId(parameters["Ticket"]) : std::nullopt;
+					if (!Ticket || !HasOnlyFields(parameters, {"Scope", "Ticket"}))
+						return Fail("MalformedRequest", "A canonical nonzero terrain ticket is required");
+					if (Cancel) {
+						if (!IsBusy() || TerrainAuthoring->Pending->Ticket != *Ticket)
+							return Fail("TerrainEditUnavailable", "The terrain edit is no longer pending");
+						const auto Result = Mutations.Apply(CancelTerrainEditCommand{Owner->GetObjectId(), Scope, *Ticket},
+							StudioMutationAuthority());
+						if (!Result.Succeeded()) return Fail(MutationStatusName(Result.Status), Result.Message);
+					}
+					const auto Receipt = Space->GetTerrainTicket(*Ticket);
+					if (!Receipt) return Fail("TerrainEditUnavailable", "The terrain ticket is unavailable in this scope");
+					auto Result = State();
+					Result["Ticket"] = std::to_string(*Ticket);
+					Result["Status"] = Cancel ? std::string_view("CancelRequested") : Receipt->Status;
+					Result["Diagnostic"] = Receipt->Diagnostic;
+					Result["CommittedTerrainRevision"] = Receipt->Revision ?
+						Json(std::to_string(*Receipt->Revision)) : Json(nullptr);
+					return Reply(std::move(Result));
+				}
+				const auto RequestedRevision = parameters.contains("ExpectedTerrainRevision") ?
+					DecodeCanonicalJobId(parameters["ExpectedTerrainRevision"], true) : std::nullopt;
+				if (!RequestedRevision) return Fail("MalformedRequest", "A canonical expected terrain revision is required");
+				if (*RequestedRevision != Revision || HasRevisionConflict())
+					return Fail("Conflict", "The project or terrain revision changed");
+				const auto Initialize = [&]() -> std::optional<std::string> {
+					try {
+						Space->InitializeTerrainRuntime(RuntimeMode::Offline);
+						if (Space->HasTerrainRuntime()) return std::nullopt;
+						return "Terrain collision is unavailable";
+					} catch (const std::exception &Error) {
+						return Error.what();
+					}
+				};
+				if (Query) {
+					if (!HasOnlyFields(parameters, {"Scope", "ExpectedTerrainRevision", "Origin", "Direction"}) ||
+						!parameters.contains("Origin") || !parameters.contains("Direction"))
+						return Fail("MalformedRequest", "Terrain raycast needs Origin and Direction");
+					if (ActivePlaySession || ActiveAnimationPreview || GuiPreview)
+						return Fail("ViewportUnavailable", "Terrain surface targeting requires the edit viewport");
+					const auto Origin = DecodeVector3(parameters["Origin"]);
+					const auto Direction = DecodeVector3(parameters["Direction"]);
+					const auto Distance = Direction ? glm::length(*Direction) : 0.f;
+					if (!Origin || !Direction || Distance <= 0 || Distance > 8192.f)
+						return Fail("MalformedRequest", "Terrain raycast requires a finite displacement of at most 8192 world units");
+					if (Field.GetStats().MaterializedPages == 0) return Reply({{"Hit", nullptr}});
+					if (auto Denial = Initialize()) return Fail("TerrainUnavailable", std::move(*Denial));
+					RaycastParams Filter;
+					Filter.FilterType = Enums::RaycastFilterType::Include;
+					Filter.FilterDescendantsInstances.Values.emplace_back(Owner);
+					Filter.IncludeTerrain = true;
+					const auto Hit = Space->ResolveRaycast(*Origin, *Direction, Filter);
+					if (!Hit.Succeeded()) return Fail("TerrainQueryFailed", Hit.Message);
+					if (!Hit.TerrainInstance) return Reply({{"Hit", nullptr}});
+					return Reply({{"Hit", {
+						{"Position", {Hit.Position.x, Hit.Position.y, Hit.Position.z}},
+						{"Normal", {Hit.Normal.x, Hit.Normal.y, Hit.Normal.z}},
+						{"Distance", Hit.Distance},
+					}}});
+				}
+				if (!Cursor) return Fail("SnapshotRequired", "GetSnapshot must establish a cursor");
+				if (RequestTransaction || World->Transactions.GetOpenCount() != 0)
+					return Fail("TransactionOpen", "Close the object transaction before editing terrain");
+				if (ActiveAnimationPreview || GuiPreview)
+					return Fail("ViewportUnavailable", "Close the active preview before editing terrain");
+				World->EnsureAuthoritativeRevisionAvailable();
+				TerrainAuthoringState::Work Pending{.StartingRevision = Revision};
+				EditRequest Edit;
+				if (method == "SubmitTerrainBrush") {
+					if (!HasOnlyFields(parameters, {"Scope", "ExpectedTerrainRevision", "ExpectedRevision", "Brush"}) ||
+						!parameters.contains("Brush"))
+						return Fail("MalformedRequest", "SubmitTerrainBrush needs a Brush");
+					auto Input = DecodeTerrainBrush(parameters["Brush"], Field.GetGrid());
+					if (!Input) return Fail("InvalidTerrainBrush", std::string(Input.error()));
+					const auto Count = CountTerrainBrushSamples(Input->Bounds);
+					if (!Count) return Fail("TerrainBrushLimit", "Use a smaller brush or region covering at most 4096 lattice samples");
+					Pending.Patch.emplace();
+					Pending.Patch->Before.reserve(*Count);
+					Pending.Patch->After.resize(*Count);
+					const auto [Min, Max] = Input->Bounds;
+					for (auto Z = Min.Z; Z < Max.Z; ++Z)
+						for (auto Y = Min.Y; Y < Max.Y; ++Y)
+							for (auto X = Min.X; X < Max.X; ++X) {
+								const SamplePoint Point{X, Y, Z};
+								Pending.Patch->Before.push_back({Point, Field.Read(Point).value()});
+							}
+					Edit = std::move(Input->Edit);
+				} else {
+					if (!HasOnlyFields(parameters, {"Scope", "ExpectedTerrainRevision", "ExpectedRevision"}))
+						return Fail("MalformedRequest", "Terrain history accepts the scope and expected revisions");
+					const bool Undo = method == "UndoTerrainEdit";
+					if (!HasHistory() || TerrainAuthoring->History->Undone == Undo)
+						return Fail(Undo ? "NothingToUndo" : "NothingToRedo", "No terrain brush is available at this revision");
+					const auto &History = *TerrainAuthoring->History;
+					Pending.Operation = Undo ? Action::Undo : Action::Redo;
+					Edit = Undo ? History.Before : History.After;
+				}
+				if (auto Denial = Initialize()) return Fail("TerrainUnavailable", std::move(*Denial));
+				if (!TerrainAuthoring) TerrainAuthoring = std::make_unique<TerrainAuthoringState>();
+				const auto Result = Mutations.Apply(SubmitTerrainEditCommand{Owner->GetObjectId(), Scope,
+					std::make_shared<const TerrainMutation>(TerrainMutation{std::move(Edit), RequestedRevision})},
+					StudioMutationAuthority());
+				if (!Result.Succeeded() || !Result.TerrainTicket)
+					return Fail(MutationStatusName(Result.Status), Result.Message);
+				Pending.Ticket = *Result.TerrainTicket;
+				TerrainAuthoring->Pending.emplace(std::move(Pending));
+				return Reply({{"Ticket", std::to_string(*Result.TerrainTicket)}, {"Status", "Pending"}});
+			}
+
 			if (method == "ExportGasModel" || method == "ExportGasPlace") {
 				if (!CurrentProject || !StudioSecurity.HasCapability(ScriptCapability::ReadDataModel) ||
 					!StudioSecurity.HasCapability(ScriptCapability::EditorCommands))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "GAS export requires project authoring access"));
 				const bool IsModel = method == "ExportGasModel";
 				SerializationResult<Gas::Document> Document;
+				std::optional<terrain::TerrainCapture> CapturedTerrain;
 				if (IsModel) {
 					if (!HasOnlyFields(parameters, {"Roots", "AssetIds"}) || !parameters.contains("Roots") ||
 						!parameters["Roots"].is_array() || parameters["Roots"].empty() || parameters["Roots"].size() > 256)
@@ -2894,7 +3647,7 @@ namespace gargantuan {
 				} else {
 					if (!parameters.empty())
 						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GASP export takes no parameters"));
-					Document = CurrentProject->CaptureGasPlace(World);
+					Document = CurrentProject->CaptureGasPlace(World, &CapturedTerrain);
 					if (Document && (Document->Place->PreRunSource != ActivePreRunSource ||
 						GetRuntimeSchemaLifecycle().GetActiveGeneration() != ActivePreRunSchemaGeneration))
 						return SerializeBoundedResponse(ErrorResponse(requestId, "GasExportFailed",
@@ -2907,9 +3660,16 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "GasExportFailed", Encoded.error().Message));
 				if (Encoded->size() > MaximumGasTransferBytes)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ResourceLimit", "GAS exceeds the EditorHost transfer limit"));
+				if (CapturedTerrain) {
+					try {
+						CurrentProject->PersistTerrainArtifacts(*CapturedTerrain);
+					} catch (const std::exception &Error) {
+						return SerializeBoundedResponse(ErrorResponse(requestId, "GasExportFailed", Error.what()));
+					}
+				}
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
 					{"DataBase64", EncodeBase64Chunks(*Encoded)},
-					{"DocumentKind", IsModel ? "Model" : "Place"}, {"FormatVersion", Gas::FormatVersion},
+					{"DocumentKind", IsModel ? "Model" : "Place"}, {"FormatVersion", Gas::GetFormatVersion(*Document)},
 				}));
 			}
 
@@ -2966,11 +3726,22 @@ namespace gargantuan {
 				} Staged;
 				auto &Candidate = Staged.World;
 				std::string Response;
+				std::shared_ptr<const terrain::RenderState> TerrainRender;
 				try {
 					ScopedChangeJournalSuppression Suppression;
 					Candidate = CurrentProject->LoadGasPlace(*Document);
-					if (!std::dynamic_pointer_cast<Workspace>(Candidate->GetService("Workspace")))
+					const auto Space = std::dynamic_pointer_cast<Workspace>(Candidate->GetService("Workspace"));
+					if (!Space || !Space->GetTerrain())
 						return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidProject", "GASP place has no valid Workspace"));
+					const auto Terrain = Space->GetTerrain();
+					auto Preview = terrain::TerrainRenderPreview::Prepare(Terrain->GetField());
+					if (!Preview && Preview.error() == terrain::EditStatus::ReopenCapacityExceeded)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "TerrainReopenCapacityExceeded",
+							"Editable terrain supports up to 512 stored pages and 1024 contour candidates."));
+					if (!Preview)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "TerrainPreviewUnavailable",
+							"The GASP place exceeds the edit viewport terrain budget or could not be prepared."));
+					TerrainRender = std::move(*Preview).Bind(Terrain->GetObjectId());
 					Candidate->InitializeLoadedProjectRevision();
 					Response = SerializeBoundedResponse(SuccessResponse(requestId, {
 						{"Root", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Candidate->GetObjectId()))},
@@ -2979,9 +3750,10 @@ namespace gargantuan {
 				} catch (const std::exception &) {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "GasImportFailed", "GASP place could not be opened with the current project inputs"));
 				}
-				ResetViewportSpatial();
+				ResetEditorViewportDocument();
 				World->Destroy();
 				World = std::move(Candidate);
+				ViewportPublisher->SetTerrainRenderState(std::move(TerrainRender));
 				ActiveAnimationPreview.reset();
 				PersistedRevision = 0;
 				Cursor.reset();
@@ -2994,6 +3766,95 @@ namespace gargantuan {
 			if (!workspace || !ViewportCamera)
 				return SerializeBoundedResponse(ErrorResponse(requestId, "InvalidProject", "Project has no valid editor viewport state"));
 			auto &camera = *ViewportCamera;
+
+			if (method == "SetGuiPreview" || method == "GetGuiPreview") {
+				if (method == "SetGuiPreview") {
+					if (ActivePlaySession)
+						return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionActive", "Stop Play before changing GUI preview"));
+					if (!HasOnlyFields(parameters, {"Enabled", "Width", "Height"}) || !parameters.contains("Enabled") ||
+						!parameters["Enabled"].is_boolean() || parameters.contains("Width") != parameters.contains("Height"))
+						return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetGuiPreview requires Enabled and an optional dimension pair"));
+					std::uint32_t Width = 0, Height = 0;
+					if (parameters.contains("Width")) {
+						const auto ParsedWidth = JsonCodec::DecodeUnsigned32(parameters["Width"]);
+						const auto ParsedHeight = JsonCodec::DecodeUnsigned32(parameters["Height"]);
+						if (!ParsedWidth || !ParsedHeight || *ParsedWidth == 0 || *ParsedHeight == 0 ||
+							*ParsedWidth > EditorHostMaximumViewportWidth || *ParsedHeight > EditorHostMaximumViewportHeight ||
+							static_cast<std::uint64_t>(*ParsedWidth) * *ParsedHeight > EditorHostMaximumViewportPixels)
+							return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportTooLarge", "GUI preview dimensions exceed protocol limits"));
+						Width = *ParsedWidth;
+						Height = *ParsedHeight;
+					}
+					const bool Enabled = parameters["Enabled"].get<bool>();
+					if (Enabled && (!GuiPreview || GuiPreview->Width != Width || GuiPreview->Height != Height)) {
+						if (!GuiPreview) GuiPreview = std::make_unique<GuiPreviewState>(World);
+						GuiPreview->Width = Width;
+						GuiPreview->Height = Height;
+						GuiPreview->DisplayedFrames.clear();
+						NextViewportFrame = std::chrono::steady_clock::now();
+					} else if (!Enabled && GuiPreview) {
+						ResetGuiPreview();
+						NextViewportFrame = std::chrono::steady_clock::now();
+					}
+				} else if (!parameters.empty()) {
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GetGuiPreview takes no parameters"));
+				}
+				const auto Placement = GetGuiPreviewPlacement(GuiPreview ? GuiPreview->Width : 0,
+					GuiPreview ? GuiPreview->Height : 0, ViewportWidth, ViewportHeight);
+				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"Enabled", GuiPreview != nullptr && !ActivePlaySession}, {"Generation", ViewportGeneration},
+					{"Width", Placement.Width}, {"Height", Placement.Height},
+					{"X", Placement.Bounds.X}, {"Y", Placement.Bounds.Y},
+					{"DisplayWidth", Placement.Bounds.Width}, {"DisplayHeight", Placement.Bounds.Height},
+				}));
+			}
+
+			if (method == "PickGuiPreview") {
+				if (ActivePlaySession)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionActive", "Stop Play before picking authored GUI"));
+				if (!GuiPreview)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "GuiPreviewInactive", "Enable GUI preview before picking"));
+				if (!HasOnlyFields(parameters, {"X", "Y", "FrameNumber", "Generation"}) || !parameters.contains("X") ||
+					!parameters["X"].is_number() || !parameters.contains("Y") || !parameters["Y"].is_number() ||
+					!parameters.contains("FrameNumber") || !parameters["FrameNumber"].is_number_unsigned() ||
+					!parameters.contains("Generation") || !parameters["Generation"].is_number_unsigned())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PickGuiPreview requires pixels and the displayed frame identity"));
+				const auto FrameNumber = parameters["FrameNumber"].get<std::uint64_t>();
+				const auto Generation = parameters["Generation"].get<std::uint64_t>();
+				const auto X = parameters["X"].get<float>();
+				const auto Y = parameters["Y"].get<float>();
+				if (FrameNumber == 0 || Generation == 0 || !std::isfinite(X) || !std::isfinite(Y))
+					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "GUI preview pick values are invalid"));
+				const auto &Frames = GuiPreview->DisplayedFrames;
+				const auto Frame = std::ranges::find(Frames, FrameNumber, &GuiPreviewState::DisplayedFrame::Number);
+				if (Generation != ViewportGeneration || Frame == Frames.end())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "StaleFrame", "The displayed GUI preview frame is no longer available"));
+				const auto &Placement = Frame->Placement;
+				if (Placement.Bounds.Contains(X, Y)) {
+					const Vector2 Point((X - Placement.Bounds.X) / Placement.Scale, (Y - Placement.Bounds.Y) / Placement.Scale);
+					const auto Starter = World->FindFirstChildOfClass("StarterGui", false);
+					for (auto Node = Frame->Layout->Nodes.rbegin(); Node != Frame->Layout->Nodes.rend(); ++Node) {
+						if (!Node->Parent.IsValid() || !Node->EffectiveVisible || Node->EffectiveOpacity <= 0.0f ||
+							(Node->EffectiveClip && !Node->EffectiveClip->Contains(Point.GetX(), Point.GetY()))) continue;
+						const auto Inverse = Node->Transform.Inverse();
+						if (!Inverse) continue;
+						const auto Local = Inverse->Apply(Point);
+						if (!Node->Bounds.Contains(Local.GetX(), Local.GetY())) continue;
+						const auto Object = ObjectRegistry::Get().Lookup(Node->Object);
+						if (!Object || !Starter || Object->GetDataModel() != World ||
+							Object->FindFirstAncestorWhichIsA("StarterGui") != Starter) continue;
+						auto Bounds = PlaceGuiRect(Node->TransformedBounds, Placement);
+						if (Node->EffectiveClip)
+							Bounds = GuiRect::Intersect(Bounds, PlaceGuiRect(*Node->EffectiveClip, Placement)).value_or(GuiRect{});
+						Bounds = GuiRect::Intersect(Bounds, Placement.Bounds).value_or(GuiRect{});
+						return SerializeBoundedResponse(SuccessResponse(requestId, {
+							{"Object", JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Node->Object))},
+							{"Bounds", {{"X", Bounds.X}, {"Y", Bounds.Y}, {"Width", Bounds.Width}, {"Height", Bounds.Height}}},
+						}));
+					}
+				}
+				return SerializeBoundedResponse(SuccessResponse(requestId, {{"Object", nullptr}, {"Bounds", nullptr}}));
+			}
 
 			if (method == "ConfigureViewport") {
 				if (!HasOnlyFields(parameters, {"Width", "Height"}) ||
@@ -3089,6 +3950,8 @@ namespace gargantuan {
 			if (method == "CaptureViewport") {
 				if (!parameters.empty())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "CaptureViewport takes no parameters"));
+				if (GuiPreview && ViewportPresentationActive && ViewportLatestFrameMailbox && !ActivePlaySession)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportTransportActive", "Read the GUI preview from the active frame transport"));
 				if (ViewportWidth == 0 || ViewportHeight == 0)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportRequired", "ConfigureViewport must succeed first"));
 				try {
@@ -3110,9 +3973,7 @@ namespace gargantuan {
 						PlayIdentity = std::to_string(ActivePlaySession->GetId().Value);
 						Mode = "Play";
 					} else {
-						SynchronizeEditorViewportAssets(World, ViewportPublisher);
-						StepViewportSpatial();
-						LastViewportPublication = ViewportPublisher.Publish(*workspace, camera, ViewportWidth, ViewportHeight);
+						PublishEditViewport(*workspace, camera);
 					}
 					if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
 						(void)ViewportProjection.Apply(*LastViewportPublication);
@@ -3127,22 +3988,25 @@ namespace gargantuan {
 							frame.Width, frame.Height, frame.RgbPixels, timestamp
 						);
 						ViewportFrameNumber = sequence;
+						RecordGuiPreviewFrame(sequence);
 						return SerializeBoundedResponse(SuccessResponse(requestId, {
-							{"ViewportVersion", 1}, {"FrameNumber", sequence},
+							{"ViewportVersion", 1}, {"FrameNumber", sequence}, {"Generation", ViewportGeneration},
 							{"Width", frame.Width}, {"Height", frame.Height}, {"Format", "RGB8"},
 							{"Transport", "SharedMemoryRing"}, {"TransportVersion", SharedFrameRingLayout::Version},
 							{"Mode", Mode}, {"PlaySessionId", PlayIdentity},
 						}));
 					}
+					++ViewportFrameNumber;
+					RecordGuiPreviewFrame(ViewportFrameNumber);
 					return SerializeBoundedResponse(SuccessResponse(requestId, {
-						{"ViewportVersion", 1}, {"FrameNumber", ++ViewportFrameNumber},
+						{"ViewportVersion", 1}, {"FrameNumber", ViewportFrameNumber}, {"Generation", ViewportGeneration},
 						{"Width", frame.Width}, {"Height", frame.Height}, {"Format", "RGB8"},
 						{"Transport", "Base64"}, {"Encoding", "Base64"}, {"Pixels", EncodeBase64(frame.RgbPixels)},
 						{"Mode", Mode}, {"PlaySessionId", PlayIdentity},
 					}));
 				} catch (const std::exception &error) {
 					ViewportRenderer.reset();
-					ViewportPublisher.RequestFullResync();
+					ViewportPublisher->RequestFullResync();
 					LastViewportPublication.reset();
 					ViewportProjection.Clear();
 					if (ActivePlaySession) {
@@ -3157,15 +4021,15 @@ namespace gargantuan {
 			if (method == "PickViewport") {
 				if (ActivePlaySession)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "PlaySessionActive", "Runtime object selection is not available during Play"));
+				if (GuiPreview)
+					return SerializeBoundedResponse(ErrorResponse(requestId, "GuiPreviewActive", "Use PickGuiPreview while editing the GUI preview"));
 				if (!HasOnlyFields(parameters, {"X", "Y"}) || !parameters.contains("X") ||
 					!parameters["X"].is_number() || !parameters.contains("Y") || !parameters["Y"].is_number())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "PickViewport requires numeric X and Y"));
 				if (ViewportWidth == 0 || ViewportHeight == 0)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "ViewportRequired", "ConfigureViewport must succeed first"));
 				if (!LastViewportPublication) {
-					SynchronizeEditorViewportAssets(World, ViewportPublisher);
-					StepViewportSpatial();
-					LastViewportPublication = ViewportPublisher.Publish(*workspace, camera, ViewportWidth, ViewportHeight);
+					PublishEditViewport(*workspace, camera);
 				}
 				if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
 					(void)ViewportProjection.Apply(*LastViewportPublication);
@@ -3184,7 +4048,7 @@ namespace gargantuan {
 				if (!StudioSecurity.HasCapability(ScriptCapability::ReadDataModel))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "Snapshot access requires ReadDataModel"));
 				if (!World) return SerializeBoundedResponse(ErrorResponse(requestId, "NoProjectLoaded", "No project is loaded"));
-				auto snapshot = CaptureSnapshot(World);
+				auto snapshot = CaptureSnapshot(World, SnapshotAudience::Editor);
 				Cursor = snapshot.Cursor;
 				auto EncodedSnapshot = ParseGeneratedJson(SerializeSnapshot(snapshot), "Snapshot response");
 				AddEditorPropertyValues(EncodedSnapshot, StudioSecurity, World->GetObjectId());
@@ -3497,7 +4361,7 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(requestId, "Unauthorized", "SetAttribute requires MutateDataModel"));
 				if (!Cursor)
 					return SerializeBoundedResponse(ErrorResponse(requestId, "SnapshotRequired", "GetSnapshot must establish a cursor"));
-				if (!HasOnlyFields(parameters, {"Object", "Attribute", "Value", "TransactionId"}) ||
+				if (!HasOnlyFields(parameters, {"Object", "Attribute", "Value", "TransactionId", "ExpectedRevision"}) ||
 					!parameters.contains("Object") || !parameters.contains("Attribute") ||
 					!parameters["Attribute"].is_string() || !parameters.contains("Value"))
 					return SerializeBoundedResponse(ErrorResponse(requestId, "MalformedRequest", "SetAttribute fields are invalid"));
@@ -3508,6 +4372,9 @@ namespace gargantuan {
 				auto target = ObjectRegistry::Get().Lookup(object->ToObjectId());
 				if (!target || target->GetReplicationScopeId() != World->GetObjectId())
 					return SerializeBoundedResponse(ErrorResponse(requestId, "StaleObject", "Object is not live in the open project"));
+				if (HasRevisionConflict())
+					return SerializeBoundedResponse(ErrorResponse(requestId, "Conflict",
+						"The authoritative project revision changed before attribute mutation"));
 				std::optional<WireValue> attributeValue = std::move(*value);
 				if (std::holds_alternative<std::monostate>(*attributeValue)) attributeValue.reset();
 				auto mutation = Mutations.Apply(UpdateAttributeCommand{
@@ -3852,6 +4719,8 @@ namespace gargantuan {
 					Wake = std::min(Wake, NextViewportFrame);
 				if (ActivePlaySession && NextPlayStep != std::chrono::steady_clock::time_point{})
 					Wake = std::min(Wake, NextPlayStep);
+				if (TerrainAuthoring && TerrainAuthoring->Pending)
+					Wake = std::min(Wake, std::chrono::steady_clock::now() + std::chrono::milliseconds(16));
 				Queue->Changed.wait_until(Lock, Wake, [&] { return Queue->End || !Queue->Lines.empty(); });
 				if (!Queue->Lines.empty()) {
 					Pending = std::move(Queue->Lines.front());
@@ -3884,6 +4753,7 @@ namespace gargantuan {
 					return 1;
 				}
 			}
+			PumpTerrainAuthoring();
 			const auto Now = std::chrono::steady_clock::now();
 			if (ProcessObserver && Now >= NextObserver) {
 				try {

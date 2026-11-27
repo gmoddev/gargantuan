@@ -5,6 +5,21 @@ authority: non-normative
 
 # Delivery roadmap
 
+## Foundation 10B developer runtime
+
+The development branch builds on Foundation 9 merge `bf50b0987`. Acceptance
+requires consistent Instance table keys, Player-targeted delivery over the
+session mapping, bounded structured messages and buffers, tweened properties
+and ordinary script deadline diagnostics. Relay Rescue exercises the
+integrated APIs with two clients. The [qualification record](../Validation/Foundation10BDeveloperRuntime.md)
+identifies the source, affected subsystem gates and measured runtime costs.
+The [independent promotion review](../Validation/Foundation10BIndependentReview.md)
+records the reliable-dispatch correction, requalification and promotion decision.
+
+Provider-neutral persistence follows the [Engine handoff](GameplayPersistenceHandoff.md).
+The distributed Player package and the existing lifecycle assignments retain
+their own acceptance criteria.
+
 This roadmap optimizes for a dependable creator loop, not checkbox parity. Phases
 have exit tests; dates should be assigned only after Phase 0 measures build and
 defect throughput.
@@ -32,7 +47,7 @@ this documentation review, and the runtime suites were not rerun.
 | 2 | Partial; input, audio/animation, retained GUI, assets, Lighting/Sky and Windows packaging exist | Mesh collision, rendering breadth/performance and every minimum-game acceptance gate. |
 | 3 | Foundation3L core correctness qualified on draftPR6 | Deferred physical/provider deployment certification; authenticated admission before public hosting; broader release qualification. |
 | 4 | Partial; native Studio shell, docking, source editing/history, local Play and MCP exist | Two-way source sync, advanced authoring/language tooling, multi-client orchestration and plugin trust. |
-| 5 | Partial; Node and telemetry foundations exist | Durable backend storage, creator distribution, public operations, signing/provenance and external-creator qualification. |
+| 5 | Partial; Node, telemetry, and durable PostgreSQL storage exist. Foundation 11 adds a candidate Engine/Studio persistence consumer | Authenticated player binding, broad storage and query qualification, creator distribution, public operations, signing/provenance and external-creator qualification. |
 | 6 | Future, demand-led | Default-space 3M precedes semantic regions/topology; other expansion requires its own measured gates. |
 
 ### Subsystem status

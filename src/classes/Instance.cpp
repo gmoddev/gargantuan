@@ -2,6 +2,12 @@
 #include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/Player.hpp"
+#include "gargantuan/classes/PlayerGui.hpp"
+#include "gargantuan/classes/Terrain.hpp"
+#include "gargantuan/gui/PlayerGuiScope.hpp"
+#include "gargantuan/services/Players.hpp"
+#include "gargantuan/services/Workspace.hpp"
 #include "gargantuan/classes/ServiceProvider.hpp"
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
@@ -42,6 +48,11 @@
 
 namespace gargantuan {
 	namespace {
+		bool IsProtectedGuiReplicaHierarchy(const Instance &Object) {
+			return dynamic_cast<const DataModel *>(&Object) || dynamic_cast<const Players *>(&Object) ||
+				dynamic_cast<const Player *>(&Object) || dynamic_cast<const PlayerGui *>(&Object) ||
+				FindPlayerGuiScope(Object);
+		}
 		std::string InstanceClassName(const Instance *InstanceValue) {
 			auto *Definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(InstanceValue));
 			if (!Definition) return "Instance";
@@ -364,12 +375,36 @@ namespace gargantuan {
 	void Instance::Destroy() {
 		AssertAuthoritativeMutation("Instance::Destroy");
 		if (Destroyed || DestroyingState) return;
+		auto *TerrainValue = dynamic_cast<Terrain *>(this);
+		if (TerrainValue) {
+			const auto Owner = ParentReference.lock();
+			if (!Owner || !Owner->IsDestroying())
+				throw std::runtime_error("[Terrain:Ownership] Terrain retires with its Workspace");
+		}
+		if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(this);
+			WorkspaceValue && WorkspaceValue->GetTerrain() &&
+			GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core) {
+			const auto Owner = ParentReference.lock();
+			if (!Owner || !Owner->IsDestroying())
+				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace is engine-owned");
+		}
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
+			IsReplicaMaterialization() && IsProtectedGuiReplicaHierarchy(*this))
+			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
+		if (dynamic_cast<PlayerGui *>(this) &&
+			GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core) {
+			const auto Owner = ParentReference.lock();
+			if (Owner && !Owner->IsDestroying())
+				throw std::runtime_error("[Gui:Ownership] PlayerGui is owned by its Player lifecycle");
+		}
 		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated)
 			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
-		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
+		if (!TerrainValue)
+			if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
 		DestroyingState = true;
 		Destroyed = true;
+		if (TerrainValue) TerrainValue->RetireField();
 		auto dataModel = GetDataModel();
 		const auto objectId = GetObjectId();
 		const auto scope = GetReplicationScopeId();
@@ -379,7 +414,7 @@ namespace gargantuan {
 		CustomPropertyValues.clear();
 		AttributeChangedSignals.clear();
 		ObjectRegistry::Get().Invalidate(objectId);
-		if (scope.IsValid())
+		if (!TerrainValue && scope.IsValid())
 			ChangeJournal::Get().Commit(scope, objectId, PropertyUpdatedChange{"Destroyed", true, true});
 		if (auto Found = PropertyChangedSignals.find("Destroyed");
 			Found != PropertyChangedSignals.end() && Found->second) {
@@ -408,8 +443,8 @@ namespace gargantuan {
 			if (Signal) Signal->DisconnectAll();
 		}
 		PropertyChangedSignals.clear();
-		if (scope.IsValid()) ChangeJournal::Get().Commit(scope, objectId, ObjectDestroyedChange{});
-		if (dataModel) dataModel->AdvanceAuthoritativeRevision();
+		if (!TerrainValue && scope.IsValid()) ChangeJournal::Get().Commit(scope, objectId, ObjectDestroyedChange{});
+		if (!TerrainValue && dataModel) dataModel->AdvanceAuthoritativeRevision();
 		if (dataModel && dataModel.get() != this) {
 			OwningDataModel.reset();
 			dataModel->ReleaseInstance();
@@ -524,6 +559,7 @@ namespace gargantuan {
 	}
 
 	void Instance::MarkPersistenceSubtreeArchivable() {
+		if (dynamic_cast<Terrain *>(this)) return;
 		Archivable = true;
 		for (const auto &Child : Children) Child->MarkPersistenceSubtreeArchivable();
 	}
@@ -603,6 +639,7 @@ namespace gargantuan {
 				PropertyNames.reserve(Definition->AllProperties.size());
 				for (const auto &[Name, Property] : Definition->AllProperties)
 					if (Name != "Parent" && Name != "Name" && Name != "SourceVersion" &&
+						Name != "GuiTemplateSourceId" && Name != "GuiTemplateSourceDigest" && Name != "GuiTemplateSourceVersion" &&
 						!Property->Signal && Property->Read && Property->Write &&
 						Property->WritePermission != Enums::Permission::Never)
 						PropertyNames.push_back(Name);
@@ -645,6 +682,8 @@ namespace gargantuan {
 	}
 
 	void Instance::ValidatePropertyMutation(std::string_view propertyName, const std::any &value) const {
+		if (dynamic_cast<const Terrain *>(this))
+			throw std::runtime_error("[Terrain:Ownership] Terrain identity properties are engine-owned");
 		auto *property = const_cast<Instance *>(this)->FindProperty(std::string(propertyName));
 		if (!property) throw std::invalid_argument("Property does not exist");
 		if (!property->IsValueValid(value)) throw std::invalid_argument("Property validation failed");
@@ -659,6 +698,7 @@ namespace gargantuan {
 		const ScriptSecurityContext &securityContext
 	) {
 		if (Destroyed || DestroyingState) return MutationStatus::StaleObject;
+		if (dynamic_cast<Terrain *>(this)) return MutationStatus::ProtectedObject;
 		if (securityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		auto *property = FindProperty(std::string(propertyName));
@@ -676,6 +716,10 @@ namespace gargantuan {
 				auto Referenced = property->DecodeObjectReference(value);
 				if (Referenced) {
 					if (Referenced->GetDestroyed() || Referenced->IsDestroying()) return MutationStatus::StaleObject;
+					if (dynamic_cast<Terrain *>(Referenced.get()) &&
+						(property->PersistencePolicy == InstanceProperty::Persistence::Saved ||
+							property->ReplicationPolicy == InstanceProperty::Replication::FutureReplicated))
+						return MutationStatus::ValidationFailed;
 					if (propertyName != "Parent" && Referenced->GetReplicationScopeId() != GetReplicationScopeId())
 						return MutationStatus::ValidationFailed;
 				}
@@ -743,6 +787,7 @@ namespace gargantuan {
 		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		if (Destroyed || DestroyingState) return MutationStatus::StaleObject;
+		if (dynamic_cast<const Terrain *>(this)) return MutationStatus::ProtectedObject;
 		auto *Property = const_cast<Instance *>(this)->FindProperty(std::string(PropertyName));
 		if (!Property) return MutationStatus::InvalidProperty;
 		if (!Property->Write || Property->WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
@@ -774,6 +819,10 @@ namespace gargantuan {
 				Referenced = ObjectRegistry::Get().Lookup(Reference->Object.ToObjectId());
 				if (!Referenced || Referenced->GetDestroyed() || Referenced->IsDestroying())
 					return MutationStatus::StaleObject;
+				if (dynamic_cast<Terrain *>(Referenced.get()) &&
+					(Property->PersistencePolicy == InstanceProperty::Persistence::Saved ||
+						Property->ReplicationPolicy == InstanceProperty::Replication::FutureReplicated))
+					return MutationStatus::ValidationFailed;
 				auto *ReferencedClass = InstanceClassRegistry::GetDefinition(Referenced.get());
 				if (!ReferencedClass || !GetActiveRuntimeSchemaRegistry().IsClassDerivedFrom(
 						ReferencedClass->Id, *Property->ObjectReferenceClassSchemaId
@@ -836,6 +885,7 @@ namespace gargantuan {
 	) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
 		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (dynamic_cast<Terrain *>(this)) return MutationStatus::ProtectedObject;
 		if (securityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
@@ -909,6 +959,7 @@ namespace gargantuan {
 	) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
 		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (dynamic_cast<Terrain *>(this)) return MutationStatus::ProtectedObject;
 		if (securityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
@@ -1125,14 +1176,21 @@ namespace gargantuan {
 	}
 
 	void Instance::FireAncestryChanged(std::shared_ptr<Instance> child, std::shared_ptr<Instance> parent) {
+		if (child->ParentReference.lock() != parent) return;
+		const auto ExpectedParent = ParentReference.lock();
+		const auto Descendants = Children;
 		AncestryChanged->Fire({child, parent});
+		if (child->ParentReference.lock() != parent || ParentReference.lock() != ExpectedParent) return;
 		if (auto Found = PropertyChangedSignals.find("Parent");
 			Found != PropertyChangedSignals.end() && Found->second) {
 			auto Signal = Found->second;
 			Signal->Fire({});
+			if (child->ParentReference.lock() != parent || ParentReference.lock() != ExpectedParent) return;
 		}
-		for (auto &descendant : Children) {
-			descendant->FireAncestryChanged(child, parent);
+		for (const auto &Descendant : Descendants) {
+			if (child->ParentReference.lock() != parent || ParentReference.lock() != ExpectedParent) break;
+			if (!Descendant->GetDestroyed() && Descendant->ParentReference.lock().get() == this)
+				Descendant->FireAncestryChanged(child, parent);
 		}
 	}
 
@@ -1159,6 +1217,26 @@ namespace gargantuan {
 		if (newParent) newParent->AssertIsAlive();
 		auto oldParent = ParentReference.lock();
 		if (oldParent == newParent) return;
+		const bool IsTerrain = dynamic_cast<Terrain *>(this) != nullptr;
+		if (newParent && dynamic_cast<Terrain *>(newParent.get()))
+			throw std::runtime_error("[Terrain:Ownership] Terrain cannot contain Instances");
+		if (!DestroyingState) {
+			if (IsTerrain && (oldParent || !dynamic_cast<Workspace *>(newParent.get())))
+				throw std::runtime_error("[Terrain:Ownership] Terrain has one engine-owned Workspace parent");
+			if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(this);
+				WorkspaceValue && WorkspaceValue->GetTerrain())
+				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace cannot be reparented");
+		}
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client && IsReplicaMaterialization() &&
+			(IsProtectedGuiReplicaHierarchy(*this) ||
+				(newParent && (dynamic_cast<PlayerGui *>(newParent.get()) || FindPlayerGuiScope(*newParent)))))
+			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
+		if (dynamic_cast<PlayerGui *>(this) && !DestroyingState) {
+			const auto Owner = std::dynamic_pointer_cast<Player>(newParent);
+			if (!Owner || oldParent || Owner->GetPlayerGui() ||
+				GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core)
+				throw std::runtime_error("[Gui:Ownership] PlayerGui requires a unique engine-owned Player parent");
+		}
 		auto oldDataModel = GetDataModel();
 		auto newDataModel = newParent ? newParent->GetDataModel() : oldDataModel;
 		if (oldDataModel && newParent && !newDataModel)
@@ -1168,15 +1246,17 @@ namespace gargantuan {
 				"Cannot parent {} '{}' to {} '{}': target belongs to a different DataModel",
 				GetClassName(), Name, newParent->GetClassName(), newParent->GetName()
 			));
-		if (!DestroyingState) {
+		if (!DestroyingState && !IsTerrain) {
 			if (oldDataModel) oldDataModel->EnsureAuthoritativeRevisionAvailable();
 			if (newDataModel && newDataModel != oldDataModel) newDataModel->EnsureAuthoritativeRevisionAvailable();
 		}
 
 		std::shared_ptr<Instance> self = shared_from_this();
 		if (newParent == self) throw std::invalid_argument("An Instance cannot be parented to itself");
+		std::size_t ParentDepth = 0;
 		for (auto ancestor = newParent; ancestor; ancestor = ancestor->ParentReference.lock()) {
 			if (ancestor == self) throw std::invalid_argument("An Instance cannot be parented to its descendant");
+			++ParentDepth;
 		}
 		std::vector<std::shared_ptr<Instance>> subtree;
 		subtree.reserve(Children.size() + 1);
@@ -1195,11 +1275,9 @@ namespace gargantuan {
 		}
 		const auto oldScope = oldDataModel ? oldDataModel->GetObjectId() : ObjectId{};
 		bool FirstAdoption = !oldDataModel && newDataModel;
+		if (newParent && newDataModel && ParentDepth + SubtreeDepth > MaximumProtocolJsonDepth)
+			throw std::length_error("Cannot set Parent: hierarchy depth limit would be exceeded");
 		if (FirstAdoption) {
-			std::size_t ParentDepth = 0;
-			for (auto Current = newParent; Current; Current = Current->ParentReference.lock()) ++ParentDepth;
-			if (ParentDepth + SubtreeDepth > MaximumProtocolJsonDepth)
-				throw std::length_error("Cannot set Parent: hierarchy depth limit would be exceeded");
 			if (!newDataModel->CanAdoptInstances(subtree.size()))
 				throw std::length_error("Cannot set Parent: DataModel object-count limit would be exceeded");
 			std::unordered_set<const Instance *> SubtreeNodes;
@@ -1280,7 +1358,8 @@ namespace gargantuan {
 		}
 
 		const auto newParentId = newParent ? std::optional(newParent->GetObjectId()) : std::nullopt;
-		if (!DestroyingState) {
+		// This shell is recreated during Workspace bootstrap in each realm.
+		if (!DestroyingState && !IsTerrain) {
 			if (oldScope == newScope && newScope.IsValid()) {
 				ChangeJournal::Get().Commit(newScope, objectId, ObjectReparentedChange{newParentId});
 			} else {
@@ -1291,7 +1370,7 @@ namespace gargantuan {
 
 		if (DeferredNotifications) *DeferredNotifications = std::move(subtree);
 		else NotifyParentChanged(self, oldParent, newParent, subtree);
-		if (!DestroyingState) {
+		if (!DestroyingState && !IsTerrain) {
 			if (oldDataModel) oldDataModel->AdvanceAuthoritativeRevision();
 			if (newDataModel && newDataModel != oldDataModel) newDataModel->AdvanceAuthoritativeRevision();
 		}
@@ -1315,7 +1394,13 @@ namespace gargantuan {
 
 	void Instance::ClearAllChildren() {
 		auto children = Children;
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
+			std::ranges::any_of(children, [](const auto &Child) {
+				return Child->IsReplicaMaterialization() && IsProtectedGuiReplicaHierarchy(*Child);
+			}))
+			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
 		for (auto &child : children) {
+			if (dynamic_cast<Terrain *>(child.get())) continue;
 			child->Destroy();
 		}
 	}
@@ -1494,8 +1579,10 @@ namespace gargantuan {
 
 	int Instance::LEqual(lua_State *L, Instance *self) {
 		return InvokeNativeCallback(L, [L, self] {
-			auto Other = StackValue<std::shared_ptr<Instance>>::From(L, 2);
-			return StackValue<bool>::Push(L, self && Other && self->GetObjectId() == Other->GetObjectId());
+			const auto Other = StackValue<std::shared_ptr<Instance>>::From(L, 2);
+			// Both wrappers own their allocation. Comparing them must not publish
+			// detached objects or require authority to mutate the DataModel.
+			return StackValue<bool>::Push(L, self && self == Other.get());
 		});
 	}
 
@@ -1562,7 +1649,7 @@ namespace gargantuan {
 	std::shared_ptr<Instance> Instance::FindFirstChild(std::string name, std::optional<bool> recursive) {
 		for (const auto &child : Children) {
 			if (child->Name == name) return child;
-			if (recursive) {
+			if (recursive.value_or(false)) {
 				if (auto found = child->FindFirstChild(name, recursive)) return found;
 			}
 		};
@@ -1574,7 +1661,7 @@ namespace gargantuan {
 		if (!requested) return nullptr;
 		for (const auto &child : Children) {
 			if (InstanceClassRegistry::GetDefinition(child.get())->Id == requested->Id) return child;
-			if (recursive) {
+			if (recursive.value_or(false)) {
 				if (auto found = child->FindFirstChildOfClass(className, recursive)) return found;
 			}
 		};
@@ -1584,7 +1671,7 @@ namespace gargantuan {
 	std::shared_ptr<Instance> Instance::FindFirstChildWhichIsA(std::string className, std::optional<bool> recursive) {
 		for (const auto &child : Children) {
 			if (child->IsA(className)) return child;
-			if (recursive) {
+			if (recursive.value_or(false)) {
 				if (auto found = child->FindFirstChildWhichIsA(className, recursive)) return found;
 			}
 		};
@@ -1601,6 +1688,23 @@ namespace gargantuan {
 
 	std::shared_ptr<Instance> Instance::FindFirstDescendantWhichIsA(std::string className) {
 		return FindFirstChildWhichIsA(className, true);
+	}
+
+	bool Instance::IsDescendantOf(std::shared_ptr<Instance> Ancestor) {
+		for (auto Parent = ParentReference.lock(); Parent; Parent = Parent->ParentReference.lock())
+			if (Parent == Ancestor) return true;
+		return false;
+	}
+
+	bool Instance::IsAncestorOf(std::shared_ptr<Instance> Descendant) {
+		return Descendant && Descendant->IsDescendantOf(shared_from_this());
+	}
+
+	std::vector<std::shared_ptr<Instance>> Instance::GetAncestors() {
+		std::vector<std::shared_ptr<Instance>> Result;
+		for (auto Parent = ParentReference.lock(); Parent; Parent = Parent->ParentReference.lock())
+			Result.push_back(Parent);
+		return Result;
 	}
 
 	std::shared_ptr<Instance> Instance::FindFirstAncestor(std::string name) {

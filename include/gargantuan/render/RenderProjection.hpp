@@ -69,6 +69,7 @@ namespace gargantuan {
 	  public:
 		[[nodiscard]] RenderProjectionChanges Apply(const RenderSnapshot &Snapshot);
 		[[nodiscard]] RenderProjectionChanges Apply(const RenderPublication &Publication);
+		void ApplyViewportScene(const RenderViewportScene &Scene, const RenderProjection &Resources);
 		void Clear() noexcept;
 
 		[[nodiscard]] const RenderItem *GetItem(ObjectId Object) const;
@@ -89,7 +90,13 @@ namespace gargantuan {
 			static const RenderUiFrame Empty;
 			return Ui ? *Ui : Empty;
 		}
+		[[nodiscard]] RenderPublicationId GetUiPublicationId() const { return UiPublicationId; }
+		[[nodiscard]] const RenderViewportScenes &GetViewports() const {
+			static const RenderViewportScenes Empty;
+			return Viewports ? *Viewports : Empty;
+		}
 		[[nodiscard]] const std::unordered_map<ObjectId, RenderProjectedObject> &GetObjects() const { return Entries; }
+		[[nodiscard]] const std::vector<RenderProjectedObject> &GetTerrainDraws() const { return Terrain; }
 		// Mirrors GetObjects() iteration exactly until a structural publication changes it.
 		[[nodiscard]] const std::vector<RenderProjectedTraversal> &GetCompactTraversal() const;
 		[[nodiscard]] RenderSceneEnvelopeResult GetSceneEnvelope() const;
@@ -97,6 +104,7 @@ namespace gargantuan {
 
 	  private:
 		std::unordered_map<ObjectId, RenderProjectedObject> Entries;
+		std::vector<RenderProjectedObject> Terrain;
 		bool VisualAttachmentsComplete = true;
 		struct MeshEntry {
 			std::uint64_t TopologyRevision = 0;
@@ -129,5 +137,7 @@ namespace gargantuan {
 		RenderPublicationId LastPublicationId = InvalidRenderPublicationId;
 		RenderFrameState Frame;
 		std::shared_ptr<const RenderUiFrame> Ui;
+		RenderPublicationId UiPublicationId = InvalidRenderPublicationId;
+		std::shared_ptr<const RenderViewportScenes> Viewports;
 	};
 } // namespace gargantuan

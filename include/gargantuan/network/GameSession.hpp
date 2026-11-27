@@ -7,11 +7,13 @@
 #include "gargantuan/network/ReplicationCoordinator.hpp"
 #include "gargantuan/network/ReplicationRelevance.hpp"
 #include "gargantuan/network/ReliableServiceProfile.hpp"
+#include "gargantuan/network/RemoteManager.hpp"
 #include "gargantuan/network/Transport.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -21,10 +23,12 @@
 namespace gargantuan {
 	class DataModel;
 	class Engine;
+	class LuaSourceContainer;
 	class Player;
 }
 
 namespace gargantuan::network {
+	struct TerrainSessionData;
 	namespace detail {
 		class GameSessionTestAccess;
 	}
@@ -59,6 +63,10 @@ namespace gargantuan::network {
 		// Trusted startup-only client declaration of the canonical ordinary source
 		// class. It neither configures server funding nor changes the wire protocol.
 		bool DeclareNormalOrdinaryService = false;
+		// Native client host callback backed by trusted package code. GRPL only
+		// supplies a clone's source identity and regular structural properties.
+		std::function<bool(const std::shared_ptr<LuaSourceContainer> &)> HydratePlayerGuiCode;
+		std::shared_ptr<const TerrainSessionData> TerrainBootstrap;
 
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] static NetworkLimits DefaultLimits();
@@ -292,6 +300,8 @@ namespace gargantuan::network {
 		[[nodiscard]] std::shared_ptr<DataModel> GetClientDataModel() const;
 		[[nodiscard]] std::optional<ConnectionId> GetPrimaryConnection() const;
 		[[nodiscard]] std::shared_ptr<Player> GetAcceptedPlayer(ConnectionId Connection) const;
+		[[nodiscard]] std::shared_ptr<Player> ResolveRemotePlayer(const RemotePeerContext &Peer) const;
+		[[nodiscard]] std::optional<RemotePeerContext> ResolveRemotePeer(const Player &PlayerValue) const;
 		[[nodiscard]] std::vector<GameSessionPeerIdentity> GetPeerIdentities() const;
 		bool SetTrustedReplicationFocus(ConnectionId Connection, std::span<const glm::vec3> FocusPoints);
 

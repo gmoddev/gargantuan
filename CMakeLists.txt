@@ -273,7 +273,9 @@ option(GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS "Build the serialization baseli
 option(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE "Build the private Glaze codec evaluation targets" OFF)
 option(GARGANTUAN_WITH_GNS "Build the optional GameNetworkingSockets transport adapter" OFF)
 option(GARGANTUAN_WITH_NODE_CONTENT "Build the trusted GargantuanServer Node ContentStreaming adapter" OFF)
-set(GARGANTUAN_NODE_PROTOCOL_ROOT "" CACHE PATH "Path to gargantuan-node/protocol/proto for official Server Node content support")
+option(GARGANTUAN_WITH_NODE_PERSISTENCE "Build the trusted GargantuanServer Node DataStore adapter" OFF)
+option(GARGANTUAN_WITH_LOCAL_SQLITE "Build durable SQLite storage for local development profiles" OFF)
+set(GARGANTUAN_NODE_PROTOCOL_ROOT "" CACHE PATH "Path to gargantuan-node/protocol/proto for official Server Node support")
 option(GARGANTUAN_RUN_GRAPHICAL_PACKAGE_SMOKE "Run the packaged player smoke on a GPU-capable test host" OFF)
 set(GARGANTUAN_FILAMENT_ROOT "" CACHE PATH "External Filament SDK root for the experimental renderer benchmark")
 set(GARGANTUAN_WITH_FILAMENT OFF)
@@ -302,16 +304,19 @@ if(GARGANTUAN_WITH_GNS)
 	include(cmake/GameNetworkingSockets.cmake)
 endif()
 
-if(GARGANTUAN_WITH_NODE_CONTENT)
-	if(NOT EXISTS "${GARGANTUAN_NODE_PROTOCOL_ROOT}/content/v1/content.proto")
-		message(FATAL_ERROR
-			"GARGANTUAN_WITH_NODE_CONTENT requires GARGANTUAN_NODE_PROTOCOL_ROOT to name the canonical gargantuan-node protocol/proto directory")
-	endif()
+if(GARGANTUAN_WITH_NODE_CONTENT OR GARGANTUAN_WITH_NODE_PERSISTENCE)
 	find_package(Protobuf CONFIG QUIET)
 	if(NOT Protobuf_FOUND)
 		find_package(Protobuf REQUIRED)
 	endif()
 	find_package(gRPC CONFIG REQUIRED)
+endif()
+
+if(GARGANTUAN_WITH_NODE_CONTENT)
+	if(NOT EXISTS "${GARGANTUAN_NODE_PROTOCOL_ROOT}/content/v1/content.proto")
+		message(FATAL_ERROR
+			"GARGANTUAN_WITH_NODE_CONTENT requires GARGANTUAN_NODE_PROTOCOL_ROOT to name the canonical gargantuan-node protocol/proto directory")
+	endif()
 	set(GARGANTUAN_NODE_CONTENT_PROTO "${GARGANTUAN_NODE_PROTOCOL_ROOT}/content/v1/content.proto")
 	set(GARGANTUAN_NODE_CONTENT_GENERATED_ROOT "${CMAKE_CURRENT_BINARY_DIR}/generated/node-content")
 	set(GARGANTUAN_NODE_CONTENT_GENERATED_SOURCES
@@ -332,6 +337,57 @@ if(GARGANTUAN_WITH_NODE_CONTENT)
 		DEPENDS "${GARGANTUAN_NODE_CONTENT_PROTO}"
 		VERBATIM
 	)
+endif()
+
+if(GARGANTUAN_WITH_NODE_PERSISTENCE)
+	set(GARGANTUAN_NODE_PERSISTENCE_PROTO "${GARGANTUAN_NODE_PROTOCOL_ROOT}/datastore/v1/datastore.proto")
+	set(GARGANTUAN_NODE_COMMON_PROTO "${GARGANTUAN_NODE_PROTOCOL_ROOT}/common/v1/common.proto")
+	if(NOT EXISTS "${GARGANTUAN_NODE_PERSISTENCE_PROTO}" OR NOT EXISTS "${GARGANTUAN_NODE_COMMON_PROTO}")
+		message(FATAL_ERROR "Node persistence requires the canonical datastore/v1 and common/v1 protocols")
+	endif()
+	get_target_property(GARGANTUAN_PROTOBUF_INCLUDES protobuf::libprotobuf INTERFACE_INCLUDE_DIRECTORIES)
+	find_path(GARGANTUAN_PROTOBUF_WELL_KNOWN_TYPES google/protobuf/struct.proto
+		HINTS ${GARGANTUAN_PROTOBUF_INCLUDES} ${Protobuf_INCLUDE_DIRS} REQUIRED)
+	set(GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT "${CMAKE_CURRENT_BINARY_DIR}/generated/node-persistence")
+	set(GARGANTUAN_NODE_PERSISTENCE_GENERATED_SOURCES
+		"${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}/datastore/v1/datastore.pb.cc"
+		"${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}/datastore/v1/datastore.grpc.pb.cc"
+		"${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}/common/v1/common.pb.cc")
+	set(GARGANTUAN_NODE_PERSISTENCE_GENERATED_HEADERS
+		"${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}/datastore/v1/datastore.pb.h"
+		"${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}/datastore/v1/datastore.grpc.pb.h"
+		"${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}/common/v1/common.pb.h")
+	add_custom_command(
+		OUTPUT ${GARGANTUAN_NODE_PERSISTENCE_GENERATED_SOURCES} ${GARGANTUAN_NODE_PERSISTENCE_GENERATED_HEADERS}
+		COMMAND ${CMAKE_COMMAND} -E make_directory "${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}"
+		COMMAND protobuf::protoc
+			--proto_path "${GARGANTUAN_NODE_PROTOCOL_ROOT}"
+			--proto_path "${GARGANTUAN_PROTOBUF_WELL_KNOWN_TYPES}"
+			--cpp_out "${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}"
+			"${GARGANTUAN_NODE_PERSISTENCE_PROTO}" "${GARGANTUAN_NODE_COMMON_PROTO}"
+		COMMAND protobuf::protoc
+			--proto_path "${GARGANTUAN_NODE_PROTOCOL_ROOT}"
+			--proto_path "${GARGANTUAN_PROTOBUF_WELL_KNOWN_TYPES}"
+			--grpc_out "${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}"
+			--plugin=protoc-gen-grpc=$<TARGET_FILE:gRPC::grpc_cpp_plugin>
+			"${GARGANTUAN_NODE_PERSISTENCE_PROTO}"
+		DEPENDS "${GARGANTUAN_NODE_PERSISTENCE_PROTO}" "${GARGANTUAN_NODE_COMMON_PROTO}"
+		VERBATIM
+	)
+endif()
+
+if(GARGANTUAN_WITH_LOCAL_SQLITE)
+	include(FetchContent)
+	enable_language(C)
+	FetchContent_Declare(gargantuan_sqlite_source
+		URL https://www.sqlite.org/2026/sqlite-amalgamation-3540100.zip
+		URL_HASH SHA3_256=92281c86e2957f9b9305890f9ac04204caa7b677cc868dc326d942689df28e30
+		DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+		TLS_VERIFY TRUE)
+	FetchContent_MakeAvailable(gargantuan_sqlite_source)
+	add_library(gargantuan_sqlite STATIC "${gargantuan_sqlite_source_SOURCE_DIR}/sqlite3.c")
+	target_include_directories(gargantuan_sqlite PUBLIC "${gargantuan_sqlite_source_SOURCE_DIR}")
+	target_compile_definitions(gargantuan_sqlite PRIVATE SQLITE_THREADSAFE=1 SQLITE_OMIT_LOAD_EXTENSION)
 endif()
 
 option(
@@ -385,6 +441,10 @@ list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/network/Gam
 include(cmake/Manifold.cmake)
 add_library(gargantuan_core OBJECT ${GARGANTUAN_SOURCES})
 target_link_libraries(gargantuan_core PUBLIC GargantuanManifold)
+if(GARGANTUAN_WITH_LOCAL_SQLITE)
+	target_link_libraries(gargantuan_core PUBLIC gargantuan_sqlite)
+	target_compile_definitions(gargantuan_core PUBLIC GARGANTUAN_WITH_LOCAL_SQLITE=1)
+endif()
 if(GARGANTUAN_WORK_TRACE)
 	target_compile_definitions(gargantuan_core PUBLIC GARGANTUAN_WORK_TRACE=1)
 endif()
@@ -418,6 +478,18 @@ if(GARGANTUAN_WITH_NODE_CONTENT)
 		PRIVATE gRPC::grpc++ protobuf::libprotobuf)
 	target_link_libraries(gargantuan_server_host PRIVATE gargantuan_node_content_provider)
 	target_compile_definitions(gargantuan_server_host PRIVATE GARGANTUAN_WITH_NODE_CONTENT=1)
+endif()
+if(GARGANTUAN_WITH_NODE_PERSISTENCE)
+	add_library(gargantuan_node_persistence_provider STATIC
+		"src/host/server/NodePersistenceProvider.cpp"
+		${GARGANTUAN_NODE_PERSISTENCE_GENERATED_SOURCES}
+		${GARGANTUAN_NODE_PERSISTENCE_GENERATED_HEADERS})
+	target_include_directories(gargantuan_node_persistence_provider PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/src" "${GARGANTUAN_NODE_PERSISTENCE_GENERATED_ROOT}")
+	target_link_libraries(gargantuan_node_persistence_provider PUBLIC gargantuan_core
+		PRIVATE gRPC::grpc++ protobuf::libprotobuf)
+	target_link_libraries(gargantuan_server_host PRIVATE gargantuan_node_persistence_provider)
+	target_compile_definitions(gargantuan_server_host PRIVATE GARGANTUAN_WITH_NODE_PERSISTENCE=1)
 endif()
 add_executable(gargantuan_server "src/server/ServerMain.cpp")
 set_target_properties(gargantuan_server PROPERTIES OUTPUT_NAME "GargantuanServer")
@@ -501,7 +573,7 @@ if(GARGANTUAN_WITH_GNS)
 	endif()
 endif()
 set(GARGANTUAN_NODE_SERVER_RUNTIME_ARGUMENTS)
-if(GARGANTUAN_WITH_NODE_CONTENT AND WIN32)
+if((GARGANTUAN_WITH_NODE_CONTENT OR GARGANTUAN_WITH_NODE_PERSISTENCE) AND WIN32)
 	list(APPEND GARGANTUAN_NODE_SERVER_RUNTIME_ARGUMENTS
 		"-DGARGANTUAN_OPTIONAL_RUNTIME_FILES=$<JOIN:$<TARGET_RUNTIME_DLLS:gargantuan_server>,|>")
 	if(DEFINED VCPKG_INSTALLED_DIR AND DEFINED VCPKG_TARGET_TRIPLET)
@@ -585,10 +657,9 @@ if(MSVC)
 	target_compile_options(gargantuan_core PUBLIC /EHsc)
 endif()
 
-# GCC 13+ rejects members named after their own type (ie. ScrptEngine's
-# ThreadEngine)
+# GCC 13+ needs this option for Engine headers that expose established member names.
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-	target_compile_options(gargantuan_core PRIVATE -Wno-changes-meaning)
+	target_compile_options(gargantuan_core PUBLIC -Wno-changes-meaning)
 endif()
 
 target_include_directories(gargantuan_core PUBLIC
@@ -686,6 +757,7 @@ target_link_libraries(gargantuan_core
 		Luau.Config
 		Tracy::TracyClient
 	PRIVATE
+		Luau.VM.Internals
 		nlohmann_json
 )
 
@@ -710,6 +782,36 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+	foreach(TerrainTest IN ITEMS
+		"tests/terrain/TerrainFieldTests.cpp"
+		"tests/terrain/TerrainCoordinatorTests.cpp"
+		"tests/terrain/TerrainRenderTests.cpp"
+		"tests/terrain/TerrainRuntimeTests.cpp"
+		"tests/terrain/lod/TerrainVisualDensityRender.cpp"
+		"tests/terrain/storage/HeightColumnQualification.cpp"
+		"tests/terrain/surface/TerrainSurfaceTests.cpp"
+		"tests/terrain/physics/TerrainPhysicsStageTests.cpp"
+		"tests/terrain/metadata/ActiveChunkRegistryTests.cpp"
+		"tests/terrain/codec/ChunkCodecTests.cpp"
+		"tests/terrain/codec/TerrainManifestTests.cpp"
+		"tests/terrain/codec/TerrainPersistenceTests.cpp")
+		get_filename_component(TerrainName "${TerrainTest}" NAME_WE)
+		string(TOLOWER "gargantuan_${TerrainName}" TerrainTarget)
+		add_executable("${TerrainTarget}" "${TerrainTest}")
+		target_include_directories("${TerrainTarget}" PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_link_libraries("${TerrainTarget}" PRIVATE gargantuan_core)
+		add_test(NAME "${TerrainTarget}" COMMAND "${TerrainTarget}")
+		set_tests_properties("${TerrainTarget}" PROPERTIES LABELS "terrain;headless" TIMEOUT 60)
+	endforeach()
+	add_executable(gargantuan_terrainlodqualification "tests/terrain/lod/TerrainLodQualification.cpp")
+	target_include_directories(gargantuan_terrainlodqualification PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_terrainlodqualification PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_terrainlodqualification COMMAND gargantuan_terrainlodqualification --compare-indexed)
+	set_tests_properties(gargantuan_terrainlodqualification PROPERTIES LABELS "terrain;headless" TIMEOUT 60)
+	add_executable(gargantuan_terrain_lod_offscreen EXCLUDE_FROM_ALL "tests/terrain/lod/TerrainLodOffscreen.cpp")
+	target_include_directories(gargantuan_terrain_lod_offscreen PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_terrain_lod_offscreen PRIVATE gargantuan_core)
+	add_dependencies(gargantuan_terrain_lod_offscreen gargantuan_shaders)
 	add_executable(gargantuan_gas_document_tests "tests/GasDocumentTests.cpp")
 	target_link_libraries(gargantuan_gas_document_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_gas_document COMMAND gargantuan_gas_document_tests)
@@ -999,13 +1101,32 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_interaction_foundation_benchmark PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_entitlement_service_tests "tests/EntitlementServiceTests.cpp")
 	target_link_libraries(gargantuan_entitlement_service_tests PRIVATE gargantuan_core nlohmann_json)
+	add_executable(gargantuan_persistence_runtime_tests
+		"tests/PersistenceRuntimeTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
+	target_link_libraries(gargantuan_persistence_runtime_tests PRIVATE gargantuan_core)
+	target_compile_definitions(gargantuan_persistence_runtime_tests PRIVATE
+		GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_executable(gargantuan_local_persistence_provider_tests "tests/LocalPersistenceProviderTests.cpp")
+	target_link_libraries(gargantuan_local_persistence_provider_tests PRIVATE gargantuan_core)
+	if(GARGANTUAN_WITH_NODE_PERSISTENCE)
+		target_compile_definitions(gargantuan_persistence_runtime_tests PRIVATE GARGANTUAN_WITH_NODE_PERSISTENCE=1)
+		target_include_directories(gargantuan_persistence_runtime_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_link_libraries(gargantuan_persistence_runtime_tests PRIVATE gargantuan_node_persistence_provider)
+		add_executable(gargantuan_node_persistence_provider_tests "tests/NodePersistenceProviderTests.cpp")
+		target_include_directories(gargantuan_node_persistence_provider_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_link_libraries(gargantuan_node_persistence_provider_tests PRIVATE gargantuan_node_persistence_provider)
+		add_test(NAME gargantuan_node_persistence_provider COMMAND gargantuan_node_persistence_provider_tests)
+		set_tests_properties(gargantuan_node_persistence_provider PROPERTIES LABELS "persistence;node;headless" TIMEOUT 30)
+	endif()
 	target_compile_definitions(gargantuan_entitlement_service_tests PRIVATE
 		GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 	)
 	add_executable(gargantuan_entitlement_provider_benchmark "tests/EntitlementProviderBenchmark.cpp")
 	target_link_libraries(gargantuan_entitlement_provider_benchmark PRIVATE gargantuan_core nlohmann_json)
-	add_executable(gargantuan_gui_foundation_tests "tests/GuiFoundationTests.cpp")
+	add_executable(gargantuan_gui_foundation_tests "tests/GuiFoundationTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
 	target_link_libraries(gargantuan_gui_foundation_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_viewport_frame_tests "tests/ViewportFrameTests.cpp")
+	target_link_libraries(gargantuan_viewport_frame_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_first_complete_game_tests "tests/FirstCompleteGameTests.cpp")
 	target_link_libraries(gargantuan_first_complete_game_tests PRIVATE gargantuan_core nlohmann_json)
 	target_compile_definitions(gargantuan_first_complete_game_tests PRIVATE
@@ -1278,6 +1399,8 @@ if(BUILD_TESTING)
 		GARGANTUAN_GAMEPLAY_SAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/GameplayFoundation7")
 	add_test(NAME gargantuan_gameplay_relay_sample COMMAND gargantuan_gameplay_sample_tests)
 	set_tests_properties(gargantuan_gameplay_relay_sample PROPERTIES LABELS "networking;runtime;sample" TIMEOUT 45)
+	add_test(NAME gargantuan_gameplay_relay_custom_character COMMAND gargantuan_gameplay_sample_tests --custom-character)
+	set_tests_properties(gargantuan_gameplay_relay_custom_character PROPERTIES LABELS "networking;runtime;sample" TIMEOUT 45)
 	add_test(NAME gargantuan_gas_relay_rescue
 		COMMAND ${CMAKE_COMMAND}
 			-DPACKAGER=$<TARGET_FILE:gargantuan_packager>
@@ -1296,6 +1419,8 @@ if(BUILD_TESTING)
 		target_link_libraries(gargantuan_gameplay_allocation_workload PRIVATE gargantuan_gns_transport)
 		target_link_libraries(gargantuan_gameplay_sample_tests PRIVATE gargantuan_gns_transport)
 		add_test(NAME gargantuan_gameplay_possession_gns COMMAND gargantuan_game_session_tests --generic-possession-gns)
+		add_test(NAME gargantuan_terrain_session_gns COMMAND gargantuan_game_session_tests --terrain-gns)
+		set_tests_properties(gargantuan_terrain_session_gns PROPERTIES LABELS "terrain;networking;transport" TIMEOUT 20 RUN_SERIAL TRUE)
 		set_tests_properties(gargantuan_gameplay_possession_gns PROPERTIES LABELS "networking;runtime;security;gns" TIMEOUT 45)
 		add_test(NAME gargantuan_gameplay_relay_sample_gns COMMAND gargantuan_gameplay_sample_tests --gns)
 		set_tests_properties(gargantuan_gameplay_relay_sample_gns PROPERTIES LABELS "networking;runtime;sample;gns" TIMEOUT 45)
@@ -1611,8 +1736,11 @@ if(BUILD_TESTING)
 			gargantuan_interaction_foundation_tests
 			gargantuan_interaction_foundation_benchmark
 			gargantuan_entitlement_service_tests
+			gargantuan_persistence_runtime_tests
+			gargantuan_local_persistence_provider_tests
 			gargantuan_entitlement_provider_benchmark
 			gargantuan_gui_foundation_tests
+			gargantuan_viewport_frame_tests
 			gargantuan_first_complete_game_tests
 			gargantuan_packaging_tests
 			gargantuan_packaging_editor_host_tests
@@ -1776,9 +1904,14 @@ if(BUILD_TESTING)
 	add_test(NAME gargantuan_interaction_foundation_benchmark_smoke
 		COMMAND gargantuan_interaction_foundation_benchmark --quick)
 	add_test(NAME gargantuan_entitlement_service COMMAND gargantuan_entitlement_service_tests)
+	add_test(NAME gargantuan_persistence_runtime COMMAND gargantuan_persistence_runtime_tests)
+	add_test(NAME gargantuan_local_persistence_provider COMMAND gargantuan_local_persistence_provider_tests)
+	set_tests_properties(gargantuan_persistence_runtime gargantuan_local_persistence_provider
+		PROPERTIES LABELS "persistence;runtime;headless" TIMEOUT 60)
 	add_test(NAME gargantuan_entitlement_provider_benchmark_smoke
 		COMMAND gargantuan_entitlement_provider_benchmark --quick)
 	add_test(NAME gargantuan_gui_foundation COMMAND gargantuan_gui_foundation_tests)
+	add_test(NAME gargantuan_viewport_frame COMMAND gargantuan_viewport_frame_tests)
 	add_test(NAME gargantuan_first_complete_game COMMAND gargantuan_first_complete_game_tests)
 	add_test(NAME gargantuan_packaging COMMAND gargantuan_packaging_tests)
 	add_test(NAME gargantuan_packaging_editor_host COMMAND gargantuan_packaging_editor_host_tests)

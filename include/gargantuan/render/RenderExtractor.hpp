@@ -23,9 +23,13 @@
 
 namespace gargantuan {
 	class AttachmentMesh;
+	class AnimationRuntime;
+	class AssetService;
 	class SemanticSpatialResolver;
 	class Camera;
+	class ViewportFrame;
 	class WorldRoot;
+	namespace terrain { struct RenderState; }
 
 	struct RenderCameraInput {
 		glm::vec3 Position{0.0f};
@@ -43,6 +47,13 @@ namespace gargantuan {
 		glm::vec3 up,
 		float verticalFieldOfView = 70.0f
 	);
+	// Main-only extraction. Camera, asset resources and poses are resolved before
+	// the immutable scene crosses the renderer boundary.
+	[[nodiscard]] std::optional<RenderViewportScene> ExtractViewportScene(
+		const ViewportFrame &Viewport, AssetService &Assets, const AnimationRuntime *Animation,
+		std::uint32_t Width, std::uint32_t Height
+	);
+	[[nodiscard]] bool SameViewportScene(const RenderViewportScene &Left, const RenderViewportScene &Right);
 
 	class RenderExtractor {
 	  public:
@@ -92,6 +103,10 @@ namespace gargantuan {
 		[[nodiscard]] bool HasUiFrame(ObjectId Source, std::uint64_t SourceGeneration) const {
 			return UiSource == Source && UiSourceGeneration == SourceGeneration;
 		}
+		void SetViewportScenes(std::shared_ptr<const RenderViewportScenes> Scenes);
+		void SetTerrainRenderState(std::shared_ptr<const terrain::RenderState> State) {
+			CurrentTerrain = std::move(State);
+		}
 		void SetUiTextureChanges(
 			std::vector<RenderTextureCreate> Creates,
 			std::vector<RenderTextureUpdate> Updates,
@@ -114,6 +129,9 @@ namespace gargantuan {
 		static constexpr std::size_t MaximumVisualTraversal = 131072;
 		static constexpr std::size_t MaximumVisualAncestry = 64;
 		static constexpr std::size_t MaximumVisualAssetDependencies = 258;
+		std::shared_ptr<const terrain::RenderState> CurrentTerrain;
+		std::shared_ptr<const terrain::RenderState> PublishedTerrain;
+		std::weak_ptr<const terrain::RenderState> SuppressedTerrainVariants;
 		struct VisualDependency {
 			std::vector<ObjectId> Sources;
 			std::vector<std::string> Assets;
@@ -182,6 +200,8 @@ namespace gargantuan {
 		bool HasPublishedEnvironment = false;
 		std::shared_ptr<const RenderUiFrame> PendingUi;
 		std::shared_ptr<const RenderUiFrame> CommittedUi = std::make_shared<const RenderUiFrame>();
+		std::shared_ptr<const RenderViewportScenes> CommittedViewports;
+		bool ViewportsChanged = false;
 		ObjectId UiSource;
 		std::uint64_t UiSourceGeneration = 0;
 		std::vector<RenderTextureCreate> PendingTextureCreates;

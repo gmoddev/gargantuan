@@ -42,6 +42,9 @@ enum class WorkPhase : std::size_t {
 	SnapshotValidation, SnapshotConstruction, SnapshotParenting, SnapshotProperties,
 	RenderDraw, HostFramePacing,
 	AudioReconcile, AudioMix,
+	ViewportExtract, ViewportDraw,
+	TweenStep, RemoteEncode, RemoteDecode, InstanceWrap,
+	PersistenceSubmit, PersistencePoll, PersistencePump,
 	Count
 };
 
@@ -71,7 +74,10 @@ inline constexpr std::array<std::string_view, static_cast<std::size_t>(WorkPhase
 	"ReplicaLiveCreate", "ReplicaLiveParent", "ReplicaLiveOperations", "ReplicaRetirement", "ReplicaNotifications", "ReplicaPreflightRelease",
 	"SnapshotValidation", "SnapshotConstruction", "SnapshotParenting", "SnapshotProperties",
 	"RenderDraw", "HostFramePacing",
-	"AudioReconcile", "AudioMix"
+	"AudioReconcile", "AudioMix",
+	"ViewportExtract", "ViewportDraw",
+	"TweenStep", "RemoteEncode", "RemoteDecode", "InstanceWrap",
+	"PersistenceSubmit", "PersistencePoll", "PersistencePump"
 };
 
 struct WorkDuration {

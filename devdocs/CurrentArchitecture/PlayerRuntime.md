@@ -112,6 +112,10 @@ invent a local player. Constructing a runtime `Engine` creates exactly one
 parents it under `Players`, and fires `PlayerAdded`. `GetPlayers()` returns live
 players in deterministic identity order.
 
+Local Play and session players receive a runtime-owned `PlayerGui` before
+`PlayerAdded`. GUI provisioning and respawn policy are documented in
+[StarterGui and PlayerGui](PlayerGui.md).
+
 `PlayerId` is gameplay identity. It is not an EditorHost connection ID,
 transport peer ID, socket, authentication identity, or object address. No
 current code connects `Player` to gargantuan-node, PlayerAuth, matchmaking, or
@@ -119,9 +123,10 @@ replication ownership. A separate native-only, immutable `PlayerIdentity`
 (`Provider`, `Subject`) seam now supplies EntitlementService checks. Local Play
 initializes `(local, player-1)`; a future authenticated server bootstrap may
 initialize the same engine-owned type. Luau cannot submit or mutate it.
-Use `PlayerId` to key per-player Luau state within one runtime. A property,
-method, or signal can return a fresh userdata wrapper for the same Player.
-Those wrappers compare equal, while Luau table keys use raw userdata identity.
+Use the Player itself as the key for session-local Luau state. A signal,
+property, or hierarchy lookup in the same VM returns the same live userdata.
+Remove strong dictionary entries on `PlayerRemoving`. Rejoining creates a
+new Player lifetime with its own key.
 
 `Player.Character` is nullable and accepts any live canonical `Character` in
 the same DataModel that is not already assigned as another Player's Character

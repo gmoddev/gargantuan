@@ -116,6 +116,10 @@ them in scope rather than silently selecting one source.
 
 ## Current architecture routing
 
+- [Terrain Foundation 1 development implementation](../../devdocs/CurrentArchitecture/TerrainFoundation1.md)
+  describes world-owned terrain, private active metadata, and development
+  qualification boundaries. [Terrain ownership decision](../adr/TerrainFoundation1.md).
+
 - [Cross-foundation package spatial integration](../../devdocs/CurrentArchitecture/CrossFoundationPackageSpatialIntegration.md)
   records the accepted producer/consumer composition being implemented and
   qualified; its dependency ledger preserves exact geometry/streaming sources.
@@ -140,6 +144,7 @@ The following documents describe recently implemented, source-verified slices:
 - [Persistent input actions](../../devdocs/CurrentArchitecture/InputActions.md)
 - [Entitlement service](../../devdocs/CurrentArchitecture/EntitlementService.md)
 - [Backend Provider Integration Foundation 1](../../devdocs/CurrentArchitecture/BackendProviderIntegration1.md)
+- [Foundation 11 gameplay persistence](../../devdocs/CurrentArchitecture/GameplayPersistence.md)
 - [Renderer backend boundary](../../devdocs/CurrentArchitecture/RendererBackendBoundary.md)
 - [Renderer Foundation 2 accepted architecture](../../devdocs/CurrentArchitecture/RendererFoundation2.md)
 - [Renderer Foundation 2C final backend decision](../../devdocs/CurrentArchitecture/RendererFoundation2C.md)
@@ -176,6 +181,7 @@ The following documents describe recently implemented, source-verified slices:
 - [GAS Foundation 1 qualification](../../devdocs/Validation/GASFoundation1.md)
 - [GAS and Gameplay 7 integration and Studio handoff](../../devdocs/Validation/GasGameplayIntegration.md)
 - [Engine Foundation 8 capability inventory and scope](EngineFoundation8Inventory.md)
+- [Foundation 9 runtime presentation and creator integration](Foundation9Presentation.md)
 - [Protected GAS export proposal](../adr/GAS-Protected-Exports.md)
 - [Script security](../../devdocs/CurrentArchitecture/ScriptSecurity.md)
 - [SourceMount and FileLink compatibility](../../devdocs/CurrentArchitecture/SourceMount.md)
@@ -191,6 +197,11 @@ These files are candidates for gradual migration into `docs/architecture/` and
 a goal; each migration must verify claims against current code and tests.
 
 ## Accepted and future direction
+
+- The proposed [First-class planar Mirror ADR](../adr/PlanarMirror.md) defines
+  the finite surface, clipped reflected camera, rendering budget, and Studio
+  workflow for a future campaign. Foundation 9 supplies shared offscreen
+  infrastructure through [ViewportFrame](../../devdocs/CurrentArchitecture/ViewportFrameFoundation9.md).
 
 - [Gargantuan physical readiness profile](../../tools/physical-qualifier/docs/PROTOCOL.md)
   retains project-specific probe/capture/evidence policy; generic coordination is

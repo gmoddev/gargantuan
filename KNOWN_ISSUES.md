@@ -1,10 +1,48 @@
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `1c2aa9c5f0bfc0e93c148d7c161398272af221f1765264fc700837f1f888bdf6`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `a9a47a9040a20204f6374a4913074456ff19e3256ecdeb4be3b38cb5b532eea9`.
 
 # Known issues
 
 This file tracks verified current defects and engineering gaps that are useful
 to contributors but do not belong in the feature roadmap. An entry remains
 open until its resolution criteria are implemented and verified.
+
+## Terrain campaign development entries
+
+| Issue | Disposition |
+| --- | --- |
+| Native provider failure after terrain field commit | Normal validation and provider denial retain the old revision. If a provider violates owned-body retirement during final installation, the field revision may already have advanced. Terrain edit readiness fails and physics stepping pauses. A neutral staged provider interface and fault recovery remain open. |
+| CPU render readiness precedes GPU installation | Native collision and immutable render values can be ready before a frame uploads and draws the resource. Vulkan fixtures cover normal publication, retention and retirement. GPU reset recovery and many-view frame budgets remain open. |
+| Multiplayer profile remains bounded | Windows and Linux loopback Development packages cover revisioned regions, bilateral collision readiness, live edits, late join and reconnect. Multihost audience policy, faster or larger possessed actors beyond the measured envelope, and sustained world-scale edit churn remain open. |
+| Mixed visual LOD and Studio interaction need wider qualification | The guarded opt-in path passed native Windows Vulkan camera sweeps and a bounded fine restore. EditorHost brush authority and headless Studio controls passed. The full pinned WinUI workflow and simultaneous multi-view performance remain open. |
+
+[Terrain campaign ledger](devdocs/Validation/TerrainCampaign.md)
+
+## Foundation 10B development entries
+
+The November 24 strategic reconciliation at `0195d658d` records the original
+observations. These dispositions apply to the 10B development branch.
+[Qualification record](devdocs/Validation/Foundation10BDeveloperRuntime.md)
+[Independent promotion review](devdocs/Validation/Foundation10BIndependentReview.md)
+
+| Review issue | Implementation and qualification |
+| --- | --- |
+| KI-LUAU-001, Instance keys | The development branch interns wrappers. The independent review candidate also makes detached equality side-effect free. Windows Foundation tests cover both, and GameSession tests at `0ea0b4a04` verified the replicated Player as a dictionary key across callbacks. |
+| KI-NET-001, Player addressing | Implemented and covered on the development branch. Player targeting and explicit submission outcomes use the server's current session mapping. The two-client session and real-GNS Relay cases passed at `0ea0b4a04`. |
+| KI-LUAU-002, execution budget | The independent candidate latches expiry through the outer gameplay entry. The configurable deadline still applies at VM execution safepoints. Per-frame aggregate work, native call interruption, VM allocation limits and general continuation retirement remain open. |
+| Reliable remote callback order | Resolved on the independent 10B candidate at `39b747402`. Per-peer FIFOs keep their ordering across pump exhaustion and the outbound dependency queue preserves same-stream event and request order. Permanent regressions cover reentry, retirement, sustained saturation, simulated delivery and two-client GNS. |
+
+Public multiplayer package confidentiality remains a separate release gate.
+
+## Foundation 11 persistence entries
+
+| Issue | Disposition |
+| --- | --- |
+| Game scripts lack access to Node DataStore | The Foundation 11 candidate adds a server-only Engine API, a native Node adapter, and local development providers. The qualification record tracks separate Engine, Node and Studio evidence. |
+| A write can commit before its acknowledgement is lost | The public outcome is `UnknownOutcome`. The sample reconciles a record-local reward marker without retrying an uncertain mutation. General mutation idempotency remains open. |
+| DocumentStore query scans and decodes candidates | Open. PostgreSQL caps candidate collections. Engine's bounded pages constrain the reply. Indexed query pushdown requires proven result, order and cursor parity. |
+| A GameSession Player lacks a production authenticated profile key | Open. Runtime and transport IDs are unsuitable for persistent accounts. Verified provider identity must be bound before gameplay admission, then exposed as an opaque server-side profile key. |
+
+See the [Foundation 11 qualification and handoffs](devdocs/Validation/Foundation11Persistence.md).
 
 ## KI-ANIM-001: Preview capture can reject a resized frame
 

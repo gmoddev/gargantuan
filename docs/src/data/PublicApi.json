@@ -966,6 +966,49 @@
       "Signals": []
     },
     {
+      "Name": "DataStoreService",
+      "Kind": "Service",
+      "Source": "assets/services/DataStoreService.luau",
+      "SourceSha256": "32cad0999bccdd99b2562e1caadb5aaedc77ed5a00432811e012887e2e2211bb",
+      "Description": "Submits bounded persistence work to the server's configured provider.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "ServicePolicy": "ServerOnly",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [
+        {
+          "Name": "CreateArray",
+          "Description": "Creates a document array that retains its type when empty.",
+          "AsLuau": true,
+          "RequiredCapability": "PersistenceAccess",
+          "LuauSignature": "(self: DataStoreService) -> { any }"
+        },
+        {
+          "Name": "GetDocumentStore",
+          "Description": "Gets a named collection for structured documents.",
+          "AsLuau": true,
+          "RequiredCapability": "PersistenceAccess",
+          "LuauSignature": "(self: DataStoreService, Name: string) -> { GetAsync: (any, string, number?) -> any, PutAsync: (any, string, { [string]: any }, string?, number?) -> any, DeleteAsync: (any, string, string?, number?) -> any, QueryAsync: (any, { [string]: any }, number?) -> any, GetCapabilities: (any) -> { KeyValue: boolean, Documents: boolean, DocumentQueries: boolean } }"
+        },
+        {
+          "Name": "GetKeyValueStore",
+          "Description": "Gets a named store for native buffer values.",
+          "AsLuau": true,
+          "RequiredCapability": "PersistenceAccess",
+          "LuauSignature": "(self: DataStoreService, Name: string) -> { GetAsync: (any, string, number?) -> any, PutAsync: (any, string, buffer, string?, number?) -> any, DeleteAsync: (any, string, string?, number?) -> any, GetCapabilities: (any) -> { KeyValue: boolean, Documents: boolean, DocumentQueries: boolean } }"
+        },
+        {
+          "Name": "GetNull",
+          "Description": "Returns the sentinel for a stored document null.",
+          "AsLuau": true,
+          "RequiredCapability": "PersistenceAccess",
+          "LuauSignature": "(self: DataStoreService) -> unknown"
+        }
+      ],
+      "Signals": []
+    },
+    {
       "Name": "DeformableBody",
       "Kind": "Class",
       "Source": "assets/classes/DeformableBody.luau",
@@ -1983,7 +2026,7 @@
       "Name": "Instance",
       "Kind": "Class",
       "Source": "assets/classes/Instance.luau",
-      "SourceSha256": "abe97266e6f2924ccf0c6232f0a9b2549af0710144521c40e47a6f99698d164a",
+      "SourceSha256": "23eb3894ddbbc52bd8b1e15cd557b515d2c6f4bf5865571b873f73014d21b28e",
       "Description": "Abstract class for all instances which can be part of the DataModel",
       "Extends": null,
       "Abstract": true,
@@ -2038,7 +2081,7 @@
       "Methods": [
         {
           "Name": "ClearAllChildren",
-          "Description": "Unparents all direct children of this instance",
+          "Description": "Destroys the direct children present at the start of the call, including their subtrees",
           "RequiredCapability": "MutateDataModel"
         },
         {
@@ -2106,6 +2149,11 @@
           "Returns": "t.Instance()"
         },
         {
+          "Name": "GetAncestors",
+          "Description": "Returns a snapshot of the current parent chain, nearest parent first",
+          "Returns": "t.Array(t.Instance())"
+        },
+        {
           "Name": "GetAttribute",
           "Description": "Returns a bounded runtime attribute or nil",
           "AsLuau": true,
@@ -2154,6 +2202,18 @@
           "Name": "IsA",
           "Description": "Whether this instance derives from the specified class",
           "Params": "{ p(\"className\", t.String) }",
+          "Returns": "t.Bool"
+        },
+        {
+          "Name": "IsAncestorOf",
+          "Description": "Tests whether descendant currently belongs below this instance. Self is excluded.",
+          "Params": "{ p(\"descendant\", t.Instance()) }",
+          "Returns": "t.Bool"
+        },
+        {
+          "Name": "IsDescendantOf",
+          "Description": "Tests whether ancestor occurs on this instance's current parent chain. Self is excluded.",
+          "Params": "{ p(\"ancestor\", t.Instance()) }",
           "Returns": "t.Bool"
         },
         {
@@ -2795,13 +2855,49 @@
       "Name": "LuaSourceContainer",
       "Kind": "Class",
       "Source": "assets/classes/LuaSourceContainer.luau",
-      "SourceSha256": "41bf85477109af2f5593c0534e61d07c865b33a8e99f03a5b5cdc17859309135",
+      "SourceSha256": "ab81271f7b7e03dae670060f8b08cdfb0875b33649cd1658a8672c5f79d425b3",
       "Description": "Abstract class for compiling Lua bytecode",
       "Extends": "Instance",
       "Abstract": true,
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
+        {
+          "Name": "GuiTemplateSourceDigest",
+          "Description": "Engine-owned digest of the trusted StarterGui source bytes bound to this clone.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "OverrideRead": "GetGuiTemplateSourceDigest",
+          "OverrideWrite": "SetGuiTemplateSourceDigest",
+          "Replicated": true,
+          "Editable": false,
+          "ReadLevel": "Engine",
+          "WriteLevel": "Engine"
+        },
+        {
+          "Name": "GuiTemplateSourceId",
+          "Description": "Engine-owned provenance for a PlayerGui clone of a packaged StarterGui source.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "OverrideRead": "GetGuiTemplateSourceId",
+          "OverrideWrite": "SetGuiTemplateSourceId",
+          "Replicated": true,
+          "Editable": false,
+          "ReadLevel": "Engine",
+          "WriteLevel": "Engine"
+        },
+        {
+          "Name": "GuiTemplateSourceVersion",
+          "Description": "Engine-owned SourceVersion for the trusted StarterGui source bound to this clone.",
+          "Type": "t.Integer",
+          "Unmodified": "0",
+          "OverrideRead": "GetGuiTemplateSourceVersion",
+          "OverrideWrite": "SetGuiTemplateSourceVersion",
+          "Replicated": true,
+          "Editable": false,
+          "ReadLevel": "Engine",
+          "WriteLevel": "Engine"
+        },
         {
           "Name": "Source",
           "Description": "Authoritative Luau source code",
@@ -2944,7 +3040,7 @@
       "Name": "Player",
       "Kind": "Class",
       "Source": "assets/classes/Player.luau",
-      "SourceSha256": "1e6fd048472f9f3d747494bf66ea4beeb42f106da930acf2ad5b41d37d58eb72",
+      "SourceSha256": "2e9a68bf8f123300c321f3fef873505972acde44701a8bbfe8e7a112230e0427",
       "Description": "A gameplay player identity whose lifetime is independent from transport connections.",
       "Extends": "Instance",
       "Abstract": false,
@@ -2960,6 +3056,14 @@
           "OverrideWrite": "SetCharacter",
           "Replicated": true,
           "MaterializationDependency": "Hard"
+        },
+        {
+          "Name": "PlayerGui",
+          "Description": "The runtime-owned screen interface container for this player.",
+          "Type": "t.Optional(t.Instance(\"PlayerGui\"))",
+          "Unmodified": "std::nullopt",
+          "Writable": false,
+          "OverrideRead": "GetPlayerGui"
         },
         {
           "Name": "PlayerId",
@@ -3020,6 +3124,20 @@
           "Description": "Fired synchronously so replaceable Luau assembly policy can create a character."
         }
       ]
+    },
+    {
+      "Name": "PlayerGui",
+      "Kind": "Class",
+      "Source": "assets/classes/PlayerGui.luau",
+      "SourceSha256": "9fb1fdaa94d065f18d5d198f2e529828c3c7951ae5ed1bdc68700226e80464a8",
+      "Description": "The runtime-owned screen interface container for one player.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [],
+      "Signals": []
     },
     {
       "Name": "Players",
@@ -3411,7 +3529,7 @@
       "Name": "RemoteEventBase",
       "Kind": "Class",
       "Source": "assets/classes/RemoteEventBase.luau",
-      "SourceSha256": "df79821d29266badd9ea91c01e657a1677671782fb00aafb52b234c17a095866",
+      "SourceSha256": "5b58ee8a9f30a6ba42e1d8e1648b5871e3fb3e5e8a714949b1aa229c5164c060",
       "Description": "Internal base for bounded remote events",
       "Extends": "RemoteBase",
       "Abstract": true,
@@ -3428,8 +3546,17 @@
           "WriteLevel": "Never"
         },
         {
+          "Name": "OnPlayerEvent",
+          "Description": "Fires on the server with the current sending Player followed by the arguments",
+          "Type": "t.RemoteSignal",
+          "Unmodified": "std::shared_ptr<BaseSignal>{}",
+          "OverrideRead": "GetOnPlayerEvent",
+          "Writable": false,
+          "WriteLevel": "Never"
+        },
+        {
           "Name": "OnServerEvent",
-          "Description": "Fires for a validated client event with provisional peer context",
+          "Description": "Fires on the server with the sender's peer context followed by the arguments",
           "Type": "t.RemoteSignal",
           "Unmodified": "std::shared_ptr<BaseSignal>{}",
           "OverrideRead": "GetOnServerEvent",
@@ -3446,15 +3573,33 @@
         },
         {
           "Name": "FireClient",
-          "Description": "Sends bounded arguments from a server to one provisional peer identity",
+          "Description": "Submits to one current Player or to an explicit peer slot and generation",
           "AsLuau": true,
-          "LuauSignature": "(self: RemoteEventBase, peerSlot: number, peerGeneration: number, ...RemoteValue) -> ()"
+          "LuauSignature": "((self: RemoteEventBase, Target: Player, ...RemoteValue) -> ()) & ((self: RemoteEventBase, PeerSlot: number, PeerGeneration: number, ...RemoteValue) -> ())"
         },
         {
           "Name": "FireServer",
           "Description": "Sends bounded arguments from a client to its server",
           "AsLuau": true,
           "LuauSignature": "(self: RemoteEventBase, ...RemoteValue) -> ()"
+        },
+        {
+          "Name": "TryFireAllClients",
+          "Description": "Returns accepted and rejected counts plus rejected counts by reason code",
+          "AsLuau": true,
+          "LuauSignature": "(self: RemoteEventBase, ...RemoteValue) -> (number, number, {[string]: number})"
+        },
+        {
+          "Name": "TryFireClient",
+          "Description": "Returns local admission and a reason code for submission to one Player or explicit peer",
+          "AsLuau": true,
+          "LuauSignature": "((self: RemoteEventBase, Target: Player, ...RemoteValue) -> (boolean, string)) & ((self: RemoteEventBase, PeerSlot: number, PeerGeneration: number, ...RemoteValue) -> (boolean, string))"
+        },
+        {
+          "Name": "TryFireServer",
+          "Description": "Returns local admission and a reason code for submission to the current server",
+          "AsLuau": true,
+          "LuauSignature": "(self: RemoteEventBase, ...RemoteValue) -> (boolean, string)"
         }
       ],
       "Signals": []
@@ -3463,7 +3608,7 @@
       "Name": "RemoteFunction",
       "Kind": "Class",
       "Source": "assets/classes/RemoteFunction.luau",
-      "SourceSha256": "a84f30723a42ccc9c57495fae9df47094742b9fa3650e4cd58983d4e0181b6d7",
+      "SourceSha256": "def72dcd4d0a4f207ce593caac0c3b71aa7a4c2e4e57e28f2123c4f9b1a8b1e9",
       "Description": "Bounded reliable request and terminal response",
       "Extends": "RemoteBase",
       "Abstract": false,
@@ -3475,13 +3620,13 @@
           "Name": "InvokeClient",
           "Description": "Suspends only the calling server coroutine until one client returns",
           "AsLuau": true,
-          "LuauSignature": "(self: RemoteFunction, peerSlot: number, peerGeneration: number, ...RemoteValue) -> ...RemoteValue"
+          "LuauSignature": "((self: RemoteFunction, Target: Player, ...RemoteValue) -> ...RemoteValue) & ((self: RemoteFunction, PeerSlot: number, PeerGeneration: number, ...RemoteValue) -> ...RemoteValue)"
         },
         {
           "Name": "InvokeClientWithTimeout",
           "Description": "Invokes one client with a finite caller-selected deadline",
           "AsLuau": true,
-          "LuauSignature": "(self: RemoteFunction, peerSlot: number, peerGeneration: number, timeoutSeconds: number, ...RemoteValue) -> ...RemoteValue"
+          "LuauSignature": "((self: RemoteFunction, Target: Player, TimeoutSeconds: number, ...RemoteValue) -> ...RemoteValue) & ((self: RemoteFunction, PeerSlot: number, PeerGeneration: number, TimeoutSeconds: number, ...RemoteValue) -> ...RemoteValue)"
         },
         {
           "Name": "InvokeServer",
@@ -3502,10 +3647,28 @@
           "LuauSignature": "(self: RemoteFunction, callback: (...RemoteValue) -> ...RemoteValue) -> ()"
         },
         {
+          "Name": "SetPlayerHandler",
+          "Description": "Installs the server request callback with the current Player as its first argument",
+          "AsLuau": true,
+          "LuauSignature": "(self: RemoteFunction, Callback: (Player, ...RemoteValue) -> ...RemoteValue) -> ()"
+        },
+        {
           "Name": "SetServerHandler",
-          "Description": "Installs the server request callback for this runtime-only session",
+          "Description": "Installs the server request callback with peer context as its first argument",
           "AsLuau": true,
           "LuauSignature": "(self: RemoteFunction, callback: (RemotePeer, ...RemoteValue) -> ...RemoteValue) -> ()"
+        },
+        {
+          "Name": "TryInvokeClient",
+          "Description": "Invokes one Player or explicit peer with a deadline and a boolean before results or failure details",
+          "AsLuau": true,
+          "LuauSignature": "((self: RemoteFunction, Target: Player, TimeoutSeconds: number, ...RemoteValue) -> (boolean, ...RemoteValue)) & ((self: RemoteFunction, PeerSlot: number, PeerGeneration: number, TimeoutSeconds: number, ...RemoteValue) -> (boolean, ...RemoteValue))"
+        },
+        {
+          "Name": "TryInvokeServer",
+          "Description": "Invokes the server with an explicit deadline and a boolean before results or failure details",
+          "AsLuau": true,
+          "LuauSignature": "(self: RemoteFunction, TimeoutSeconds: number, ...RemoteValue) -> (boolean, ...RemoteValue)"
         }
       ],
       "Signals": []
@@ -4165,6 +4328,20 @@
       "Signals": []
     },
     {
+      "Name": "StarterGui",
+      "Kind": "Service",
+      "Source": "assets/services/StarterGui.luau",
+      "SourceSha256": "b4bd5eb3d38570c3fd6d0e64ba9dae17ef15520c2d128699b342b82cda3aec1c",
+      "Description": "Provides authored screen interface templates for new players.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "ServicePolicy": "ServerOnly",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [],
+      "Signals": []
+    },
+    {
       "Name": "Tags",
       "Kind": "Service",
       "Source": "assets/services/Tags.luau",
@@ -4408,6 +4585,28 @@
         }
       ],
       "Methods": [],
+      "Signals": []
+    },
+    {
+      "Name": "TweenService",
+      "Kind": "Service",
+      "Source": "assets/services/TweenService.luau",
+      "SourceSha256": "e782ce4cddbbd0135d5401b38eff9f43b554d799391edea335fea5aab23f039e",
+      "Description": "Creates runtime tweens of writable properties on live Instances.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [
+        {
+          "Name": "Create",
+          "Description": "Validates and captures a bounded table of end values. Playback snapshots initial values when Play starts.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: TweenService, target: Instance, info: TweenInfo, goals: { [string]: any }) -> Tween"
+        }
+      ],
       "Signals": []
     },
     {
@@ -4712,6 +4911,52 @@
           "Description": "Fired when the application window gains focus"
         }
       ]
+    },
+    {
+      "Name": "ViewportFrame",
+      "Kind": "Class",
+      "Source": "assets/classes/ViewportFrame.luau",
+      "SourceSha256": "4114197792eaf2c19c1edfe208016b54236692374be6ad6ec5c1e8e6c90414e4",
+      "Description": "Composes a local 3D presentation scene into a GUI rectangle.",
+      "Extends": "GuiObject",
+      "Abstract": false,
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [
+        {
+          "Name": "CurrentCamera",
+          "Description": "Camera inside this ViewportFrame's presentation subtree.",
+          "Type": "t.Optional(t.Instance(\"Camera\"))",
+          "Unmodified": "std::nullopt",
+          "OverrideRead": "GetCurrentCamera",
+          "OverrideWrite": "SetCurrentCamera",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Camera"
+        },
+        {
+          "Name": "MaxUpdateRate",
+          "Description": "Maximum presentation scene updates per second when content is changing.",
+          "Type": "t.Float",
+          "Unmodified": "30.0f",
+          "Range": "{ minimum = 1, maximum = 60 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Behavior"
+        },
+        {
+          "Name": "RenderScale",
+          "Description": "Requested fraction of the physical GUI size used to render the preview.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0.25, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Appearance"
+        }
+      ],
+      "Methods": [],
+      "Signals": []
     },
     {
       "Name": "WeldConstraint",
@@ -5183,6 +5428,7 @@
       "Path": "include/gargantuan/classes/Instance.hpp",
       "Types": [
         "DataModel",
+        "Instance",
         "StackValue"
       ]
     },
@@ -5242,8 +5488,15 @@
         "Character",
         "CharacterRetirement",
         "CharacterWriteSource",
+        "GuiResetRequest",
         "Player",
         "Players"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/classes/PlayerGui.hpp",
+      "Types": [
+        "PlayerGui"
       ]
     },
     {
@@ -5268,7 +5521,8 @@
       "Path": "include/gargantuan/classes/RemoteBase.hpp",
       "Types": [
         "RemoteBase",
-        "RemoteManager"
+        "RemoteManager",
+        "RemoteManagerRole"
       ]
     },
     {
@@ -5374,7 +5628,12 @@
     },
     {
       "Path": "include/gargantuan/classes/Tween.hpp",
-      "Types": []
+      "Types": [
+        "Goal",
+        "Instance",
+        "Script",
+        "TweenRuntime"
+      ]
     },
     {
       "Path": "include/gargantuan/classes/UIListLayout.hpp",
@@ -5392,6 +5651,12 @@
       "Path": "include/gargantuan/classes/UnreliableSequencedRemoteEvent.hpp",
       "Types": [
         "UnreliableSequencedRemoteEvent"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/classes/ViewportFrame.hpp",
+      "Types": [
+        "ViewportFrame"
       ]
     },
     {
@@ -5587,8 +5852,10 @@
       "Types": [
         "AnimationPreviewJob",
         "EditorHost",
+        "GuiPreviewState",
         "PackageJob",
-        "SemanticSpatialResolver"
+        "SemanticSpatialResolver",
+        "Workspace"
       ]
     },
     {
@@ -5614,6 +5881,7 @@
     {
       "Path": "include/gargantuan/editor/PlaySession.hpp",
       "Types": [
+        "IPersistenceProvider",
         "PlayDiagnostic",
         "PlaySession",
         "PlaySessionId",
@@ -5736,11 +6004,13 @@
     {
       "Path": "include/gargantuan/gui/GuiRuntime.hpp",
       "Types": [
+        "AnimationRuntime",
         "DataModel",
         "GuiObject",
         "GuiPointerAction",
         "GuiPointerInput",
         "GuiRuntime",
+        "GuiRuntimeMode",
         "Impl",
         "RenderPublisher"
       ]
@@ -5763,6 +6033,15 @@
         "GuiTextGlyph",
         "GuiTransform",
         "GuiViewportConfiguration"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/gui/PlayerGuiScope.hpp",
+      "Types": [
+        "Instance",
+        "LuaSourceContainer",
+        "Player",
+        "PlayerGui"
       ]
     },
     {
@@ -5887,6 +6166,7 @@
         "GameSessionStatus",
         "GameSessionTestAccess",
         "Implementation",
+        "LuaSourceContainer",
         "Player"
       ]
     },
@@ -5975,6 +6255,7 @@
       "Types": [
         "Implementation",
         "Instance",
+        "Player",
         "RemoteInvocation",
         "RemoteManager",
         "RemoteManagerRole",
@@ -5999,7 +6280,18 @@
       "Path": "include/gargantuan/network/RemoteSignal.hpp",
       "Types": [
         "RemoteSignal",
-        "RemoteSignalPayload"
+        "RemoteSignalPayload",
+        "RemoteSignalSender"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/network/RemoteValue.hpp",
+      "Types": [
+        "RemoteArray",
+        "RemoteBuffer",
+        "RemoteDictionary",
+        "RemoteDictionaryEntry",
+        "RemoteValue"
       ]
     },
     {
@@ -6147,6 +6439,7 @@
         "ContentUnit",
         "DataModel",
         "GamePayload",
+        "LuaSourceContainer",
         "PackageBuildRequest",
         "PackageBuildResult",
         "PackageBuilder",
@@ -6162,6 +6455,43 @@
         "Project",
         "RuntimePackagePayload",
         "RuntimeSchemaRegistry"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/persistence/LocalPersistenceProvider.hpp",
+      "Types": [
+        "DurableLocalPersistenceConfiguration",
+        "LocalPersistenceLimits"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/persistence/PersistenceProvider.hpp",
+      "Types": [
+        "IPersistenceProvider",
+        "PersistenceCapabilities",
+        "PersistenceComparison",
+        "PersistenceDocumentField",
+        "PersistenceDocumentValue",
+        "PersistenceFilter",
+        "PersistenceOperation",
+        "PersistenceOrder",
+        "PersistenceQuery",
+        "PersistenceRecord",
+        "PersistenceRequest",
+        "PersistenceResult",
+        "PersistenceStatus",
+        "PersistenceStoreKind"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/persistence/PersistenceRuntime.hpp",
+      "Types": [
+        "DataModel",
+        "PersistenceHandle",
+        "PersistenceResultBudget",
+        "PersistenceRuntime",
+        "Script",
+        "State"
       ]
     },
     {
@@ -6385,6 +6715,8 @@
     {
       "Path": "include/gargantuan/render/RenderExtractor.hpp",
       "Types": [
+        "AnimationRuntime",
+        "AssetService",
         "AttachmentMesh",
         "Camera",
         "PublishedAssetMesh",
@@ -6396,6 +6728,7 @@
         "RenderPublisher",
         "RenderPublisherProfile",
         "SemanticSpatialResolver",
+        "ViewportFrame",
         "VisualDependency",
         "WorldRoot"
       ]
@@ -6453,6 +6786,8 @@
         "RenderUiVertex",
         "RenderUpdateDomain",
         "RenderVertex",
+        "RenderViewportObject",
+        "RenderViewportScene",
         "alignas"
       ]
     },
@@ -6472,6 +6807,7 @@
       "Types": [
         "BaseRenderer",
         "HeadlessRenderer",
+        "PublicationMode",
         "RenderAnimationVisibilityFeedback",
         "RendererCapabilities"
       ]
@@ -6552,7 +6888,8 @@
       "Path": "include/gargantuan/runtime/EngineProviderConfiguration.hpp",
       "Types": [
         "EngineProviderConfiguration",
-        "IEntitlementProvider"
+        "IEntitlementProvider",
+        "IPersistenceProvider"
       ]
     },
     {
@@ -6731,6 +7068,10 @@
       ]
     },
     {
+      "Path": "include/gargantuan/scripting/ExecutionBudget.hpp",
+      "Types": []
+    },
+    {
       "Path": "include/gargantuan/scripting/ModuleResolution.hpp",
       "Types": [
         "Instance",
@@ -6744,11 +7085,14 @@
     {
       "Path": "include/gargantuan/scripting/ScriptEngine.hpp",
       "Types": [
+        "IPersistenceProvider",
         "ModuleScript",
+        "PersistenceRuntime",
         "RemoteFunction",
         "Script",
         "ScriptEngine",
-        "SignalConnection"
+        "SignalConnection",
+        "TweenRuntime"
       ]
     },
     {
@@ -6870,6 +7214,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/services/DataStoreService.hpp",
+      "Types": [
+        "DataStoreService"
+      ]
+    },
+    {
       "Path": "include/gargantuan/services/EntitlementService.hpp",
       "Types": [
         "EntitlementProviderMetrics",
@@ -6939,6 +7289,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/services/StarterGui.hpp",
+      "Types": [
+        "StarterGui"
+      ]
+    },
+    {
       "Path": "include/gargantuan/services/Tags.hpp",
       "Types": [
         "Tags"
@@ -6946,7 +7302,13 @@
     },
     {
       "Path": "include/gargantuan/services/TweenService.hpp",
-      "Types": []
+      "Types": [
+        "Completion",
+        "DataModel",
+        "ScriptEngine",
+        "TweenRuntime",
+        "TweenService"
+      ]
     },
     {
       "Path": "include/gargantuan/services/UserInputService.hpp",

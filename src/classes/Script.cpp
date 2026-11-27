@@ -1,4 +1,5 @@
 #include "gargantuan/classes/Script.hpp"
+#include "gargantuan/scripting/ExecutionBudget.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 
 #include "gargantuan/scripting/ScriptSecurity.hpp"
@@ -21,8 +22,8 @@ namespace gargantuan {
 		if (Status == ScriptStatus::Disabled && enabled) {
 			Status = ScriptStatus::Idle;
 		} else if (Status != ScriptStatus::Disabled && !enabled) {
-			Cleanup();
 			Status = ScriptStatus::Disabled;
+			Cleanup();
 		}
 		NotifyPropertyCommitted("Enabled");
 	}
@@ -34,7 +35,12 @@ namespace gargantuan {
 		}
 		if (Thread && ThreadReference != LUA_NOREF && ThreadReference != LUA_REFNIL) {
 			auto L = lua_mainthread(Thread);
-			ScriptEngine::Get(L)->UntrackManagedScriptThread(Thread);
+			auto *Engine = ScriptEngine::Get(L);
+			// A queued task owns its own reference to the main coroutine.
+			// A deferred cleanup still retires this coroutine after a restart to Idle.
+			if (CleanupAfterResume || Status == ScriptStatus::Disabled || GetDestroyed() || IsDestroying())
+				(void)Engine->Threads.CancelPendingTasks(L, Thread);
+			Engine->UntrackManagedScriptThread(Thread);
 			lua_unref(L, ThreadReference);
 		}
 		ThreadReference = LUA_NOREF;
@@ -102,7 +108,7 @@ namespace gargantuan {
 		Resuming = true;
 		int status;
 		try {
-			status = lua_resume(RunningThread, L, 0);
+			status = ResumeGameplay(RunningThread, L, 0);
 		} catch (...) {
 			Resuming = false;
 			if (CleanupAfterResume) Cleanup();

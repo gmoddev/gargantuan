@@ -33,11 +33,13 @@ namespace gargantuan {
 		std::uint32_t Height,
 		std::uint64_t AuthoringRevision,
 		AssetProjectSnapshot Assets,
-		bool AudioEnabled
+		bool AudioEnabled,
+		std::shared_ptr<IPersistenceProvider> Persistence,
+		const InstanceSerialization::TerrainSceneAdmission &AdmitTerrain
 	) : Id(SessionId), State(PlaySessionState::Starting), LaunchAuthoringRevision(AuthoringRevision) {
 		if (Id.Value == 0 || AuthoringRevision == 0) throw std::invalid_argument("Play session identity and revision must be nonzero");
 		std::istringstream Input(std::move(LaunchContents));
-		auto Deserialized = InstanceSerialization::Deserialize(Format, Input);
+		auto Deserialized = InstanceSerialization::Deserialize(Format, Input, AdmitTerrain);
 		if (!Deserialized.Ok || !Deserialized.Instance || !Deserialized.Instance->IsA("DataModel")) {
 			State = PlaySessionState::Failed;
 			throw std::runtime_error("Play launch snapshot could not construct a DataModel");
@@ -55,8 +57,12 @@ namespace gargantuan {
 			throw std::runtime_error("Play launch snapshot has no canonical AssetService");
 		}
 		RuntimeAssets->LoadProjectAssetSnapshot(Assets);
-		RuntimeRenderer = std::make_unique<HeadlessRenderer>(Vector2(Width, Height));
+		// EditorHost owns the SDL device. This CPU-only renderer still produces
+		// the complete visual publications its offscreen consumer needs.
+		RuntimeRenderer = std::make_unique<HeadlessRenderer>(Vector2(Width, Height),
+			HeadlessRenderer::PublicationMode::DeferredGpuPresentation);
 		EngineProviderConfiguration Providers{.AudioEnabled = AudioEnabled};
+		Providers.Persistence = std::move(Persistence);
 		RuntimeEngine = std::make_unique<Engine>(
 			RuntimeWorld,
 			RuntimeRenderer.get(),

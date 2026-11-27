@@ -1511,6 +1511,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/GameplayPersistence.md",
+      "Purpose": "Gameplay persistence",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/api/networking-and-persistence.mdx"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/GnsPacketSequenceAttribution3L.md",
       "Purpose": "KI-008 packet sequence attribution",
       "LastMeaningfulUpdate": {
@@ -2293,6 +2306,27 @@
         "src/services/Players.cpp",
         "tests/FoundationTests.cpp",
         "tests/PlayerRuntimeTests.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/PlayerGui.md",
+      "Purpose": "StarterGui and PlayerGui",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/classes/PlayerGui.luau",
+        "assets/services/StarterGui.luau",
+        "src/classes/Player.cpp",
+        "src/gui/GuiRuntime.cpp",
+        "src/network/GameSession.cpp",
+        "src/network/ReplicationCoordinator.cpp",
+        "src/network/ReplicationRelevance.cpp",
+        "src/packaging/PackageBuilder.cpp",
+        "src/services/Players.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -3819,6 +3853,37 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/TweenRuntime.md",
+      "Purpose": "Property tween runtime",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/services/TweenService.luau",
+        "src/classes/Tween.cpp",
+        "src/scripting/ScriptEngine.cpp",
+        "src/services/TweenService.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/ViewportFrameFoundation9.md",
+      "Purpose": "ViewportFrame in Foundation 9",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/VpsPhysicalPreflight3L.md",
       "Purpose": "Foundation 3L existing VPS infrastructure preflight",
       "LastMeaningfulUpdate": {
@@ -4088,6 +4153,19 @@
         "src/network/GameSession.cpp",
         "src/network/ReliableByteAdmission.hpp",
         "src/network/ReliableServiceProfile.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/FutureArchitecture/GameplayPersistenceHandoff.md",
+      "Purpose": "Provider-neutral gameplay persistence",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -4514,6 +4592,45 @@
         "assets/Roboto-Regular.ttf",
         "assets/collection-beacon.gltf",
         "assets/collection-tone.wav"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/Foundation10BDeveloperRuntime.md",
+      "Purpose": "Foundation 10B developer runtime qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/Foundation10BIndependentReview.md",
+      "Purpose": "Foundation 10B independent promotion review",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/Foundation11Persistence.md",
+      "Purpose": "Foundation 11 persistence qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -4974,6 +5091,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/PlanarMirror.md",
+      "Purpose": "First-class planar Mirror",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-24",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/developing/render-extraction.mdx"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/architecture/EngineFoundation8Inventory.md",
       "Purpose": "Engine Foundation 8 capability inventory",
       "LastMeaningfulUpdate": null,
@@ -4981,6 +5114,19 @@
       "RelevantSourceSubsystem": [
         "src/content/docs/developing/editor-host.mdx",
         "src/data/PublicApi.json"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/architecture/Foundation9Presentation.md",
+      "Purpose": "Foundation 9 runtime presentation and creator integration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5130,6 +5276,7 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/animation/AnimationTrack.cpp",
+        "src/classes/Tween.cpp",
         "src/datatypes/Axes.cpp",
         "src/datatypes/CFrame.cpp",
         "src/datatypes/Color3.cpp",
@@ -5742,6 +5889,19 @@
       },
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/Foundation11Persistence/README.md",
+      "Purpose": "Persistent quest profile",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/api/networking-and-persistence.mdx"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",

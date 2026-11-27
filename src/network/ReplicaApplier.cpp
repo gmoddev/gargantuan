@@ -10,6 +10,7 @@
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
 
 #include <algorithm>
@@ -272,6 +273,12 @@ namespace gargantuan::network {
 		if (!FollowingSequence)
 			return {ReplicaApplyStatus::SemanticRejection, 0, "Reliable replication sequence is exhausted"};
 
+		auto InstallReceiver = [this](SnapshotLoadResult Loaded) {
+			for (const auto &[Id, Value] : Loaded.Objects) {
+				Value->ReplicaSourceObject = Id.ToObjectId();
+			}
+			Receiver = std::move(Loaded);
+		};
 		auto PhaseStarted = std::chrono::steady_clock::now();
 		auto FinishPhase = [&](std::uint64_t &Nanoseconds) {
 			const auto Now = std::chrono::steady_clock::now();
@@ -461,6 +468,7 @@ namespace gargantuan::network {
 							if (!InstanceValue || !Receiver.Objects.emplace(WireId, InstanceValue).second ||
 								!LiveAddresses->insert(InstanceValue.get()).second)
 								throw std::invalid_argument("Replica publish construction failed");
+							InstanceValue->ReplicaSourceObject = WireId.ToObjectId();
 						}
 				});
 				// Establish the entire published ancestry before applying properties. A
@@ -550,7 +558,7 @@ namespace gargantuan::network {
 				runtime_detail::MeasureWork(runtime_detail::WorkPhase::ReplicaNotifications,
 					[&] { DeferNotifications.Commit(); });
 			} else
-				Receiver = std::move(Loaded);
+				InstallReceiver(std::move(Loaded));
 			FinishPhase(Metrics.LiveApplyNanoseconds);
 			SemanticState = std::move(Candidate);
 			Epoch = Frame.Epoch;
@@ -566,7 +574,7 @@ namespace gargantuan::network {
 			if (LiveCommitStarted) {
 				ScopedChangeJournalSuppression SuppressReplicaJournal;
 				auto Restored = runtime_detail::LoadReplicaSnapshot(SemanticState);
-				if (Restored.Succeeded()) Receiver = std::move(Restored);
+				if (Restored.Succeeded()) InstallReceiver(std::move(Restored));
 			}
 			const std::string Message = Error.what();
 			if (Message.find("reference") != std::string::npos || Message.find("parent") != std::string::npos)
@@ -584,5 +592,15 @@ namespace gargantuan::network {
 
 	std::shared_ptr<Instance> ReplicaApplier::Resolve(ObjectId SourceObject) const {
 		return Receiver.Resolve(WireObjectId::FromObjectId(SourceObject));
+	}
+
+	std::optional<ObjectId> ReplicaApplier::GetSourceObject(const Instance &Object) const {
+		if (GetCurrentExecutionDomain() != ExecutionDomain::Main || !Epoch.IsValid() ||
+			!Object.ReplicaSourceObject.IsValid() || Object.GetDestroyed() ||
+			Object.IsDestroying() || !Receiver.Root || Receiver.Root->GetDestroyed() || Receiver.Root->IsDestroying() ||
+			Object.GetReplicationScopeId() != Receiver.Root->GetObjectId() ||
+			Resolve(Object.ReplicaSourceObject).get() != &Object)
+			return std::nullopt;
+		return Object.ReplicaSourceObject;
 	}
 }

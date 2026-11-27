@@ -7,6 +7,7 @@
 #include "gargantuan/classes/ModuleScript.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/classes/WeldConstraint.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
 #include "gargantuan/datatypes/Vector2.hpp"
@@ -31,6 +32,7 @@
 #include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
+#include "gargantuan/runtime/RuntimeMode.hpp"
 #include "gargantuan/runtime/Snapshot.hpp"
 #include "gargantuan/runtime/TagIndex.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
@@ -44,12 +46,15 @@
 #include "gargantuan/scripting/ModuleResolution.hpp"
 #include "gargantuan/scripting/NativeCallback.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/scripting/ExecutionBudget.hpp"
 #include "gargantuan/services/ProcessService.hpp"
 #include "gargantuan/services/Tags.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "gargantuan/terrain/Field.hpp"
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 #include "../src/runtime/PreparedPropertyCommit.hpp"
 #include "../src/serialization/JsonCodec.hpp"
+#include "../src/terrain/PhysicsStage.hpp"
 
 #include <algorithm>
 #include <array>
@@ -82,6 +87,11 @@ namespace gargantuan {
 			if (Found == World.PartBodies.end()) return false;
 			auto State = World.Physics.GetBodyState(Found->second);
 			return State && State->Description.Anchored;
+		}
+		static terrain::PhysicsStage *AttachTerrainQueryFixture(WorldRoot &World) {
+			World.InitializeTerrainRuntime(RuntimeMode::Offline);
+			// The fixture stages a synthetic cohort in the runtime-owned, mutable provider.
+			return const_cast<terrain::PhysicsStage *>(World.GetTerrainPhysics());
 		}
 	};
 }
@@ -274,6 +284,301 @@ namespace {
 	void FreezeSchemaRegistry(gargantuan::RuntimeSchemaRegistry &registry) {
 		registry.Validate();
 		registry.Freeze();
+	}
+
+	void TestTerrainWorkspaceOwnership() {
+		using namespace gargantuan;
+		auto World = std::make_shared<DataModel>();
+		const auto WorldId = World->GetObjectId();
+		const auto BootstrapCursor = ChangeJournal::Get().CreateCursor(WorldId);
+		World->MarkPersistenceSubtreeArchivable();
+		World->InitializeLoadedProjectRevision();
+		auto Space = std::static_pointer_cast<Workspace>(World->GetService("Workspace"));
+		auto TerrainValue = Space->GetTerrain();
+		if (!TerrainValue) {
+			Check(false, "Workspace bootstrap establishes the terrain shell");
+			return;
+		}
+		const auto TerrainId = TerrainValue->GetObjectId();
+		const auto Sample = TerrainValue->GetField().Read({-1, 0, 0});
+		Check(Space->GetTerrain() == TerrainValue && TerrainValue->GetDataModel() == World &&
+			TerrainValue->GetParent().value_or(nullptr) == Space && World->IsProtectedService(TerrainValue) &&
+			World->GetAuthoritativeRevision() == DataModel::InitialProjectRevision &&
+			Sample && *Sample == terrain::AirSample, "terrain identity and empty field belong to the bootstrapped world");
+
+		const auto BootstrapChanges = ChangeJournal::Get().Read(BootstrapCursor, 128);
+		Check(std::ranges::none_of(BootstrapChanges.Records, [TerrainId](const auto &Record) {
+			return Record.Object == TerrainId;
+		}), "terrain bootstrap does not publish a structural lifecycle record");
+		const auto Editor = CaptureSnapshot(World, SnapshotAudience::Editor);
+		const auto Structural = CaptureSnapshot(World);
+		Check(std::ranges::count(Editor.Objects, "Terrain", &SnapshotObject::ClassName) == 1 &&
+			std::ranges::count(Structural.Objects, "Terrain", &SnapshotObject::ClassName) == 0 &&
+			LoadSnapshot(Structural).Succeeded(), "the authoring projection includes terrain while structural snapshots remain loadable");
+
+		CheckThrows<std::runtime_error>([&] { TerrainValue->Destroy(); }, "direct terrain retirement is refused");
+		CheckThrows<std::runtime_error>([&] { TerrainValue->SetParent(std::nullopt); }, "reparenting terrain is refused");
+		CheckThrows<std::invalid_argument>([&] { (void)TerrainValue->Clone(); }, "cloning terrain is refused");
+		auto PartValue = std::make_shared<Part>();
+		CheckThrows<std::runtime_error>([&] { PartValue->SetParent(TerrainValue); }, "terrain refuses Instance children");
+		PartValue->SetParent(Space);
+		Space->ClearAllChildren();
+		Check(PartValue->GetDestroyed() && !TerrainValue->GetDestroyed(), "clearing Workspace children retains its terrain");
+
+		std::shared_ptr<Instance> Root = World;
+		const auto Json = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		std::istringstream Input(Json);
+		const auto Loaded = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Input);
+		Check(Loaded.Ok && Loaded.Instance && Json.find(R"("ClassName":"Terrain")") == std::string::npos,
+			"scene JSON excludes the synthesized terrain object");
+		if (auto LoadedWorld = std::dynamic_pointer_cast<DataModel>(Loaded.Instance)) {
+			LoadedWorld->InitializeLoadedProjectRevision();
+			auto LoadedSpace = std::static_pointer_cast<Workspace>(LoadedWorld->GetService("Workspace"));
+			auto LoadedTerrain = LoadedSpace->GetTerrain();
+			Check(LoadedTerrain && LoadedTerrain->GetObjectId() != TerrainId &&
+				LoadedTerrain->GetField().GetLifetime() != TerrainValue->GetField().GetLifetime(),
+				"reopening ordinary scene data bootstraps a new terrain lifetime");
+			LoadedWorld->Destroy();
+		}
+
+		const auto Run = [&](RuntimeMode Mode, ScriptSecurityContext Context, std::string_view Source) {
+			ScriptEngine Script(World, {}, Mode);
+			ScriptSecurityScope Security(std::move(Context));
+			std::size_t BytecodeSize = 0;
+			auto *Bytecode = luau_compile(Source.data(), Source.size(), &Script.CompileOptions, &BytecodeSize);
+			if (!Bytecode) return false;
+			const auto LoadStatus = luau_load(Script.L, "terrain-foundation", Bytecode, BytecodeSize, 0);
+			std::free(Bytecode);
+			const auto Status = LoadStatus == LUA_OK ? lua_pcall(Script.L, 0, 0, 0) : LoadStatus;
+			if (Status != LUA_OK) {
+				const auto *Message = lua_tostring(Script.L, -1);
+				if (Message) std::cerr << "[Terrain:Test] " << Message << '\n';
+			}
+			return Status == LUA_OK;
+		};
+		Check(Run(RuntimeMode::Offline, ScriptSecurityContext::ServerRuntime(), R"(
+			local Terrain = game.Workspace.Terrain
+			assert(Terrain:IsA("Terrain") and Terrain == game.Workspace:FindFirstChild("Terrain"))
+			local Grid = Terrain:GetGridInfo()
+			assert(Grid.FieldAvailable and Grid.Revision == "0" and Grid.SampleSpacing == 1)
+			local Region, Revision = Terrain:ReadRegion(Vector3.new(-1, 0, 0), Vector3.new(1, 1, 1))
+			assert(Revision == "0" and buffer.len(Region) == 12)
+			assert(buffer.readi16(Region, 0) == 32767 and buffer.readu32(Region, 2) == 0)
+			assert(buffer.readi16(Region, 6) == 32767 and buffer.readu32(Region, 8) == 0)
+			assert(not pcall(function() return Terrain:ReadRegion(Vector3.new(0, 0, 0), Vector3.new(17, 17, 17)) end))
+			assert(not pcall(function() return Terrain:ReadRegion(Vector3.new(0, 0, 0), Vector3.new(0.25, 1, 1)) end))
+			assert(not pcall(function() return Instance.new("Terrain") end))
+			assert(not pcall(function() Terrain.Name = "Other" end))
+			assert(not pcall(function() Terrain:SetAttribute("Test", true) end))
+			local Filter = RaycastParams.new()
+			assert(Filter.IncludeTerrain == false)
+			Filter.IncludeTerrain = true
+			assert(Filter.IncludeTerrain == true)
+		)"), "authoritative Luau reads bounded packed terrain and preserves shell ownership");
+		Check(Run(RuntimeMode::NetworkClient, ScriptSecurityContext::ClientRuntime(), R"(
+			local Terrain = game.Workspace.Terrain
+			local Grid = Terrain:GetGridInfo()
+			assert(not Grid.FieldAvailable and Grid.Revision == nil and Grid.SampleSpacing == nil)
+			assert(not pcall(function() Terrain:ReadRegion(Vector3.new(0, 0, 0), Vector3.new(1, 1, 1)) end))
+		)"), "network-client shell distinguishes unsynchronized terrain from authoritative air");
+
+		World->Destroy();
+		Check(TerrainValue->GetDestroyed() && !ObjectRegistry::Get().Lookup(TerrainId),
+			"world teardown retires the terrain identity while a caller still holds the shell");
+		CheckThrows<std::runtime_error>([&] { (void)TerrainValue->GetField(); },
+			"a retired terrain wrapper cannot read a field");
+
+		std::shared_ptr<Terrain> Retained;
+		{
+			auto ReleasedWorld = std::make_shared<DataModel>();
+			auto ReleasedSpace = std::static_pointer_cast<Workspace>(ReleasedWorld->GetService("Workspace"));
+			Retained = ReleasedSpace->GetTerrain();
+		}
+		if (Retained)
+			CheckThrows<std::runtime_error>([&] { (void)Retained->GetField(); },
+				"final native Workspace owner release also retires retained terrain field storage");
+	}
+
+	void TestTerrainColliderQueryProjection() {
+		using namespace gargantuan;
+		auto World = std::make_shared<DataModel>();
+		auto Space = std::static_pointer_cast<Workspace>(World->GetService("Workspace"));
+		const auto TerrainValue = Space->GetTerrain();
+		auto LegacyPart = std::make_shared<Part>();
+		LegacyPart->SetName("BelowTerrain");
+		LegacyPart->SetAnchored(true);
+		LegacyPart->SetCFrame(CFrame(glm::vec3(6.0f, 1.0f, 6.5f)));
+		LegacyPart->SetSize({4.0f, 1.0f, 4.0f});
+		LegacyPart->SetParent(Space);
+
+		const terrain::CollisionSurfaceMesh Surface{
+			.Positions = {{0, 4, 0}, {32, 4, 0}, {32, 4, 12}, {0, 4, 12}},
+			.Indices = {0, 2, 1, 0, 3, 2},
+			.TriangleMaterials = {1, 1},
+		};
+		const std::array<terrain::ChunkPublicationCandidate, 2> Cohort{{
+			{.Key = {0, 0, 0}, .Collision = Surface, .GeometryChanged = true},
+			{.Key = {1, 0, 0}, .Collision = Surface, .GeometryChanged = true},
+		}};
+		auto *Stage = WorldRootTestAccess::AttachTerrainQueryFixture(*Space);
+		if (!Stage) {
+			Check(false, "native terrain runtime owns the provider under test");
+			World->Destroy();
+			return;
+		}
+		auto Publication = Stage->Stage({}, Cohort);
+		if (!Publication) {
+			Check(false, "provider admits the terrain query fixture");
+			World->Destroy();
+			return;
+		}
+
+		const glm::vec3 Origin(6.0f, 10.0f, 6.5f), Direction(0.0f, -15.0f, 0.0f);
+		RaycastParams WithTerrain;
+		WithTerrain.IncludeTerrain = true;
+		Check(!Space->ResolveRaycast(Origin, Direction, WithTerrain).Succeeded(),
+			"query rejects an unfinished native terrain cohort");
+		(*Publication)->Install(1);
+		Publication->reset();
+		const auto Ordinary = Space->ResolveRaycast(Origin, Direction);
+		const auto Complete = Space->ResolveRaycast(Origin, Direction, WithTerrain);
+		Check(Ordinary.Succeeded() && Ordinary.Instance == LegacyPart && !Ordinary.TerrainInstance,
+			"legacy ray excludes installed terrain colliders");
+		Check(Complete.Succeeded() && Complete.GetHitInstance() == TerrainValue && !Complete.Instance,
+			"terrain-aware ray resolves the same semantic Terrain ahead of a lower Part");
+
+		RaycastParams Include = WithTerrain;
+		Include.FilterType = Enums::RaycastFilterType::Include;
+		Include.FilterDescendantsInstances.Values = {TerrainValue};
+		const PhysicsQueryShape CastShape{.Kind = PhysicsQueryShapeKind::Sphere, .Transform = CFrame(Origin),
+			.Radius = 0.5f};
+		const auto ShapeHit = Space->ResolveShapeCast(CastShape, Direction, Include);
+		Check(ShapeHit.Succeeded() && ShapeHit.TerrainInstance == TerrainValue,
+			"a terrain-only Include filter participates in a shape cast");
+		RaycastParams Exclude = Include;
+		Exclude.FilterType = Enums::RaycastFilterType::Exclude;
+		const auto Excluded = Space->ResolveRaycast(Origin, Direction, Exclude);
+		Check(Excluded.Succeeded() && Excluded.Instance == LegacyPart && !Excluded.TerrainInstance,
+			"excluding the Terrain hierarchy root removes every installed terrain chunk");
+
+		const PhysicsQueryShape QueryShape{.Kind = PhysicsQueryShapeKind::Sphere,
+			.Transform = CFrame(glm::vec3(32.0f, 4.2f, 6.5f)), .Radius = 1.0f};
+		const auto Overlap = Space->ResolveOverlap(QueryShape, WithTerrain, 1);
+		Check(Overlap.Succeeded() && Overlap.TerrainInstance == TerrainValue && Overlap.Parts.empty() &&
+			!Overlap.Truncated, "overlap across two chunk bodies returns one Terrain owner independently of the Parts limit");
+
+		const std::array<terrain::ChunkPublicationCandidate, 1> Remove{{
+			{.Key = {0, 0, 0}, .GeometryChanged = true},
+		}};
+		auto Retirement = Stage->Stage({}, Remove);
+		if (Retirement) {
+			(*Retirement)->Install(2);
+			Retirement->reset();
+			const auto Replaced = Space->ResolveRaycast(Origin, Direction, WithTerrain);
+			Check(Replaced.Succeeded() && Replaced.Instance == LegacyPart && !Replaced.TerrainInstance,
+				"retired terrain body no longer participates in the semantic hit");
+		} else Check(false, "provider admits a terrain chunk retirement");
+		World->Destroy();
+	}
+
+	void TestTerrainRuntimeLuau() {
+		using namespace gargantuan;
+		auto World = std::make_shared<DataModel>();
+		auto TerrainScript = std::make_shared<Script>();
+		TerrainScript->SetName("TerrainFoundationLuau");
+		TerrainScript->SetSource(R"(
+			local Terrain = game.Workspace.Terrain
+			assert(Terrain:GetGridInfo().EditingAvailable)
+			assert(Terrain:GetEditStatus("0:1") == nil and not Terrain:CancelEdit("0:1"))
+			local function Commit(Ticket)
+				local Receipt = Terrain:GetEditStatus(Ticket)
+				assert(Receipt and Receipt.Status == "Pending" and not Receipt.CollisionReady)
+				for Step = 1, 1200 do
+					task.wait()
+					Receipt = Terrain:GetEditStatus(Ticket)
+					if Receipt.Status ~= "Pending" then
+						assert(Receipt.Status == "Committed" and Receipt.CollisionReady, Receipt.Status)
+						return Receipt.Revision
+					end
+				end
+				error("terrain edit did not commit")
+			end
+
+			local Center = Vector3.new(12, 8.4, 12)
+			local Revision = Commit(Terrain:FillBlock(Center, Vector3.new(8.4, 4.4, 8.4), 9))
+			local Params = RaycastParams.new()
+			Params.IncludeTerrain = true
+			local Origin = Vector3.new(12, 15, 12.25)
+			local Direction = Vector3.new(0, -15, 0)
+			local Hit = game.Workspace:Raycast(Origin, Direction, Params)
+			assert(Hit and Hit.Instance == Terrain and Hit.Normal.Y > 0.9)
+
+			local Min = Vector3.new(12, 8, 12)
+			local MaxExclusive = Vector3.new(13, 9, 13)
+			local Packet, ReadRevision = Terrain:ReadRegion(Min, MaxExclusive)
+			assert(ReadRevision == Revision and buffer.readi16(Packet, 0) < 0 and buffer.readu32(Packet, 2) == 9)
+			assert(not pcall(function() Terrain:WriteRegion(Min, MaxExclusive, Packet, "0") end))
+			buffer.writeu32(Packet, 2, 16)
+			Commit(Terrain:WriteRegion(Min, MaxExclusive, Packet, Revision))
+			local Painted = Terrain:ReadRegion(Min, MaxExclusive)
+			assert(buffer.readu32(Painted, 2) == 16)
+			Commit(Terrain:SmoothRegion(Min, MaxExclusive, 0.2))
+
+			local Canceled = Terrain:PaintBall(Center, 2, 4)
+			assert(Terrain:CancelEdit(Canceled))
+			for Step = 1, 1200 do
+				task.wait()
+				local Receipt = Terrain:GetEditStatus(Canceled)
+				if Receipt.Status ~= "Pending" then
+					assert(Receipt.Status == "Canceled" and not Receipt.CollisionReady)
+					break
+				end
+			end
+			assert(Terrain:GetEditStatus(Canceled).Status == "Canceled")
+			Commit(Terrain:RemoveBall(Center, 7.5))
+			assert(game.Workspace:Raycast(Origin, Direction, Params) == nil)
+			local Removed = Terrain:ReadRegion(Min, MaxExclusive)
+			assert(buffer.readi16(Removed, 0) >= 0 and buffer.readu32(Removed, 2) == 0)
+
+			local Character = game:GetService("Players"):GetPlayers()[1].Character
+			assert(Character and Character:IsA("KinematicCharacter"), "stock Character unavailable")
+			Commit(Terrain:FillBlock(Vector3.new(32, 6.4, 12), Vector3.new(15.4, 4.4, 9.4), 9))
+			Character.CFrame = CFrame.new(28, 10.8, 12)
+			local GroundedSteps = 0
+			for Step = 1, 9 do
+				local Movement = Character:Move(Vector3.new(1, -0.15, 0), Vector3.new(1, 0, 0))
+				assert(Movement.Position.Y > 10.3, "Character lost support over the chunk boundary")
+				if Movement.HasFloor and Movement.FloorNormal.Y > 0.9 then
+					GroundedSteps += 1
+				end
+			end
+			assert(Character.Position.X > 35 and GroundedSteps >= 5, "Character failed its cross-chunk grounding check")
+			local Before = Character.Position
+			Commit(Terrain:RemoveBall(Vector3.new(Before.X, 7.5, Before.Z), 4.2))
+			local Fallen = Character:Move(Vector3.new(0, -2, 0))
+			assert(Fallen.Position.Y < Before.Y - 1, "Character did not descend after support excavation")
+			script:SetAttribute("TerrainVerified", true)
+		)");
+		TerrainScript->SetParent(World);
+		HeadlessRenderer Renderer(Vector2(64.0f, 64.0f));
+		Engine Runtime(World, &Renderer, {}, EngineProviderConfiguration{.AudioEnabled = false});
+		Runtime.ProcessService->Alive = true;
+		for (int Tick = 0; Tick < 1800 && TerrainScript->Status != ScriptStatus::Finished &&
+			TerrainScript->Status != ScriptStatus::Error; ++Tick) {
+			Runtime.Step();
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		const auto Verified = TerrainScript->GetAttributeValue("TerrainVerified");
+		if (!Verified) std::cerr << "[Terrain:Test] " << TerrainScript->ErrorMessage << '\n';
+		Check(Verified && std::get_if<bool>(&*Verified) && std::get<bool>(*Verified),
+			"headless Luau edits publish validated collision, honor revision and cancellation, and support excavation");
+		if (Verified) {
+			std::shared_ptr<Instance> Root = World;
+			CheckThrows<std::runtime_error>([&] {
+				(void)InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+			}, "direct JSON and package scene capture cannot silently omit edited terrain");
+		}
+		Runtime.Destroy();
 	}
 
 	void TestHierarchyAndDestruction() {
@@ -471,12 +776,20 @@ namespace {
 		auto detachedPart0 = std::make_shared<Part>();
 		auto detachedPart1 = std::make_shared<Part>();
 		auto detachedWeld = std::make_shared<WeldConstraint>();
+		detachedPart0->SetName("Nested lookup Part");
 		detachedPart0->SetParent(detachedRoot);
 		detachedPart1->SetParent(detachedRoot);
 		detachedWeld->SetPart0(detachedPart0);
 		detachedWeld->SetPart1(detachedPart1);
 		detachedWeld->SetParent(detachedRoot);
 		detachedRoot->SetParent(workspace);
+		Check(!workspace->FindFirstChild("Nested lookup Part", false) &&
+			workspace->FindFirstChild("Nested lookup Part", true) == detachedPart0 &&
+			!workspace->FindFirstChildOfClass("WeldConstraint", false) &&
+			workspace->FindFirstChildOfClass("WeldConstraint", true) == detachedWeld &&
+			!workspace->FindFirstChildWhichIsA("Constraint", false) &&
+			workspace->FindFirstChildWhichIsA("Constraint", true) == detachedWeld,
+			"explicit false limits native child lookup to direct children");
 		Check(detachedPart0->GetDataModel() == game && detachedPart1->GetDataModel() == game &&
 			detachedWeld->GetDataModel() == game,
 			"first adoption validates and adopts a detached constraint subtree atomically");
@@ -5098,7 +5411,8 @@ namespace {
 		});
 		for (const auto method : {
 			"OpenViewportTransport", "CloseViewportTransport", "ConfigureViewport",
-			"SetViewportCamera", "CaptureViewport", "PickViewport",
+			"SetViewportCamera", "CaptureViewport", "PickViewport", "SetGuiPreview",
+			"GetGuiPreview", "PickGuiPreview",
 		}) {
 			Json restrictedRequest{
 				{"Version", EditorHostProtocolVersion},
@@ -5242,7 +5556,7 @@ namespace {
 		const auto CreatedProjectDocument = Json::parse(CreatedProjectStream);
 		CreatedProjectStream.close();
 		Check(CreatedProjectDocument["Version"] == 5 && CreatedProjectDocument["Name"] == "Created Project" &&
-			CreatedProjectDocument["Children"].size() == 6 &&
+			CreatedProjectDocument["Children"].size() == 7 &&
 			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
 				return Child["ClassName"] == "Workspace" && Child["Name"] == "Workspace";
 			}) &&
@@ -5260,15 +5574,18 @@ namespace {
 			}) &&
 			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
 				return Child["ClassName"] == "Players" && Child["Name"] == "Players";
+			}) &&
+			std::ranges::any_of(CreatedProjectDocument["Children"], [](const Json &Child) {
+				return Child["ClassName"] == "StarterGui" && Child["Name"] == "StarterGui";
 			}),
-			"CreateProject persists all six canonical authoring services, including Players policy, in project format v5");
+			"CreateProject persists all seven canonical authoring services, including Players policy and StarterGui, in project format v5");
 		auto ExistingProjectCreate = call("CreateProject", {
 			{"Destination", CreatedRoot.string()}, {"Name", "Overwrite Attempt"}
 		}, "test-token");
 		Check(!ExistingProjectCreate["Ok"].get<bool>() && ExistingProjectCreate["Error"]["Code"] == "ExistingProject",
 			"CreateProject never overwrites an existing Gargantuan project");
 		auto CreatedSnapshot = call("GetSnapshot", Json::object(), "test-token");
-		Check(CreatedSnapshot["Ok"].get<bool>() && CreatedSnapshot["Result"]["Snapshot"]["Objects"].size() == 7,
+		Check(CreatedSnapshot["Ok"].get<bool>() && CreatedSnapshot["Result"]["Snapshot"]["Objects"].size() == 9,
 			"the minimum new project is immediately available through the normal authoritative snapshot path");
 		auto CreatedWorkspace = std::find_if(
 			CreatedSnapshot["Result"]["Snapshot"]["Objects"].begin(),
@@ -6680,6 +6997,11 @@ namespace {
 			"viewport camera session state does not enter the document journal"
 		);
 		auto picked = call("PickViewport", {{"X", 159.5}, {"Y", 99.5}}, "test-token");
+		const auto PreviewOff = call("GetGuiPreview", Json::object(), "test-token");
+		const auto BadPreview = call("SetGuiPreview", {{"Enabled", true}, {"Width", 100}}, "test-token");
+		Check(PreviewOff["Ok"].get<bool>() && PreviewOff["Result"]["Enabled"] == false &&
+			!BadPreview["Ok"].get<bool>() && BadPreview["Error"]["Code"] == "MalformedRequest",
+			"GUI preview starts off and requires a complete design resolution");
 		auto pickTarget = std::find_if(objects.begin(), objects.end(), [](const Json &object) {
 			return object["Name"] == "PickTarget";
 		});
@@ -6739,10 +7061,12 @@ namespace {
 			RenderProjection TestViewportProjection;
 			std::vector<RenderPublicationId> PlayApplied;
 			std::vector<RenderPublicationId> PlayCaptured;
+			RenderPublicationPtr LastCapturedPublication;
 			std::size_t PlayFullPublications = 0;
 			bool CheckPlayPublicationOrder = false;
 			host.SetViewportCaptureForTesting([&](RenderPublicationPtr Publication) {
 				if (!Publication) throw std::invalid_argument("test viewport capture requires a publication");
+				LastCapturedPublication = Publication;
 				if (CheckPlayPublicationOrder) {
 					if (TestViewportProjection.GetLastPublicationId() != Publication->Id)
 						throw std::logic_error("test capture missed one or more Play publications");
@@ -6884,6 +7208,90 @@ namespace {
 					EditAfterPlayPresentationState["Result"]["PresentationFailures"] == FailuresBeforePlay,
 				"Play to Edit retires the runtime generation without flashing a stale Play frame"
 			);
+			const auto PreviewSnapshot = call("GetSnapshot", Json::object(), "test-token");
+			const auto &PreviewObjects = PreviewSnapshot["Result"]["Snapshot"]["Objects"];
+			const auto Starter = std::ranges::find_if(PreviewObjects, [](const Json &Object) {
+				return Object["Name"] == "StarterGui";
+			});
+			Check(Starter != PreviewObjects.end(), "editor projects expose the canonical StarterGui");
+			if (Starter != PreviewObjects.end()) {
+				const auto Screen = call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "ScreenGui").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", (*Starter)["Id"]}, {"Name", "AuthoringPreviewScreen"},
+				}, "test-token");
+				const auto Button = call("CreateInstance", {
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "TextButton").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", Screen["Result"]["Object"]}, {"Name", "AuthoringPreviewButton"},
+					{"InitialProperties", Json::array({Json{
+						{"DeclaringClassSchemaId", SchemaId::FromNativeName("Engine", "GuiObject").ToString()},
+						{"DeclaringDefinitionVersion", 1}, {"Property", "Size"},
+						{"Value", JsonCodec::EncodeWireValue(WireUDim2{{0, 50}, {0, 40}})},
+					}})},
+				}, "test-token");
+				Check(Screen["Ok"].get<bool>() && Button["Ok"].get<bool>(), "Studio creates a GUI template with ordinary authoring commands");
+				const auto Baseline = call("GetProjectState", Json::object(), "test-token");
+				(void)call("PollChanges", Json::object(), "test-token");
+				const auto Before = call("GetViewportPresentationState", Json::object(), "test-token");
+				const auto Enabled = call("SetGuiPreview", {{"Enabled", true}, {"Width", 100}, {"Height", 200}}, "test-token");
+				Check(Enabled["Ok"].get<bool>() && Enabled["Result"]["Enabled"] == true &&
+					Enabled["Result"]["Generation"] == Before["Result"]["Generation"] &&
+					Enabled["Result"]["X"] == 110 && Enabled["Result"]["DisplayWidth"] == 100,
+					"portrait preview preserves the active transport and fits its design into a centered rectangle");
+				host.PumpViewportPresentationForTesting();
+				const auto Frame = call("GetViewportPresentationState", Json::object(), "test-token");
+				Check(LastCapturedPublication && !LastCapturedPublication->GetUi().Batches.empty() &&
+					Frame["Result"]["Mode"] == "Edit", "GUI authoring uses an ordinary edit frame with runtime UI batches");
+				host.PumpViewportPresentationForTesting();
+				const auto Pick = call("PickGuiPreview", {{"X", 120.0}, {"Y", 10.0},
+					{"FrameNumber", Frame["Result"]["LatestSequence"]}, {"Generation", Frame["Result"]["Generation"]}},
+					"test-token");
+				Check(Pick["Ok"].get<bool>() && Pick["Result"]["Object"] == Button["Result"]["Object"] &&
+					Pick["Result"]["Bounds"]["X"] == 110 && Pick["Result"]["Bounds"]["Width"] == 50,
+					"preview picking uses the previously displayed layout and authoring object identity");
+				const auto WrongGeneration = call("PickGuiPreview", {{"X", 120.0}, {"Y", 10.0},
+					{"FrameNumber", Frame["Result"]["LatestSequence"]},
+					{"Generation", Frame["Result"]["Generation"].get<std::uint64_t>() + 1}}, "test-token");
+				Check(!WrongGeneration["Ok"].get<bool>() && WrongGeneration["Error"]["Code"] == "StaleFrame",
+					"GUI preview rejects a frame from another viewport generation");
+				const auto InvalidRoot = temporaryRoot / "invalid-open";
+				const auto InvalidConfig = InvalidRoot / ".gargantuan";
+				std::filesystem::create_directories(InvalidConfig);
+				{
+					std::ofstream InvalidDocument(InvalidConfig / "project.instance.json", std::ios::binary);
+					InvalidDocument << "{\"Version\":5,";
+				}
+				const auto InvalidPreRun = InvalidConfig / "prerun.luau";
+				std::filesystem::copy_file(temporaryRoot / ".gargantuan" / "prerun.luau", InvalidPreRun);
+				const auto &Lifecycle = GetRuntimeSchemaLifecycle();
+				const auto Registry = Lifecycle.GetActiveRegistry();
+				const auto SchemaGeneration = Lifecycle.GetActiveGeneration();
+				for (const bool MatchingSchema : {true, false}) {
+					if (!MatchingSchema) std::filesystem::remove(InvalidPreRun);
+					const auto FailedOpen = call("OpenProject", {{"Root", InvalidRoot.string()}}, "test-token");
+					const auto CurrentPreview = call("GetGuiPreview", Json::object(), "test-token");
+					const auto CurrentChanges = call("PollChanges", Json::object(), "test-token");
+					const auto RetainedPick = call("PickGuiPreview", {{"X", 120.0}, {"Y", 10.0},
+						{"FrameNumber", Frame["Result"]["LatestSequence"]}, {"Generation", Frame["Result"]["Generation"]}},
+						"test-token");
+					Check(!FailedOpen["Ok"].get<bool>() && FailedOpen["Error"]["Code"] == "RequestRejected" &&
+						GetRuntimeSchemaLifecycle().GetActiveRegistry() == Registry &&
+						GetRuntimeSchemaLifecycle().GetActiveGeneration() == SchemaGeneration &&
+						call("GetProjectState", Json::object(), "test-token")["Result"] == Baseline["Result"] &&
+						CurrentPreview["Result"] == Enabled["Result"] &&
+						CurrentChanges["Ok"].get<bool>() && CurrentChanges["Result"]["Records"].empty() &&
+						RetainedPick["Ok"].get<bool>() && RetainedPick["Result"] == Pick["Result"],
+						MatchingSchema ? "malformed same-schema replacement preserves the document, cursor and captured preview"
+							: "cross-schema JSON preflight preserves the document, cursor and captured preview");
+				}
+				const auto Disabled = call("SetGuiPreview", {{"Enabled", false}}, "test-token");
+				host.PumpViewportPresentationForTesting();
+				Check(Disabled["Ok"].get<bool>() && Disabled["Result"]["Enabled"] == false &&
+					LastCapturedPublication && LastCapturedPublication->GetUi().Batches.empty() &&
+					call("GetProjectState", Json::object(), "test-token")["Result"] == Baseline["Result"] &&
+					call("PollChanges", Json::object(), "test-token")["Result"]["Records"].empty(),
+					"preview toggle and picking leave authored state, journal and history untouched");
+				(void)call("DestroyInstance", {{"Object", Screen["Result"]["Object"]}}, "test-token");
+			}
 			auto StoppedPresentation = call("StopViewportPresentation", Json::object(), "test-token");
 			auto RepeatedStop = call("StopViewportPresentation", Json::object(), "test-token");
 			Check(
@@ -7669,6 +8077,125 @@ namespace {
 		};
 
 		lua_settop(L, 0);
+		const auto KeyScriptLoaded = Load(L, R"(
+			local Root = Instance.new("Folder")
+			local Child = Instance.new("Folder")
+			local Seen = { [Child] = "inventory" }
+			local FromEvent
+			Root.ChildAdded:Connect(function(Added) FromEvent = Added end)
+			Child.Name = "Item"
+			Child.Parent = Root
+			assert(Seen[FromEvent] == "inventory")
+			assert(rawequal(Root:GetChildren()[1], Root:FindFirstChild("Item")))
+			assert(Seen[Root.Item] == "inventory" and rawequal(Root.Item.Parent, Root))
+			local Ancestors = Child:GetAncestors()
+			assert(#Ancestors == 1 and Ancestors[1] == Root)
+			assert(Child:IsDescendantOf(Root) and Root:IsAncestorOf(Child))
+			assert(not Child:IsAncestorOf(Child) and not Root:IsDescendantOf(Child))
+			Child:Destroy()
+			assert(not pcall(function() return Child:GetAncestors() end))
+			assert(not Root:IsAncestorOf(Child))
+			local New = Instance.new("Folder")
+			New.Name = "Item"
+			New.Parent = Root
+			assert(Seen[Root.Item] == nil and Seen[Child] == "inventory")
+			Root:ClearAllChildren()
+			assert(New.Destroyed and #Root:GetChildren() == 0)
+			Root:Destroy()
+		)", "instance-table-keys");
+		const bool KeyScriptPassed = KeyScriptLoaded == LUA_OK && lua_pcall(L, 0, 0, 0) == LUA_OK;
+		if (!KeyScriptPassed) std::cerr << "[Runtime:IdentityTest] " << lua_tostring(L, -1) << '\n';
+		Check(KeyScriptPassed, "Instance keys agree across Luau construction, signals, properties and hierarchy");
+		{
+			auto Detached = std::make_shared<Folder>();
+			std::weak_ptr<Instance> Lifetime = Detached;
+			const auto Scope = game->GetObjectId();
+			const auto BeforeExposure = ChangeJournal::Get().CreateCursor(Scope);
+			{
+				ExecutionDomainScope ReadOnly(ExecutionDomain::Worker);
+				StackValue<std::shared_ptr<Folder>>::Push(L, Detached);
+			}
+			const void *FirstWrapper = lua_topointer(L, -1);
+			{
+				auto Different = std::make_shared<Folder>();
+				Check(Load(L, "local A, B = ...; return A == B", "detached-instance-equality") == LUA_OK,
+					"detached equality probe compiles");
+				ExecutionDomainScope ReadOnly(ExecutionDomain::Worker);
+				lua_pushvalue(L, -2);
+				StackValue<std::shared_ptr<Folder>>::Push(L, Different);
+				const int Status = lua_pcall(L, 2, 1, 0);
+				Check(Status == LUA_OK && lua_isboolean(L, -1) && !lua_toboolean(L, -1) &&
+					!Detached->Id.IsValid() && !Different->Id.IsValid(),
+					"equality distinguishes detached objects without publishing either identity");
+				lua_pop(L, 1);
+			}
+			{
+				ScriptEngine OtherVm(std::make_shared<DataModel>(), {}, RuntimeMode::NetworkClient);
+				StackValue<std::shared_ptr<Instance>>::Push(OtherVm.L, Detached);
+				Check(lua_topointer(OtherVm.L, -1) != FirstWrapper && !Detached->Id.IsValid() &&
+					ChangeJournal::Get().Read(BeforeExposure).Records.empty(),
+					"first exposure in separate VMs needs no mutation authority, identity publication or journal commit");
+			}
+			{
+				auto Adopted = std::make_shared<Folder>();
+				StackValue<std::shared_ptr<Folder>>::Push(L, Adopted);
+				const void *Wrapper = lua_topointer(L, -1);
+				const auto BeforeAdoption = ChangeJournal::Get().CreateCursor(Scope);
+				Adopted->SetParent(game);
+				StackValue<std::shared_ptr<Instance>>::Push(L, Adopted);
+				const auto Records = ChangeJournal::Get().Read(BeforeAdoption).Records;
+				Check(Adopted->Id.IsValid() && ObjectRegistry::Get().Lookup(Adopted->Id) == Adopted &&
+					lua_topointer(L, -1) == Wrapper && std::ranges::any_of(Records, [&](const auto &Record) {
+						return Record.Object == Adopted->Id && std::holds_alternative<ObjectCreatedChange>(Record.Payload);
+					}), "first adoption publishes the object while preserving its pre-adoption Luau key");
+				lua_pop(L, 2);
+				Adopted->Destroy();
+			}
+			const auto OldId = Detached->GetObjectId();
+			Detached->Destroy();
+			auto Replacement = std::make_shared<Folder>();
+			const auto NewId = Replacement->GetObjectId();
+			StackValue<std::shared_ptr<Folder>>::Push(L, Replacement);
+			Check(NewId.Slot == OldId.Slot && NewId.Generation != OldId.Generation &&
+				!lua_rawequal(L, -1, -2) && !ObjectRegistry::Get().Lookup(OldId),
+				"slot reuse never aliases a retained destroyed wrapper");
+			lua_pop(L, 2);
+			Detached.reset();
+			lua_gc(L, LUA_GCCOLLECT, 0);
+			Check(Lifetime.expired(), "weak identity cache releases the native object after GC");
+		}
+		{
+			using namespace gargantuan::runtime_detail;
+			std::array<std::weak_ptr<Instance>, 1024> TransientObjects;
+			lua_gc(L, LUA_GCCOLLECT, 0);
+			const auto Before = lua_totalbytes(L, -1);
+			auto Peak = Before;
+			lua_gc(L, LUA_GCSTOP, 0);
+			WorkSample Churn{};
+			{
+				WorkCapture Capture(&Churn);
+				for (auto &Observed : TransientObjects) {
+					auto Value = std::make_shared<Folder>();
+					Observed = Value;
+					StackValue<std::shared_ptr<Folder>>::Push(L, Value);
+					StackValue<std::shared_ptr<Folder>>::Push(L, Value);
+					lua_pop(L, 2);
+					Peak = std::max(Peak, lua_totalbytes(L, -1));
+				}
+			}
+			lua_gc(L, LUA_GCRESTART, 0);
+			lua_gc(L, LUA_GCCOLLECT, 0);
+			const auto After = lua_totalbytes(L, -1);
+			const auto Expired = static_cast<std::size_t>(std::ranges::count_if(TransientObjects,
+				[](const auto &Value) { return Value.expired(); }));
+			const auto &Wraps = Churn[static_cast<std::size_t>(WorkPhase::InstanceWrap)];
+			Check(Wraps.Calls == TransientObjects.size() * 2 && Wraps.Units == TransientObjects.size() &&
+				Expired == TransientObjects.size(), "identity churn creates one wrapper per native object and collects each");
+			std::cout << "[Runtime:InstanceGc] transient_objects=" << TransientObjects.size()
+				<< " wrapper_misses=" << Wraps.Units << " expired_native=" << Expired
+				<< " vm_before_bytes=" << Before << " vm_peak_bytes=" << Peak << " vm_after_bytes=" << After << '\n';
+		}
+		lua_settop(L, 0);
 		Check(Load(L, R"(
 			local Hostile = setmetatable({}, { __tostring = function() error("must not run") end })
 			print("hello")
@@ -7697,6 +8224,99 @@ namespace {
 			RuntimeDiagnostics[5].second == "<invalid utf-8>" &&
 			RuntimeDiagnostics[6].second.ends_with("<arguments truncated>"),
 			"runtime diagnostics preserve multiline UTF-8 and bound or sanitize unsafe strings");
+
+		engine.GameplayExecutionBudget = std::chrono::milliseconds(1);
+		Check(Load(L, "task.defer(function() error(string.char(255)) end)", "task-diagnostic") == LUA_OK &&
+			CallGameplay(L, 0, 0) == LUA_OK, "schedule a failed task with an invalid UTF-8 error");
+		engine.Threads.Step();
+		Check(RuntimeDiagnostics.back() == std::pair(std::string("Error"), std::string("[Runtime:Task] <invalid utf-8>")),
+			"a deferred error remains printable and encodable by the EditorHost diagnostic channel");
+		Check(Load(L, "local Sum=0 for I=1,100000000 do Sum+=I end return Sum", "finite-over-budget") ==
+			LUA_OK && CallGameplay(L, 0, 1) == LUA_ERRRUN &&
+			std::string_view(lua_tostring(L, -1)).find("[Runtime:ExecutionBudget]") != std::string_view::npos,
+			"ordinary finite long-running code returns a contextual execution-budget error");
+		Check(RuntimeDiagnostics.back().second.find("[Runtime:ExecutionBudget]") == 0 &&
+			lua_callbacks(L)->interrupt == nullptr, "the VM restores its interrupt hook and reports the deadline");
+		lua_settop(L, 0);
+		const auto DiagnosticsBeforeProtectedCall = RuntimeDiagnostics.size();
+		Check(Load(L, R"(
+			return pcall(function()
+				local Sum = 0
+				for Index = 1, 100000000 do Sum += Index end
+				return Sum
+			end)
+		)", "deadline-in-protected-call") == LUA_OK &&
+			CallGameplay(L, 0, LUA_MULTRET) == LUA_ERRRUN &&
+			RuntimeDiagnostics.size() == DiagnosticsBeforeProtectedCall + 1 &&
+			lua_callbacks(L)->interrupt == nullptr,
+			"expiry ends the outer gameplay entry even when a protected call catches the first error");
+		lua_settop(L, 0);
+		engine.GameplayExecutionBudget = std::chrono::milliseconds(250);
+		Check(Load(L, "return 5", "after-budget") == LUA_OK && CallGameplay(L, 0, 1) == LUA_OK &&
+			lua_tonumber(L, -1) == 5, "subsequent gameplay receives a fresh deadline");
+
+		{
+			using namespace gargantuan::runtime_detail;
+			auto Item = std::make_shared<Folder>();
+			constexpr int Iterations = 4096;
+			StackValue<std::shared_ptr<Folder>>::Push(L, Item);
+			const auto Wrap = [&] {
+				const auto Start = std::chrono::steady_clock::now();
+				for (int Index = 0; Index < Iterations; ++Index) {
+					StackValue<std::shared_ptr<Folder>>::Push(L, Item);
+					lua_pop(L, 1);
+				}
+				return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now()-Start).count();
+			};
+			const auto Plain = Wrap();
+			WorkSample Sample{};
+			std::int64_t Measured;
+			{
+				WorkCapture Capture(&Sample);
+				Measured = Wrap();
+			}
+			const auto &Hits = Sample[static_cast<std::size_t>(WorkPhase::InstanceWrap)];
+			Check(Hits.Calls == Iterations && Hits.Units == 0, "repeated pushes allocate no additional wrappers");
+			std::cout << "[Runtime:InstanceWrap] calls=" << Hits.Calls << " cache_misses=" << Hits.Units
+				<< " plain_ns=" << Plain << " captured_ns=" << Measured << '\n';
+			lua_pop(L, 1);
+			enum class DeadlineMode { Cooperative, EmptyHook, Deadline };
+			const auto Cost = [&](const char *Source, double Expected, DeadlineMode Mode) {
+				using namespace std::chrono_literals;
+				engine.GameplayExecutionBudget = Mode == DeadlineMode::Deadline ? 250ms : 0ms;
+				Check(Load(L, Source, "budget-cost") == LUA_OK, "budget workload compiles");
+				if (Mode == DeadlineMode::EmptyHook) lua_callbacks(L)->interrupt = [](lua_State *, int) {};
+				const auto Start = std::chrono::steady_clock::now();
+				const auto Status = CallGameplay(L, 0, 1);
+				const auto Elapsed = std::chrono::steady_clock::now()-Start;
+				lua_callbacks(L)->interrupt = nullptr;
+				Check(Status == LUA_OK && lua_tonumber(L, -1) == Expected, "budget measurements run identical work");
+				lua_pop(L, 1);
+				return std::chrono::duration_cast<std::chrono::nanoseconds>(Elapsed).count();
+			};
+			const auto Compare = [&](std::string_view Name, const char *Source, double Expected) {
+				constexpr std::size_t Modes = 3;
+				constexpr std::size_t Repeats = 15;
+				std::array<std::array<std::int64_t, Repeats>, Modes> Samples{};
+				for (std::size_t Repeat = 0; Repeat < Repeats; ++Repeat) {
+					for (std::size_t Offset = 0; Offset < Modes; ++Offset) {
+						const auto Mode = (Repeat + Offset) % Modes;
+						Samples[Mode][Repeat] = Cost(Source, Expected, static_cast<DeadlineMode>(Mode));
+					}
+				}
+				for (auto &Set : Samples) std::ranges::sort(Set);
+				std::cout << "[Runtime:ExecutionBudget] workload=" << Name << " repeats=" << Repeats
+					<< " cooperative_median_ns=" << Samples[0][Repeats / 2]
+					<< " empty_hook_median_ns=" << Samples[1][Repeats / 2]
+					<< " budgeted_median_ns=" << Samples[2][Repeats / 2] << '\n';
+			};
+			Compare("tight_loop", "local N=0 for I=1,100000 do N+=I end return N", 5000050000.0);
+			Compare("instance_reads",
+				"local W=game.Workspace local N=0 for I=1,10000 do N+=#W.Name end return N", 90000);
+			Compare("native_calls",
+				"local N=0 for I=1,10000 do if game:FindFirstChild('Workspace') then N+=1 end end return N", 10000);
+			Compare("short_callback", "return #game.Workspace.Name", 9);
+		}
 
 		lua_settop(L, 0);
 		Check(Load(L, "return Vector3.new(1, 0, 0):Cross(Vector3.new(0, 1, 0)), type(Vector3.zero)",
@@ -8366,6 +8986,9 @@ int main() {
 	}
 
 	TestRuntimeWorkAccounting();
+	TestTerrainWorkspaceOwnership();
+	TestTerrainColliderQueryProjection();
+	TestTerrainRuntimeLuau();
 	TestHierarchyAndDestruction();
 	TestServiceProviderSemantics();
 	TestObjectIdsAndChanges();
