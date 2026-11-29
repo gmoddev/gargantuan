@@ -26,6 +26,7 @@ Scope = "PhysicalNonLoopback"
 SourceFiles = ("StandaloneAuthenticatedSpatialPhysical.py", "StandaloneAuthenticatedSpatial.py",
                "StandalonePhysicalHost.py", "StandaloneHostInvitations.py",
                "SpatialConstructionPackageSession.py", "RuntimeDistributionQualification.py")
+TerminalControl = {"ControllerTerminal": True}
 
 
 def ListenerPort(Value):
@@ -82,15 +83,36 @@ class ControllerInput:
     def __init__(self, Pipe):
         self.Frames = queue.Queue(maxsize=4)
         self.Closed, self.Invalid = threading.Event(), threading.Event()
+        self.Retiring, self.Terminal = threading.Event(), threading.Event()
         def Read():
             try:
                 while Line := Pipe.readline(4097):
-                    self.Frames.put(Spatial.DecodePrivateFrame(Line), timeout=0.2)
+                    Frame = Spatial.DecodePrivateFrame(Line)
+                    if "ControllerTerminal" in Frame:
+                        if (not self.Retiring.is_set() or set(Frame) != set(TerminalControl)
+                                or Frame["ControllerTerminal"] is not True):
+                            raise RuntimeError("unexpected controller terminal")
+                        self.Terminal.set()
+                        return  # Never issue another buffered read after terminal.
+                    if self.Retiring.is_set():
+                        raise RuntimeError("non-terminal input during controller retirement")
+                    self.Frames.put(Frame, timeout=0.2)
             except Exception:
                 self.Invalid.set()
             finally:
                 self.Closed.set()
-        threading.Thread(target=Read, daemon=True).start()
+        self.Thread = threading.Thread(target=Read, daemon=True)
+        self.Thread.start()
+
+    def BeginRetirement(self):
+        self.Retiring.set()
+        if self.Invalid.is_set() or self.Closed.is_set() or not self.Frames.empty():
+            raise RuntimeError("controller retirement state rejected")
+
+    def JoinTerminal(self, Seconds=2):
+        self.Thread.join(timeout=Seconds)
+        if self.Thread.is_alive() or self.Invalid.is_set() or not self.Terminal.is_set():
+            raise RuntimeError("controller terminal reader did not retire")
 
     def Check(self, Deadline):
         if self.Invalid.is_set():
@@ -217,6 +239,19 @@ def FinishRole(Role):
         raise RuntimeError("owned role handle retirement failed")
 
 
+def FinishAcceptedRoles(RemoteRole, GuestRole, Deadline, Evidence):
+    # RemoteComplete + Host have been validated; the worker is now armed for
+    # one exact terminal frame. Unlike SSH EOF, this data ends the buffered
+    # reader without another read and is explicitly joined before remote exit.
+    RemoteRole.Send(TerminalControl)
+    RemoteRole.Process.stdin.close()
+    for Name, Role in (("Guest", GuestRole), ("RemoteSsh", RemoteRole)):
+        Code = Role.Process.wait(timeout=min(7, max(0.001, Deadline - time.monotonic())))
+        Evidence.setdefault("RoleExitCodes", {})[Name] = Code
+        if Code:
+            raise RuntimeError("installed physical " + Name + " process exited unsuccessfully")
+
+
 def CleanupConfirmation(Value):
     if (not isinstance(Value, dict) or set(Value) != {"Type", "Succeeded", "CleanupEmpty", "Host", "FailurePhase"}
             or Value.get("Type") != "RemoteComplete" or type(Value.get("Succeeded")) is not bool
@@ -232,6 +267,8 @@ def ReceiveRemote(Role, Deadline, Evidence):
         # Preserve its scoped cleanup acknowledgment before failing that phase.
         Evidence["RemoteCleanupConfirmed"] = CleanupConfirmation(Value)
         if not Value["Succeeded"]:
+            Role.Send(TerminalControl)
+            Role.Process.stdin.close()
             raise RuntimeError("worker stopped before physical acceptance")
     return Value
 
@@ -241,7 +278,7 @@ def Remote(Options):
     Evidence = Path(Options.output)
     Evidence.mkdir(parents=True, exist_ok=False)
     Package = Path(Options.package)
-    Job, Role, Watch = None, None, None
+    Job, Role, Watch, Input = None, None, None, None
     Result = dict(Version=1, TransportScope=Scope, Succeeded=False, CleanupEmpty=False, Host=socket.gethostname())
     Phase = "ControllerBarrier"
     try:
@@ -278,8 +315,9 @@ def Remote(Options):
         Host = CheckHost(ReceiveRole(Role, Input, Deadline), Fixture, Publish["SessionID"], Publish["Endpoint"], Options.hostname, Guest["Guest"])
         Result.update(HostReceipt=Host, GuestReceipt=Guest, SourceHashes=Ready["SourceHashes"],
                       ServerManifestSha256=Fixture["ServerManifestSha256"], GuestManifestSha256=Fixture["GuestManifestSha256"])
-        Role.Process.wait(timeout=min(7, max(0.001, Deadline - time.monotonic())))
-        if Role.Process.returncode:
+        Code = Role.Process.wait(timeout=min(7, max(0.001, Deadline - time.monotonic())))
+        Result["RoleExitCodes"] = {"Host": Code}
+        if Code:
             raise RuntimeError("worker installed role failed")
         Phase = "NativeTeardown"
         Result["NaturalDrain"] = Spatial.NaturalDrain(Job, Deadline)
@@ -289,6 +327,8 @@ def Remote(Options):
     except BaseException as Failure:
         Result.update(FailurePhase=Phase, FailureType=type(Failure).__name__)
     finally:
+        if Role:
+            Result.setdefault("RoleExitCodes", {}).setdefault("Host", Role.Process.poll())
         try:
             if Watch:
                 Watch.Stop()
@@ -297,12 +337,17 @@ def Remote(Options):
         except BaseException:
             Result.update(CleanupEmpty=False, CleanupFailure=True)
         Result["Succeeded"] = Result["Succeeded"] and Result["CleanupEmpty"]
-        Spatial.WriteJson(Evidence / "RemoteEvidence.json", Result)
         try:
+            if Input is None:
+                raise RuntimeError("controller reader was not created")
+            Input.BeginRetirement()
             Spatial.Physical.Send(dict(Type="RemoteComplete", Succeeded=Result["Succeeded"], CleanupEmpty=Result["CleanupEmpty"],
                                       Host=Result.get("HostReceipt"), FailurePhase=Result.get("FailurePhase")))
-        except (OSError, ValueError):
-            pass
+            Input.JoinTerminal()
+            Result["ControllerReaderJoined"] = True
+        except (OSError, ValueError, RuntimeError):
+            Result.update(Succeeded=False, ControllerReaderJoined=False, ControllerRetirementFailure=True)
+        Spatial.WriteJson(Evidence / "RemoteEvidence.json", Result)
     return 0 if Result["Succeeded"] else 1
 
 
@@ -367,10 +412,7 @@ def Run(Options):
             raise RuntimeError("remote cleanup was not confirmed")
         Host = CheckHost(Complete["Host"], Fixture, Publish["SessionID"], Publish["Endpoint"], Options.remote_hostname, Guest["Guest"])
         Evidence.update(Host=Host, Guest=Guest, RemoteReady=Ready, FixtureSha256=Digest(Options.fixture))
-        for Role in (GuestRole, RemoteRole):
-            Role.Process.wait(timeout=min(7, max(0.001, Deadline - time.monotonic())))
-            if Role.Process.returncode:
-                raise RuntimeError("installed physical controller child failed")
+        FinishAcceptedRoles(RemoteRole, GuestRole, Deadline, Evidence)
         Phase = "NativeTeardown"
         Evidence["NaturalDrain"] = Spatial.NaturalDrain(Job, Deadline)
         if not Evidence["NaturalDrain"]["NaturalEmpty"]:
@@ -379,6 +421,11 @@ def Run(Options):
     except BaseException as Failure:
         Evidence.update(FailurePhase=Phase, FailureType=type(Failure).__name__)
     finally:
+        # Public numeric dispositions only: no role output or admission frames.
+        # None means the root had not exited before forced-cleanup admission.
+        for Name, Role in (("Guest", GuestRole), ("RemoteSsh", RemoteRole)):
+            if Role:
+                Evidence.setdefault("RoleExitCodes", {}).setdefault(Name, Role.Process.poll())
         # Closing SSH stdin explicitly requests remote EOF cleanup before we
         # retire the local SSH job. A broken transport still has its own hard
         # remote deadline and kill-on-close job; absent confirmation stays unknown.

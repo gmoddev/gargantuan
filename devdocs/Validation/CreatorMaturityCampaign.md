@@ -45,8 +45,8 @@ local fallback. Worker evidence must name exact sources, artifacts and scope.
 | GW-CREATOR-002 | Missing catalog management APIs | Stable-ID rename, retained deletion/restore, metadata, preview and last-played APIs implemented; native catalog and installed profile gates passed |
 | GW-CREATOR-003 | Missing application profile preferences | Bounded project/profile scalar preferences with schema/revision CAS implemented; installed fresh-process retention passed |
 | GW-CREATOR-004 | Missing Steam discovery/Workshop creator surface | Provider implemented; actual lobby discovery/membership passed. Trusted broker and compatible Workshop item download/read remain unqualified |
-| GW-CREATOR-005 | Missing native player settings | Public native controls implemented; headless and scoped private-desktop installed gates passed; foreground Exclusive remains unqualified |
-| GW-CREATOR-006 | Retained authenticated non-loopback spatial qualification gap | Authenticated spatial integration, installed Release loopback and long-profile owned launch passed. Physical hosting reaches readiness/Publish; the guest times out while filtered TCP/IP inspection-drop counters advance. Firewall policy remains unchanged; physical acceptance is open |
+| GW-CREATOR-005 | Missing native player settings | Public native controls implemented; headless/private-desktop gates passed. Separate foreground native checks pass Exclusive, other modes, restart and cadence; outer wrapper post-native ownership failure remains separate. Presented FPS/GPU duration are unmeasured |
+| GW-CREATOR-006 | Retained authenticated non-loopback spatial qualification gap | Authenticated spatial integration, installed Release loopback and long-profile launch passed. Approved physical LAN experiments pass all native spatial/reconnect/replay/disclosure checks and retire native jobs, but aggregate SSH retirement fails. Explicit terminal reader join passes actual SSH dummy qualification; full controller confirmation remains open |
 | GW-CREATOR-007 | Observed fullscreen Explorer loss at older installed source | Actual Groundwork maximize/restore and cold Studio reopen retained hierarchy; genuine fullscreen and mixed-DPI transitions remain unmeasured |
 | GW-CREATOR-008 | Game integration error: unbound Remotes in offline graph | Improve examples; no native workaround |
 | GW-CREATOR-011 | Observed fullscreen/layout corruption at older installed source | Central document geometry and safe layout reset passed on a private desktop while retaining a dirty buffer; foreground/fullscreen limits remain |
@@ -91,7 +91,7 @@ MSVC Release, four compile jobs and serial tests under the host-local worker
 lease. Source/build/cache directories remain task-owned beneath
 `C:/Sandbox/Codex`. The existing SQLite/GNS/vendor caches were reused.
 Rows describe separately pinned runs, not a complete pass of one final source
-tree. The final affected native matrix passed nine tests. No final promotion,
+tree. That checkpoint's affected native matrix passed nine tests. No final promotion,
 physical spatial or foreground Exclusive pass is claimed.
 
 | Gate | Observed result and scope |
@@ -145,7 +145,7 @@ with CleanupEmpty=true and role exits [0,0,0]. The corrected controller's succes
 receipt is `C:/Sandbox/Codex/T/CM1128/gas/eced852878bd485197e3ef79228a7647/Evidence.json`;
 `WorldSpatialFinal-Test-Test.log` records nine of nine passing tests. Its source
 capture is Engine `19367a30bef2d17df42e51084f7495b224f55d56`. A direct comparison
-checked 1,222 native input files: zero content mismatches, with the two generated
+checked 1,222 native input files at the earlier 19367 checkpoint: zero content mismatches, with the two generated
 Animator files' CRLF/LF spelling differences and both raw hashes explicitly
 recorded in local Evidence/FinalNativeInputs.json.
 
@@ -232,3 +232,80 @@ build/test logs are under `C:/Sandbox/Codex/Logs/CreatorMaturity-20261128`.
 Steam ticket material and publisher credentials are absent from these receipts.
 Repeated active Web API ticket verification succeeded live; one-use Node flows
 and server-bound session grants have different replay contracts.
+
+## Final composed game and foreground settings observations
+
+The immutable World9 closure above packaged the unchanged actual game source
+`5cc9452f6c695c41e43fdd0a2a71b746f5cb357c`. All 265 frozen game inputs and all
+150 retained runtime payload files matched before packaging. Build, validation,
+inspection and headless smoke passed. The new package manifest SHA-256 is
+`208ce25584f5e03c482f8a946c244001d08e355769021fdef8c50f3ddc371ec7`, with Player
+`865e5f752c40495ba27c72016366fabca9233353983a7e5c7384d6241bf91cba`.
+
+World9 foreground Attempt02 passed both ordinary Player processes and every
+original GUI assertion. Phase1 persisted cap30/Master0/TextScale1.1; Phase2
+restored that profile and persisted cap60/Master0.25. Stable SaveId/WorldId,
+rename, Favorite, retained deletion/restore, actual GH1 readiness (70.3994 seconds),
+held writer, active-world deletion refusal, Leave/drain, restart and Quit passed.
+The two phases recorded 62/22 fresh pointer events and zero stale events, with
+1,517 observed foreground samples and no user takeover/global input/desktop switch.
+The controller exited 0, its job emptied and its completed task was removed.
+The original failed attempts remain retained. SQLite readback had preceded an
+async callback's page rebuild; bounded harness settling was added after mutations,
+without changing any of the 24 original assertions or product/game code. The writer
+probe now requests real read access and recognizes only sharing violation 32;
+attributes-only access had incorrectly bypassed the writer's sharing restriction.
+
+Public local evidence is
+`C:/Users/aiden/.codex/worktrees/creator-maturity-20261128/ForegroundWorld9Settled/Attempt02Evidence`.
+Controller/journey/GUI receipt hashes respectively are
+`292edda3d6c3e9a67601db90274be0ed80634a0d882979832e0b91abae1072b6`,
+`157e6b59bfbea163b25249fc350cc2906ba717aa89664298f6afc1c473bd698e`, and
+`d761dbc04940752bcc56456d18a6f0f8759685b6a3f82bbe319c9fbc34238428`.
+This is an actual targeted-message foreground journey; physical input hardware,
+complete visual fidelity, graphical memory plateau and presented FPS were not
+established by it. The older 75c85 foreground Attempt04 also passed separately.
+
+Foreground native settings Attempt02 used the same World9 Player with a separate
+public-API acceptance fixture (manifest
+`d34dc0671f048fe0963818da51eb6a84c48965512e9c226416a2767bda68de70`). Both native
+processes exited normally, passing every original mode/effective-state, preference,
+restart/replacement and 60 +/- 6 Hz gameplay-cadence assertion. Exclusive
+2560x1440/VSync/cap60 settled Pending=false and returned to Windowed800x450;
+Borderless also settled. The wrapper observed 1,079 foreground samples with no
+takeover, then failed an additional post-native ownership check. It did not record
+the exact failing member/count, so that aggregate failure is not reclassified.
+Its job cleanup and completed-task removal succeeded; the scoped process census
+was empty. Retain the original native receipt and failed wrapper separately:
+`C:/Users/aiden/.codex/worktrees/creator-maturity-20261128/ForegroundSettings02/Attempt02.md`.
+
+The preceding instrumented settings run serialized GPU completion/readback on
+every frame through `--sample-presented-pixel` and failed a cadence assertion.
+The normal settings run disables that diagnostic; it does not report a fake zero
+stale count. Actual public Continue acknowledgment and continuous foreground
+monitoring remain. Its native settings assertions are unchanged. Host/simulation
+timing values are not presented display FPS or GPU duration, and no cause is
+assigned to presentation wait without the corresponding measurement.
+
+## Physical LAN native observations and control shutdown correction
+
+With each experiment separately approved, physical Attempts06/07 used one
+temporary HOSTPC rule: inbound UDP192.168.0.108:57653 solely from192.168.0.68,
+Public/Ethernet 3, edge traversal blocked, plus an owned scheduled cleanup task.
+Both runs passed actual native Terrain collision, public per-face asset hydration,
+grid queries/edits, private disclosure denial, authority advancement, fresh reconnect,
+spent-grant rejection, withdrawal and durable replay. Host times were11.734/11.641
+seconds. Both native jobs retired naturally; worker drain was31 milliseconds.
+Exact persistent/effective rules and cleanup tasks were absent afterward.
+
+Both original aggregate receipts remain failed. Attempt07 independently records
+Guest=0 and RemoteSsh=3221225477. Actual Windows SSH dummy qualification reproduces
+the old EOF-only `_enter_buffered_busy` shutdown failure, then exits0 with stdin
+still open after an explicit terminal frame and joined reader; premature and
+unexpected retirement frames are denied. The controller correction preserves
+native acceptance and cleanup gates and passes 13 no-network tests. Public dummy
+evidence is under `PhysicalAcceptance/ControllerTerminalQualification`; its
+SshDummyEvidence.json SHA-256 is
+`7849bcfbe09ac8c31b6ffae4ee32b3b2fbc19af6e8a1d5a5f0368cadfbe9635e`.
+This corrects the control boundary without retroactively changing either failed
+receipt. A fresh full physical confirmation remains separately admitted work.

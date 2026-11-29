@@ -37,10 +37,17 @@ Installed authenticated Release loopback passed spatial/material, reconnect,
 durable replay and natural process-tree retirement. The first physical attempt
 exposed private snapshot MAX_PATH handling, followed by a child-working-directory
 limit. Both are corrected and covered by native admission/owned-launch tests
-beyond 300 characters. Subsequent physical hosting reaches readiness/Publish,
-but the guest times out. Counters restricted to the owned listener and peer pair
-observe TCP/IP Inspection drops and no outbound packets. No firewall policy was
-changed; physical non-loopback acceptance remains open.
+beyond 300 characters. Initial physical guests timed out while counters restricted
+to the owned listener and peer pair observed TCP/IP Inspection drops and no
+outbound packets. Two subsequent explicitly approved, peer/port/interface-scoped
+temporary firewall experiments passed every native host/guest spatial assertion,
+including reconnect, private disclosure denial and durable replay. Both native
+jobs retired naturally and both temporary rules/tasks were removed. Their aggregate
+controllers still failed at SSH retirement: the second records guest exit 0 and
+SSH exit 3221225477. Actual SSH dummy qualification reproduces the buffered-reader
+failure and verifies an explicit terminal-frame/reader-join correction, including
+premature-frame denial. Full physical controller acceptance awaits confirmation;
+no internet or Steam-broker session is established by these observations.
 
 Optional Steam creator provider source adds real SDK-backed lobby discovery,
 membership and bounded data-only Workshop queries/download/read. Steam browser
@@ -64,9 +71,14 @@ independent from capped presentation. Native quality and render-distance overrid
 layer closed light/shadow budgets and a camera-depth clamp onto copied presentation
 state. Native settings/cadence, immutable quality and actual GPU checks passed.
 The installed private-desktop journey passed with exclusive fullscreen explicitly
-excluded after a reported transition denial. Actual rendered stereo PCM passed
-gain, silence, pause, resume and retirement checks; physical speaker output,
-exclusive fullscreen and foreground presentation timing remain unmeasured. See
+excluded after a reported transition denial. A separate observed-foreground native
+fixture subsequently passed both normal process exits, exclusive/borderless/windowed
+transitions, preference restart and independent simulation cadence. Its outer
+wrapper failed a post-native ownership check without recording the exact member;
+the native results and that aggregate failure remain separate. Presented display
+FPS and GPU duration were not measured. Actual rendered stereo PCM passed gain,
+silence, pause, resume and retirement checks; physical speaker output remains
+unmeasured. See
 [candidate architecture and verification scope](devdocs/CurrentArchitecture/NativePlayerSettings.md).
 
 | Issue | Disposition |

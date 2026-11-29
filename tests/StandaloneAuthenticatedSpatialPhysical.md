@@ -80,18 +80,52 @@ cleanup. Initial/final counts and scoped member diagnostics remain in the local
 public evidence. A timeout fails acceptance even if forced cleanup later empties
 the tree; successful functional receipts remain preserved separately.
 
+After native cleanup, the worker arms only the exact data-only terminal frame
+`{"ControllerTerminal":true}` and sends RemoteComplete. A terminal seen before
+that retirement phase, a non-boolean/false terminal, extra terminal fields or
+ordinary input during retirement fails. The reader returns immediately after
+the allowed terminal without issuing another buffered read. The worker requires
+the reader thread to join within two seconds before returning, recording
+ControllerReaderJoined and failing the result if terminal retirement fails.
+
+After validating RemoteComplete and Host, the parent sends that terminal before
+closing stdin or waiting for either root. A validated failed RemoteComplete is
+also acknowledged for orderly reader cleanup while acceptance stays failed.
+EOF, malformed-input and native-job watchdog behavior during startup/gameplay
+is unchanged. This handshake does not use os._exit, alter admission, accept a
+failed drain, or convert functional receipts into aggregate success.
+
+Public RoleExitCodes distinguish Host, Guest and RemoteSsh integers; null records
+a root not yet exited before forced cleanup. Attempt06 and Attempt07 remain
+failed despite their successful worker functional/natural-drain receipts.
+Attempt07 established Guest0/RemoteSsh3221225477: EOF-first alone did not reliably
+release buffered stdin through Windows OpenSSH before interpreter shutdown.
+
+A bounded dummy-only qualification through the actual trusted SSH/controlled
+Python boundary reproduced EOF-first exit3221225477 with _enter_buffered_busy.
+The terminal/join path exited0 with stdin deliberately open through wait;
+premature terminal and unexpected retirement input both exited3 as denied.
+No native game, UDP, rule or task was used. Campaign source/evidence remain under
+PhysicalAcceptance/ControllerTerminalQualification in the task artifacts. This
+proves the control boundary only; a fresh physical attempt still needs separate
+authorization and must pass every existing native/cleanup gate.
+
 This qualifies one installed, headless local-network application session only
 when actual execution passes. Packet capture, a specific NIC route, visual
 presentation, internet deployment, Steam/Node live admission and service funding
 are not measured by this controller. No generic Foundation/Farm result changes.
 
-Socket/process-free checks:
+No-network tooling checks:
 
 ```text
 python -B -m unittest discover -s tests -p test_installed_spatial_physical.py
 ```
 
-They validate scope/secret rejection, source/endpoint pins, EOF handling and a
-mocked job watchdog. They do not establish actual remote cleanup or physical
+They validate scope/secret rejection, source/endpoint pins, final EOF-before-wait
+ordering, exact root exit dispositions and a mocked job watchdog. On Windows,
+one bounded pair of dummy Python children reproduces buffered-stdin daemon exit
+with and without EOF; CREATE_NO_WINDOW and process-local SetErrorMode0x8003 keep
+the deliberate old-path failure from displaying a crash dialog. Only dummy
+frames are used. These checks do not establish actual remote cleanup or physical
 network behavior. CTest registers the same tooling checks separately from
 the installed native GNS gate.
