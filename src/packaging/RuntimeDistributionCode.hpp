@@ -38,6 +38,10 @@ namespace gargantuan {
 			std::string ContentKeyId;
 			std::string Compiler;
 			std::string ClientCodeIdentity;
+			bool SpatialContent{};
+			blockgrid::SharedAssetPins SharedGridAssets;
+			std::string WorkspaceTerrainManifest;
+			int WorkspaceTerrainSpacingShift{};
 		};
 
 		using ArtifactWriter = std::function<void(std::string, std::string_view)>;

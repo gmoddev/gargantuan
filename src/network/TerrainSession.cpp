@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <set>
 #include <stdexcept>
 
 namespace gargantuan::network {
@@ -88,6 +89,23 @@ namespace gargantuan::network {
 		}
 	}
 
+	std::shared_ptr<TerrainSessionData> MakeTerrainReceiver(ProjectId Project, std::uint64_t PackageVersion,
+		AssetContentId Manifest, terrain::GridSpec Grid) {
+		if (!Project.IsValid() || !PackageVersion || !Manifest.IsValid() || !Grid.IsValid())
+			throw std::invalid_argument("[Terrain:Network] Invalid terrain receiver binding");
+		auto Data = std::make_shared<TerrainSessionData>();
+		GameBinaryWriter Binding(58);
+		Binding.Append(std::as_bytes(std::span(Project.Bytes)));
+		Binding.Integer(PackageVersion);
+		Binding.Append(std::as_bytes(std::span(Manifest.Bytes)));
+		Binding.Integer(TerrainStreamVersion);
+		Data->Binding = AssetContentId::Hash({reinterpret_cast<const std::uint8_t *>(Binding.Bytes.data()), Binding.Bytes.size()});
+		Data->Directory.Project = Project;
+		Data->Directory.Dataset = terrain::GetTerrainDatasetId(Project);
+		Data->Directory.Grid = Grid;
+		return Data;
+	}
+
 	std::shared_ptr<const TerrainSessionData> MakeTerrainSessionData(ProjectId Project, std::uint64_t PackageVersion,
 		std::span<const terrain::TerrainArtifact> Artifacts, bool Sender) {
 		if (Artifacts.empty()) return {};
@@ -112,15 +130,30 @@ namespace gargantuan::network {
 					throw std::invalid_argument("[Terrain:Network] Missing packaged terrain leaf");
 			}
 
-		auto Data = std::make_shared<TerrainSessionData>();
-		GameBinaryWriter Binding(58);
-		Binding.Append(std::as_bytes(std::span(Project.Bytes)));
-		Binding.Integer(PackageVersion);
-		Binding.Append(std::as_bytes(std::span(Manifest.Id.Digest.Bytes)));
-		Binding.Integer(TerrainStreamVersion);
-		Data->Binding = AssetContentId::Hash({reinterpret_cast<const std::uint8_t *>(Binding.Bytes.data()), Binding.Bytes.size()});
+		auto Data = MakeTerrainReceiver(Project,PackageVersion,Manifest.Id.Digest,Directory->Grid);
 		Data->Directory = std::move(*Directory);
 		if (Sender) Data->Source.assign(Artifacts.begin(), Artifacts.end() - 1);
+		return Data;
+	}
+
+	std::shared_ptr<const TerrainSessionData> MakeWorkspaceTerrainSender(ProjectId Project, std::uint64_t PackageVersion,
+		std::span<const terrain::TerrainArtifact> Artifacts, AssetContentId WorkspaceManifest) {
+		const auto *Manifest = terrain::FindTerrainArtifact(Artifacts,{terrain::TerrainArtifactPurpose::Manifest,WorkspaceManifest});
+		if (!Manifest || !Manifest->Bytes || AssetContentId::Hash(*Manifest->Bytes)!=WorkspaceManifest)
+			throw std::invalid_argument("[Terrain:Package] Missing bound Workspace manifest");
+		const auto Directory = terrain::DecodeTerrainManifest(*Manifest->Bytes,Project,terrain::GetTerrainDatasetId(Project));
+		if (!Directory) throw std::invalid_argument("[Terrain:Package] Invalid Workspace dataset");
+		auto Data = MakeTerrainReceiver(Project,PackageVersion,WorkspaceManifest,Directory->Grid);
+		std::set<terrain::TerrainArtifactId> Selected;
+		for (const auto &Ref : Directory->Chunks) {
+			const terrain::TerrainArtifactId Id{terrain::TerrainArtifactPurpose::Chunk,AssetContentId{Ref.Digest.Bytes}};
+			const auto *Leaf = terrain::FindTerrainArtifact(Artifacts,Id);
+			if (!Leaf || !Leaf->Bytes || Leaf->Bytes->size()!=Ref.ByteCount)
+				throw std::invalid_argument("[Terrain:Package] Missing bound Workspace leaf");
+			if (Selected.insert(Id).second) Data->Source.push_back(*Leaf);
+		}
+		std::ranges::sort(Data->Source,{},&terrain::TerrainArtifact::Id);
+		Data->Directory = *Directory;
 		return Data;
 	}
 

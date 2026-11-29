@@ -174,6 +174,17 @@ executable does not relink. `gargantuan_packaged_shaders` compares that runtime
 directory with the complete source shader set and fails when a compiled output
 is missing.
 
+The packaging regression reads every byte of the standalone package content and
+the staged dedicated-server distribution in 64 KiB chunks. An absolute Engine
+source, build or authoring project path fails the test with the file and byte
+offset. A source-relative diagnostic such as `./vendor/sdl/src/video/...` retains
+its provenance when the Engine checkout is mounted at `/src`. SDL and the
+qualified GNS target map compiler source and build prefixes privately. GNS
+builds also map and check the populated dependency source root, including an
+operator-provided FetchContent checkout outside the Engine and build trees.
+On Linux, Player and Server search beside the executable first and use
+origin-relative entries for build-tree libraries such as SDL.
+
 The Windows production contract runs the complete registered matrix. The Linux
 sanitizer configuration with `GARGANTUAN_WITH_GNS=OFF` and renderer benchmarks
 disabled omits platform/real-transport and renderer-headless entries; that
@@ -752,6 +763,20 @@ driver. The sanitizer job uploads the same configure, CTest, and JUnit evidence
 as the Windows gate on failure. UBSan is not described as an MSVC feature, and
 the workflow does not weaken the normal Windows ABI/toolchain contract to obtain
 sanitizer coverage.
+
+The Linux Clang ASan/UBSan build gives C and C++ source inputs stable relative
+names. Clang 19 records input names in sanitizer globals independently of
+its DWARF and preprocessor prefix maps. The compiler launcher points the
+Engine, GameNetworkingSockets and SQLite includes at build-local aliases,
+keeps generated inputs relative to the build, and restores physical source
+names in compiler depfiles. An existing compiler launcher receives the
+resulting command. The instrumented Player, Server and SDL retain their file
+and line metadata for symbolization. The generic package test scans every
+delivered binary and resource. A separate CTest relocates an instrumented
+probe and checks both diagnostics, incremental header rebuilds and the
+absence of a private directory marker in its object and executable.
+[Compiler setup](../../cmake/ClangSanitizerPaths.cmake)
+[Regression](../../tests/ClangSanitizerPaths.py)
 
 ## GNS sanitizer safety versus F1 capacity
 

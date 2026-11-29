@@ -1,4 +1,5 @@
 #pragma once
+#include "gargantuan/blockgrid/Persistence.hpp"
 
 #include "gargantuan/assets/AssetTypes.hpp"
 #include "gargantuan/content/ContentAvailability.hpp"
@@ -30,6 +31,9 @@ namespace gargantuan {
 	inline constexpr std::uint32_t GamePackageFormatVersion = 2;
 	inline constexpr std::uint32_t DistributedPlayerPackageFormatVersion = 3;
 	inline constexpr std::uint32_t RuntimeDistributionPackageFormatVersion = 4;
+	inline constexpr std::uint32_t StandalonePackageFormatVersion = 5;
+	inline constexpr std::uint32_t ManagedApplicationPackageFormatVersion = 6;
+	inline constexpr std::uint32_t DistributedApplicationPackageFormatVersion = 7;
 	inline constexpr std::uint32_t RuntimeCompatibilityVersion = 1;
 
 	enum class PackageConfiguration : std::uint8_t { Development, Release };
@@ -92,6 +96,7 @@ namespace gargantuan {
 		std::uint64_t AuthoritativeRevision = 0;
 		bool UnsavedChanges = false;
 		std::string ProjectJson;
+		std::optional<std::string> ApplicationTemplate;
 		std::optional<std::string> PreRunSource;
 		AssetRuntimeSnapshot Assets;
 		// Captured on Main; keeps the frozen reflection generation alive during worker packaging.
@@ -107,6 +112,7 @@ namespace gargantuan {
 		// select version 4 only when every content unit matches that version.
 		std::uint32_t ContentInstanceSchemaVersion = PackageContentInstanceSchemaVersion;
 		std::vector<terrain::TerrainArtifact> TerrainArtifacts;
+		blockgrid::SegmentMap GridSegments;
 		std::shared_ptr<const DistributedPlayerCapture> DistributedPlayer;
 		std::optional<RuntimeDistributionPlan> DistributionPlan;
 	};
@@ -177,15 +183,22 @@ namespace gargantuan {
 
 	struct RuntimePackagePayload {
 		PackageInspection Inspection;
+		bool SpatialContent{};
+		blockgrid::SharedAssetPins SharedGridAssets;
+		std::string WorkspaceTerrainManifest;
+		int WorkspaceTerrainSpacingShift{};
 		std::string ProjectJson;
+		std::optional<std::string> ApplicationTemplate;
 		std::optional<std::string> PreRunSource;
 		AssetRuntimeSnapshot Assets;
 		std::optional<std::string> ContentManifestReference;
 		AssetContentId ContentManifestDigest;
 		std::vector<terrain::TerrainArtifact> TerrainArtifacts;
+		blockgrid::SegmentMap GridSegments;
 		PackageRuntimeLoadMode LoadMode = PackageRuntimeLoadMode::Complete;
 		std::optional<std::string> ClientCodeJson;
 		std::shared_ptr<const RuntimeDistributionCodeCatalog> RuntimeCode;
+		std::shared_ptr<const RuntimeDistributionCodeCatalog> ApplicationCode;
 		std::string ClientCodeIdentity;
 	};
 

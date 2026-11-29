@@ -1,4 +1,5 @@
 #include "gargantuan/persistence/LocalPersistenceProvider.hpp"
+#include "gargantuan/filesystem/Paths.hpp"
 
 #include <array>
 #include <barrier>
@@ -212,7 +213,7 @@ namespace {
 		~TemporaryDirectory() {
 			if (Path.empty()) return;
 			std::error_code Ignored;
-			std::filesystem::remove_all(Path, Ignored);
+			std::filesystem::remove_all(Paths::GetNativePath(Path), Ignored);
 		}
 		TemporaryDirectory(const TemporaryDirectory&) = delete;
 		TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
@@ -248,10 +249,32 @@ namespace {
 			if (Winner.Record) BeforeRestart = Winner.Record->Revision;
 		}
 
+		// Upgrade an existing populated v1 database inside the verified open.
+		// Receipts distinguish equal payloads and survive destruction of the provider.
+		Configuration.RecordWorldWrites = true;
+		{
+			auto Tracked = MakeDurableLocalPersistenceProvider(Configuration);
+			auto Put = RequestFor(PersistenceOperation::Put, "receipt");
+			Put.RequestId = "world-operation-1";
+			Expect(*Tracked, Put, PersistenceStatus::Ok, "record a world transaction receipt");
+			Put.RequestId = "world-operation-conflict";
+			Put.ExpectedRevision = 0;
+			Expect(*Tracked, Put, PersistenceStatus::Conflict, "identical prior value did not commit this write");
+			auto Delete = RequestFor(PersistenceOperation::Delete, "receipt");
+			Delete.RequestId = "world-operation-2";
+			Expect(*Tracked, Delete, PersistenceStatus::Ok, "record deletion in the same transaction");
+		}
 		Configuration.CreateIfMissing = false;
 		auto Reopened = MakeDurableLocalPersistenceProvider(Configuration);
 		const auto Get = RequestFor(PersistenceOperation::Get, "player", PersistenceStoreKind::Document);
 		CheckDocumentRecord(Expect(*Reopened, Get, PersistenceStatus::Ok, "document survived provider restart"), 2);
+		auto Receipts = std::dynamic_pointer_cast<ILocalMutationReceipts>(Reopened);
+		const auto Deadline = PersistenceClock::now() + std::chrono::seconds(2);
+		Check(Receipts && Receipts->ReadCommitReceipt("world-operation-1", Deadline) == PersistenceStatus::Ok &&
+			Receipts->ReadCommitReceipt("world-operation-2", Deadline) == PersistenceStatus::Ok &&
+			Receipts->ReadCommitReceipt("world-operation-conflict", Deadline) == PersistenceStatus::UnknownOutcome,
+			"reopened transaction receipts identify the committed operations independently of current value");
+
 		const auto Later = Expect(*Reopened, RequestFor(PersistenceOperation::Put, "new"), PersistenceStatus::Ok,
 			"write after restart");
 		Check(Later.Revision > BeforeRestart, "revision is durable across reopen, including deleted records");
@@ -294,10 +317,32 @@ namespace {
 		auto SecondInitializer = MakeDurableLocalPersistenceProvider(Initial);
 		CheckConcurrentCas(*FirstInitializer, *SecondInitializer);
 		Check(std::filesystem::exists(Initial.Path), "interrupted empty initialization can be resumed on next use");
+#if defined(_WIN32)
+		auto LongDirectory = Directory.Path;
+		while (LongDirectory.native().size() < 300) LongDirectory /= "profile-path-segment";
+		std::filesystem::create_directories(Paths::GetNativePath(LongDirectory));
+		const auto LongProfile = DurableLocalPersistenceConfiguration{LongDirectory / "profile.sqlite", "long-profile"};
+		auto LongStorage = MakeDurableLocalPersistenceProvider(LongProfile);
+		Expect(*LongStorage, RequestFor(PersistenceOperation::Put, "retained"), PersistenceStatus::Ok,
+			"long Windows profile supports atomic creation and durable write");
+		auto LongCompetitor = MakeDurableLocalPersistenceProvider(LongProfile);
+		CheckConcurrentCas(*LongStorage, *LongCompetitor);
+		LongCompetitor.reset();
+		LongStorage.reset();
+		Expect(*MakeDurableLocalPersistenceProvider(LongProfile), RequestFor(PersistenceOperation::Get, "retained"), PersistenceStatus::Ok,
+			"long Windows profile reopens with original data");
+#endif
 	}
 }
 
-int main() {
+int main() try {
+	const auto ValidationRequest = RequestFor(PersistenceOperation::Put, "validation");
+	Check(IsPersistenceResultValid(ValidationRequest, {.Status = PersistenceStatus::StorageFull}),
+		"confirmed storage exhaustion is a valid provider result");
+	for (const auto Status : {PersistenceStatus::Pending, PersistenceStatus::Consumed, static_cast<PersistenceStatus>(255)})
+		Check(!IsPersistenceResultValid(ValidationRequest, {.Status = Status}), "nonterminal and unknown provider statuses are rejected");
+	Check(!IsPersistenceResultValid(ValidationRequest, {.Status = PersistenceStatus::StorageFull, .Revision = 1}),
+		"failed writes cannot claim a committed revision");
 	auto Memory = MakeMemoryPersistenceProvider();
 	auto Isolated = MakeMemoryPersistenceProvider();
 	CheckConformance(*Memory);
@@ -309,4 +354,7 @@ int main() {
 	Check(!MakeDurableLocalPersistenceProvider({"relative.sqlite", "project"}), "reject a relative durable path");
 	if (SupportsDurableLocalPersistence()) CheckDurable();
 	return Failures == 0 ? 0 : 1;
+} catch (const std::exception& Error) {
+	std::cerr << "[Persistence:LocalTests] unexpected exception: " << Error.what() << '\n';
+	return 1;
 }

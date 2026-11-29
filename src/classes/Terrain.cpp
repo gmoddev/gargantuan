@@ -336,6 +336,10 @@ namespace gargantuan {
 			lua_pushlstring(L, Receipt->Diagnostic.data(), Receipt->Diagnostic.size());
 			lua_setfield(L, -2, "Diagnostic");
 		}
+		if (!Receipt->Resource.empty()) {
+			lua_pushlstring(L, Receipt->Resource.data(), Receipt->Resource.size());
+			lua_setfield(L, -2, "Resource");
+		}
 		lua_setreadonly(L, -1, true);
 		return 1;
 	}

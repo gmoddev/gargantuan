@@ -1,0 +1,43 @@
+{
+  "BaseRevision": "811cf6165319f2cb8024e9a647ee7e6e530e72b2",
+  "Scope": "Explicit diagnostic runtime+test overlay plus retained Binding/Physics fixture fixes; not immutable811 qualification",
+  "Files": [
+    {
+      "Path": "src/runtime/MutationGateway.cpp",
+      "SHA256": "408aea0a9cb700e8b05d42cefd8b56a2f69131dfd4838c7fd5e317e7df6c8136",
+      "Base811BlobSHA256": "6dc49bf0d58e2676b525090c5e0ac1dd46aafae7cd9080264d8cc7a2a706e1d1"
+    },
+    {
+      "Path": "src/terrain/EditCoordinator.hpp",
+      "SHA256": "c24dfffef844134715c55bdce78c85491248d9f6c1a157a70cba208e33118971",
+      "Base811BlobSHA256": "5083da95e3a43ece8c90268463f4a8ead75b4df2c6b406fc71b0412091956a28"
+    },
+    {
+      "Path": "src/terrain/PhysicsStage.cpp",
+      "SHA256": "de55711f3cdfad6ebd06ac5419f5fa8f2b46d7eff9e01f73f370bc41667e9df7",
+      "Base811BlobSHA256": "e23a05930ecc88d04f7b0d1f46651fb1109f0cf4fe036981b384d8342c5a27c0"
+    },
+    {
+      "Path": "src/terrain/TerrainMutation.hpp",
+      "SHA256": "2d834e9fdb48a1ac30fec1b282ab209e4fcf21a4d976e361c699700b507c3595",
+      "Base811BlobSHA256": "739d7d595918d2f5519ac6d218d70dc858dd6088fb2ac4b7c154980d22e2e13f"
+    },
+    {
+      "Path": "tests/FoundationTests.cpp",
+      "SHA256": "a50cb0cd64eab9b5e66ffb23857891a78cb9245ddfc2db2004882fc80fd2701e",
+      "Base811BlobSHA256": "07f7b58ec381f52b7ccca1d6af3aea0a7c390abd26928f12ebafba3ead4485ff"
+    },
+    {
+      "Path": "tests/terrain/lod/TerrainVisualDensityRender.cpp",
+      "SHA256": "9dc4a09b134d1d2def650fa2a25ec83f4567c60f104373df1844ed7c371a74b2",
+      "Base811BlobSHA256": "dbc2fc28f6516f9f8dd34c53bef314ed250096ae6189d544f1decc22f25d5f99"
+    },
+    {
+      "Path": "tests/terrain/physics/TerrainPhysicsStageTests.cpp",
+      "SHA256": "1f69f7a3c022cc945996ebd4ef643631c8eea087814963557ced4a1c7cf2b9e9",
+      "Base811BlobSHA256": "51a65ca6d404ca04551eadd8165e73b9a954944b80a4f7350da0326c7435a1a8"
+    }
+  ],
+  "DiffSHA256": "0b04510e08d35435d28eb1ccc633ee6d11ee2a68bec13a1e3abd4c696e81f82f",
+  "ArchiveSHA256": "2c685ca2eeb68decb56e179abadb031110f3a55e0e3b7a9627a47a95bb41c444"
+}

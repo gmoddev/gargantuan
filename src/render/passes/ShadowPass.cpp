@@ -91,6 +91,12 @@ namespace gargantuan {
 		SDL_GPURenderPass *Draw(SDL_GPUDevice *gpu, SDLFrameContext &context) override {
 			context.SolidShadowDepthAttempted = false;
 			context.SolidShadowDepthActive = false;
+			if (!context.PlayerShadowsEnabled) {
+				RecordedCache = nullptr; RecordedAtlas = nullptr;
+				context.ShadowPoseRevisions.clear();
+				context.LegacyHasCasters = context.CascadeHasCasters = false;
+				return nullptr;
+			}
 			RecordedCache = &context.ShadowCache;
 			RecordedAtlas = context.SpotShadowAtlas;
 			context.ShadowPoseRevisions.clear();
@@ -352,7 +358,7 @@ namespace gargantuan {
 						const SDL_GPUBufferBinding VertexBinding{.buffer = mesh->VertexBuffer, .offset = 0};
 						const SDL_GPUBufferBinding IndexBinding{.buffer = mesh->IndexBuffer, .offset = 0};
 						SDL_BindGPUVertexBuffers(Pass, 0, &VertexBinding, 1);
-						SDL_BindGPUIndexBuffer(Pass, &IndexBinding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+						SDL_BindGPUIndexBuffer(Pass, &IndexBinding, mesh->IndexElementSize);
 						BoundMesh = mesh;
 					}
 					if (PaletteBuffer != BoundPalette) {
@@ -401,6 +407,7 @@ namespace gargantuan {
 				VisitCaster(Projected, false);
 			}
 			for (const auto &Projected : context.Projection.GetTerrainDraws()) VisitCaster(Projected, true);
+			for (const auto &Projected : context.Projection.GetBlockGridDraws()) VisitCaster(Projected, true);
 			return AllResident;
 		}
 

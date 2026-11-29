@@ -22,6 +22,12 @@ namespace {
         if (!Condition) throw std::runtime_error(Message);
     }
 
+    std::vector<std::uint32_t> ExpandedIndices(const RenderMeshCreate &Mesh) {
+        std::vector<std::uint32_t> Result;
+        for (std::size_t Index = 0; Index < Mesh.GetIndexCount(); ++Index) Result.push_back(Mesh.GetIndex(Index));
+        return Result;
+    }
+
     EditReceipt Await(TerrainRuntime &Runtime, EditTicket Ticket, double *CommitPollUs = nullptr) {
         constexpr auto Timeout = std::chrono::seconds(3);
         const auto Deadline = std::chrono::steady_clock::now() + Timeout;
@@ -98,7 +104,7 @@ namespace {
             std::ranges::any_of(PaintedVertices, [](const RenderVertex &Vertex) { return Vertex.Tint[2] == 41; }) &&
             std::ranges::equal(*BeforePaintMesh.Vertices, PaintedVertices, [](const auto &Before, const auto &After) {
                 return Before.Position == After.Position && Before.Normal == After.Normal;
-            }) && *BeforePaintMesh.Indices == *PaintedMesh.Indices, "partial paint publishes mixed vertex colors over the same mesh geometry");
+            }) && ExpandedIndices(BeforePaintMesh) == ExpandedIndices(PaintedMesh), "partial paint publishes mixed vertex colors over the same mesh geometry");
         Require(Provider.Raycast(Down).Candidates.front().Body == Body &&
             Provider.GetCollisionResidency().CreatedResources == NativeBeforePaint.CreatedResources,
             "paint retains provider geometry without recooking");
@@ -475,7 +481,7 @@ namespace {
                     std::size_t Triangles = 0;
                     for (const auto &[Key, Chunk] : Visual->Chunks) {
                         static_cast<void>(Key);
-                        Triangles += Chunk.Resource.Indices->size() / 3;
+                        Triangles += Chunk.Resource.GetIndexCount() / 3;
                     }
 
                     const auto Durable = CaptureTerrain(*Restored, Project, Dataset).value();

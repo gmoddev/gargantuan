@@ -5,10 +5,17 @@
 #include "gargantuan/physics/PhysicsTypes.hpp"
 
 #include <cstdint>
+#include <functional>
 #include <optional>
+#include <variant>
 
 namespace gargantuan {
 	class WorldRoot;
+	namespace network {
+		struct SpatialTransferFrame;
+		struct SpatialTransferAdapters;
+		const char *InstallSpatialControllerCheckpoint(const SpatialTransferFrame &, WorldRoot &, const SpatialTransferAdapters &);
+	}
 
 	enum class CharacterMotionSource : std::uint8_t {
 		Script,
@@ -43,6 +50,7 @@ namespace gargantuan {
 
 	class Character : public Folder {
 		I_Character;
+		friend class WorldRoot;
 
 		CFrame Transform{0.0f, 6.0f, 0.0f};
 		std::optional<CFrame> PresentationOffset;
@@ -50,6 +58,16 @@ namespace gargantuan {
 
 		void SynchronizeRootPart(bool Simulation = false);
 		void CommitSimulationTransform(const CFrame &Value);
+
+	  private:
+		// False closes movement. A successful empty route permits an unmanaged caller's fallback.
+		[[nodiscard]] bool ResolveMotionWorld(std::shared_ptr<WorldRoot> &World) const;
+		using MotionCaller = std::variant<std::reference_wrapper<WorldRoot>, std::reference_wrapper<DataModel>>;
+		[[nodiscard]] CharacterMotionResult AdmitRoutedMotion(
+			MotionCaller Caller, const CharacterMotionRequest &Request);
+		friend const char *network::InstallSpatialControllerCheckpoint(const network::SpatialTransferFrame &, WorldRoot &,
+			const network::SpatialTransferAdapters &);
+		[[nodiscard]] bool ApplyRuntimeSourceCheckpoint(const CFrame &Pose, glm::vec3 Velocity, glm::vec3 FloorNormal, bool Grounded);
 
 	  public:
 		static constexpr float MaximumMotionTranslation = 16.0f;

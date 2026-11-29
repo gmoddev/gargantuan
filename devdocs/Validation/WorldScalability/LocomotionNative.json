@@ -1,0 +1,87 @@
+{
+  "Passed": true,
+  "Engine": "b054ecfbf377796e03556078b82a2aadab9717ee",
+  "Directory": "C:\\Groundwork\\Validation\\Walking-731c9737",
+  "Diagnostics": [
+    {
+      "Sequence": 1,
+      "TimestampMilliseconds": 1795911305153,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session is running"
+    },
+    {
+      "Sequence": 2,
+      "TimestampMilliseconds": 1795911305156,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork slope regression.InteractionService.DefaultInteractionRuntime] completed"
+    },
+    {
+      "Sequence": 3,
+      "TimestampMilliseconds": 1795911305782,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Before jump\tfalse\t1.995\ttrue\tVector3(16, 0, 0)"
+    },
+    {
+      "Sequence": 4,
+      "TimestampMilliseconds": 1795911305782,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] After jump\t2.82833\tfalse\tVector3(0, 50, 0)"
+    },
+    {
+      "Sequence": 5,
+      "TimestampMilliseconds": 1795911305783,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Before jump\ttrue\t1.995\ttrue\tVector3(23.999996, 3.2424927e-05, 1.769911e-05)"
+    },
+    {
+      "Sequence": 6,
+      "TimestampMilliseconds": 1795911305783,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] After jump\t2.82833\tfalse\tVector3(0, 50, 0)"
+    },
+    {
+      "Sequence": 7,
+      "TimestampMilliseconds": 1795911305794,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Stock uphill m/s\t31.0162"
+    },
+    {
+      "Sequence": 8,
+      "TimestampMilliseconds": 1795911305794,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t30\t14.0512\t4.21462"
+    },
+    {
+      "Sequence": 9,
+      "TimestampMilliseconds": 1795911305794,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t60\t14.3311\t4.29882"
+    },
+    {
+      "Sequence": 10,
+      "TimestampMilliseconds": 1795911305794,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t120\t15.0372\t4.5112"
+    },
+    {
+      "Sequence": 11,
+      "TimestampMilliseconds": 1795911305794,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] SLOPE_PASS"
+    }
+  ],
+  "Scope": "Edited shipped Luau module loaded into pinned published native EditorHost through retained packed-Terrain fixture; full candidate executable build pending.",
+  "CandidatePolicySHA256": "351b83a7560c8e0e49af171e5998d6df50dade78e694cd9e31bf3848765745f1",
+  "RetainedProbe": "C:/Groundwork/Validation/WorldScalabilityLocomotion.py (uses samples/TerrainQuarry EditorHost bridge)"
+}

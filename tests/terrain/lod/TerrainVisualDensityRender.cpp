@@ -27,6 +27,12 @@ namespace {
         if (!Condition) throw std::runtime_error(Message);
     }
 
+    std::vector<std::uint32_t> ExpandedIndices(const RenderMeshCreate &Mesh) {
+        std::vector<std::uint32_t> Result;
+        for (std::size_t Index = 0; Index < Mesh.GetIndexCount(); ++Index) Result.push_back(Mesh.GetIndex(Index));
+        return Result;
+    }
+
     enum class Fixture { Flat, Rolling, ThinCave, RollingOverlap };
     enum class Change { None, Paint, Geometry, Halo };
 
@@ -89,7 +95,7 @@ namespace {
             Projection.GetTerrainDraws().front().Item.ModelMatrix[3].x == -32.0f, "owned draw replacement");
         const auto &Resource = After->Chunks.at(Key).Resource;
         Require(Changes.VertexUploadBytes == Mesh->Vertices.size() * sizeof(RenderVertex) +
-            Mesh->Indices.size() * sizeof(std::uint32_t) && *Resource.Indices == Mesh->Indices &&
+            Resource.GetIndexBytes() && ExpandedIndices(Resource) == Mesh->Indices &&
             Resource.Vertices->size() == Mesh->Vertices.size(), "published vertex and index upload payload");
         return {Changes, After};
     }
@@ -209,7 +215,7 @@ namespace {
         Require(NextReduced != Halo && Next.Select(Geometry, true) == Geometry, "new variant stays bound to its own source");
         auto Last = Publish(Stage, Projection, NextReduced, Id, false);
         Require(!Projection.GetMeshBounds(FirstMesh) &&
-            First.State->Chunks.at(Key).Resource.Indices->size() == Reduced->Indices.size() &&
+            First.State->Chunks.at(Key).Resource.GetIndexCount() == Reduced->Indices.size() &&
             Last.Changes.VertexUploadBytes < Fine->Vertices.size() * sizeof(RenderVertex) +
                 Fine->Indices.size() * sizeof(std::uint32_t) && Physical.Indices == Fine->Indices,
             "projection retires old identity, retained state and collider remain immutable");
@@ -275,7 +281,7 @@ namespace {
         const auto Chosen = Prefetch.Select(Key, Fine, true);
         Require(Chosen == Fine && Prefetch.Advance(Interests) && !Prefetch.IsPreparing(), "prefetch fine fallback");
         const auto Published = Publish(Stage, Projection, Chosen, 1, true);
-        Require(Published.State->Chunks.at(Key).Resource.Indices->size() == Fine->Indices.size(),
+        Require(Published.State->Chunks.at(Key).Resource.GetIndexCount() == Fine->Indices.size(),
             "native projection must receive every original face after overlap denial");
         std::cout << "Checks,OverlapDenialPublishesFine,Pass\n";
     }
@@ -418,7 +424,7 @@ namespace {
                 FarStep.ReducedCount == Count + FarStep.Promoted, "warm variants promote in bounded frame slices");
             for (std::size_t I = 0; I < ChunkCount; ++I) {
                 const auto &Row = Stage.Capture()->Chunks.at(Preferred[I].Key);
-                const bool Reduced = Row.Resource.Indices->size() < Fine->Indices.size();
+                const bool Reduced = Row.Resource.GetIndexCount() < Fine->Indices.size();
                 Require(Reduced == (I < FarStep.ReducedCount), "pixel bound and stable key determine promotion priority");
                 Require(Row.AdmissionBytes == Initial->Chunks.at(Preferred[I].Key).AdmissionBytes,
                     "each reduced draw reserves its exact authored render allocation");
@@ -447,7 +453,7 @@ namespace {
         Require(Project(ReducedBeforeFiller).MeshesCreated == 1 && Stage.Capture()->AdmissionBytes == MaximumRendererBytes,
             "unrelated coverage consumes the remaining admissible bytes");
         const std::array Overcommit{ChunkPublicationCandidate{{1, 0, 0}, Fine, {}, true}};
-        Require(Stage.Stage({}, Overcommit).error() == EditStatus::LimitExceeded,
+        Require(Stage.Stage({}, Overcommit).error() == EditStatus::RenderBytesExceeded,
             "unrelated coverage cannot claim bytes reserved for fine rollback");
 
         const auto BeforeBusy = Stage.Capture();
@@ -487,14 +493,14 @@ namespace {
         Advance(Far, Second);
         Jobs.Drain();
         Advance(Far, Second);
-        Require(Advance(Far, Second).ReducedCount == 1 && Stage.Capture()->Chunks.at(First.front().Key).Resource.Indices->size() ==
+        Require(Advance(Far, Second).ReducedCount == 1 && Stage.Capture()->Chunks.at(First.front().Key).Resource.GetIndexCount() ==
             Fine->Indices.size(), "retarget publishes only the current interest");
 
         const auto EditKey = Second.front().Key;
         const std::array Changed{VisualDensityInterest{EditKey, Painted}};
         const auto PaintFallback = Advance(Far, Changed);
         Require(PaintFallback.Restored == 1 && PaintFallback.ReducedCount == 0 &&
-            *Stage.Capture()->Chunks.at(EditKey).Resource.Indices == Painted->Indices,
+            ExpandedIndices(Stage.Capture()->Chunks.at(EditKey).Resource) == Painted->Indices,
             "current paint source atomically replaces an old reduced mesh");
         Jobs.Drain();
         Advance(Far, Changed);

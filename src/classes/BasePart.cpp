@@ -1,6 +1,9 @@
 #define GLM_ENABLE_EXPERIMENTAL
 
 #include "gargantuan/classes/BasePart.hpp"
+#include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/network/SpatialTransferProtection.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/datatypes/CFrame.hpp"
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
@@ -10,12 +13,21 @@
 #include <stdexcept>
 
 namespace gargantuan {
+	std::optional<std::shared_ptr<SpatialRegion>> BasePart::GetSpatialRegion() const {
+		return GetAssignedRegion();
+	}
+	void BasePart::SetSpatialRegion(std::optional<std::shared_ptr<SpatialRegion>> Value) {
+		SetAssignedRegion(*this, std::move(Value));
+	}
+
 	namespace {
 		[[nodiscard]] bool ValidPhysicsVector(glm::vec3 Value) {
 			return std::isfinite(Value.x) && std::isfinite(Value.y) && std::isfinite(Value.z) &&
 				glm::dot(Value, Value) <= 1.0e12f;
 		}
-		void RequirePhysicsWriteCapability() {
+		void RequirePhysicsWriteCapability(const BasePart &Part) {
+			if (const auto Realm=Part.GetDataModel()) if (const auto Guard=Realm->GetSpatialTransferProtection(); Guard &&
+				(Guard->Controls(Part) || !Guard->AllowsResource(Part))) throw std::runtime_error("[Physics:Authority] Body movement requires session admission");
 			if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::MutateDataModel))
 				throw std::runtime_error("[Physics:Authority] Body control requires MutateDataModel");
 		}
@@ -47,21 +59,21 @@ namespace gargantuan {
 
 	void BasePart::ApplyImpulse(glm::vec3 Impulse) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		const auto Candidate = AccumulatedImpulse + Impulse;
 		if (ValidPhysicsVector(Impulse) && ValidPhysicsVector(Candidate)) AccumulatedImpulse = Candidate;
 	}
 
 	void BasePart::ApplyAngularImpulse(glm::vec3 Impulse) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		const auto Candidate = AccumulatedAngularImpulse + Impulse;
 		if (ValidPhysicsVector(Impulse) && ValidPhysicsVector(Candidate)) AccumulatedAngularImpulse = Candidate;
 	}
 
 	void BasePart::ApplyImpulseAtPosition(glm::vec3 Impulse, glm::vec3 Position) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		if (!ValidPhysicsVector(Impulse) || !ValidPhysicsVector(Position) ||
 			AccumulatedPointImpulses.size() >= MaximumPointImpulsesPerStep) return;
 		AccumulatedPointImpulses.emplace_back(Impulse, Position);
@@ -69,33 +81,33 @@ namespace gargantuan {
 
 	void BasePart::ApplyForce(glm::vec3 Force) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		const auto Candidate = AccumulatedForce + Force;
 		if (ValidPhysicsVector(Force) && ValidPhysicsVector(Candidate)) AccumulatedForce = Candidate;
 	}
 
 	void BasePart::ApplyTorque(glm::vec3 Torque) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		const auto Candidate = AccumulatedTorque + Torque;
 		if (ValidPhysicsVector(Torque) && ValidPhysicsVector(Candidate)) AccumulatedTorque = Candidate;
 	}
 
 	void BasePart::SetLinearVelocity(glm::vec3 Velocity) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		if (ValidPhysicsVector(Velocity)) PendingLinearVelocity = Velocity;
 	}
 
 	void BasePart::SetAngularVelocity(glm::vec3 Velocity) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		if (ValidPhysicsVector(Velocity)) PendingAngularVelocity = Velocity;
 	}
 
 	void BasePart::SetAwake(bool Awake) {
 		AssertCanMutate();
-		RequirePhysicsWriteCapability();
+		RequirePhysicsWriteCapability(*this);
 		PendingAwake = Awake;
 	}
 
@@ -111,13 +123,15 @@ namespace gargantuan {
 	glm::vec3 BasePart::GetLocalInertia() { RequirePhysicsReadCapability(); return PublishedPhysicsState.LocalInertia; }
 	bool BasePart::GetAwake() { RequirePhysicsReadCapability(); return PendingAwake.value_or(PublishedPhysicsState.Awake); }
 
-	void BasePart::SetSimulationCFrame(const gargantuan::CFrame &Value) {
-		if (CFrame.FuzzyEq(Value)) return;
+	void BasePart::SetSimulationCFrame(const gargantuan::CFrame &Value, bool Exact) {
+		if (Exact ? (CFrame.Position == Value.Position && CFrame.Rotation == Value.Rotation) : CFrame.FuzzyEq(Value)) return;
 		CFrame = Value;
 		RenderDirtyAccumulator::Get().Mark(
 			GetReplicationScopeId(), GetObjectId(), RenderUpdateDomain::Transform);
-		if (auto Found = PropertyChangedSignals.find("CFrame"); Found != PropertyChangedSignals.end() && Found->second)
-			Found->second->Fire({});
+		if (auto Found = PropertyChangedSignals.find("CFrame"); Found != PropertyChangedSignals.end() && Found->second) {
+			const auto Signal = Found->second;
+			Signal->Fire({});
+		}
 	}
 
 	gargantuan::CFrame BasePart::GetRenderCFrame() const {

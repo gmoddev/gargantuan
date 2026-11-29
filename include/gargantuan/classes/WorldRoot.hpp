@@ -10,6 +10,9 @@
 #include "gargantuan/physics/PhysicsBackend.hpp"
 #include "gargantuan/physics/SoftBodyBackend.hpp"
 #include "gargantuan/runtime/RuntimeMode.hpp"
+#include "gargantuan/runtime/SpatialDestination.hpp"
+#include "gargantuan/runtime/SpatialResidency.hpp"
+#include <span>
 
 #include <cstdint>
 #include <expected>
@@ -23,6 +26,10 @@
 
 namespace gargantuan {
 	class AssetService;
+	class BlockGrid;
+	namespace blockgrid { class Field; enum class TransferMotion : std::uint8_t; }
+	struct BlockGridParticipant;
+	struct BlockGridWorldState;
 	class LocalLight;
 	class ReflectionProbe;
 	class Terrain;
@@ -52,12 +59,14 @@ namespace gargantuan {
 		glm::vec3 Normal{0.0f};
 		float Distance = 0.0f;
 		std::shared_ptr<Terrain> TerrainInstance;
+		std::shared_ptr<BlockGrid> GridInstance;
+		std::optional<glm::ivec3> Cell;
 
 		[[nodiscard]] bool Succeeded() const {
 			return Status == PhysicsOperationStatus::Success;
 		}
 		[[nodiscard]] bool HasHit() const {
-			return Instance != nullptr || TerrainInstance != nullptr;
+			return Instance != nullptr || TerrainInstance != nullptr || GridInstance != nullptr;
 		}
 
 		[[nodiscard]] std::shared_ptr<gargantuan::Instance> GetHitInstance() const;
@@ -66,6 +75,7 @@ namespace gargantuan {
 	class WorldRoot : public Instance {
 		I_WorldRoot;
 		friend class Character;
+		friend class SpatialDomainMember;
 
 		static constexpr int MAX_STEPS_PER_FRAME = 4;
 		static constexpr float STEP_INTERVAL = 1.0f / 60.0f;
@@ -74,6 +84,26 @@ namespace gargantuan {
 
 		WorldRoot();
 		~WorldRoot() override;
+		[[nodiscard]] static std::shared_ptr<WorldRoot> GetEffectiveWorld(const Instance &Member);
+		[[nodiscard]] std::expected<SpatialDestinationReceipt, PhysicsOperationStatus> PrepareSpatialDestination(
+			const SpatialDestinationBounds &Bounds, std::span<const ObjectId> RequiredOwners = {});
+		[[nodiscard]] bool ValidateSpatialDestination(const SpatialDestinationReceipt &Receipt);
+		[[nodiscard]] bool CanHoldSpatialCollision(ObjectId Subject) const;
+		[[nodiscard]] bool CanHoldSpatialSubject(ObjectId Subject);
+		[[nodiscard]] static std::optional<SpatialMovementProfile> DescribeSpatialMovement(const std::shared_ptr<BasePart> &Subject);
+		[[nodiscard]] PhysicsOperationResult CheckSpatialLanding(const std::shared_ptr<BasePart> &Member,
+			const SpatialMovementRequest &Movement,const SpatialDestinationReceipt &Receipt);
+		[[nodiscard]] std::uint64_t GetSpatialActivation() const noexcept { return SpatialActivation; }
+		[[nodiscard]] std::expected<std::shared_ptr<SpatialCollisionLease>,SpatialRequestFailure> RequestSpatialCollision(
+			SpatialResidencyAudience Audience,const SpatialDestinationBounds &Bounds,std::span<const ObjectId> RequiredOwners,
+			SpatialDemandPriority Priority,std::chrono::milliseconds Duration,SpatialResidencyClock::time_point Now);
+		[[nodiscard]] SpatialCollisionWork PumpSpatialCollision(SpatialResidencyClock::time_point Now,std::size_t MaximumCaptures=2);
+		[[nodiscard]] SpatialDemandStatistics GetSpatialDemandStatistics(SpatialResidencyClock::time_point Now) const;
+		void RetireSpatialAudience(SpatialResidencyAudience Audience);
+		// Main-only checked teleport for one ordinary rigid Part. Clearance uses its conservative oriented box.
+		[[nodiscard]] PhysicsOperationResult CommitSpatialTransfer(const std::shared_ptr<BasePart> &Member,
+			const SpatialMovementRequest &Movement, const SpatialDestinationReceipt &Receipt, const SpatialMovementLease &Admission = {});
+		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<Instance>> &GetExplicitSpatialRoots() const { return ExplicitSpatialRoots; }
 
 		PhysicsWorld Physics;
 		SoftBodyWorld Deformables;
@@ -124,6 +154,7 @@ namespace gargantuan {
 			std::uint64_t Nanoseconds = 0;
 		};
 		bool ProfileCFrameDirtyCallback = false;
+		std::uint32_t TrackedMeshPartCount = 0;
 		CFrameDirtyCallbackProfile CFrameDirtyProfile;
 		std::unordered_set<ObjectId> FailedMeshUpdatesLogged;
 		std::unordered_set<ObjectId> DirtyDeformables;
@@ -143,6 +174,16 @@ namespace gargantuan {
 		std::uint64_t CollisionAssetChangeSequence = 0;
 		std::map<ObjectId, std::weak_ptr<LocalLight>> LocalLights;
 		std::map<ObjectId, std::weak_ptr<ReflectionProbe>> ReflectionProbes;
+		void ForEachBlockGrid(const std::function<void(const BlockGrid &)> &Visit) const;
+		[[nodiscard]] bool HasBlockGrids() const { return BlockGridState != nullptr; }
+		[[nodiscard]] std::size_t GetRegisteredBlockGridCount() const;
+		struct GridCollisionInfo {
+			bool Available{}, Ready{};
+			std::size_t ReservedPieces{}, PreparedProviders{}, InstalledProviders{}, WorldReservedPieces{};
+			std::size_t MaximumProviders{}, MaximumWorldPieces{};
+		};
+		[[nodiscard]] GridCollisionInfo GetGridCollisionInfo(const BlockGrid &Grid) const;
+		[[nodiscard]] bool VerifyReplicaGridInstallation(const BlockGrid &Grid);
 
 		void StepPhysics(double DeltaTime, std::optional<std::vector<std::shared_ptr<Instance>>> Instances);
 		[[nodiscard]] PhysicsKinematicMotionResult ResolveKinematicMotion(const PhysicsKinematicMotionRequest &Request);
@@ -150,11 +191,14 @@ namespace gargantuan {
 		ResolveRaycast(glm::vec3 Origin, glm::vec3 Direction, const RaycastParams &Params = {});
 		[[nodiscard]] WorldRaycastResult ResolveShapeCast(const PhysicsQueryShape &Shape, glm::vec3 Direction, const RaycastParams &Params = {});
 		struct OverlapResult {
+			struct GridCell { std::shared_ptr<BlockGrid> Grid; glm::ivec3 Cell; std::string Revision; };
 			PhysicsOperationStatus Status = PhysicsOperationStatus::Success;
 			std::string Message;
 			std::vector<std::shared_ptr<BasePart>> Parts;
 			bool Truncated = false;
 			std::shared_ptr<Terrain> TerrainInstance;
+			std::vector<std::shared_ptr<BlockGrid>> BlockGrids;
+			std::vector<GridCell> GridCells;
 			[[nodiscard]] bool Succeeded() const { return Status == PhysicsOperationStatus::Success; }
 		};
 		[[nodiscard]] OverlapResult ResolveOverlap(const PhysicsQueryShape &Shape, const RaycastParams &Params = {}, std::size_t MaxResults = MaximumPhysicsOverlapResults);
@@ -164,23 +208,58 @@ namespace gargantuan {
 		[[nodiscard]] const SoftBodyStepProfile &GetLastSoftBodyProfile() const { return LastSoftBodyProfile; }
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<LocalLight>> &GetLocalLights() const { return LocalLights; }
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<ReflectionProbe>> &GetReflectionProbes() const { return ReflectionProbes; }
+		[[nodiscard]] std::shared_ptr<Terrain> GetOwnedTerrain() const;
+		void RestoreTerrainField(std::unique_ptr<terrain::Field> Restored);
 		[[nodiscard]] std::shared_ptr<const terrain::RenderState> GetTerrainRenderState() const noexcept;
 		[[nodiscard]] bool IsTerrainCollisionReady() const noexcept { return HasTerrainRuntime(); }
 
 	  private:
+		[[nodiscard]] static bool FindEffectiveWorld(
+			const Instance &Member, std::shared_ptr<WorldRoot> &World, const Instance *RequiredAncestor = nullptr);
+		[[nodiscard]] bool ResolveLocalSpatialWorld(std::shared_ptr<WorldRoot> &World) const override;
 		friend class Engine;
+		friend class BlockGrid;
+		friend class PreparedGridTransfer;
+		std::unique_ptr<BlockGridWorldState> BlockGridState;
+		void AddBlockGrid(const std::shared_ptr<Instance> &Value);
+		[[nodiscard]] std::function<void()> PrepareBlockGridTransfer(BlockGrid& Source,const blockgrid::Field& SourceAfter,
+			BlockGrid& Destination,const blockgrid::Field& DestinationAfter,blockgrid::TransferMotion Motion);
+		[[nodiscard]] std::function<void()> PrepareGridMomentum(BlockGridParticipant& A,const blockgrid::Field& SourceAfter,
+			BlockGridParticipant& B,const blockgrid::Field& DestinationAfter,blockgrid::TransferMotion Motion);
+		void RemoveBlockGrid(const std::shared_ptr<Instance> &Value);
+		bool SyncBlockGridCollision();
+		[[nodiscard]] bool SetGridMotion(BlockGrid& Grid,bool Dynamic);
+		[[nodiscard]] bool SetGridVelocity(BlockGrid& Grid,glm::vec3 Linear,glm::vec3 Angular);
+		[[nodiscard]] std::pair<PhysicsBodyState,PhysicsMassProperties> GetGridAssemblyState(const BlockGrid& Grid);
+		void ReadGridMotion();
+		void RefreshGridAssembly(BlockGrid& Grid);
+		void SetGridPose(BlockGrid& Grid,const CFrame& Pose);
+		std::shared_ptr<BlockGrid> ResolveBlockGrid(PhysicsBodyId Body) const;
+		std::optional<glm::ivec3> ResolveBlockCell(PhysicsBodyId Body, glm::vec3 Position, glm::vec3 Normal) const;
+		PhysicsOperationStatus VisitBlockOverlap(PhysicsBodyId Body,const PhysicsQueryShape& Query,std::size_t& Work,
+			const std::function<bool(glm::ivec3)>& Emit) const;
 		friend class EditorHost;
 		friend class MutationGateway;
 		friend class Terrain;
 		friend class Workspace;
+		friend class SpatialRegion;
+		friend class Instance;
+		void InitializeTerrain();
+		std::weak_ptr<Terrain> TerrainChild;
+		bool TerrainRestored = false;
 		friend class network::GameSession;
+		// A negotiated controller needs a live session proof for its proposed movement.
+		bool RequiresSpatialMotionProof{};
+		using SpatialMotionGuard = std::function<bool(WorldRoot &, ObjectId, glm::vec3, glm::vec3, glm::vec3)>;
+		std::weak_ptr<const SpatialMotionGuard> SpatialMotionAdmission;
 		// A Main-owned session may bound motion to its installed collision coverage.
 		using TerrainMotionGuard = std::function<bool(ObjectId, glm::vec3, glm::vec3)>;
 		std::weak_ptr<const TerrainMotionGuard> TerrainMotionAdmission;
 		bool TerrainReplicaCoverageRequired{};
 		[[nodiscard]] bool HasTerrainQueryCoverage(glm::vec3 Origin, glm::vec3 Destination, glm::vec3 Extents) const;
 		[[nodiscard]] bool InstallTerrainReplica(std::unique_ptr<terrain::Field> Field,
-			std::vector<terrain::ChunkPublicationCandidate> Chunks, std::uint64_t Publication);
+			std::vector<terrain::ChunkPublicationCandidate> Chunks, std::uint64_t Publication, bool BindDatasetSpacing = false);
+		void InvalidateTerrainReplica() noexcept;
 		void UpdateTerrainVisualDensity(const RenderCameraInput &Camera, std::uint32_t Width, std::uint32_t Height);
 		[[nodiscard]] WorldRaycastResult ResolveQueryHit(PhysicsRaycastResult Result, bool IncludeTerrain);
 		static int RunShapeQuery(lua_State *L, Instance *Value, PhysicsQueryShapeKind Kind, bool IsOverlap);
@@ -196,6 +275,11 @@ namespace gargantuan {
 		void ReadbackDynamicBodies();
 		[[nodiscard]] SoftBodyId CreateDeformableBody(const std::shared_ptr<DeformableBody> &Body);
 		[[nodiscard]] PhysicsConstraintId CreateConstraintJoint(const std::shared_ptr<Constraint> &Constraint);
+		std::map<ObjectId, std::weak_ptr<Instance>> ExplicitSpatialRoots;
+		static void MoveSpatialMembers(const std::shared_ptr<Instance> &Root,
+			const std::shared_ptr<WorldRoot> &Before, const std::shared_ptr<WorldRoot> &After, const CFrame *DestinationPose = nullptr);
+		void AdmitSpatialMember(const std::shared_ptr<Instance> &Member);
+		void RemoveSpatialMember(const std::shared_ptr<Instance> &Member, bool PreserveMotion = false);
 		void TrackPart(const std::shared_ptr<BasePart> &Part);
 		bool MarkPartDirty(ObjectId Object);
 		void TrackDeformable(const std::shared_ptr<DeformableBody> &Body);
@@ -203,7 +287,7 @@ namespace gargantuan {
 		void TrackSoftBodyMaterial(const std::shared_ptr<SoftBodyMaterial> &Material);
 		void TrackConstraint(const std::shared_ptr<Constraint> &Constraint);
 		void RefreshJointAttachmentConnections(const std::shared_ptr<Constraint> &Constraint);
-		void RemovePart(const std::shared_ptr<BasePart> &Part);
+		void RemovePart(const std::shared_ptr<BasePart> &Part, bool PreserveMotion = false);
 		void RemoveDeformable(const std::shared_ptr<DeformableBody> &Body);
 		void RemoveSoftBodyAttachment(const std::shared_ptr<SoftBodyAttachment> &Attachment);
 		void RemoveSoftBodyMaterial(const std::shared_ptr<SoftBodyMaterial> &Material);
@@ -224,6 +308,15 @@ namespace gargantuan {
 		void InitializeTerrainRuntime(RuntimeMode Mode, bool AdmitNetworkTerrain = false,
 			bool ExperimentalVisualDensity = false, std::shared_ptr<const terrain::TerrainMaterialPalette> Palette = {});
 		void PollTerrainWork();
+		void RetireDomainRuntime();
+		[[nodiscard]] bool IsSpatiallyAvailable() const;
+		std::uint64_t SpatialActivation{1};
+		friend class SpatialCollisionLease;
+		std::shared_ptr<SpatialCollisionQueue> CollisionDemand;
+		bool SpatialDemandScheduled{};
+		void RetireSpatialCollision();
+		std::uint64_t TerrainTicketBase{};
+		std::uint64_t LastTerrainTicket{};
 		[[nodiscard]] std::expected<std::uint64_t, terrain::EditStatus>
 		SubmitTerrainEdit(const Terrain &Owner, const terrain::TerrainMutation &Edit);
 		[[nodiscard]] bool CancelTerrainEdit(const Terrain &Owner, std::uint64_t Ticket) noexcept;
@@ -231,6 +324,7 @@ namespace gargantuan {
 			std::string_view Status;
 			std::optional<std::uint64_t> Revision;
 			std::string_view Diagnostic;
+			std::string_view Resource;
 		};
 		[[nodiscard]] std::optional<TerrainTicketInfo> GetTerrainTicket(std::uint64_t Ticket) const noexcept;
 		[[nodiscard]] bool HasTerrainRuntime() const noexcept;

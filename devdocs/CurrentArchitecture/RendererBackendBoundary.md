@@ -53,7 +53,16 @@ retains asset mesh state for full resync. The renderer receives canonical bytes,
 vertices, indices, bounds, and revisions; it never receives source paths,
 importers, `AssetId`, or catalog authority.
 
+The publisher retains incremental state for one live WorldRoot, its spatial activation and its owning DataModel. A different owner, replacement at the same address, or region reactivation starts a full publication. The retained references are weak. A stable realm reuses its previously published ObjectId without acquiring the Instance identity mutex again.
+
 ## SDL backend ownership
+
+The [native player settings candidate](NativePlayerSettings.md) layers closed
+local light/shadow budgets and camera distance onto the existing copied standalone
+presentation frame. Authored worlds and publications remain immutable. A private
+SDL frame-context switch suppresses legacy/cascade/spot shadow passes and binds
+initialized fallbacks under Off. Quality changes invalidate only renderer-owned
+shadow caches; no geometry/material mapping or spatial representation is changed.
 
 The explicit `SDLRenderer` public entry point uses an incomplete private
 implementation. Its public header contains no SDL include or handle. Backend

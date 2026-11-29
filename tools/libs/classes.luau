@@ -22,6 +22,7 @@ export type ClassProperty = {
 
 	read readLevel: Permission?,
 	read writeLevel: Permission?,
+	read authoringOnly: boolean?,
 }
 
 export type ClassSignal = {
@@ -33,7 +34,7 @@ export type ClassParameter = { read name: string, read type: types.Type }
 export type ClassMethod = {
 	read description: string,
 	read level: Permission?,
-	read requiredCapability: "MutateDataModel"?,
+	read requiredCapability: ("ReadDataModel" | "MutateDataModel")?,
 
 	read params: { ClassParameter }?,
 	read returns: types.Type?,

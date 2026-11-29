@@ -11,6 +11,7 @@ namespace gargantuan::network {
 	inline constexpr std::uint32_t NativeMaximumGnsConnections = 4096;
 	inline constexpr std::uint32_t NativeMaximumGnsPendingEvents = 1'048'576;
 	inline constexpr std::size_t NativeMaximumGnsPendingReceiveBytes = 64 * 1024 * 1024;
+	[[nodiscard]] bool IsConcreteGnsEndpoint(const TransportEndpoint &Endpoint);
 
 	struct GameNetworkingSocketsTransportConfiguration {
 		std::uint32_t MaximumConnections = 256;
@@ -22,6 +23,8 @@ namespace gargantuan::network {
 		// entire adapter lifetime. The experimental worker additionally requires
 		// this lease; ordinary adapters retain the existing shared behavior.
 		bool RequireExclusivePooledDomain = false;
+		// Owned loopback Servers report their successful listen port on a private pipe.
+		bool RetryPrivateListenPort = false;
 		bool EnableNativeEgressWorker = false;
 		// Unqualified capacity-separation DATA policy; trusted native opt-in only.
 		bool EnableNativeDataArbitration = false;
@@ -48,6 +51,9 @@ namespace gargantuan::network {
 		std::size_t PollEvents(std::span<TransportEvent> Output) override;
 		[[nodiscard]] std::optional<std::size_t> GetAvailableDatagramBytes(ConnectionId Connection) const override;
 		[[nodiscard]] std::optional<NetworkStatistics> GetStatistics(ConnectionId Connection) const override;
+		[[nodiscard]] std::optional<TransportEndpoint> GetListeningEndpoint() const;
+		[[nodiscard]] std::optional<TransportServerPublicKey> LocalServerPublicKey() const override;
+		[[nodiscard]] std::optional<TransportServerPublicKey> AuthenticatedServerPublicKey(ConnectionId Connection) const override;
 
 	  private:
 		friend struct detail::ReliableServiceFeedbackAccess;

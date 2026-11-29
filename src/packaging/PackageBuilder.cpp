@@ -10,6 +10,7 @@
 #include "gargantuan/classes/Script.hpp"
 #include "gargantuan/content/ResidencySpatialMetadata.hpp"
 #include "gargantuan/filesystem/Project.hpp"
+#include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/gui/PlayerGuiScope.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
@@ -22,6 +23,8 @@
 #include "assets/AssetImporter.hpp"
 #include "assets/PreparedInstanceSerialization.hpp"
 #include "serialization/JsonCodec.hpp"
+#include "ApplicationTemplate.hpp"
+#include "PrivateServerSnapshot.hpp"
 #include "terrain/ScenePersistence.hpp"
 #include "terrain/TerrainProfile.hpp"
 
@@ -61,6 +64,8 @@
 #if defined(max)
 #undef max
 #endif
+
+#include "WindowsPackagePublication.hpp"
 
 namespace gargantuan {
 	namespace {
@@ -151,9 +156,10 @@ namespace gargantuan {
 				"notices/Manifold-Authors.txt", "notices/GLM.txt", "notices/nlohmann-json.txt", "notices/Luau.txt",
 				"notices/magic-enum.txt", "notices/SDL3.txt", "notices/SDL3_image.txt", "notices/SDL3_ttf.txt",
 				"notices/Tracy.txt", "notices/GameNetworkingSockets.txt", "notices/ProtocolBuffers.txt",
-				"notices/MSVC-Runtime.txt", "notices/openssl.txt", "notices/MC33.txt",
+				"notices/MSVC-Runtime.txt", "notices/openssl.txt", "notices/MC33.txt", "notices/Steamworks.txt",
 			};
 			constexpr std::array Libraries{
+				"steam_api64.dll", "libsteam_api.so",
 				"SDL3.dll", "libprotobuf.dll", "libprotobufd.dll", "concrt140.dll", "msvcp140.dll",
 				"msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_atomic_wait.dll", "msvcp140_codecvt_ids.dll",
 				"vccorlib140.dll", "vcruntime140.dll", "vcruntime140_1.dll", "vcruntime140_threads.dll",
@@ -179,6 +185,7 @@ namespace gargantuan {
 		struct ParsedPackageManifest {
 			PackageInspection Inspection;
 			std::string ProjectPath;
+			bool HasApplication = false;
 			std::string AssetCatalogPath;
 			std::optional<std::string> PreRunPath;
 			std::optional<std::string> ContentManifestPath;
@@ -627,7 +634,7 @@ namespace gargantuan {
 		}
 
 		bool CanDeferTerrain(const ParsedPackageManifest &Manifest, PackageRuntimeLoadMode Mode) {
-			return Mode == PackageRuntimeLoadMode::LoopbackDevelopmentClient &&
+			return !Manifest.HasApplication && Mode == PackageRuntimeLoadMode::LoopbackDevelopmentClient &&
 				Manifest.Inspection.Configuration == PackageConfiguration::Development &&
 				Manifest.Inspection.Audience == PackageAudience::Trusted && !Manifest.Inspection.Target;
 		}
@@ -664,11 +671,13 @@ namespace gargantuan {
 					!(*Parsed)["Content"].is_array())
 					throw std::runtime_error("Package manifest shape is invalid");
 				const auto FormatVersion = (*Parsed)["PackageFormatVersion"].get<std::uint64_t>();
-				const bool Managed = FormatVersion == RuntimeDistributionPackageFormatVersion;
+				const bool Managed = FormatVersion == RuntimeDistributionPackageFormatVersion || FormatVersion == ManagedApplicationPackageFormatVersion;
+				const bool Standalone = FormatVersion == StandalonePackageFormatVersion || FormatVersion == ManagedApplicationPackageFormatVersion ||
+					FormatVersion == DistributedApplicationPackageFormatVersion;
 				if (Managed) (void)runtime_distribution::ParseStrictJson(Raw, MaximumManifestBytes);
-				const bool Distributed = FormatVersion == DistributedPlayerPackageFormatVersion ||
+				const bool Distributed = FormatVersion == DistributedPlayerPackageFormatVersion || FormatVersion == DistributedApplicationPackageFormatVersion ||
 					(Managed && Parsed->contains("Audience"));
-				if (FormatVersion != 1 && FormatVersion != GamePackageFormatVersion && !Distributed && !Managed)
+				if (FormatVersion != 1 && FormatVersion != GamePackageFormatVersion && !Distributed && !Managed && !Standalone)
 					throw std::runtime_error("Package format version is unsupported");
 				if (Parsed->size() != (Distributed ? 13u : 12u) + (Managed ? 1u : 0u) ||
 					(Distributed && (!Parsed->contains("Audience") ||
@@ -691,13 +700,17 @@ namespace gargantuan {
 					DisplayName.size() > MaximumDisplayNameBytes || !IsSafeRelativePath(Player) ||
 					!Startup.contains("AssetCatalog") || !Startup["AssetCatalog"].is_string())
 					throw std::runtime_error("Package startup metadata is invalid");
+				if (Standalone && (!IsPlayerExecutable(Player) || !Startup.contains("Application") ||
+					Startup["Application"] != std::string(application_template::Path)))
+					throw std::runtime_error("Application startup binding is invalid");
 				if (Distributed) {
-					if (!IsPlayerExecutable(Player) || Startup.size() != 2 || !Startup.contains("ClientCode") ||
+					if (!IsPlayerExecutable(Player) || Startup.size() != (Standalone ? 3 : 2) || !Startup.contains("ClientCode") ||
 						!Startup["ClientCode"].is_string() ||
 						Startup["ClientCode"].get_ref<const std::string &>() != client_package::CodePath ||
 						Startup["AssetCatalog"].get_ref<const std::string &>() != client_package::CatalogPath)
 						throw std::runtime_error("Distributed Player startup metadata is invalid");
-				} else if (Startup.size() != (FormatVersion == 1 ? 3 : 4) ||
+				} else if (Startup.size() != (FormatVersion == 1 ? 3 : Standalone ? 5 : 4) ||
+					(Standalone && (!Startup.contains("Application") || Startup["Application"] != std::string(application_template::Path))) ||
 					!Startup.contains("Project") || !Startup["Project"].is_string() ||
 					!Startup.contains("PreRun") || (!Startup["PreRun"].is_null() && !Startup["PreRun"].is_string()) ||
 					(FormatVersion != 1 && (!Startup.contains("ContentManifest") || !Startup["ContentManifest"].is_string()))) {
@@ -705,6 +718,7 @@ namespace gargantuan {
 				}
 
 				ParsedPackageManifest Result;
+				Result.HasApplication = Standalone;
 				Result.Inspection = {
 					.Identity = *Identity,
 					.DisplayName = DisplayName,
@@ -797,7 +811,8 @@ namespace gargantuan {
 						 Entry.Category != "Shader" && Entry.Category != "Notice"))
 						throw std::runtime_error("Package content record identity or bounds are invalid");
 					if (Distributed) {
-						const bool ProjectCode = Entry.Path == client_package::CodePath && Entry.Category == "Project";
+						const bool ProjectCode = Entry.Category == "Project" && (Entry.Path == client_package::CodePath ||
+							(Standalone && Entry.Path == application_template::Path));
 						const bool Catalog = Entry.Path == client_package::CatalogPath && Entry.Category == "Asset";
 						const bool Artifact = std::string_view(Entry.Path).starts_with("content/assets/artifacts/") &&
 							Entry.Category == "Asset";
@@ -1007,6 +1022,9 @@ namespace gargantuan {
 			return Destination.parent_path() / Suffix;
 		}
 
+#if defined(_WIN32)
+		using PackagePublication = windows_package_publication::Writer;
+#else
 		class PackagePublication final {
 		  public:
 			explicit PackagePublication(const std::filesystem::path &Destination) : Lease(Destination) {
@@ -1026,7 +1044,9 @@ namespace gargantuan {
 		  private:
 			std::filesystem::path Lease;
 		};
+#endif
 
+		std::string PackageGridPath(const AssetContentId& Id) { return "content/.gargantuan/blockgrid/"+blockgrid::SegmentFileName(Id); }
 		void ValidateStagingPaths(
 			const std::filesystem::path &Destination,
 			const std::filesystem::path &Candidate,
@@ -1055,6 +1075,7 @@ namespace gargantuan {
 				Check("content/" + Artifact.RelativePath);
 			for (const auto &Unit : Payload.ContentUnits) Check(Unit.Entry.BlobReference);
 			for (const auto &Artifact : Payload.TerrainArtifacts) Check(GetPackageTerrainPath(Artifact.Id));
+			for (const auto& [Id,Part]:Payload.GridSegments) Check(PackageGridPath(Id));
 #else
 			(void)Destination;
 			(void)Candidate;
@@ -1230,7 +1251,7 @@ namespace gargantuan {
 				Pending.pop_back();
 				if (!Node->is_object() || ++Result.Objects > MaximumPackageContentObjectsPerUnit) return Result;
 				const auto ClassName = Node->value("ClassName", "");
-				if (ClassName == "Script" || ClassName == "ModuleScript" || ClassName == "RemoteEvent" ||
+				if (Node->contains(blockgrid::SegmentKey) || ClassName == "Script" || ClassName == "ModuleScript" || ClassName == "RemoteEvent" ||
 					ClassName == "RemoteFunction" || ClassName == "Character" || ClassName == "KinematicCharacter" ||
 					ClassName == "Player" || ClassName == "Camera" || ClassName == "Terrain" || ClassName == "FileLink")
 					Result.BootstrapOnly = true;
@@ -1623,15 +1644,17 @@ namespace gargantuan {
 		AssertAuthoritativeMutation("PackageBuilder::CaptureRuntimeDistribution");
 		if (!World) throw RuntimeDistributionError("InvalidPolicy", "Runtime distribution requires a loaded project.");
 		const bool Distributed = Request.Target == RuntimeDistributionTarget::DistributedPlayer;
-		std::set<std::string, std::less<>> Public;
+		std::map<std::string, std::vector<std::string>, std::less<>> PublicPaths;
 		if (Distributed)
-			for (const auto &Script : client_package::CaptureEligibleScripts(*World))
-				Public.insert(Script.SourceId);
+			for (auto &Script : client_package::CaptureEligibleScripts(*World))
+				PublicPaths.emplace(std::move(Script.SourceId), std::move(Script.Path));
 		RuntimeDistributionPlan Plan{.Request = Request};
 		std::vector<std::shared_ptr<LuaSourceContainer>> Objects;
 		std::vector<std::string> Path;
 		std::size_t Nodes = 0;
-		const auto Walk = [&](auto &Self, const std::shared_ptr<Instance> &Object, bool Authored) -> void {
+		const auto *Application = application_template::FindFolder(*World);
+		const auto Walk = [&](auto &Self, const std::shared_ptr<Instance> &Object, bool Authored, bool InApplication) -> void {
+			InApplication |= Object.get() == Application;
 			if (++Nodes > MaximumPersistenceObjects || Path.size() == MaximumProtocolJsonDepth)
 				throw RuntimeDistributionError("InvalidPolicy", "The script capture exceeds its object or depth bound.");
 			Authored = Authored && Object->GetArchivable();
@@ -1640,15 +1663,17 @@ namespace gargantuan {
 				if (Plan.Scripts.size() == 4096)
 					throw RuntimeDistributionError("InvalidPolicy", "The script catalog exceeds its entry bound.");
 				auto Id = Script->GetSourceId();
-				const bool Eligible = Authored && (!Distributed || Public.contains(Id));
-				Plan.Scripts.push_back({.SourceId = std::move(Id), .Path = Path,
+				const auto Public = PublicPaths.find(Id);
+				const bool Eligible = Authored && (InApplication ? Request.Target != RuntimeDistributionTarget::DedicatedServer :
+					!Distributed || Public != PublicPaths.end());
+				Plan.Scripts.push_back({.SourceId = std::move(Id), .Path = Public == PublicPaths.end() ? Path : Public->second,
 					.Class = std::string(Object->GetClassName()), .Eligible = Eligible});
 				Objects.push_back(std::move(Script));
 			}
-			for (const auto &Child : Object->Children) Self(Self, Child, Authored);
+			for (const auto &Child : Object->Children) Self(Self, Child, Authored, InApplication);
 			Path.pop_back();
 		};
-		for (const auto &Child : World->Children) Walk(Walk, Child, true);
+		for (const auto &Child : World->Children) Walk(Walk, Child, true, false);
 		DiskFilesystem Filesystem(ProjectValue.Root);
 		ResolveRuntimeDistributionPolicy(Filesystem, Plan);
 		std::size_t SourceBytes = 0;
@@ -1675,24 +1700,65 @@ namespace gargantuan {
 		AssertAuthoritativeMutation("PackageBuilder::Capture schema snapshot");
 		if (!World || !ProjectValue.Identity.IsValid() || AuthoritativeRevision == 0 || PersistedRevision == 0)
 			throw std::invalid_argument("Package snapshot source is invalid");
+		const bool ManagedMultiplayer = RuntimeDistribution &&
+			RuntimeDistribution->Target != RuntimeDistributionTarget::OfflinePlayer;
+		const auto ApplicationEntry = World->GetApplicationEntry();
+
+		bool SpatialContent = false;
+		if (ManagedMultiplayer) {
+			for (const auto &Node : World->GetDescendants())
+				if (Node->IsA("BlockGrid") || Node->IsA("SpatialRegion")) {
+					SpatialContent = true;
+					break;
+				}
+		}
 		auto Terrain = terrain::CaptureSceneTerrain(*World, ProjectValue.Identity);
+
 		const auto TerrainManifest = Terrain ? std::optional(Terrain->ManifestDigest) : std::nullopt;
-		if (Terrain && (Audience != PackageAudience::Trusted ||
-			(RuntimeDistribution && RuntimeDistribution->Target != RuntimeDistributionTarget::OfflinePlayer)))
+		auto Domains = terrain::CaptureDocumentTerrain(World, ProjectValue.Identity, Terrain ? Terrain->ClosureBytes : 0);
+		const auto DomainBindings = terrain::GetDomainTerrainBindings(Domains);
+		if ((Terrain || !Domains.empty()) && (Audience != PackageAudience::Trusted || ManagedMultiplayer) &&
+			!(ManagedMultiplayer && SpatialContent))
 			throw RuntimeDistributionError("UnsupportedTerrainTarget",
-				"Terrain requires a trusted package or a managed Offline Player.");
+				"Authored terrain requires a trusted package or a managed spatial authority.");
+		if (Audience != PackageAudience::Trusted || (RuntimeDistribution &&
+			RuntimeDistribution->Target != RuntimeDistributionTarget::OfflinePlayer)) {
+			try {
+				for (const auto &Node : World->GetDescendants())
+					DataModel::CheckDefaultNetworkSpatialParticipant(*Node,SpatialContent);
+			} catch (const std::invalid_argument &Error) {
+				throw RuntimeDistributionError("UnsupportedSpatialTarget", Error.what());
+			}
+		}
+		bool Dirty = AuthoritativeRevision != PersistedRevision;
+		if (!Dirty && (Terrain || !Domains.empty())) {
+			terrain::DomainTerrainBindings Prior;
+			Dirty = ProjectValue.GetPersistedTerrainManifest(&Prior) != TerrainManifest || Prior != DomainBindings;
+		}
 		auto Assets = std::dynamic_pointer_cast<AssetService>(World->FindFirstChildOfClass("AssetService", false));
 		if (!Assets) throw std::runtime_error("Project has no canonical AssetService");
+		std::optional<AssetRuntimeSnapshot> SharedSnapshot;
+		if (SpatialContent && World->Filesystem &&
+			World->Filesystem->Exists(World->Filesystem->Root / ".gargantuan/package-audience.json")) {
+			const auto SharedIds = client_package::ReadSharedAssets(*World->Filesystem);
+			SharedSnapshot = Assets->CaptureRuntimeAssets(std::span<const AssetId>(SharedIds));
+		}
 		GamePayload Result{
 			.Identity = ProjectValue.Identity,
 			.DisplayName = World->GetName(),
 			.AuthoritativeRevision = AuthoritativeRevision,
-			.UnsavedChanges = AuthoritativeRevision != PersistedRevision ||
-				(Terrain && ProjectValue.GetPersistedTerrainManifest() != TerrainManifest),
+			.UnsavedChanges = Dirty,
 			.PreRunSource = ReadProjectPreRunSource(ProjectValue.Root),
 			.SchemaSnapshot = GetRuntimeSchemaLifecycle().GetActiveRegistry(),
-			.TerrainArtifacts = Terrain ? std::move(Terrain->Artifacts) : std::vector<terrain::TerrainArtifact>{},
+			.TerrainArtifacts = Terrain && Audience == PackageAudience::Trusted ? std::move(Terrain->Artifacts) : std::vector<terrain::TerrainArtifact>{},
 		};
+		if (Audience == PackageAudience::Trusted && !Domains.empty()) {
+			for (auto &[Node, Capture] : Domains)
+				for (auto &Artifact : Capture.Artifacts) Result.TerrainArtifacts.push_back(std::move(Artifact));
+			std::ranges::sort(Result.TerrainArtifacts, {}, &terrain::TerrainArtifact::Id);
+			const auto Extra = std::ranges::unique(Result.TerrainArtifacts, {}, &terrain::TerrainArtifact::Id);
+			Result.TerrainArtifacts.erase(Extra.begin(), Extra.end());
+		}
 		if (Result.DisplayName.empty() || Result.DisplayName.size() > MaximumDisplayNameBytes)
 			throw std::runtime_error("Project display name exceeds the package bound");
 		if (RuntimeDistribution) {
@@ -1700,23 +1766,46 @@ namespace gargantuan {
 			if (Distributed != (Audience == PackageAudience::DistributedPlayer))
 				throw RuntimeDistributionError("AudienceViolation", "The runtime distribution target and package audience disagree.");
 			Result.DistributionPlan = CaptureRuntimeDistribution(ProjectValue, World, *RuntimeDistribution, true);
+			Result.DistributionPlan->SpatialContent = SpatialContent;
+			if (SharedSnapshot) {
+				const auto Catalog = Json::parse(SharedSnapshot->CatalogJson);
+				for (const auto &Asset : Catalog.at("Assets"))
+					Result.DistributionPlan->SharedGridAssets.emplace(Asset.at("AssetId").get<std::string>(), Asset.at("ContentId").get<std::string>());
+			}
+			if (SpatialContent && Terrain) {
+				Result.DistributionPlan->WorkspaceTerrainManifest = TerrainManifest->ToString();
+				Result.DistributionPlan->WorkspaceTerrainSpacingShift = Terrain->Index.Grid.SpacingShift;
+			}
 			if (RuntimeDistribution->Target != RuntimeDistributionTarget::OfflinePlayer) {
 				Json Bindings = Json::array();
 				auto ClientScripts = client_package::CaptureEligibleScripts(*World);
 				std::ranges::sort(ClientScripts, {}, &RuntimeDistributionScript::SourceId);
 				for (const auto &Script : ClientScripts)
 					Bindings.push_back({Script.SourceId, Script.Path, Script.Class});
-				Result.DistributionPlan->ClientCodeIdentity = HashText(Json{
-					{"Domain", "GargantuanClientCodeV1"}, {"Project", Result.Identity.ToString()},
+				Json Identity{
+					{"Domain", SpatialContent ? "GargantuanSpatialClientCodeV1" : "GargantuanClientCodeV1"}, {"Project", Result.Identity.ToString()},
 					{"Session", Result.DistributionPlan->SessionIdentity}, {"Scripts", std::move(Bindings)},
 					{"Projection", HashText(client_package::CaptureCode(*World))},
-				}.dump());
+				};
+				if (!Result.DistributionPlan->SharedGridAssets.empty())
+					Identity["SharedGridAssets"] = Result.DistributionPlan->SharedGridAssets;
+				Result.DistributionPlan->ClientCodeIdentity = HashText(Identity.dump());
 			}
 			if (Result.PreRunSource && (RuntimeDistribution->Preset != RuntimeDistributionPreset::Open ||
 				std::ranges::any_of(Result.DistributionPlan->Scripts, [](const auto &Script) {
 					return Script.Eligible && Script.Representation != RuntimeDistributionRepresentation::Source;
 				})))
 				throw RuntimeDistributionError("UnsupportedRuntime", "Compiled and protected packages currently require native schema without PreRun.");
+		}
+		blockgrid::SegmentCapture Grids;
+		if (Audience == PackageAudience::Trusted || !ApplicationEntry.empty()) {
+			std::shared_ptr<Instance> Root = World;
+			Result.ProjectJson = InstanceSerialization::Serialize(ProjectValue.InstanceFileFormat, Root, TerrainManifest, DomainBindings, &Grids);
+			if (!ApplicationEntry.empty()) {
+				auto Template = application_template::Extract(Result.ProjectJson, ApplicationEntry);
+				if (!RuntimeDistribution || RuntimeDistribution->Target != RuntimeDistributionTarget::DedicatedServer)
+					Result.ApplicationTemplate = std::move(Template);
+			}
 		}
 		if (Audience == PackageAudience::DistributedPlayer) {
 			if (!World->Filesystem || World->Root != ProjectValue.Root || !Result.SchemaSnapshot)
@@ -1726,16 +1815,23 @@ namespace gargantuan {
 					return GetSchemaDefinitionProvenance(*Definition) != SchemaProvenance::NativeEngine;
 				}))
 				throw std::runtime_error("Distributed Player packages currently require the native schema without PreRun");
-			const auto SharedAssets = client_package::ReadSharedAssets(*World->Filesystem);
+			if (!SharedSnapshot) {
+				const auto SharedAssets = client_package::ReadSharedAssets(*World->Filesystem);
+				SharedSnapshot = Assets->CaptureRuntimeAssets(std::span<const AssetId>(SharedAssets));
+			}
+			if (Result.ApplicationTemplate)
+				(void)application_template::SelectAssets(*Result.ApplicationTemplate, *SharedSnapshot);
+			Result.ProjectJson.clear();
 			Result.DistributedPlayer = std::shared_ptr<const DistributedPlayerCapture>(new DistributedPlayerCapture(
-				Result.Identity, Result.AuthoritativeRevision, client_package::CaptureCode(*World),
-				Assets->CaptureRuntimeAssets(std::span<const AssetId>(SharedAssets))
+				Result.Identity, Result.AuthoritativeRevision, client_package::CaptureCode(*World,
+					RuntimeDistribution ? client_package::GuiProjection::ManagedCatalog : Result.ApplicationTemplate ?
+					client_package::GuiProjection::SourceBindings : client_package::GuiProjection::Omit),
+				std::move(*SharedSnapshot)
 			));
 			return Result;
 		}
 		if (Audience != PackageAudience::Trusted) throw std::invalid_argument("Unknown package audience");
-		auto Root = std::static_pointer_cast<Instance>(World);
-		Result.ProjectJson = InstanceSerialization::Serialize(ProjectValue.InstanceFileFormat, Root, TerrainManifest);
+		Result.GridSegments=std::move(Grids.Parts);
 		if (Result.ProjectJson.size() > MaximumProjectSnapshotBytes)
 			throw std::length_error("Project snapshot exceeds the package byte limit");
 		Result.Assets = Assets->CaptureRuntimeAssets();
@@ -1765,6 +1861,9 @@ namespace gargantuan {
 			.PackagedUnsavedChanges = Request.Payload.UnsavedChanges,
 		};
 		std::filesystem::path Candidate;
+#if defined(_WIN32)
+		windows_package_publication::OutputParents OutputParents;
+#endif
 		std::filesystem::path PrivateDiagnosticsCandidate;
 		std::filesystem::path PrivateDiagnosticsTempDirectory;
 		std::filesystem::path NewPrivateDiagnosticsPath;
@@ -1786,19 +1885,38 @@ namespace gargantuan {
 
 			RunPhase(PackagePhase::Snapshot, [&] {
 				InjectFailure(Request.FailurePoint, PackageFailurePoint::Snapshot);
+				if (Request.Payload.ApplicationTemplate) {
+					application_template::Validate(*Request.Payload.ApplicationTemplate);
+				}
+				if (!Request.Payload.ProjectJson.empty()) {
+					(void)application_template::DeclaredWorldBaseline(Request.Payload.Identity, Request.Payload.ProjectJson,
+						Request.Payload.PreRunSource.value_or(""));
+					(void)application_template::CompatibleWorldBaselines(Request.Payload.ProjectJson);
+				}
 				if (!Request.Payload.SchemaSnapshot || !Request.Payload.Identity.IsValid() ||
 					Request.Payload.AuthoritativeRevision == 0 ||
 					Request.Payload.DisplayName.empty() ||
 					Request.Payload.DisplayName.size() > MaximumDisplayNameBytes ||
 					PackageAssets.CatalogJson.size() > 1024 * 1024)
 					throw std::runtime_error("Package payload snapshot is invalid or exceeds its bounds");
+				bool SpatialServerTerrain = false;
+				if (!Request.Payload.TerrainArtifacts.empty() && Plan && Plan->SpatialContent && !Distributed &&
+					Plan->Request.Target == RuntimeDistributionTarget::DedicatedServer &&
+					(Request.Configuration == PackageConfiguration::Development || Request.Configuration == PackageConfiguration::Release)) {
+					// A trusted spatial authority ships the complete pinned closure.
+					// Release networking separately requires authenticated native admission.
+					terrain::DomainTerrainBindings Domains;
+					const auto Workspace = InstanceSerialization::InspectTerrainManifest(Request.Payload.ProjectJson, &Domains);
+					SpatialServerTerrain = Workspace && (Workspace->has_value() || !Domains.empty()) &&
+						(*Workspace ? (*Workspace)->ToString() : std::string{}) == Plan->WorkspaceTerrainManifest;
+				}
 				if (!Request.Payload.TerrainArtifacts.empty() && (Distributed ||
-					(Plan && Plan->Request.Target != RuntimeDistributionTarget::OfflinePlayer)))
+					(Plan && Plan->Request.Target != RuntimeDistributionTarget::OfflinePlayer && !SpatialServerTerrain)))
 					throw RuntimeDistributionError("UnsupportedTerrainTarget",
-						"Terrain requires a trusted package or a managed Offline Player.");
+						"Authored terrain requires a trusted package, a managed Offline Player, or a trusted spatial Dedicated Server.");
 				if (Distributed) {
 					if (!Request.Payload.ProjectJson.empty() || Request.Payload.PreRunSource ||
-						!Request.Payload.ContentUnits.empty() || !Request.Payload.Assets.CatalogJson.empty() ||
+						!Request.Payload.GridSegments.empty() || !Request.Payload.ContentUnits.empty() || !Request.Payload.Assets.CatalogJson.empty() ||
 						!Request.Payload.Assets.Artifacts.empty() || Client->Project != Request.Payload.Identity ||
 						Client->Revision != Request.Payload.AuthoritativeRevision)
 						throw std::runtime_error("Distributed Player package contains trusted project payload");
@@ -1816,6 +1934,7 @@ namespace gargantuan {
 					.Package = {Request.Payload.Identity, Request.Payload.AuthoritativeRevision},
 					.InstanceSchemaVersion = Request.Payload.ContentInstanceSchemaVersion,
 				};
+				blockgrid::VerifySegments(InstanceSerialization::InspectGridSegments(Request.Payload.ProjectJson),Request.Payload.GridSegments);
 				auto Meshes = SnapshotSpatialMeshes(Request.Payload.Assets);
 				ResidencySpatialMetadata Metadata{ResidencySpatialMetadataVersion, ContentManifest.Package, {}};
 				for (const auto &Unit : Request.Payload.ContentUnits) {
@@ -1839,26 +1958,38 @@ namespace gargantuan {
 			std::optional<std::string> DistributedRuntimeDigest;
 			std::optional<std::string> ManagedRuntimeDigest;
 			std::filesystem::path Destination;
-			auto CheckDestination = [&](bool VerifyExisting) {
-				const auto Parent = Destination.parent_path();
+			auto CheckDestination = [&](const std::filesystem::path &Directory, bool VerifyExisting) {
+				const auto Parent = Directory.parent_path();
 				if (!std::filesystem::is_directory(Parent) || IsReparseOrLink(Parent))
 					throw std::runtime_error("Package output parent is unavailable or redirected");
-				if (!std::filesystem::exists(Destination)) return;
-				if (!std::filesystem::is_directory(Destination) || IsReparseOrLink(Destination))
+				if (std::filesystem::symlink_status(Directory).type() == std::filesystem::file_type::not_found) return;
+				if (!std::filesystem::is_directory(Directory) || IsReparseOrLink(Directory))
 					throw std::runtime_error("Package output destination is unavailable or redirected");
-				if (std::filesystem::directory_iterator(Destination) == std::filesystem::directory_iterator{}) return;
+				if (std::filesystem::is_empty(Directory)) return;
 				if (VerifyExisting) {
-					if (!HasErrors(Validate(Destination, Audience, {
+					if (!HasErrors(Validate(Directory, Audience, {
 						.Security = Plan ? std::optional(DistributionSecurity) : std::nullopt,
 						.VerifyExecutableArtifacts = false,
 					}))) return;
 				} else {
 					std::vector<PackageDiagnostic> Diagnostics;
-					const auto Existing = Inspect(Destination, Diagnostics);
+					const auto Existing = Inspect(Directory, Diagnostics);
 					if (Existing && Existing->Audience == Audience) return;
 				}
 				throw std::runtime_error("Package output contains unrelated files or has a different audience");
 			};
+#if defined(_WIN32)
+			auto Fingerprint = [&](const std::filesystem::path &Directory) {
+				if (std::filesystem::is_empty(Directory)) return std::string("empty");
+				return HashText(ReadBoundedText(Directory / L"game.package.json", MaximumManifestBytes));
+			};
+			auto Recover = [&] {
+				windows_package_publication::Recover(Destination, [&](const std::filesystem::path &Directory) {
+					CheckDestination(Directory, true);
+					return Fingerprint(Directory);
+				}, IsReparseOrLink, UniqueSibling);
+			};
+#endif
 			RunPhase(PackagePhase::Validate, [&] {
 				InjectFailure(Request.FailurePoint, PackageFailurePoint::Validate);
 				if (!Request.RuntimeDistributionRoot.is_absolute() || !Request.OutputDirectory.is_absolute())
@@ -1866,7 +1997,10 @@ namespace gargantuan {
 				Destination = Request.OutputDirectory.lexically_normal();
 				if (Destination == Destination.root_path() || Destination.filename().empty())
 					throw std::runtime_error("Package output destination is unsafe");
-				CheckDestination(false);
+#if defined(_WIN32)
+				OutputParents.Acquire(Destination.parent_path());
+#endif
+				CheckDestination(Destination, false);
 				Distribution = ParseRuntimeDistribution(Request.RuntimeDistributionRoot, Result.Diagnostics);
 				if (!Distribution) throw std::runtime_error("Runtime distribution validation failed");
 				if (Plan) {
@@ -1891,9 +2025,17 @@ namespace gargantuan {
 						throw std::runtime_error("Distributed Player requires an Engine Player-only runtime distribution");
 					DistributedRuntimeDigest = ReadDistributedPlayerDigest(Request.RuntimeDistributionRoot);
 				}
-				Candidate = UniqueSibling(Destination, "gargantuan-package-tmp");
-				ValidateStagingPaths(Destination, Candidate, *Distribution, Request.Payload, PackageAssets);
-				std::filesystem::create_directory(Candidate);
+#if defined(_WIN32)
+				if (windows_package_publication::HasEntry(windows_package_publication::Journal(Destination))) {
+					PackagePublication Publication(Destination);
+					Recover();
+				}
+#endif
+				auto NewCandidate = UniqueSibling(Destination, "gargantuan-package-tmp");
+				ValidateStagingPaths(Destination, NewCandidate, *Distribution, Request.Payload, PackageAssets);
+				if (!std::filesystem::create_directory(NewCandidate))
+					throw std::runtime_error("Could not reserve a private package staging directory");
+				Candidate = std::move(NewCandidate);
 			});
 
 			std::vector<ContentEntry> Entries;
@@ -1947,6 +2089,10 @@ namespace gargantuan {
 						.PublisherId = Project, .SigningKeyId = Policy.SigningKeyId,
 						.ContentKeyId = Policy.ContentKeyId, .Compiler = std::string(GetRuntimeScriptCompilerIdentity()),
 						.ClientCodeIdentity = Plan->ClientCodeIdentity,
+						.SpatialContent = Plan->SpatialContent,
+						.SharedGridAssets = Plan->SharedGridAssets,
+						.WorkspaceTerrainManifest = Plan->WorkspaceTerrainManifest,
+						.WorkspaceTerrainSpacingShift = Plan->WorkspaceTerrainSpacingShift,
 					};
 					Result.PlayerExecutableSha256 = Executable->Sha256;
 				}
@@ -1972,12 +2118,40 @@ namespace gargantuan {
 						});
 					AddText(std::string(runtime_distribution::CodeCatalogPath), "Project", Index);
 				}
+				std::optional<RuntimeDistributionPlan> Gameplay;
+				const auto *WorldPlan = Plan ? &*Plan : nullptr;
+				if (Request.Payload.ApplicationTemplate && IsPlayerExecutable(Distribution->Player)) {
+					auto Template = *Request.Payload.ApplicationTemplate;
+					if (Plan) {
+						const auto Bindings = application_template::GetBindings(Template);
+						RuntimeDistributionPlan Application;
+						Gameplay.emplace();
+						for (const auto &Script : Plan->Scripts) {
+							const auto Match = Bindings.find(Script.SourceId);
+							if (Match == Bindings.end()) Gameplay->Scripts.push_back(Script);
+							else {
+								if (!Script.Eligible || Match->second.Path != Script.Path || Match->second.Class != Script.Class ||
+									Match->second.Source != Script.Source)
+									throw RuntimeDistributionError("AudienceViolation", "Application script projection disagrees with the policy.");
+								Application.Scripts.push_back(Script);
+							}
+						}
+						if (Application.Scripts.size() != Bindings.size())
+							throw RuntimeDistributionError("AudienceViolation", "Application script policy is incomplete.");
+						auto Document = Json::parse(Template);
+						Document["Template"] = Json::parse(runtime_distribution::RemoveCompiledSource(
+							Document.at("Template").dump(), Application, false));
+						Template = Document.dump();
+						WorldPlan = &*Gameplay;
+					}
+					AddText(std::string(application_template::Path), "Project", Template);
+				}
 				if (Distributed) {
 					AddText(std::string(client_package::CodePath), "Project",
-						Plan ? runtime_distribution::RemoveCompiledSource(Client->Code, *Plan, true) : Client->Code);
+						WorldPlan ? runtime_distribution::RemoveCompiledSource(Client->Code, *WorldPlan, true) : Client->Code);
 				} else {
-					AddText("content/game.instance.json", "Project", Plan ?
-						runtime_distribution::RemoveCompiledSource(Request.Payload.ProjectJson, *Plan, false) :
+					AddText("content/game.instance.json", "Project", WorldPlan ?
+						runtime_distribution::RemoveCompiledSource(Request.Payload.ProjectJson, *WorldPlan, false) :
 						Request.Payload.ProjectJson);
 					PackageContentManifest ContentManifest{
 						.Package = {Request.Payload.Identity, Request.Payload.AuthoritativeRevision},
@@ -2002,6 +2176,14 @@ namespace gargantuan {
 					Entries.push_back(WriteAndHash(*Target, Relative, "Asset", *Artifact.Bytes));
 				}
 				std::size_t TerrainBytes = 0;
+				for (const auto& [Digest,Part]:Request.Payload.GridSegments) {
+					if (Request.Cancellation.IsCancelled()) throw std::runtime_error("Package build cancelled");
+					const auto Relative=PackageGridPath(Digest);
+					const auto Target=ResolvePackageFile(Candidate,Relative,false);
+					if (!Target || !Part.Bytes || AssetContentId::Hash(*Part.Bytes)!=Digest)
+						throw std::runtime_error("[BlockGrid:Package] Invalid immutable grid segment");
+					Entries.push_back(WriteAndHash(*Target,Relative,"Project",*Part.Bytes));
+				}
 				for (const auto &Artifact : Request.Payload.TerrainArtifacts) {
 					if (Request.Cancellation.IsCancelled()) throw std::runtime_error("Package build cancelled");
 					if (!Artifact.Bytes || Artifact.Bytes->size() > terrain::MaximumTerrainClosureBytes - TerrainBytes ||
@@ -2039,10 +2221,13 @@ namespace gargantuan {
 					{"AssetCatalog", "content/assets/catalog.json"},
 					{"PreRun", Request.Payload.PreRunSource ? Json("content/prerun.luau") : Json(nullptr)},
 				};
+				const bool WithApplication = Request.Payload.ApplicationTemplate && IsPlayerExecutable(Distribution->Player);
+				if (WithApplication) Startup["Application"] = application_template::Path;
 				Json Manifest{
 					{"Format", PackageFormat},
-					{"PackageFormatVersion", Plan ? RuntimeDistributionPackageFormatVersion :
-						(Distributed ? DistributedPlayerPackageFormatVersion : GamePackageFormatVersion)},
+					{"PackageFormatVersion", WithApplication ?
+						(Plan ? ManagedApplicationPackageFormatVersion : Distributed ? DistributedApplicationPackageFormatVersion : StandalonePackageFormatVersion) :
+						(Plan ? RuntimeDistributionPackageFormatVersion : Distributed ? DistributedPlayerPackageFormatVersion : GamePackageFormatVersion)},
 					{"RuntimeCompatibility", RuntimeCompatibilityVersion},
 					{"ProjectId", Request.Payload.Identity.ToString()},
 					{"DisplayName", Request.Payload.DisplayName},
@@ -2102,7 +2287,10 @@ namespace gargantuan {
 				InjectFailure(Request.FailurePoint, PackageFailurePoint::Finalize);
 				if (Request.Cancellation.IsCancelled()) throw std::runtime_error("Package build cancelled");
 				PackagePublication Publication(Destination);
-				CheckDestination(true);
+#if defined(_WIN32)
+				Recover();
+#endif
+				CheckDestination(Destination, true);
 				std::filesystem::path PrivateDiagnosticsPath;
 				if (Plan && DistributionMetadata) {
 					Json Scripts = Json::array();
@@ -2123,7 +2311,7 @@ namespace gargantuan {
 						if (Symbols.size() > runtime_distribution::MaximumCatalogBytes)
 							throw RuntimeDistributionError("PrivateDiagnosticsFailed", "The private diagnostic index exceeds its bound.");
 						PrivateDiagnosticsPath = Destination.parent_path() /
-							("gargantuan-private-symbols-" + HashText(Destination.filename().generic_string()).substr(0, 16) +
+							("gargantuan-private-symbols-" + HashText(Paths::ToUtf8(Destination.filename())).substr(0, 16) +
 								"-" + Result.ManifestSha256 + ".json");
 						if (std::filesystem::exists(PrivateDiagnosticsPath)) {
 							if (IsReparseOrLink(PrivateDiagnosticsPath) ||
@@ -2159,6 +2347,13 @@ namespace gargantuan {
 						}
 					}
 				}
+#if defined(_WIN32)
+				const auto Previous = windows_package_publication::HasEntry(Destination) ? Fingerprint(Destination) : std::string{};
+				if (!windows_package_publication::Install(Destination, Candidate, Previous, Result.ManifestSha256,
+					Request.Cancellation, UniqueSibling))
+					AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Filesystem",
+						"BackupCleanup", "The validated package was installed, but prior backup cleanup did not complete.");
+#else
 				std::filesystem::path Backup;
 				if (std::filesystem::exists(Destination)) {
 					Backup = UniqueSibling(Destination, "gargantuan-package-backup");
@@ -2179,6 +2374,7 @@ namespace gargantuan {
 						AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Filesystem",
 							"BackupCleanup", "The validated package was installed, but prior backup cleanup did not complete.");
 				}
+#endif
 				Result.OutputDirectory = Destination;
 				Result.PlayerExecutable = Destination / std::filesystem::path(Distribution->Player);
 				Result.PrivateDiagnosticsPath = std::move(PrivateDiagnosticsPath);
@@ -2209,7 +2405,9 @@ namespace gargantuan {
 				PackageDiagnosticSeverity::Error,
 				"Packaging",
 				Result.Cancelled ? "Cancelled" : (DistributionError ? DistributionError->Code : "BuildFailed"),
-				Result.Cancelled ? "The package build was cancelled before finalization."
+				DistributionError && DistributionError->Code == "PublicationRecoveryRequired"
+					? "The package was not installed. The previous validated package is in the recovery directory."
+					: Result.Cancelled ? "The package build was cancelled before finalization."
 								 : "The package build failed; the previous valid destination was preserved.",
 				std::move(FailureDetail)
 			);
@@ -2289,13 +2487,22 @@ namespace gargantuan {
 		for (const auto &Entry : Manifest.Content)
 			if (std::string_view(Entry.Path).starts_with("content/scripts/") && !Links.contains(Entry.Path))
 				throw RuntimeDistributionError("InvalidScriptCatalog", "The package contains an unexpected runtime script artifact.");
+		const auto Application = Manifest.HasApplication ? application_template::GetBindings(ReadPinnedPackageFile(
+			PackageRoot, Manifest, application_template::Path, application_template::MaximumBytes)) : application_template::Bindings{};
+		for (const auto &[Id, Binding] : Application) {
+			const auto Found = Catalog.Scripts.find(Id);
+			if (Found == Catalog.Scripts.end() || Found->second.Class != Binding.Class || Found->second.Path != Binding.Path ||
+				(Found->second.Representation != RuntimeDistributionRepresentation::Source && !Binding.Source.empty()))
+				throw RuntimeDistributionError("AudienceViolation", "Application code differs from its authorized catalog.");
+		}
 		if (Manifest.Inspection.Audience == PackageAudience::DistributedPlayer) {
 			const auto Projection = client_package::DecodeCode(ReadPinnedPackageFile(PackageRoot, Manifest,
 				Manifest.ProjectPath, client_package::MaximumCodeBytes));
 			std::set<client_package::CodeKey> Bound;
-			if (Projection.size() != Catalog.Scripts.size())
+			if (Projection.size() + Application.size() != Catalog.Scripts.size())
 				throw RuntimeDistributionError("AudienceViolation", "The script catalog and audience projection disagree.");
 			for (const auto &[Id, Script] : Catalog.Scripts) {
+				if (Application.contains(Id)) continue;
 				auto Key = client_package::CodeKey{Script.Path, Script.Class};
 				const auto Found = Projection.find(Key);
 				if (Found == Projection.end() || !Bound.insert(std::move(Key)).second ||
@@ -2311,7 +2518,7 @@ namespace gargantuan {
 		std::optional<PackageAudience> ExpectedAudience = std::nullopt,
 		const RuntimeDistributionAdmission &Admission = {},
 		std::vector<terrain::TerrainArtifact> *TerrainArtifacts = nullptr,
-		PackageRuntimeLoadMode Mode = PackageRuntimeLoadMode::Complete) {
+		PackageRuntimeLoadMode Mode = PackageRuntimeLoadMode::Complete,blockgrid::SegmentMap* GridSegments=nullptr) {
 		std::vector<PackageDiagnostic> Diagnostics;
 		if (!PackageRoot.is_absolute() || !std::filesystem::is_directory(PackageRoot) || IsReparseOrLink(PackageRoot)) {
 			AddDiagnostic(
@@ -2352,18 +2559,23 @@ namespace gargantuan {
 		const bool Distributed = Manifest->Inspection.Audience == PackageAudience::DistributedPlayer;
 		const bool IsLoopbackClient = CanDeferTerrain(*Manifest, Mode);
 		std::optional<AssetContentId> TerrainDigest;
+		terrain::DomainTerrainBindings DomainBindings;
+		blockgrid::SegmentRequirements GridRequirements;
 		try {
+			if (Manifest->HasApplication)
+				application_template::Validate(ReadPinnedPackageFile(PackageRoot, *Manifest, application_template::Path, application_template::MaximumBytes));
 			if (Distributed) {
 				client_package::ValidateCode(ReadPinnedPackageFile(
 					PackageRoot, *Manifest, Manifest->ProjectPath, client_package::MaximumCodeBytes));
 			} else {
+
 				const auto ProjectText = ReadPinnedText(PackageRoot, *Manifest, Manifest->ProjectPath, MaximumProjectSnapshotBytes);
 				auto ProjectJson = JsonCodec::Parse(ProjectText, MaximumProjectSnapshotBytes, "packaged project snapshot");
 				if (!ProjectJson || !ProjectJson->is_object() || !ProjectJson->contains("Version") ||
 					!(*ProjectJson)["Version"].is_number_unsigned() || !ProjectJson->contains("ClassName") ||
 					!(*ProjectJson)["ClassName"].is_string() || (*ProjectJson)["ClassName"] != "DataModel")
 					throw std::runtime_error("Packaged project snapshot is malformed");
-				const auto Digest = InstanceSerialization::InspectTerrainManifest(ProjectText);
+				const auto Digest = InstanceSerialization::InspectTerrainManifest(ProjectText, &DomainBindings,&GridRequirements);
 				if (!Digest) throw std::runtime_error(Digest.error());
 				TerrainDigest = *Digest;
 			}
@@ -2376,13 +2588,39 @@ namespace gargantuan {
 				"The packaged project payload is malformed or exceeds its bounds."
 			);
 		}
-		if (TerrainDigest && Manifest->Inspection.Target &&
-			Manifest->Inspection.Target != RuntimeDistributionTarget::OfflinePlayer) {
+		const bool SpatialServerTerrain = Manifest->RuntimeDistribution && Manifest->RuntimeDistribution->SpatialContent &&
+			!Distributed && (Manifest->Inspection.Configuration == PackageConfiguration::Development ||
+				Manifest->Inspection.Configuration == PackageConfiguration::Release) &&
+			Manifest->Inspection.Target == RuntimeDistributionTarget::DedicatedServer;
+		if (SpatialServerTerrain &&
+			(TerrainDigest ? TerrainDigest->ToString() : std::string{}) != Manifest->RuntimeDistribution->WorkspaceTerrainManifest) {
+			AddDiagnostic(Diagnostics,PackageDiagnosticSeverity::Error,"Content","InvalidTerrainClosure","Spatial server terrain does not match its package binding.");
+			return Diagnostics;
+		}
+		if ((!DomainBindings.empty() && IsLoopbackClient) || ((TerrainDigest || !DomainBindings.empty()) &&
+			Manifest->Inspection.Target && Manifest->Inspection.Target != RuntimeDistributionTarget::OfflinePlayer && !SpatialServerTerrain)) {
 			AddDiagnostic(Diagnostics, PackageDiagnosticSeverity::Error, "Content", "UnsupportedTerrainTarget",
-				"Terrain requires a trusted package or a managed Offline Player.");
+				"Authored terrain requires a trusted package, a managed Offline Player, or a trusted spatial Dedicated Server.");
 			return Diagnostics;
 		}
 		std::set<std::string> DeferredChunks;
+		if (!HasErrors(Diagnostics)) try {
+			const auto Count=std::ranges::count_if(Manifest->Content,[](const ContentEntry& E) {
+				return E.Path.starts_with("content/.gargantuan/blockgrid/");
+			});
+			if (std::size_t(Count)!=GridRequirements.Parts.size()) throw std::invalid_argument("Unexpected grid segment count");
+			const auto Parts=blockgrid::ReadSegments(GridRequirements,[&](const AssetContentId& Id,std::size_t Size) {
+				const auto Path=PackageGridPath(Id);
+				const auto Entry=std::ranges::find(Manifest->Content,Path,&ContentEntry::Path);
+				if (Entry==Manifest->Content.end() || Entry->Category!="Project" || Entry->Size!=Size || Entry->Sha256!=Id.ToString())
+					throw std::invalid_argument("Grid segment differs from its mandatory package pin");
+				const auto Bytes=ReadPinnedPackageFile(PackageRoot,*Manifest,Path,Size);
+				return blockgrid::Segment{std::make_shared<const blockgrid::SegmentData>(Bytes.begin(),Bytes.end())};
+			});
+			if (GridSegments) *GridSegments=Parts;
+		} catch (const std::exception& Error) {
+			AddDiagnostic(Diagnostics,PackageDiagnosticSeverity::Error,"Content","InvalidGridClosure","A packaged grid segment failed verification.",Error.what());
+		}
 		if (!HasErrors(Diagnostics)) {
 			try {
 				std::size_t Admitted = 0;
@@ -2390,8 +2628,9 @@ namespace gargantuan {
 					auto Pin = PinClientTerrainManifest(PackageRoot, *Manifest, *TerrainDigest, DeferredChunks);
 					Admitted = DeferredChunks.size() + 1;
 					if (TerrainArtifacts) TerrainArtifacts->push_back(std::move(Pin));
-				} else if (TerrainDigest) {
-					const auto Reader = [&](const terrain::TerrainArtifactId &Id, std::size_t Maximum) ->
+				} else if (TerrainDigest || !DomainBindings.empty()) {
+					std::set<terrain::TerrainArtifactId> AdmittedIds;
+					const auto Reader = terrain::BudgetDocumentTerrainReads([&](const terrain::TerrainArtifactId &Id, std::size_t Maximum) ->
 						std::expected<std::vector<std::uint8_t>, terrain::TerrainPersistenceError> {
 						using enum terrain::TerrainPersistenceError;
 						const auto Relative = GetPackageTerrainPath(Id);
@@ -2405,12 +2644,18 @@ namespace gargantuan {
 						const auto Text = ReadBoundedText(*File, Maximum);
 						if (Text.size() != Entry->Size) return std::unexpected(CorruptArtifact);
 						std::vector<std::uint8_t> Bytes(Text.begin(), Text.end());
-						if (TerrainArtifacts)
+						if (AdmittedIds.insert(Id).second && TerrainArtifacts)
 							TerrainArtifacts->push_back({Id, std::make_shared<const std::vector<std::uint8_t>>(Bytes)});
-						++Admitted;
 						return Bytes;
-					};
-					(void)terrain::LoadSceneTerrain(Manifest->Inspection.Identity, *TerrainDigest, Reader);
+					});
+					if (TerrainDigest) {
+						const auto WorkspaceTerrain = terrain::LoadSceneTerrain(Manifest->Inspection.Identity, *TerrainDigest, Reader);
+						if (SpatialServerTerrain && WorkspaceTerrain->GetGrid().SpacingShift != Manifest->RuntimeDistribution->WorkspaceTerrainSpacingShift)
+							throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::InvalidBinding);
+					}
+					for (const auto &[Node, Digest] : DomainBindings)
+						(void)terrain::LoadDomainTerrain(Manifest->Inspection.Identity, Node, Digest, Reader);
+					Admitted = AdmittedIds.size();
 				}
 				const auto Pinned = std::ranges::count_if(Manifest->Content, [](const ContentEntry &Entry) {
 					return Entry.Path.starts_with("content/.gargantuan/terrain/");
@@ -2480,6 +2725,85 @@ namespace gargantuan {
 		return Diagnostics;
 	}
 
+	PrivateServerSnapshot::~PrivateServerSnapshot() {
+		std::error_code Error;
+		std::filesystem::remove_all(Root, Error);
+	}
+
+	static ParsedPackageManifest ReadPairedManifest(const std::filesystem::path &Source, const std::string &ExpectedManifest,
+		const PackageInspection &Client) {
+		std::vector<PackageDiagnostic> Diagnostics;
+		auto Manifest = ParseManifest(Source, Diagnostics, false);
+		if (!Manifest || Manifest->Inspection.ManifestSha256 != ExpectedManifest ||
+			Manifest->Inspection.Identity != Client.Identity || Manifest->Inspection.Revision != Client.Revision ||
+			!IsServerExecutable(Manifest->Inspection.PlayerExecutable.filename().string()) ||
+			Manifest->Inspection.Audience != PackageAudience::Trusted ||
+			(Manifest->Inspection.Target && *Manifest->Inspection.Target != RuntimeDistributionTarget::DedicatedServer))
+			throw std::invalid_argument("Invalid paired server package");
+		return std::move(*Manifest);
+	}
+
+	std::string PrivateServerSnapshot::ReadWorldBaseline(const std::filesystem::path &Source, const std::string &ExpectedManifest,
+		const PackageInspection &Client) {
+		const auto Manifest = ReadPairedManifest(Source, ExpectedManifest, Client);
+		const auto Project = ReadPinnedPackageFile(Source, Manifest, Manifest.ProjectPath, MaximumProjectSnapshotBytes);
+		const auto PreRun = Manifest.PreRunPath ? ReadPinnedPackageFile(Source, Manifest, *Manifest.PreRunPath, MaximumPreRunSourceBytes) : std::string{};
+		(void)application_template::CompatibleWorldBaselines(Project);
+		if (const auto Declared = application_template::DeclaredWorldBaseline(Client.Identity, Project, PreRun)) return *Declared;
+		const auto Digest = [&](const std::string &Path) {
+			const auto *Entry = FindContentEntry(Manifest, Path);
+			if (!Entry) throw std::invalid_argument("Paired world metadata is missing");
+			return Entry->Sha256;
+		};
+		return Digest(Manifest.ProjectPath) + "/" + Digest(Manifest.AssetCatalogPath) + "/" +
+			Manifest.ContentManifestDigest.ToString() + "/" + (Manifest.PreRunPath ? Digest(*Manifest.PreRunPath) : HashText(""));
+	}
+
+	std::vector<std::string> PrivateServerSnapshot::ReadCompatibleWorldBaselines(const std::filesystem::path &Source,
+		const std::string &ExpectedManifest, const PackageInspection &Client) {
+		const auto Manifest = ReadPairedManifest(Source, ExpectedManifest, Client);
+		return application_template::CompatibleWorldBaselines(
+			ReadPinnedPackageFile(Source, Manifest, Manifest.ProjectPath, MaximumProjectSnapshotBytes));
+	}
+
+	std::shared_ptr<PrivateServerSnapshot> PrivateServerSnapshot::Stage(const std::filesystem::path &Source,
+		const std::string &ExpectedManifest, const PackageInspection &Client, const std::filesystem::path &Profile,
+		PackageCancellationToken Token, const std::filesystem::path &RuntimeEnrollment) {
+		auto Manifest = ReadPairedManifest(Source, ExpectedManifest, Client);
+		RuntimeDistributionAdmission Admission{.ExpectedManifestSha256 = ExpectedManifest};
+		if (!RuntimeEnrollment.empty()) {
+			Admission.Security = LoadProvisionedRuntimePackageSecurity(RuntimeEnrollment, RuntimePackageProvisioningUse::Runtime);
+			if (Admission.Security->Status != RuntimePackageCryptoStatus::Ok)
+				throw std::invalid_argument("Paired server runtime enrollment is unavailable");
+		}
+		// Runtime profiles are independent of the package publication path budget.
+		// Keep their logical spelling, but carry native IO spelling through the
+		// owned snapshot's copy, validation, child launch and removal.
+		const auto Directory = Paths::GetNativePath(Profile / (".server-" + ProjectId::New().ToString()));
+		if (IsReparseOrLink(Paths::GetNativePath(Profile)) || !std::filesystem::create_directory(Directory))
+			throw std::runtime_error("Cannot create private paired server snapshot");
+		auto Snapshot = std::shared_ptr<PrivateServerSnapshot>(new PrivateServerSnapshot(Directory));
+		std::filesystem::permissions(Directory, std::filesystem::perms::owner_all);
+		const auto Copy = [&](const std::string &Relative) {
+			const auto From = ResolvePackageFile(Source, Relative, true);
+			if (!From) throw std::runtime_error("Paired server file is unavailable");
+			// Manifest paths use '/', which Win32 extended paths do not translate.
+			// Normalize the complete destination after appending those components.
+			return CopyAndHash(*From, Paths::GetNativePath(Directory / Relative), Relative, {}, Token);
+		};
+		if (Copy("game.package.json").Sha256 != ExpectedManifest) throw std::runtime_error("Server manifest changed");
+		if (Manifest.RuntimeDistribution && !Manifest.RuntimeDistribution->SigningKeyId.empty())
+			Copy(std::string(runtime_distribution::SignaturePath));
+		for (const auto &Item : Manifest.Content) {
+			const auto Staged = Copy(Item.Path);
+			if (Staged.Size != Item.Size || Staged.Sha256 != Item.Sha256)
+				throw std::runtime_error("Server package changed during admission");
+		}
+		if (HasErrors(PackageBuilder::Validate(Directory, PackageAudience::Trusted, Admission)))
+			throw std::runtime_error("Staged server failed admission");
+		return Snapshot;
+	}
+
 	std::vector<PackageDiagnostic> PackageBuilder::Validate(const std::filesystem::path &PackageRoot,
 		std::optional<PackageAudience> ExpectedAudience, const RuntimeDistributionAdmission &Admission) {
 		return ValidatePackageRoot(PackageRoot, nullptr, ExpectedAudience, Admission);
@@ -2497,7 +2821,8 @@ namespace gargantuan {
 		const RuntimeDistributionAdmission &Admission, PackageRuntimeLoadMode Mode) {
 		std::optional<ParsedPackageManifest> Manifest;
 		std::vector<terrain::TerrainArtifact> TerrainArtifacts;
-		Diagnostics = ValidatePackageRoot(PackageRoot, &Manifest, std::nullopt, Admission, &TerrainArtifacts, Mode);
+		blockgrid::SegmentMap GridSegments;
+		Diagnostics = ValidatePackageRoot(PackageRoot, &Manifest, std::nullopt, Admission, &TerrainArtifacts, Mode,&GridSegments);
 		if (HasErrors(Diagnostics)) return std::nullopt;
 		if (!Manifest) return std::nullopt;
 		try {
@@ -2505,14 +2830,30 @@ namespace gargantuan {
 				return ReadPinnedPackageFile(PackageRoot, *Manifest, RelativePath, MaximumBytes);
 			};
 			RuntimePackagePayload Result{.Inspection = Manifest->Inspection};
+			if (Manifest->HasApplication)
+				Result.ApplicationTemplate = ReadPinned(application_template::Path, application_template::MaximumBytes);
 			if (CanDeferTerrain(*Manifest, Mode) && !TerrainArtifacts.empty())
 				Result.LoadMode = PackageRuntimeLoadMode::LoopbackDevelopmentClient;
 			Result.TerrainArtifacts = std::move(TerrainArtifacts);
+			Result.GridSegments=std::move(GridSegments);
 			if (Manifest->RuntimeDistribution) {
 				Result.ClientCodeIdentity = Manifest->RuntimeDistribution->ClientCodeIdentity;
+				Result.SpatialContent = Manifest->RuntimeDistribution->SpatialContent;
+				Result.SharedGridAssets = Manifest->RuntimeDistribution->SharedGridAssets;
+				Result.WorkspaceTerrainManifest = Manifest->RuntimeDistribution->WorkspaceTerrainManifest;
+				Result.WorkspaceTerrainSpacingShift = Manifest->RuntimeDistribution->WorkspaceTerrainSpacingShift;
 				auto Catalog = std::move(*Manifest->ScriptCatalog);
 				runtime_distribution::AdmitCatalog(Catalog, *Manifest->RuntimeDistribution,
 					Result.Inspection.Identity.ToString(), Manifest->DistributionSecurity, Manifest->TrustedCompiler, ReadPinned);
+				if (Result.ApplicationTemplate) {
+					auto AppCatalog = std::make_shared<RuntimeDistributionCodeCatalog>();
+					for (const auto &[Id, Binding] : application_template::GetBindings(*Result.ApplicationTemplate)) {
+						auto Node = Catalog.Scripts.extract(Id);
+						if (Node.empty()) throw RuntimeDistributionError("InvalidScriptCatalog", "Application binding is missing.");
+						AppCatalog->Scripts.insert(std::move(Node));
+					}
+					Result.ApplicationCode = std::move(AppCatalog);
+				}
 				Result.RuntimeCode = std::make_shared<RuntimeDistributionCodeCatalog>(std::move(Catalog));
 			}
 			Result.ContentManifestReference = Manifest->ContentManifestPath;
@@ -2524,6 +2865,10 @@ namespace gargantuan {
 			Result.Assets.CatalogJson = ReadPinned(Manifest->AssetCatalogPath, 1024 * 1024);
 			if (Manifest->PreRunPath)
 				Result.PreRunSource = ReadPinned(*Manifest->PreRunPath, MaximumPreRunSourceBytes);
+			if (!Result.ProjectJson.empty()) {
+				(void)application_template::DeclaredWorldBaseline(Result.Inspection.Identity, Result.ProjectJson, Result.PreRunSource.value_or(""));
+				(void)application_template::CompatibleWorldBaselines(Result.ProjectJson);
+			}
 			auto Catalog = JsonCodec::Parse(Result.Assets.CatalogJson, 1024 * 1024, "runtime asset catalog");
 			if (!Catalog || !Catalog->contains("Assets") || !(*Catalog)["Assets"].is_array())
 				throw std::runtime_error("Runtime asset catalog is malformed");
@@ -2562,11 +2907,12 @@ namespace gargantuan {
 	}
 
 	static std::shared_ptr<DataModel> LoadPackagedScene(const RuntimePackagePayload &Payload,
-		const std::filesystem::path &PackageRoot, const InstanceSerialization::TerrainSceneAdmission &AdmitTerrain) {
+		const std::filesystem::path &PackageRoot, const InstanceSerialization::TerrainSceneAdmission &AdmitTerrain,
+		const InstanceSerialization::DomainTerrainAdmission &AdmitDomains = {}) {
 		if (!PackageRoot.is_absolute() || !std::filesystem::is_directory(PackageRoot) || IsReparseOrLink(PackageRoot))
 			throw std::invalid_argument("Packaged runtime root is invalid");
 		std::stringstream Input(Payload.ProjectJson);
-		auto Parsed = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Input, AdmitTerrain);
+		auto Parsed = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Input, AdmitTerrain, AdmitDomains,&Payload.GridSegments);
 		if (!Parsed.Ok || !Parsed.Instance || !Parsed.Instance->IsA("DataModel"))
 			throw std::runtime_error("The packaged project snapshot could not be loaded");
 		auto World = std::dynamic_pointer_cast<DataModel>(Parsed.Instance);
@@ -2586,10 +2932,12 @@ namespace gargantuan {
 			throw std::invalid_argument("A distributed Player package requires a replicated world");
 		if (Payload.LoadMode != PackageRuntimeLoadMode::Complete)
 			throw std::invalid_argument("[Package:Terrain] A complete payload is required to load a gameplay world");
-		auto World = LoadPackagedScene(Payload, PackageRoot, terrain::GetSceneTerrainAdmission(Payload.Inspection.Identity,
+		const auto Reader = terrain::BudgetDocumentTerrainReads(
 			[&Payload](const terrain::TerrainArtifactId &Id, std::size_t Maximum) {
 				return terrain::ReadCapturedTerrainArtifact(Payload.TerrainArtifacts, Id, Maximum);
-			}));
+			});
+		auto World = LoadPackagedScene(Payload, PackageRoot, terrain::GetSceneTerrainAdmission(Payload.Inspection.Identity, Reader),
+			terrain::GetDomainTerrainAdmission(Payload.Inspection.Identity, Reader));
 		if (Payload.Inspection.Target == RuntimeDistributionTarget::DedicatedServer)
 			World->PackagedClientCodeIdentity = Payload.ClientCodeIdentity;
 		if (Payload.RuntimeCode)
@@ -2707,8 +3055,27 @@ namespace gargantuan {
 
 	std::function<bool(const std::shared_ptr<LuaSourceContainer> &)>
 	PackageBuilder::MakeDistributedPlayerGuiCodeHydrator(const RuntimePackagePayload &Payload) {
-		if (!Payload.RuntimeCode || !Payload.ClientCodeJson) return {};
-		auto Projection = client_package::DecodeCode(*Payload.ClientCodeJson);
+		if (!Payload.ClientCodeJson) return {};
+		std::map<std::string, client_package::CodeKey> Gui;
+		auto Projection = client_package::DecodeCode(*Payload.ClientCodeJson, &Gui);
+		if (!Payload.RuntimeCode) {
+			if (Gui.empty()) return {};
+			struct Binding { std::string Class, Source, Digest; };
+			std::map<std::string, Binding> Sources;
+			for (const auto &[Id, Key] : Gui) {
+				auto &Source = Projection.at(Key);
+				const auto Digest = AssetContentId::Hash(std::span(
+					reinterpret_cast<const std::uint8_t *>(Source.data()), Source.size())).ToString();
+				Sources.emplace(Id, Binding{Key.second, std::move(Source), Digest});
+			}
+			return [Sources = std::move(Sources)](const std::shared_ptr<LuaSourceContainer> &Target) {
+				if (!Target || !IsClientPlayerGuiSource(*Target)) return false;
+				const auto Found = Sources.find(Target->GetGuiTemplateSourceId());
+				return Found != Sources.end() && Found->second.Class == (Target->GetClassName)() &&
+					Found->second.Digest == Target->GetGuiTemplateSourceDigest() &&
+					Target->HydrateGuiTemplateSource(Found->second.Source);
+			};
+		}
 		auto Catalog = Payload.RuntimeCode;
 		return [Catalog = std::move(Catalog), Projection = std::move(Projection), Identity = Payload.ClientCodeIdentity](
 			const std::shared_ptr<LuaSourceContainer> &Target

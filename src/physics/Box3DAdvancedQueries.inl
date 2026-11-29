@@ -1,41 +1,19 @@
 // Included inside the private Box3D adapter; no native query storage escapes.
-            struct ShapeQueryProxy {
-                std::array<b3Vec3, 8> Points{};
-                b3ShapeProxy Proxy{};
-                b3Pos Origin{};
-            };
+            using ShapeQueryProxy = Box3DShapeQuery;
             bool BuildShapeQueryProxy(const PhysicsQueryShape &Shape, ShapeQueryProxy &Out) const {
-                if (!IsRigidRotation(Shape.Transform)) return false;
-                Out.Origin = {Shape.Transform.Position.x, Shape.Transform.Position.y, Shape.Transform.Position.z};
-                Out.Proxy.points = Out.Points.data();
-                auto Point = [&](int Index, glm::vec3 Local) {
-                    Out.Points[Index] = Box3DConversions::ToBox3(Shape.Transform.Rotation * Local);
-                };
-                if (Shape.Kind == PhysicsQueryShapeKind::Box) {
-                    if (!IsFinite(Shape.Size) || glm::any(glm::lessThanEqual(Shape.Size, glm::vec3(0))) ||
-                        glm::any(glm::greaterThan(Shape.Size, glm::vec3(MaximumPhysicsQueryExtent)))) return false;
-                    Out.Proxy.count = 8;
-                    for (int I = 0; I < 8; ++I)
-                        Point(I, Shape.Size * glm::vec3(I & 1 ? .5f : -.5f, I & 2 ? .5f : -.5f, I & 4 ? .5f : -.5f));
-                } else if (Shape.Kind == PhysicsQueryShapeKind::Sphere || Shape.Kind == PhysicsQueryShapeKind::Capsule) {
-                    if (!std::isfinite(Shape.Radius) || Shape.Radius <= 0 || Shape.Radius > MaximumPhysicsQueryExtent) return false;
-                    Out.Proxy.radius = Shape.Radius;
-                    Out.Proxy.count = Shape.Kind == PhysicsQueryShapeKind::Sphere ? 1 : 2;
-                    if (Out.Proxy.count == 1) Point(0, {});
-                    else {
-                        if (!std::isfinite(Shape.Height) || Shape.Height < 2 * Shape.Radius || Shape.Height > MaximumPhysicsQueryExtent) return false;
-                        const float Offset = Shape.Height * .5f - Shape.Radius;
-                        Point(0, {0, -Offset, 0}); Point(1, {0, Offset, 0});
-                    }
-                } else return false;
-                return true;
+                return IsRigidRotation(Shape.Transform) && Out.Set(Shape);
             }
             bool AcceptAdvancedQueryBody(PhysicsBodyId Body, const PhysicsQueryFilter &Filter) const {
                 const auto *Record = FindBody(Body);
-                if (!Record || !Record->Description.CanCollide) return false;
-                if (!PhysicsCanCollide(Filter.CollisionGroup, Filter.CollisionMask,
+                if (!Record || !(Filter.RequireCollidable ? Record->Description.CanCollide :
+                    Record->Description.CanQuery.value_or(Record->Description.CanCollide))) return false;
+                if (Record->Description.RequiresBlockGridQuery && !Filter.IncludeBlockGrids) return false;
+                if (Record->Description.RequiresTerrainQuery && !Filter.IncludeTerrain) return false;
+                if (!Filter.ControllerGroups && !PhysicsCanCollide(Filter.CollisionGroup, Filter.CollisionMask,
                     Record->Description.CollisionGroup, Record->Description.CollisionMask)) return false;
-                const bool Listed = std::binary_search(Filter.Bodies.begin(), Filter.Bodies.end(), Body);
+                const bool Listed = std::binary_search(Filter.Bodies.begin(), Filter.Bodies.end(), Body) ||
+                    (Record->Description.QueryProvider && std::binary_search(Filter.Providers.begin(), Filter.Providers.end(), Record->Description.QueryProvider)) ||
+                    (Record->Description.RequiresTerrainQuery && Filter.TerrainListed);
                 return Filter.Type == PhysicsQueryFilterType::Include ? Listed : !Listed;
             }
             [[nodiscard]] PhysicsRaycastResult ShapeCast(const PhysicsShapeCastRequest &Request) const override {
@@ -46,7 +24,8 @@
                 if (!BuildShapeQueryProxy(Request.Shape, Proxy) || !IsFinite(Request.Direction) ||
                     !std::isfinite(Distance) || Distance < MinimumRaycastDistance || Distance > MaximumRaycastDistance ||
                     Request.Filter.CollisionGroup >= 16 || Request.Filter.Bodies.size() > MaximumRaycastFilterBodies ||
-                    !std::ranges::is_sorted(Request.Filter.Bodies))
+                    !std::ranges::is_sorted(Request.Filter.Bodies) || Request.Filter.Providers.size() > MaximumRaycastFilterBodies ||
+                    !std::ranges::is_sorted(Request.Filter.Providers))
                     return {.Status=PhysicsOperationStatus::InvalidDescription, .Message="Invalid or oversized shape cast"};
                 struct ContextType {
                     const Box3DPhysicsBackend *Self;
@@ -79,8 +58,10 @@
                     C.Result->Candidates.push_back(Hit);return 1;
                 };
                 auto NativeFilter=b3DefaultQueryFilter();
-                NativeFilter.categoryBits=std::uint64_t{1} << Request.Filter.CollisionGroup;
-                NativeFilter.maskBits=Request.Filter.CollisionMask;
+                if (!Request.Filter.ControllerGroups) {
+                    NativeFilter.categoryBits=std::uint64_t{1} << Request.Filter.CollisionGroup;
+                    NativeFilter.maskBits=Request.Filter.CollisionMask;
+                }
                 (void)b3World_CastShape(World,Proxy.Origin,&Proxy.Proxy,Box3DConversions::ToBox3(Request.Direction),NativeFilter,Collect,&Context);
                 if (!Result.Succeeded() || Result.CandidatesTruncated) {
                     Result.Status=PhysicsOperationStatus::BackendFailure;Result.Message="Shape cast failed or candidate bound reached";Result.Candidates.clear();return Result;
@@ -92,7 +73,8 @@
                 PhysicsOverlapResult Result;ShapeQueryProxy Proxy;
                 if (!b3World_IsValid(World)) return {.Status=PhysicsOperationStatus::BackendFailure,.Message="Physics world unavailable"};
                 if (!BuildShapeQueryProxy(Request.Shape,Proxy) || Request.Filter.CollisionGroup>=16 ||
-                    Request.Filter.Bodies.size()>MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Bodies))
+                    Request.Filter.Bodies.size()>MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Bodies) ||
+                    Request.Filter.Providers.size()>MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Providers))
                     return {.Status=PhysicsOperationStatus::InvalidDescription,.Message="Invalid or oversized overlap query"};
                 struct ContextType {const Box3DPhysicsBackend *Self;const PhysicsQueryFilter *Filter;PhysicsOverlapResult *Result;} Context{this,&Request.Filter,&Result};
                 Result.Bodies.reserve(16);
@@ -104,8 +86,10 @@
                     C.Result->Bodies.push_back(*Owner);return true;
                 };
                 auto NativeFilter=b3DefaultQueryFilter();
-                NativeFilter.categoryBits=std::uint64_t{1} << Request.Filter.CollisionGroup;
-                NativeFilter.maskBits=Request.Filter.CollisionMask;
+                if (!Request.Filter.ControllerGroups) {
+                    NativeFilter.categoryBits=std::uint64_t{1} << Request.Filter.CollisionGroup;
+                    NativeFilter.maskBits=Request.Filter.CollisionMask;
+                }
                 (void)b3World_OverlapShape(World,Proxy.Origin,&Proxy.Proxy,NativeFilter,Collect,&Context);
                 if(Result.Truncated){Result.Status=PhysicsOperationStatus::BackendFailure;Result.Message="Overlap candidate bound reached";Result.Bodies.clear();return Result;}
                 std::ranges::sort(Result.Bodies);return Result;

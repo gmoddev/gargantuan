@@ -19,6 +19,9 @@
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "../terrain/TerrainMutation.hpp"
+#include "gargantuan/blockgrid/Edit.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "PreparedGridTransfer.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -184,6 +187,10 @@ namespace gargantuan {
 	std::shared_ptr<MutationCompletion>
 	MutationGateway::Submit(MutationCommand command, MutationAuthorityContext Authority) {
 		auto completion = std::make_shared<MutationCompletion>();
+		if (std::holds_alternative<SubmitBlockGridEditCommand>(command)) {
+			completion->Complete({MutationStatus::Rejected, {}, "[BlockGrid:Admission] Grid edits require synchronous Main admission"});
+			return completion;
+		}
 		if (std::holds_alternative<SubmitTerrainEditCommand>(command) ||
 			std::holds_alternative<CancelTerrainEditCommand>(command)) {
 			completion->Complete({MutationStatus::Rejected, {}, "Terrain work must enter through Main admission"});
@@ -304,7 +311,85 @@ namespace gargantuan {
 			return std::visit(
 				[&](auto &CommandValue) -> MutationResult {
 					using Command = std::decay_t<decltype(CommandValue)>;
-					if constexpr (std::is_same_v<Command, SubmitTerrainEditCommand> ||
+					if constexpr (std::is_same_v<Command, SubmitBlockGridEditCommand>) {
+						const bool Gameplay = Authority.GetOrigin() == MutationCommandOrigin::LocalInternal &&
+							(securityContext.Domain == ScriptExecutionDomain::Server || securityContext.Domain == ScriptExecutionDomain::Core);
+						const bool Editor = Authority.GetOrigin() == MutationCommandOrigin::Studio &&
+							securityContext.Domain == ScriptExecutionDomain::Studio &&
+							securityContext.HasCapability(ScriptCapability::EditorCommands);
+						const bool Replay = CommandValue.Edit && CommandValue.Edit->Replay && Authority.GetOrigin()==MutationCommandOrigin::LocalInternal &&
+							(securityContext.Domain==ScriptExecutionDomain::Studio || securityContext.Domain==ScriptExecutionDomain::Core) &&
+							securityContext.HasCapability(ScriptCapability::EditorCommands);
+						if ((!Gameplay && !Editor && !Replay) || (CommandValue.Edit && CommandValue.Edit->Replay && !Replay))
+							return {MutationStatus::Unauthorized, {}, "[BlockGrid:Access] Grid editing authority is required"};
+						const auto Grid = std::dynamic_pointer_cast<BlockGrid>(ObjectRegistry::Get().Lookup(CommandValue.Object));
+						if (!Grid || Grid->GetDestroyed() || Grid->IsDestroying())
+							return {MutationStatus::StaleObject, {}, "[BlockGrid:Edit] Stale grid identity"};
+						const auto World = Grid->GetDataModel();
+						if (!World || !CommandValue.ExpectedScope.IsValid() || World->GetObjectId() != CommandValue.ExpectedScope ||
+							(Editor && Authority.GetScope() != CommandValue.ExpectedScope))
+							return {MutationStatus::Unauthorized, {}, "[BlockGrid:Access] Grid belongs to another world"};
+						if (!CommandValue.Edit)
+							return {MutationStatus::ValidationFailed, {}, "[BlockGrid:Edit] Missing edit"};
+						try {
+							const auto& Edit = *CommandValue.Edit;
+							const auto Categories=unsigned(!Edit.Writes.empty())+unsigned(!Edit.Commands.empty())+
+								unsigned(Edit.Binding.has_value())+unsigned(Edit.Channel.has_value())+unsigned(bool(Edit.Replay))+unsigned(Edit.Motion.has_value())+unsigned(Edit.Bilateral.has_value());
+							if (Edit.Motion && (!Gameplay || !Edit.ExpectedRevision))
+								return {MutationStatus::Unauthorized,{},"[BlockGrid:Motion] A guarded authoritative simulation command is required"};
+							if (Categories>1 || (Edit.Binding && Edit.Binding->Replace && !Edit.ExpectedRevision) ||
+								(!Edit.Materials.empty() && (!Edit.ExpectedRevision || (Edit.Writes.empty() && Edit.Commands.empty()) ||
+									Edit.Materials.size()>blockgrid::MaximumNewMaterials)))
+								return {MutationStatus::ValidationFailed,{}, "[BlockGrid:Edit] Invalid mixed command or missing guard"};
+							if (Edit.Bilateral) {
+								if (!Edit.ExpectedRevision || Authority.GetTransactionId() || !Edit.Materials.empty())
+									return {MutationStatus::ValidationFailed,{},"[BlockGrid:Transfer] A standalone guarded transfer is required"};
+								return PreparedGridTransfer::Apply(Grid,Edit,Authority);
+							}
+							if (Replay) {
+								const auto& P=*Edit.Replay;
+								if (Edit.ExpectedRevision || unsigned(!P.Cells.empty())+unsigned(!P.StateCells.empty())+
+									unsigned(P.Binding.has_value())+unsigned(P.Channel.has_value())>1 ||
+									(!P.Materials.empty() && (P.StateCells.empty() || P.Materials.size()>blockgrid::MaximumNewMaterials)))
+									return {MutationStatus::ValidationFailed,{}, "[BlockGrid:History] Mixed replay command"};
+							}
+							std::shared_ptr<const blockgrid::Patch> Prepared;
+							const auto ApplyEdit = [&]() -> MutationResult {
+								return {.Status=MutationStatus::Success, .Object=CommandValue.Object,
+									.BlockRevision=Grid->ApplyEdit(Edit,Prepared.get())};
+							};
+							if (!Editor) return ApplyEdit();
+							if (Edit.ExpectedRevision && Grid->GetBlockRevision()!=*Edit.ExpectedRevision)
+								return {MutationStatus::Conflict,{}, "[BlockGrid:Conflict] Revision changed"};
+							BlockGridTransactionChange History{CommandValue.Object,{}};
+							if (!Edit.Materials.empty()) {
+								Prepared=Grid->PlanMaterialEdit(Edit);
+								History.Delta=Prepared;
+							} else if (Edit.Binding) {
+								const auto Spec=Grid->ResolveAssetDefinition(Edit.Binding->Spec);
+								auto Patch=std::make_shared<blockgrid::Patch>();
+								const auto& F=Grid->GetField();
+								std::optional<blockgrid::Definition> Before;
+								if (const auto Id=F.FindDefinitionId(Spec.Key)) Before=F.GetDefinition(*Id);
+								if (!Before || *Before!=Spec) Patch->Binding=blockgrid::BindingDelta{std::move(Before),Spec};
+								History.Delta=std::move(Patch);
+							} else if (Edit.Channel || !Edit.Commands.empty()) {
+								auto Patch=std::make_shared<blockgrid::Patch>();
+								const auto& F=Grid->GetField();
+								if (Edit.Channel) {
+									blockgrid::ValidateChannel(*Edit.Channel);
+									bool Existing=false;
+									for (std::uint8_t I=0;I<F.GetChannelCount();++I) Existing|=F.GetChannel(I).Spec==*Edit.Channel;
+									if (!Existing) Patch->Channel=Edit.Channel;
+								} else Patch->StateCells=F.PlanOperations(Edit.Commands);
+								History.Delta=std::move(Patch);
+							} else History.Delta=blockgrid::CapturePatch(Grid->GetField(),Edit.Writes);
+							// Match ordinary authoring owner/transaction checks, including a no-op.
+							return ApplyAuthoringTransaction(World,"Edit BlockGrid",History,ApplyEdit,
+								[History](const MutationResult&) -> TransactionChange { return History; });
+						} catch (const std::domain_error& E) { return {MutationStatus::Conflict,{},E.what()}; }
+						  catch (const std::length_error& E) { return {MutationStatus::ResourceLimit,{},E.what()}; }
+					} else if constexpr (std::is_same_v<Command, SubmitTerrainEditCommand> ||
 						std::is_same_v<Command, CancelTerrainEditCommand>) {
 						const bool Gameplay = Authority.GetOrigin() == MutationCommandOrigin::LocalInternal &&
 							securityContext.Domain == ScriptExecutionDomain::Server;
@@ -339,13 +424,18 @@ namespace gargantuan {
 							auto Ticket = World->SubmitTerrainEdit(*Target, *CommandValue.Edit);
 							if (Ticket) return {MutationStatus::Success, CommandValue.Object, {}, *Ticket};
 							const auto Error = Ticket.error();
+							const auto PublicStatus = terrain::GetEditStatusName(Error);
+							const auto Resource = terrain::GetEditResourceName(Error);
 							const auto Status = Error == terrain::EditStatus::Stale ? MutationStatus::Conflict :
-								(Error == terrain::EditStatus::LimitExceeded ||
+								(PublicStatus == "LimitExceeded" ||
 									Error == terrain::EditStatus::ReopenCapacityExceeded) ? MutationStatus::ResourceLimit :
 								Error == terrain::EditStatus::InvalidInput ? MutationStatus::ValidationFailed :
 								MutationStatus::Rejected;
-							return {Status, {}, std::format("[Terrain:Edit] {}. {}", terrain::GetEditStatusName(Error),
-								terrain::GetEditStatusDiagnostic(Error))};
+							const auto Message = Resource.empty()
+								? std::format("[Terrain:Edit] {}. {}", PublicStatus, terrain::GetEditStatusDiagnostic(Error))
+								: std::format("[Terrain:Edit] {} (Resource={}). {}", PublicStatus, Resource,
+									terrain::GetEditStatusDiagnostic(Error));
+							return {Status, {}, Message};
 						}
 					} else if constexpr (std::is_same_v<Command, ImportGasModelCommand>) {
 						if (Authority.GetOrigin() != MutationCommandOrigin::Studio ||
@@ -1262,6 +1352,8 @@ namespace gargantuan {
 					.Message = Redo ? "There is nothing to redo" : "There is nothing to undo"};
 			if (Transaction->ReplayPolicy == TransactionReplayPolicy::PreparedPropertyBatch)
 				return PreparedPropertyCommit::Replay(World, SecurityContext, Redo);
+			if (Transaction->ReplayPolicy == TransactionReplayPolicy::PreparedGridTransfer)
+				return PreparedGridTransfer::Replay(World,SecurityContext,Redo);
 			try {
 				World.EnsureAuthoritativeRevisionAvailable();
 			} catch (const std::overflow_error &Error) {
@@ -1284,6 +1376,14 @@ namespace gargantuan {
 							return {MutationStatus::ValidationFailed, {}, "History property state has diverged"};
 						auto Value = ResolveWireReferences(Forward ? Typed.After : Typed.Before, History);
 						return Gateway.Apply(UpdateWirePropertyCommand{Object, Typed.PropertyName, std::move(Value)},
+							MutationAuthorityContext::Local(SecurityContext));
+					} else if constexpr (std::is_same_v<ChangeType, BlockGridTransactionChange>) {
+						const auto Object = History.ResolveIdentity(Typed.Object);
+						if (!Typed.Delta) return {MutationStatus::ValidationFailed,{},"Missing BlockGrid history"};
+						auto Input = std::make_shared<blockgrid::EditRequest>();
+						Input->Replay = Typed.Delta;
+						Input->Forward = Forward;
+						return Gateway.Apply(SubmitBlockGridEditCommand{Object,World.GetObjectId(),std::move(Input)},
 							MutationAuthorityContext::Local(SecurityContext));
 					} else if constexpr (std::is_same_v<ChangeType, ScriptSourceTransactionChange>) {
 						auto Object = History.ResolveIdentity(Typed.Object);

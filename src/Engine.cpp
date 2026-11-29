@@ -1,4 +1,5 @@
 #include "gargantuan/Engine.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "runtime/PublicationLatencyDiagnostics.hpp"
 #include "runtime/RuntimeWorkDiagnostics.hpp"
 #include "terrain/TerrainMaterialPalette.hpp"
@@ -73,7 +74,7 @@ namespace gargantuan {
 			  std::make_unique<AudioRuntime>(
 				  Assets,
 				  ProviderConfiguration.AudioEnabled && ProviderConfiguration.Mode != RuntimeMode::NetworkServer
-					  ? CreateSdlAudioBackend() : nullptr,
+					  ? (ProviderConfiguration.AudioOutput ? ProviderConfiguration.AudioOutput->OpenStream() : CreateSdlAudioBackend()) : nullptr,
 				  [](std::string Code, std::string Message) {
 					  LOG_WARN(App, "[Audio:Runtime] %s: %s", Code.c_str(), Message.c_str());
 				  },
@@ -91,6 +92,12 @@ namespace gargantuan {
 			bool Complete = false;
 			~ConstructionLifetime() { if (!Complete) Runtime.Destroy(); }
 		} Construction{*this};
+		// An embedded VM may open before this live world's default services are materialized.
+		StackValue<std::shared_ptr<Instance>>::Push(Script->L, Workspace);
+		lua_setglobal(Script->L, "workspace");
+		if (ProviderConfiguration.Mode != RuntimeMode::Offline)
+			NetworkSpatialProfile = DataModel->AcquireDefaultNetworkSpatialProfile(ProviderConfiguration.AdmitSpatialContent);
+		WorldRoot->RequiresSpatialMotionProof = NetworkSpatialProfile && NetworkSpatialProfile->SpatialContent;
 		std::shared_ptr<const terrain::TerrainMaterialPalette> TerrainPalette;
 		bool TerrainVisualDensity = ProviderConfiguration.ExperimentalTerrainVisualDensity;
 		if (ProviderConfiguration.Mode != RuntimeMode::NetworkServer) {
@@ -105,7 +112,7 @@ namespace gargantuan {
 			}
 		}
 		WorldRoot->InitializeTerrainRuntime(ProviderConfiguration.Mode, ProviderConfiguration.AdmitNetworkTerrain,
-			TerrainVisualDensity, std::move(TerrainPalette));
+			TerrainVisualDensity, TerrainPalette);
 		if (ProviderConfiguration.Mode != RuntimeMode::NetworkServer) {
 			auto Mixer = std::dynamic_pointer_cast<AudioMixService>(DataModel->FindFirstChildOfClass("AudioMixService", false));
 			if (!Mixer) {
@@ -134,7 +141,9 @@ namespace gargantuan {
 				"[Player:Session] Network client runtime requires a trusted LocalPlayer association"
 			);
 		Interaction->AttachRuntime(
-			DataModel, Players, ActionMap, Spatial, Renderer && dynamic_cast<HeadlessRenderer *>(Renderer) == nullptr
+			DataModel, Players, ActionMap, Spatial,
+			Renderer && Renderer->GetCapabilities().Graphical &&
+				(dynamic_cast<HeadlessRenderer *>(Renderer) == nullptr || ProviderConfiguration.EnableDefaultInteractionPresentation)
 		);
 		Assets->ConfigureBuiltInFont(DefaultGuiFont);
 		Gui = std::make_shared<GuiRuntime>(DataModel, DefaultGuiFont);
@@ -144,9 +153,20 @@ namespace gargantuan {
 		}
 		if (DataModel->Filesystem) ProjectSources = std::make_unique<SourceMount>(*DataModel->Filesystem);
 
-		UnbindDescendants = DataModel->BindDescendants([this](std::shared_ptr<Instance> inst) {
+		UnbindDescendants = DataModel->BindDescendants([this, Mode = ProviderConfiguration.Mode, TerrainVisualDensity,
+			TerrainPalette = std::move(TerrainPalette)](std::shared_ptr<Instance> inst) {
 			if (Destroyed || !Script || Script->IsStopping()) return;
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineActivation);
+			if (const auto Region = std::dynamic_pointer_cast<SpatialRegion>(inst);
+				Region && SpatialRegion::FindAttachedWorld(*Region) == DataModel) {
+				if (Mode != RuntimeMode::Offline && !DataModel->SupportsNetworkSpatialContent())
+					throw std::runtime_error("[Spatial:Terrain] This network session cannot admit a spatial domain");
+				Region->RequiresSpatialMotionProof = WorldRoot->RequiresSpatialMotionProof;
+				Region->SpatialMotionAdmission = WorldRoot->SpatialMotionAdmission;
+				(void)Region->GetTerrain();
+				Region->InitializeTerrainRuntime(Mode, Mode != RuntimeMode::Offline && DataModel->SupportsNetworkSpatialContent(),
+					TerrainVisualDensity, TerrainPalette);
+			}
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
 				this->Script->ScriptQueue.insert(script);
 			}
@@ -184,13 +204,13 @@ namespace gargantuan {
 			}
 		});
 		DataModelDestroyingConnection = DataModel->Destroying->Once([this](std::monostate) { Destroy(); });
-		const bool PreloadAllContent = ProviderConfiguration.Content &&
+		PreloadContent = ProviderConfiguration.Content &&
 			ProviderConfiguration.Content->Mode == ContentResidencyMode::FullyResident;
 		StreamingDiagnosticsEnabled = ProviderConfiguration.EnableStreamingDiagnostics;
 		ResidencyPolicyEnabled = ProviderConfiguration.Mode == RuntimeMode::NetworkServer &&
 			ProviderConfiguration.EnableResidencyDemandPolicy && ProviderConfiguration.Content &&
 			ProviderConfiguration.Content->Mode == ContentResidencyMode::OnDemand;
-		const auto ContentStartupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+		StartupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
 		if (ProviderConfiguration.Content) {
 			Content = std::make_unique<ContentAvailabilityService>(
 				DataModel,
@@ -200,26 +220,27 @@ namespace gargantuan {
 					LOG_WARN(App, "[Content:Availability] %s: %s", Code.c_str(), Message.c_str());
 				}
 			);
-			if (PreloadAllContent) {
-				while (!Content->IsFullyResident()) {
-					Content->Step();
-					if (std::chrono::steady_clock::now() >= ContentStartupDeadline ||
-						Content->GetMetrics().Failures != 0)
-						throw std::runtime_error("[Content:Availability] fully resident package bootstrap failed");
-					std::this_thread::yield();
-				}
-			}
 		}
-
-		Script->RunBootstrapScript(Players->StartDefaultRuntime(ProviderConfiguration.Mode));
-		if (Destroyed) {
-			Construction.Complete = true;
-			return;
-		}
-		Interaction->StartDefaultRuntime();
-
-		LOG_INFO(App, "Constructed engine");
+		StartupMode = ProviderConfiguration.Mode;
+		if (!ProviderConfiguration.DeferStartup)
+			while (!AdvanceStartup()) std::this_thread::yield();
 		Construction.Complete = true;
+	}
+
+	bool Engine::AdvanceStartup() {
+		if (!StartupMode || Destroyed) return true;
+		if (PreloadContent && !Content->IsFullyResident()) {
+			Content->Step();
+			if (std::chrono::steady_clock::now() >= StartupDeadline || Content->GetMetrics().Failures)
+				throw std::runtime_error("[Content:Availability] fully resident package bootstrap failed");
+			if (!Content->IsFullyResident()) return false;
+		}
+		const auto Mode = *StartupMode;
+		StartupMode.reset();
+		Script->RunBootstrapScript(Players->StartDefaultRuntime(Mode));
+		if (!Destroyed) Interaction->StartDefaultRuntime();
+		LOG_INFO(App, "Constructed engine");
+		return true;
 	}
 
 	Engine::~Engine() {
@@ -229,6 +250,7 @@ namespace gargantuan {
 	void Engine::Destroy() {
 		if (Destroyed) return;
 		Destroyed = true;
+		NetworkSpatialProfile.reset();
 		LOG_INFO(App, "Destroying engine");
 		if (DataModelDestroyingConnection) {
 			DataModelDestroyingConnection->Disconnect();
@@ -443,8 +465,15 @@ namespace gargantuan {
 				}
 				if (CharacterControl) CharacterControl->SetPreSimulationActive(false);
 				if (Destroyed) return;
-				runtime_detail::MeasureWork(runtime_detail::WorkPhase::Physics,
-					[&] { WorldRoot->StepPhysics(deltaTime, std::nullopt); });
+				runtime_detail::MeasureWork(runtime_detail::WorkPhase::Physics, [&] {
+					WorldRoot->StepPhysics(deltaTime, std::nullopt);
+					if (Destroyed) return;
+					for (const auto &Region : DataModel->GetSpatialRegions()) {
+						if (SpatialRegion::FindAttachedWorld(*Region) == DataModel)
+							Region->StepPhysics(deltaTime, std::nullopt);
+						if (Destroyed) break;
+					}
+				});
 				if (Destroyed) return;
 				Workspace->GetCurrentCamera()->Step(deltaTime);
 				if (Destroyed) return;
@@ -561,11 +590,13 @@ namespace gargantuan {
 				const auto [viewportWidth, viewportHeight] = Renderer->GetViewportSize();
 				auto camera = Workspace->GetCurrentCamera();
 				const auto CameraInput = MakeRenderCameraInput(*camera);
-				WorldRoot->UpdateTerrainVisualDensity(CameraInput, viewportWidth, viewportHeight);
-				RenderPublishing.SetTerrainRenderState(WorldRoot->GetTerrainRenderState());
+				const auto Selected = Workspace->GetCurrentSpatialRegion();
+				const std::shared_ptr<gargantuan::WorldRoot> ViewWorld = Selected ? *Selected : WorldRoot;
+				ViewWorld->UpdateTerrainVisualDensity(CameraInput, viewportWidth, viewportHeight);
+				RenderPublishing.SetTerrainRenderState(ViewWorld->GetTerrainRenderState());
 				auto Publication = runtime_detail::MeasureWork(runtime_detail::WorkPhase::RenderPublication,
 					[&] { return RenderPublishing.Publish(
-						*WorldRoot, CameraInput, viewportWidth, viewportHeight); });
+						*ViewWorld, CameraInput, viewportWidth, viewportHeight); });
 				try {
 #if defined(GARGANTUAN_WORK_TRACE)
 					runtime_detail::WorkScope DrawWork(runtime_detail::WorkPhase::RenderDraw);

@@ -20,8 +20,11 @@
 #include <SDL3/SDL_gpu.h>
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -71,9 +74,14 @@ namespace gargantuan {
 		SDL_GPUDevice *Gpu = nullptr;
 		SDL_GPUTextureFormat SwapchainFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
 		SDLRendererOptions Options;
+		SDL_GPUPresentMode PresentMode = SDL_GPU_PRESENTMODE_VSYNC;
+		std::optional<PlayerDisplaySettings> RequestedDisplay;
+		bool Present = true;
+		PlayerGraphicsSettings PlayerGraphics;
 		bool UseSolidShadowDepth = true;
 		bool WindowClaimed = false;
 		SDL_GPUTexture *ColorTexture = nullptr;
+		SDL_GPUTransferBuffer *PixelDownload = nullptr;
 		SDL_GPUTexture *HdrSceneTexture = nullptr;
 		bool HdrSceneEnabled = false;
 		SDL_GPUTexture *DepthTexture = nullptr;
@@ -139,6 +147,13 @@ namespace gargantuan {
 				State->WindowClaimed = true;
 				State->SwapchainFormat = SDL_GetGPUSwapchainTextureFormat(State->Gpu, State->Window);
 			} else State->SwapchainFormat = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+			if (Options.PresentedPixel) {
+				if (Options.Offscreen) throw std::invalid_argument("Presented pixel sampling requires a window");
+				const SDL_GPUTransferBufferCreateInfo Transfer{.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = 256};
+				State->PixelDownload = SDL_CreateGPUTransferBuffer(State->Gpu, &Transfer);
+				if (!State->PixelDownload) throw std::runtime_error(SDL_GetError());
+			}
+
 			State->HdrSceneEnabled = Options.EnableHdrScene && SupportsSDLHdrScene(State->Gpu);
 			if (Options.EnableInstancing) {
 				const auto SceneFormat = State->HdrSceneEnabled ? SDLHdrSceneFormat : State->SwapchainFormat;
@@ -232,6 +247,7 @@ namespace gargantuan {
 		State->RenderPasses.clear();
 		if (State->Gpu) State->ShadowResources.Destroy(State->Gpu);
 		if (State->Gpu) State->MaterialSamplers.Destroy(State->Gpu);
+		if (State->PixelDownload && State->Gpu) SDL_ReleaseGPUTransferBuffer(State->Gpu, State->PixelDownload);
 		if (State->ColorTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->ColorTexture);
 		if (State->HdrSceneTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->HdrSceneTexture);
 		if (State->DepthTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->DepthTexture);
@@ -255,6 +271,14 @@ namespace gargantuan {
 		State->SwapchainFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
 	}
 
+	void SDLRenderer::Draw(RenderPublicationPtr Publication, bool Present) {
+		if (!State) throw std::logic_error("SDLRenderer is not initialized");
+		State->Present = Present;
+		try { Draw(std::move(Publication)); }
+		catch (...) { State->Present = true; throw; }
+		State->Present = true;
+	}
+
 	void SDLRenderer::Draw(RenderPublicationPtr Publication) {
 		if (!Publication) throw std::invalid_argument("SDLRenderer requires an immutable RenderPublication");
 		if (!State || !State->Gpu || (!State->Options.Offscreen && !State->Window) || !State->MeshResources ||
@@ -269,6 +293,7 @@ namespace gargantuan {
 		State->Metrics.LastUiPreparationNanoseconds = 0;
 		State->Metrics.LastSubmissionNanoseconds = 0;
 		State->Metrics.LastGpuCompletionWaitNanoseconds = 0;
+		State->Metrics.LastPresentationWaitNanoseconds = 0;
 		State->Metrics.LastShadowClassificationNanoseconds = 0;
 		State->Metrics.LastProjectionValidationNanoseconds = 0;
 		State->Metrics.LastProjectionMutationNanoseconds = 0;
@@ -307,7 +332,7 @@ namespace gargantuan {
 			const auto ProjectionStart = Clock::now();
 			State->ShadowCache.ApplyPublication(State->Projection, *Publication);
 			State->SpotShadowAtlas.ApplyPublication(State->Projection, *Publication);
-			if (Publication->TerrainDraws) {
+			if (Publication->TerrainDraws || Publication->BlockGridDraws) {
 				State->ShadowCache.Invalidate();
 				State->SpotShadowAtlas.Invalidate();
 			}
@@ -362,7 +387,7 @@ namespace gargantuan {
 		State->VisibilityPublication = State->Projection.GetLastPublicationId();
 		State->Metrics.LastVisibilityNanoseconds = Nanoseconds(Clock::now() - VisibilityStart);
 		State->Metrics.CpuVisibilityNanoseconds += State->Metrics.LastVisibilityNanoseconds;
-		if (!State->DepthTexture || !State->ShadowMapTexture) return;
+		if (!State->Present || !State->DepthTexture || !State->ShadowMapTexture) return;
 
 		const auto SubmissionStart = Clock::now();
 		auto *Commands = SDL_AcquireGPUCommandBuffer(State->Gpu);
@@ -383,6 +408,7 @@ namespace gargantuan {
 		Frame.EnableOpaqueGrouping = State->Options.EnableOpaqueGrouping;
 		Frame.ProfileDetailed = State->Options.ProfileDetailed;
 		Frame.UseSolidShadowDepth = State->UseSolidShadowDepth;
+		Frame.PlayerShadowsEnabled = GetEffectivePlayerShadowQuality(State->PlayerGraphics) != "Off";
 		Frame.UseCompactTraversal = State->Options.UseCompactTraversal;
 		Frame.EnableInstancing = State->Options.EnableInstancing && State->InstanceResources &&
 			State->InstanceResources->GetRecords().IsAvailable();
@@ -401,10 +427,15 @@ namespace gargantuan {
 			Frame.SwapchainTexture = State->ColorTexture;
 			Frame.Width = static_cast<std::uint32_t>(State->Width);
 			Frame.Height = static_cast<std::uint32_t>(State->Height);
-		} else if (!SDL_AcquireGPUSwapchainTexture(Frame.Commands, State->Window, &Frame.SwapchainTexture, &Frame.Width, &Frame.Height)) {
+		} else {
+			const auto PresentationStart = Clock::now();
+			const bool Acquired = SDL_WaitAndAcquireGPUSwapchainTexture(Frame.Commands, State->Window, &Frame.SwapchainTexture, &Frame.Width, &Frame.Height);
+			State->Metrics.LastPresentationWaitNanoseconds = Nanoseconds(Clock::now() - PresentationStart);
+			if (!Acquired) {
 			LOG_TRACE(App, "[Render:SDL] Failed to acquire swapchain texture: %s", SDL_GetError());
 			SDL_CancelGPUCommandBuffer(Frame.Commands);
 			return;
+			}
 		}
 		if (!Frame.SwapchainTexture) {
 			LOG_TRACE(App, "[Render:SDL] Acquired a null swapchain texture");
@@ -421,6 +452,9 @@ namespace gargantuan {
 			LOG_TRACE(App, "[Render:SDL] RenderPublication viewport does not match the acquired target");
 			return;
 		}
+		const bool CapturePixel = State->PixelDownload && Frame.Width > 24 && Frame.Height > 24;
+		auto *PresentationTarget = Frame.SwapchainTexture;
+		if (CapturePixel) Frame.SwapchainTexture = State->ColorTexture;
 		try {
 			State->ShadowResources.PrepareFrame(State->Gpu, Frame, State->SpotShadowAtlas);
 			if (Frame.EnableInstancing) {
@@ -454,6 +488,19 @@ namespace gargantuan {
 					case SDLPassPhase::Gui: State->Metrics.LastGuiRecordingNanoseconds += Elapsed; break;
 				}
 			}
+			if (CapturePixel) {
+				auto *Copy = SDL_BeginGPUCopyPass(Frame.Commands);
+				if (!Copy) throw std::runtime_error(SDL_GetError());
+				const SDL_GPUTextureRegion Region{.texture = State->ColorTexture, .x = 24, .y = 24, .w = 1, .h = 1, .d = 1};
+				const SDL_GPUTextureTransferInfo Destination{.transfer_buffer = State->PixelDownload, .pixels_per_row = 64, .rows_per_layer = 1};
+				SDL_DownloadFromGPUTexture(Copy, &Region, &Destination);
+				SDL_EndGPUCopyPass(Copy);
+				const SDL_GPUBlitInfo Blit{
+					.source = {.texture = State->ColorTexture, .w = Frame.Width, .h = Frame.Height},
+					.destination = {.texture = PresentationTarget, .w = Frame.Width, .h = Frame.Height},
+					.load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_NEAREST};
+				SDL_BlitGPUTexture(Frame.Commands, &Blit);
+			}
 		} catch (...) {
 			if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 			State->Viewports.OnFrameAborted();
@@ -462,7 +509,7 @@ namespace gargantuan {
 			else SDL_SubmitGPUCommandBuffer(Frame.Commands);
 			throw;
 		}
-		if (State->Options.WaitForGpuCompletion) {
+		if (State->Options.WaitForGpuCompletion || CapturePixel) {
 			const auto SubmitStart = Clock::now();
 			auto *Fence = SDL_SubmitGPUCommandBufferAndAcquireFence(Frame.Commands);
 			State->Metrics.LastGpuSubmitNanoseconds = Nanoseconds(Clock::now() - SubmitStart);
@@ -485,6 +532,15 @@ namespace gargantuan {
 			State->Metrics.LastGpuCompletionWaitNanoseconds = Nanoseconds(Clock::now() - WaitStart);
 			State->Metrics.GpuCompletionWaitNanoseconds += State->Metrics.LastGpuCompletionWaitNanoseconds;
 			SDL_ReleaseGPUFence(State->Gpu, Fence);
+			if (CapturePixel) {
+				const auto *Bytes = static_cast<const std::uint8_t *>(SDL_MapGPUTransferBuffer(State->Gpu, State->PixelDownload, false));
+				if (!Bytes) throw std::runtime_error(SDL_GetError());
+				std::array<std::uint8_t, 3> Color{Bytes[0], Bytes[1], Bytes[2]};
+				if (State->SwapchainFormat == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM ||
+					State->SwapchainFormat == SDL_GPU_TEXTUREFORMAT_B8G8R8A8_UNORM_SRGB) std::swap(Color[0], Color[2]);
+				SDL_UnmapGPUTransferBuffer(State->Gpu, State->PixelDownload);
+				State->Options.PresentedPixel(Color);
+			}
 		} else {
 			const auto SubmitStart = Clock::now();
 			if (!SDL_SubmitGPUCommandBuffer(Frame.Commands)) {
@@ -507,6 +563,115 @@ namespace gargantuan {
 		if (Publication->FullResync) ++State->Metrics.FullResyncs;
 	}
 
+	PlayerSettingsCapabilities SDLRenderer::GetPlayerSettingsCapabilities() const {
+		PlayerSettingsCapabilities Result;
+		if (!State || !State->Gpu || !State->WindowClaimed || State->Options.Offscreen) return Result;
+		Result.Available = Result.Windowed = Result.Borderless = Result.VSync = true;
+		Result.RenderDistance = true;
+		Result.ShadowQuality = Result.RenderQuality = SDL_GPUTextureSupportsFormat(State->Gpu, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+			SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+		Result.Immediate = SDL_WindowSupportsGPUPresentMode(State->Gpu, State->Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
+		Result.Mailbox = SDL_WindowSupportsGPUPresentMode(State->Gpu, State->Window, SDL_GPU_PRESENTMODE_MAILBOX);
+		int Count = 0;
+		auto *Displays = SDL_GetDisplays(&Count);
+		if (!Displays) return Result;
+		for (int Index = 0; Index < Count && Index < 32; ++Index) {
+			const auto Id = Displays[Index];
+			const auto *Mode = SDL_GetDesktopDisplayMode(Id);
+			const auto *Name = SDL_GetDisplayName(Id);
+			if (!Mode) continue;
+			Result.Displays.push_back({Id, Name ? Name : "Display", static_cast<std::uint32_t>(Mode->w),
+				static_cast<std::uint32_t>(Mode->h), Mode->refresh_rate});
+			int ModeCount = 0;
+			auto **Modes = SDL_GetFullscreenDisplayModes(Id, &ModeCount);
+			Result.Exclusive = Result.Exclusive || (Modes && ModeCount > 0);
+			SDL_free(Modes);
+		}
+		SDL_free(Displays);
+		return Result;
+	}
+
+	PlayerDisplaySettings SDLRenderer::GetPlayerDisplaySettings() const {
+		PlayerDisplaySettings Result;
+		if (!State || !State->Window) return Result;
+		int Width = 0, Height = 0;
+		if (SDL_GetWindowSize(State->Window, &Width, &Height)) {
+			Result.Width = static_cast<std::uint32_t>(std::max(0, Width));
+			Result.Height = static_cast<std::uint32_t>(std::max(0, Height));
+		}
+		Result.DisplayId = SDL_GetDisplayForWindow(State->Window);
+		if (SDL_GetWindowFlags(State->Window) & SDL_WINDOW_FULLSCREEN)
+			Result.WindowMode = SDL_GetWindowFullscreenMode(State->Window) ? "Exclusive" : "Borderless";
+		Result.PresentationMode = State->PresentMode == SDL_GPU_PRESENTMODE_IMMEDIATE ? "Immediate" :
+			State->PresentMode == SDL_GPU_PRESENTMODE_MAILBOX ? "Mailbox" : "VSync";
+		if (State->RequestedDisplay) {
+			const auto &Requested = *State->RequestedDisplay;
+			Result.Pending = Requested.WindowMode != Result.WindowMode ||
+				(Requested.DisplayId && Requested.DisplayId != Result.DisplayId) ||
+				(Requested.WindowMode != "Borderless" && (Requested.Width != Result.Width || Requested.Height != Result.Height));
+		}
+		return Result;
+	}
+
+	std::string SDLRenderer::ApplyPlayerDisplaySettings(const PlayerDisplaySettings &Settings) {
+		const auto Capabilities = GetPlayerSettingsCapabilities();
+		if (!Capabilities.Available) return "Unavailable";
+		const auto PresentMode = Settings.PresentationMode == "VSync" ? SDL_GPU_PRESENTMODE_VSYNC :
+			Settings.PresentationMode == "Immediate" ? SDL_GPU_PRESENTMODE_IMMEDIATE :
+			Settings.PresentationMode == "Mailbox" ? SDL_GPU_PRESENTMODE_MAILBOX : SDL_GPUPresentMode(-1);
+		if (!SDL_WindowSupportsGPUPresentMode(State->Gpu, State->Window, PresentMode)) return "UnsupportedPresentationMode";
+		const auto Display = Settings.DisplayId ? Settings.DisplayId : SDL_GetDisplayForWindow(State->Window);
+		if (std::ranges::none_of(Capabilities.Displays, [&](const auto &Info) { return Info.Id == Display; })) return "DisplayUnavailable";
+		const SDL_DisplayMode *ExclusiveMode = nullptr;
+		SDL_DisplayMode SelectedMode{};
+		if (Settings.WindowMode == "Exclusive") {
+			int Count = 0;
+			auto **Modes = SDL_GetFullscreenDisplayModes(Display, &Count);
+			for (int Index = 0; Modes && Index < Count; ++Index) {
+				if (Modes[Index]->w == static_cast<int>(Settings.Width) && Modes[Index]->h == static_cast<int>(Settings.Height)) {
+					SelectedMode = *Modes[Index];
+					ExclusiveMode = &SelectedMode;
+					break;
+				}
+			}
+			SDL_free(Modes);
+			if (!ExclusiveMode) return "UnsupportedDisplayMode";
+		} else if (Settings.WindowMode != "Windowed" && Settings.WindowMode != "Borderless") return "InvalidWindowMode";
+		if (Settings.Width < 320 || Settings.Width > 16384 || Settings.Height < 200 || Settings.Height > 16384) return "InvalidResolution";
+		const auto Current = GetPlayerDisplaySettings();
+		const bool WindowChanged = Current.WindowMode != Settings.WindowMode || Current.DisplayId != Display ||
+			(Settings.WindowMode != "Borderless" && (Current.Width != Settings.Width || Current.Height != Settings.Height));
+		// Validate every requested field before changing the platform. Platform
+		// failures can still be partial: the public reply includes effective state.
+		if (PresentMode != State->PresentMode) {
+			if (!SDL_SetGPUSwapchainParameters(State->Gpu, State->Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, PresentMode)) return "PresentationFailed";
+			State->PresentMode = PresentMode;
+		}
+		if (WindowChanged) {
+			if (!SDL_SetWindowFullscreen(State->Window, false)) return "WindowTransitionFailed";
+			if (!SDL_SetWindowPosition(State->Window, SDL_WINDOWPOS_CENTERED_DISPLAY(Display), SDL_WINDOWPOS_CENTERED_DISPLAY(Display))) return "DisplayTransitionFailed";
+			if (!SDL_SetWindowFullscreenMode(State->Window, ExclusiveMode)) return "DisplayTransitionFailed";
+			if (Settings.WindowMode == "Windowed") {
+				if (!SDL_RestoreWindow(State->Window) || !SDL_SetWindowSize(State->Window, Settings.Width, Settings.Height)) return "WindowTransitionFailed";
+			} else if (!SDL_SetWindowFullscreen(State->Window, true)) return "WindowTransitionFailed";
+		}
+		State->RequestedDisplay = Settings;
+		return {};
+	}
+
+	void SDLRenderer::SetPlayerGraphicsSettings(const PlayerGraphicsSettings &Settings) {
+		if (!State) throw std::logic_error("[Renderer:Quality] Renderer is not initialized");
+		if (Settings.RenderQuality != "Low" && Settings.RenderQuality != "Medium" && Settings.RenderQuality != "High")
+			throw std::invalid_argument("[Renderer:Quality] Invalid render quality");
+		if (Settings.ShadowQuality != "Authored" && Settings.ShadowQuality != "Off" && Settings.ShadowQuality != "Low" && Settings.ShadowQuality != "Medium" && Settings.ShadowQuality != "High")
+			throw std::invalid_argument("[Renderer:Quality] Invalid shadow quality");
+		if (!std::isfinite(Settings.RenderDistance) || (Settings.RenderDistance != 0 && (Settings.RenderDistance < 16 || Settings.RenderDistance > 100000)))
+			throw std::invalid_argument("[Renderer:Quality] Invalid render distance");
+		if (State->PlayerGraphics == Settings) return;
+		State->PlayerGraphics = Settings;
+		State->ShadowCache.Invalidate(); State->SpotShadowAtlas.Invalidate();
+	}
+
 	void SDLRenderer::Resize(int WidthValue, int HeightValue) {
 		if (WidthValue < 1 || HeightValue < 1) return;
 		if (!State || !State->Gpu || (!State->Options.Offscreen && !State->WindowClaimed))
@@ -514,10 +679,10 @@ namespace gargantuan {
 		const auto DepthInfo = GetSDLSceneDepthTargetInfo(State->Gpu,
 			static_cast<std::uint32_t>(WidthValue), static_cast<std::uint32_t>(HeightValue));
 		if (!State->Options.Offscreen && !SDL_SetGPUSwapchainParameters(
-			State->Gpu, State->Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, SDL_GPU_PRESENTMODE_VSYNC
+			State->Gpu, State->Window, SDL_GPU_SWAPCHAINCOMPOSITION_SDR, State->PresentMode
 		)) throw std::runtime_error(std::format("Failed to configure renderer swapchain: {}", SDL_GetError()));
 		SDL_GPUTexture *ReplacementColor = nullptr;
-		if (State->Options.Offscreen) {
+		if (State->Options.Offscreen || State->PixelDownload) {
 			SDL_GPUTextureCreateInfo ColorInfo{
 				.type = SDL_GPU_TEXTURETYPE_2D,
 				.format = State->SwapchainFormat,
@@ -564,6 +729,8 @@ namespace gargantuan {
 		const auto *Driver = SDL_GetGPUDeviceDriver(State->Gpu);
 		return Driver ? Driver : "unknown";
 	}
+
+	std::uint64_t SDLRenderer::GetSubmittedFrames() const { return State->Metrics.FramesSubmitted; }
 
 	SDLRendererMetrics SDLRenderer::GetMetrics() const {
 		if (!State) return {};

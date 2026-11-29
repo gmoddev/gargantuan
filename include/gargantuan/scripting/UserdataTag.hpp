@@ -33,5 +33,7 @@ namespace gargantuan {
 		Tween,
 		DataStore,
 		PersistenceOperation,
+		SpatialCollisionLease,
+		SpatialTransferTicket,
 	};
 }

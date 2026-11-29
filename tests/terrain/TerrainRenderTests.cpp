@@ -32,6 +32,12 @@ namespace {
         if (!Condition) throw std::runtime_error(Message);
     }
 
+    std::vector<std::uint32_t> ExpandedIndices(const RenderMeshCreate &Mesh) {
+        std::vector<std::uint32_t> Result;
+        for (std::size_t Index = 0; Index < Mesh.GetIndexCount(); ++Index) Result.push_back(Mesh.GetIndex(Index));
+        return Result;
+    }
+
     RenderPublication NewPublication(RenderPublicationId Id, RenderPublicationId Base) {
         RenderPublication Result{};
         Result.Id = Id;
@@ -70,13 +76,22 @@ namespace {
         Snapshot.Artifacts.push_back({"assets/artifacts/" + Content + ".gasset", std::move(Bytes)});
     }
 
+    std::shared_ptr<const std::vector<std::uint8_t>> ProbePixels() {
+        auto Pixels = std::make_shared<std::vector<std::uint8_t>>();
+        for (int Y = 0; Y < 8; ++Y) for (int X = 0; X < 8; ++X) {
+            const auto Bright = ((X / 2 + Y / 2) & 1) == 0;
+            for (const auto Byte : {std::uint8_t(Bright ? 240 : 35), std::uint8_t(Bright ? 180 : 65),
+                std::uint8_t(Bright ? 80 : 120), std::uint8_t(255)}) Pixels->push_back(Byte);
+        }
+        return Pixels;
+    }
+
     void LoadProbeAssets(AssetService &Assets) {
         constexpr AssetId ImageAsset{23, 1};
         AssetRuntimeSnapshot Snapshot;
         std::ostringstream Records;
         Records << R"({"Format":"GargantuanRuntimeAssets","Version":1,"Assets":[)";
-        auto Pixels = std::make_shared<const std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{255, 160, 58, 255});
-        AddAsset(Snapshot, Records, ImageAsset, AssetKind::Image, ImportedImage{1, 1, Pixels});
+        AddAsset(Snapshot, Records, ImageAsset, AssetKind::Image, ImportedImage{8, 8, ProbePixels()});
         ImportedMaterial Rock;
         Rock.BaseColorFactor = {.10f, .21f, .36f, 1.f};
         Rock.RoughnessFactor = .83f;
@@ -101,7 +116,7 @@ namespace {
         return TerrainMaterialPalette::Resolve(Assets, Bindings).value();
     }
 
-    void TestTerrainMaterialBindings(const AssetService &Assets) {
+    void TestTerrainMaterialBindings(AssetService &Assets) {
         auto World = std::make_shared<DataModel>();
         const auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
         Require(static_cast<bool>(Space), "workspace material fixture");
@@ -119,6 +134,15 @@ namespace {
         constexpr auto MaximumId = std::numeric_limits<MaterialId>::max();
         const auto Valid = Set("[" + Record(MaximumId, SlateAsset) + "," + Record(1, CopperAsset) + "]");
         Require(Valid && *Valid && (*Valid)->Find(MaximumId) && (*Valid)->Find(1), "parse full-range stable field ID");
+        Require(!(*Valid)->HasTexturedBindings(), "legacy binding remains tint-only");
+        const auto Textured = Set("[{\"Id\":1,\"Asset\":\"" + SlateAsset.ToString() + "\",\"TextureScale\":0.5}]");
+        Require(Textured && *Textured && (*Textured)->HasTexturedBindings(), "explicit world-space texture opt-in");
+        const auto &Mapped = (*Textured)->GetMaterial((*Textured)->Find(1));
+        Require(Mapped.WorldTextureScale == 0.5f && Mapped.BaseColorTexture &&
+            Mapped.ShadingModel == RenderShadingModel::MetallicRoughness, "texture identity, scale and PBR snapshot retained");
+        for (const auto Scale : {"-1", "16.01", "\"small\""})
+            Require(Set("[{\"Id\":1,\"Asset\":\"" + SlateAsset.ToString() + "\",\"TextureScale\":" + Scale + "}]").error() ==
+                EditStatus::InvalidInput, "texture scale is bounded and typed");
         const auto SlateTint = (*Valid)->GetTint((*Valid)->Find(MaximumId));
         Require(!Set(std::string("[]")).value() && (*Valid)->GetTint((*Valid)->Find(MaximumId)) == SlateTint,
             "resolved startup palette is immutable after attribute mutation");
@@ -188,7 +212,7 @@ namespace {
         const auto &Mixed = First->Chunks.at({-1, 0, 0});
         const auto &Vertices = *Mixed.Resource.Vertices;
         Require(!Mixed.Draw.Primitives && Mixed.Draw.Material.BaseColorFactor == glm::vec4(1.f) &&
-            *Mixed.Resource.Indices == Initial.front().Visual->Indices &&
+            ExpandedIndices(Mixed.Resource) == Initial.front().Visual->Indices &&
             Vertices[0].Tint == std::array<std::uint8_t, 4>{61, 94, 41, 255} &&
             Vertices[1].Tint == std::array<std::uint8_t, 4>{97, 94, 84, 255} &&
             Vertices[2].Tint == std::array<std::uint8_t, 4>{107, 99, 82, 255},
@@ -276,7 +300,7 @@ namespace {
         RenderStage TintStage({29, 4}, Palette);
         TintStage.Stage({}, Candidates).value()->Install(1);
         const auto &Tint = TintStage.Capture()->Chunks.at({-1, 0, 0});
-        Require(!Tint.Draw.Primitives && *Tint.Resource.Indices == Mixed->Indices &&
+        Require(!Tint.Draw.Primitives && ExpandedIndices(Tint.Resource) == Mixed->Indices &&
             Tint.Resource.Vertices->size() == Mixed->Vertices.size() &&
             Tint.Resource.Vertices->at(1).Tint == Palette->GetTint(SlateSlot) &&
             Tint.Resource.Vertices->at(3).Tint == Palette->GetTint(Palette->Find(Copper)),
@@ -286,7 +310,7 @@ namespace {
         Stage.Stage({}, Candidates).value()->Install(1);
         const auto Ready = Stage.Capture();
         const auto &First = Ready->Chunks.at({-1, 0, 0});
-        const auto &Indices = *First.Resource.Indices;
+        const auto Indices = ExpandedIndices(First.Resource);
         const auto &Vertices = *First.Resource.Vertices;
         const auto &Materials = *First.Draw.Primitives;
         const auto &Second = Ready->Chunks.at({0, 0, 0});
@@ -304,7 +328,12 @@ namespace {
         auto Publication = NewPublication(1, 0);
         AppendTerrainRenderState(Publication, {}, Ready);
         RenderProjection Projection;
-        Require(Projection.Apply(Publication).VertexUploadBytes == 9 * sizeof(RenderVertex) + 9 * sizeof(std::uint32_t) &&
+        Require(First.Resource.Indices16 && !First.Resource.Indices && First.Resource.GetIndexCount() == 6 &&
+            First.Resource.GetIndexBytes() == 6 * sizeof(std::uint16_t) &&
+            Second.Resource.Indices16 && !Second.Resource.Indices && Second.Resource.GetIndexCount() == 3 &&
+            Second.Resource.GetIndexBytes() == 3 * sizeof(std::uint16_t),
+            "PBR range rebasing preserves compact index payloads and exact byte counts");
+        Require(Projection.Apply(Publication).VertexUploadBytes == 9 * sizeof(RenderVertex) + 9 * sizeof(std::uint16_t) &&
             Projection.GetTerrainDraws().size() == 2 &&
             Projection.GetTerrainDraws().front().Primitives->size() == 2 && Ready->AdmissionBytes == Ready->Bytes,
             "public projection receives bounded geometry and PBR ranges");
@@ -313,7 +342,7 @@ namespace {
         auto Reserve = Candidates;
         Reserve[0].RenderBytesFloor = Floor;
         Reserve[1].RenderBytesFloor = Floor;
-        Require(Stage.Stage({}, Reserve).error() == EditStatus::LimitExceeded && Stage.Capture() == Ready,
+        Require(Stage.Stage({}, Reserve).error() == EditStatus::RenderBytesExceeded && Stage.Capture() == Ready,
             "admission floor failure preserves the installed state");
         Reserve[1].RenderBytesFloor = 0;
         Stage.Stage({}, Reserve).value()->Install(2);
@@ -337,6 +366,101 @@ namespace {
             "paint publishes one chunk with its current factor assignment");
     }
 
+    void TestMixedTerrainTextureBindings(AssetService &Assets) {
+        const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset, 0.5f},
+            TerrainMaterialBinding{Copper, CopperAsset}};
+        const auto Palette = TerrainMaterialPalette::Resolve(Assets, Bindings).value();
+        auto Mixed = std::make_shared<SurfaceMesh>(*MakeTriangle({Copper, Copper, Copper}));
+        const auto Textured = MakeTriangle({Slate, Slate, Slate});
+        Mixed->Vertices.insert(Mixed->Vertices.end(), Textured->Vertices.begin(), Textured->Vertices.end());
+        for (const auto Index : Textured->Indices) Mixed->Indices.push_back(Index + 3);
+        const std::array Candidates{
+            ChunkPublicationCandidate{{0, 0, 0}, MakeTriangle({Copper, Copper, Copper}), {}, true},
+            ChunkPublicationCandidate{{1, 0, 0}, Mixed, {}, true}};
+        RenderStage TintStage({29, 4}, Palette);
+        TintStage.Stage({}, Candidates).value()->Install(1);
+        RenderStage Stage({29, 4}, Palette, TerrainMaterialRenderMode::PrimitivePbr);
+        Stage.Stage({}, Candidates).value()->Install(1);
+        const auto &Tint = TintStage.Capture()->Chunks.at({0, 0, 0});
+        const auto &Plain = Stage.Capture()->Chunks.at({0, 0, 0});
+        const auto &Ranges = Stage.Capture()->Chunks.at({1, 0, 0});
+        Require(!Plain.Draw.Primitives && Plain.Draw.Material.Roughness == 0.92f &&
+            Plain.Draw.Material.Metallic == 0.f && Plain.Draw.Material.EmissiveFactor == glm::vec3(0.f) &&
+            Plain.Resource.Vertices->front().Tint == Tint.Resource.Vertices->front().Tint &&
+            Ranges.Draw.Primitives && Ranges.Draw.Primitives->size() == 2 &&
+            Ranges.Draw.Primitives->at(0).Material == Ranges.Draw.Material &&
+            Ranges.Draw.Primitives->at(1).Material.WorldTextureScale == 0.5f &&
+            Ranges.Resource.Vertices->at(0).Tint == Palette->GetTint(Palette->Find(Copper)) &&
+            Ranges.Resource.Vertices->at(3).Tint == std::array<std::uint8_t, 4>{255, 255, 255, 255},
+            "mixed texture palettes preserve omitted-scale tint in pure and shared chunks");
+    }
+
+    void TestTerrainTextureResidency(AssetService &Assets) {
+        const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset, 0.5f}};
+        const auto Palette = TerrainMaterialPalette::Resolve(Assets, Bindings).value();
+        const std::array Candidates{ChunkPublicationCandidate{{0,0,0},MakeTriangle({Slate,Slate,Slate}),{},true}};
+        RenderStage Stage({29,4},Palette,TerrainMaterialRenderMode::PrimitivePbr);
+        Stage.Stage({},Candidates).value()->Install(1);
+        auto Publication=NewPublication(1,0);
+        AppendTerrainRenderState(Publication,{},Stage.Capture());
+        RenderProjection Projection;
+        bool Denied=false;
+        try { static_cast<void>(Projection.Apply(Publication)); } catch (const std::invalid_argument &) { Denied=true; }
+        Require(Denied && Projection.GetLastPublicationId()==0,"unresident Terrain texture fails atomically");
+        const auto Image=Assets.ResolveImage(AssetReference::FromAssetId(AssetId{23,1}).Value).value();
+        Publication.TextureCreates.push_back({Image.Texture,Image.ContentRevision,Image.Width,Image.Height,
+            RenderTextureFormat::Rgba8Unorm,ProbePixels()});
+        static_cast<void>(Projection.Apply(Publication));
+        auto Removal=NewPublication(2,1); Removal.TextureRemoves.push_back({Image.Texture});
+        Denied=false;
+        try { static_cast<void>(Projection.Apply(Removal)); } catch (const std::invalid_argument &) { Denied=true; }
+        Require(Denied && Projection.GetLastPublicationId()==1,"retained Terrain texture cannot be retired");
+    }
+
+    void TestIndexWidths() {
+        for (const auto Maximum : {65535u,65536u}) {
+            const auto Triangle=MakeTriangle({1,1,1});
+            auto Source=std::make_shared<SurfaceMesh>();
+            Source->Vertices.resize(Maximum+1,Triangle->Vertices.front());
+            Source->Vertices[1]=Triangle->Vertices[1]; Source->Vertices[Maximum]=Triangle->Vertices[2];
+            Source->Indices={0,1,Maximum};
+            const std::array Candidates{ChunkPublicationCandidate{{0,0,0},Source,{},true}};
+            RenderStage Stage({29,4}); Stage.Stage({},Candidates).value()->Install(1);
+            const auto &Mesh=Stage.Capture()->Chunks.begin()->second.Resource;
+            Require(Mesh.HasIndexData() && bool(Mesh.Indices16)==(Maximum==65535) &&
+                bool(Mesh.Indices)==(Maximum==65536) && ExpandedIndices(Mesh)==Source->Indices &&
+                Mesh.GetIndexBytes()==(Maximum==65535?6:12),"lossless compact boundary and larger-index 32-bit fallback");
+            auto Publication=NewPublication(1,0); AppendTerrainRenderState(Publication,{},Stage.Capture());
+            RenderProjection Projection; (void)Projection.Apply(Publication);
+        }
+    }
+
+    void TestCompactAdmission() {
+        constexpr std::size_t Limit=32*1024*1024;
+        auto Surface=std::make_shared<SurfaceMesh>(*MakeTriangle({1,1,1}));
+        Surface->Indices.resize(98304);
+        for (std::size_t Index=0;Index<Surface->Indices.size();++Index) Surface->Indices[Index]=Index%3;
+        std::vector<ChunkPublicationCandidate> Chunks;
+        for (int X=0;X<100;++X) Chunks.push_back({{X,0,0},Surface,{},true});
+        RenderStage Stage({29,4});
+        auto Prepared=Stage.Stage({},Chunks);
+        Require(Prepared.has_value(),"compact immutable meshes admit a larger exact topology within the same render budget");
+        (*Prepared)->Install(1);
+        const auto Ready=Stage.Capture();
+        const auto LegacyBytes=Chunks.size()*(sizeof(RenderChunk)+Surface->Vertices.size()*sizeof(RenderVertex)+
+            Surface->Indices.size()*sizeof(std::uint32_t));
+        Require(LegacyBytes>Limit && Ready->AdmissionBytes<Limit && Ready->AdmissionBytes==Ready->Bytes,
+            "capacity comes from actual two-byte index storage, not a raised limit or omitted fine reservation");
+        for (const auto &[Key,Chunk]:Ready->Chunks)
+            Require(Chunk.Resource.Indices16 && !Chunk.Resource.Indices && Chunk.Resource.GetIndexCount()==Surface->Indices.size(),
+                "every admitted compact triangle remains resident");
+        const std::array Excess{ChunkPublicationCandidate{{100,0,0},MakeTriangle({1,1,1}),{},true,
+            Limit-Ready->AdmissionBytes+1}};
+        const auto Denied=Stage.Stage({},Excess);
+        Require(!Denied && Denied.error()==EditStatus::RenderBytesExceeded && Stage.Capture()==Ready,
+            "fine byte floor still denies atomically at the original 32MiB ceiling");
+    }
+
     void TestChunkMaterialLimit(AssetService &Assets) {
         const std::array Bindings{
             TerrainMaterialBinding{5, SlateAsset}, TerrainMaterialBinding{1, SlateAsset},
@@ -356,8 +480,8 @@ namespace {
         const auto &Chunk = Stage.Capture()->Chunks.begin()->second;
         Require(Chunk.Draw.Primitives->size() == TerrainMaterialPalette::MaximumChunkMaterials + 1 &&
             Chunk.Draw.Primitives->front().IndexCount == 3 &&
-            Chunk.Resource.Vertices->at(Chunk.Resource.Indices->front()).Tint == Palette->GetTint(Palette->Find(5)) &&
-            Chunk.Resource.Indices->at(3) == 12 && Chunk.Resource.Indices->at(12) == 3 &&
+            Chunk.Resource.Vertices->at(Chunk.Resource.GetIndex(0)).Tint == Palette->GetTint(Palette->Find(5)) &&
+            Chunk.Resource.GetIndex(3) == 12 && Chunk.Resource.GetIndex(12) == 3 &&
             Chunk.Resource.Vertices->size() == Surface->Vertices.size(), "higher stable IDs fall back deterministically");
     }
 }
@@ -370,9 +494,20 @@ int main(int Argc, char **Argv) try {
     TestTerrainMaterialBindings(Assets);
     TestTerrainMaterials(Assets, MakeProbePalette(Assets));
     TestChunkMaterialLimit(Assets);
+    TestMixedTerrainTextureBindings(Assets);
+    TestTerrainTextureResidency(Assets);
+    TestIndexWidths();
+    TestCompactAdmission();
     if (Argc == 3 && std::string_view(Argv[1]) == "--material-probe") {
         const std::array Bindings{TerrainMaterialBinding{1, CopperAsset}, TerrainMaterialBinding{2, SlateAsset}};
         gargantuan::terrain::test::RunTerrainMaterialProbe(Argv[2], TerrainMaterialPalette::Resolve(Assets, Bindings).value());
+    }
+    if (Argc == 3 && std::string_view(Argv[1]) == "--texture-probe") {
+        const std::array Bindings{TerrainMaterialBinding{1, CopperAsset, 0.5f}, TerrainMaterialBinding{2, SlateAsset, 0.5f}};
+        const auto Image = Assets.ResolveImage(AssetReference::FromAssetId(AssetId{23, 1}).Value).value();
+        const std::array Textures{RenderTextureCreate{Image.Texture, Image.ContentRevision, Image.Width, Image.Height,
+            RenderTextureFormat::Rgba8Unorm, ProbePixels()}};
+        gargantuan::terrain::test::RunTerrainMaterialProbe(Argv[2], TerrainMaterialPalette::Resolve(Assets, Bindings).value(), Textures);
     }
     std::cout << "[Terrain:RenderTests] Passed\n";
     return 0;

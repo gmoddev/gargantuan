@@ -5,6 +5,7 @@
 #pragma once
 
 #include "gargantuan/Engine.hpp"
+#include "gargantuan/runtime/WorldCatalog.hpp"
 #include "gargantuan/assets/AssetTypes.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/filesystem/ProjectIdentity.hpp"
@@ -23,6 +24,9 @@
 
 namespace gargantuan {
 	class IPersistenceProvider;
+	class SimulationTimeline;
+	class IAudioOutput;
+	class ApplicationPresentation;
 	struct PlaySessionId { std::uint64_t Value = 0; };
 	enum class PlaySessionState { Stopped, Starting, Running, Stopping, Failed };
 
@@ -98,8 +102,26 @@ namespace gargantuan {
 			bool AudioEnabled = false,
 			std::shared_ptr<IPersistenceProvider> Persistence = {},
 			const InstanceSerialization::TerrainSceneAdmission &AdmitTerrain = {},
-			PlayScriptSources Sources = {}
+			PlayScriptSources Sources = {},
+			const InstanceSerialization::DomainTerrainAdmission &AdmitDomains = {},
+			const blockgrid::SegmentMap* GridSegments=nullptr,
+			std::shared_ptr<IAudioOutput> SharedAudio = {},
+			bool ApplicationChild = false, const WorldSlot *Slot = nullptr
 		);
+		using WorldFactory = std::function<std::unique_ptr<PlaySession>(
+			std::uint32_t, std::uint32_t, std::shared_ptr<IAudioOutput>, const WorldSlot *,
+			std::shared_ptr<IPersistenceProvider>)>;
+		struct WorldStorage {
+			std::shared_ptr<IPersistenceProvider> Catalog;
+			WorldCatalog::SlotProvider Open;
+			std::string Baseline;
+			std::vector<std::string> CompatibleBaselines;
+			std::filesystem::path Directory;
+		};
+		PlaySession(PlaySessionId Id, std::uint64_t Revision, std::uint32_t Width, std::uint32_t Height,
+			std::string Template, AssetRuntimeSnapshot Assets, bool AudioEnabled, WorldFactory Open, WorldStorage Storage);
+		void AcknowledgePresentation(RenderPublicationId Publication);
+		[[nodiscard]] const ApplicationPresentation *GetApplication() const;
 		~PlaySession();
 
 		PlaySession(const PlaySession &) = delete;
@@ -108,13 +130,14 @@ namespace gargantuan {
 		void Step();
 		void Resize(std::uint32_t Width, std::uint32_t Height);
 		[[nodiscard]] HostEventResult ProcessEvent(const HostEvent &Event);
+		[[nodiscard]] PersistenceStatus PrepareStop();
 		void Stop();
 		[[nodiscard]] std::vector<PlayDiagnostic> DrainDiagnostics();
 		[[nodiscard]] std::vector<RenderPublicationPtr> TakeRenderPublications();
 		void RequestRenderFullResync();
 		void SetStreamingDiagnosticsEnabled(bool Enabled);
 		[[nodiscard]] PlayStreamingDiagnostics GetStreamingDiagnostics(ResidencyDiagnosticQuery Query = {}) const;
-		[[nodiscard]] std::shared_ptr<DataModel> GetWorld() const { return RuntimeWorld; }
+		[[nodiscard]] std::shared_ptr<DataModel> GetWorld() const;
 		// Native inspection must use the evaluator actually owned by RuntimeEngine.
 		// Never resolve a replacement service by class/name in the mutable graph.
 		[[nodiscard]] std::shared_ptr<InputService> GetInputForInspection() const;
@@ -126,6 +149,10 @@ namespace gargantuan {
 		bool ResumeRootDebug(std::uint32_t Serial, bool Step);
 
 	  private:
+		struct PlayApplication;
+		std::unique_ptr<PlayApplication> Application;
+		void StepApplication();
+		void QueuePublication(RenderPublicationPtr Publication);
 		void AddDiagnostic(std::string Severity, std::string Category, std::string Message,
 			std::optional<PlayScriptFailureLocation> Source = std::nullopt);
 
@@ -139,8 +166,7 @@ namespace gargantuan {
 		std::unique_ptr<Engine> RuntimeEngine;
 		struct ExecutionProfile;
 		std::unique_ptr<ExecutionProfile> Profile;
-		struct DevelopmentTimeline;
-		std::shared_ptr<DevelopmentTimeline> DebugClock;
+		std::shared_ptr<SimulationTimeline> DebugClock;
 		std::optional<PlayScriptFailureLocation> DebugSource;
 		std::optional<WindowResizeEvent> DebugPendingResize;
 		std::uint32_t DebugPauseSerial = 0;

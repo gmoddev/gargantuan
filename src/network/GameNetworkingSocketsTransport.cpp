@@ -7,6 +7,7 @@
 #include "OrdinaryServicePolicy.hpp"
 #include "../../cmake/gns/ReliableServiceFeedback.hpp"
 #include "../../cmake/gns/ServiceTimingDiagnostics.hpp"
+#include "../../cmake/gns/ServerIdentity.hpp"
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 
@@ -40,6 +41,7 @@ namespace gargantuan::network {
 		constexpr int ResourceExhaustionEndReason = k_ESteamNetConnectionEnd_AppException_Min + 1;
 		constexpr int ProtocolViolationEndReason = k_ESteamNetConnectionEnd_AppException_Min + 2;
 		constexpr int IncompatibleVersionEndReason = k_ESteamNetConnectionEnd_AppException_Min + 3;
+		constexpr int AuthenticationFailureEndReason = k_ESteamNetConnectionEnd_AppException_Min + 4;
 		static_assert(k_EResultNoConnection == 3 && k_EResultLimitExceeded == 25);
 
 		const char *GnsResultName(int Result) noexcept {
@@ -173,6 +175,7 @@ namespace gargantuan::network {
 
 		DisconnectReason MapRemoteDisconnect(int Reason, ESteamNetworkingConnectionState State) {
 			if (Reason == ResourceExhaustionEndReason) return DisconnectReason::ResourceExhaustion;
+			if (Reason == AuthenticationFailureEndReason) return DisconnectReason::AuthenticationFailure;
 			if (Reason == ProtocolViolationEndReason || Reason == k_ESteamNetConnectionEnd_Remote_BadCrypt)
 				return DisconnectReason::ProtocolViolation;
 			if (Reason == IncompatibleVersionEndReason ||
@@ -197,8 +200,9 @@ namespace gargantuan::network {
 				return ProtocolViolationEndReason;
 			case DisconnectReason::IncompatibleVersion:
 				return IncompatibleVersionEndReason;
-			case DisconnectReason::Timeout:
 			case DisconnectReason::AuthenticationFailure:
+				return AuthenticationFailureEndReason;
+			case DisconnectReason::Timeout:
 			case DisconnectReason::TransportFailure:
 				return k_ESteamNetConnectionEnd_AppException_Generic;
 			}
@@ -324,6 +328,7 @@ namespace gargantuan::network {
 			bool OrdinaryPolicyInvalid = false;
 			std::uint64_t NativeTerminalGeneration = 0;
 			std::optional<DisconnectInfo> ClosingInformation;
+			std::optional<TransportServerPublicKey> AuthenticatedServerKey;
 		};
 
 		explicit Impl(GameNetworkingSocketsTransportConfiguration Value) : Configuration(std::move(Value)) {}
@@ -333,6 +338,9 @@ namespace gargantuan::network {
 		bool RetainServiceTerminals = false;
 		bool OwnsGlobalReference = false;
 		bool NativeWorkerConfigured = false;
+		bool RequireServerIdentity = false;
+		std::optional<TransportServerPublicKey> ExpectedServerPublicKey;
+		std::optional<TransportServerPublicKey> ServerPublicKey;
 		// Serializes explicit close/Stop while either operation releases the
 		// adapter mutex for a bounded native worker wait. GNS callbacks never
 		// acquire this mutex.
@@ -412,7 +420,7 @@ namespace gargantuan::network {
 		bool AcquireGlobal() {
 			auto &Global = GlobalState();
 			if (Global.ExclusivePooledOwner ||
-				(Configuration.RequireExclusivePooledDomain && Global.ReferenceCount)) return false;
+				((Configuration.RequireExclusivePooledDomain || RequireServerIdentity) && Global.ReferenceCount)) return false;
 			if (Global.ReferenceCount == 0) {
 				SteamNetworkingErrMsg Error{};
 				if (!GameNetworkingSockets_Init(nullptr, Error)) return false;
@@ -425,7 +433,8 @@ namespace gargantuan::network {
 			if (Global.ReferenceCount == std::numeric_limits<std::uint32_t>::max()) return false;
 			++Global.ReferenceCount;
 			OwnsGlobalReference = true;
-			if (Configuration.RequireExclusivePooledDomain) Global.ExclusivePooledOwner = this;
+			if (Configuration.RequireExclusivePooledDomain || RequireServerIdentity)
+				Global.ExclusivePooledOwner = this;
 			return true;
 		}
 
@@ -434,6 +443,9 @@ namespace gargantuan::network {
 			auto &Global = GlobalState();
 			OwnsGlobalReference = false;
 			if (Global.ExclusivePooledOwner == this) Global.ExclusivePooledOwner = nullptr;
+			ServerPublicKey.reset();
+			RequireServerIdentity = false;
+			ExpectedServerPublicKey.reset();
 			if (--Global.ReferenceCount == 0) {
 				Global.ConnectionOwners.clear();
 				Global.ListenerOwners.clear();
@@ -517,7 +529,7 @@ namespace gargantuan::network {
 					.Connection = Id, .ObservedAtMicroseconds = Final.ObservedAtMicroseconds,
 					.State = ConnectionState::Closed, .CountersValid = false};
 			const auto Handle = Record.Handle;
-			QueueEvent(ConnectionStateEvent{Id, ConnectionState::Closing, ConnectionState::Closed});
+			QueueEvent(ConnectionStateEvent{Id, ConnectionState::Closing, ConnectionState::Closed, Record.ClosingInformation->Reason});
 			QueueEvent(DisconnectedEvent{Id, *Record.ClosingInformation});
 			ReleaseConnection(Id, Handle);
 			return true;
@@ -615,6 +627,20 @@ namespace gargantuan::network {
 					Connection->second.State = ConnectionState::Authenticating;
 				}
 			if (Connection->second.State == ConnectionState::Authenticating) {
+				if (ExpectedServerPublicKey) {
+					SteamNetworkingSocketsLib::GargantuanServerPublicKey Actual{};
+					if (!SteamNetworkingSocketsLib::GargantuanReadAuthenticatedServerKey(
+						GlobalState().Interface, Information.m_hConn, Actual) ||
+						!std::equal(Actual.begin(), Actual.end(),
+							reinterpret_cast<const std::uint8_t *>(ExpectedServerPublicKey->data()))) {
+						FailConnection(Id, DisconnectReason::AuthenticationFailure,
+							"Pinned GNS server identity mismatch");
+						return;
+					}
+					TransportServerPublicKey Key{};
+					std::memcpy(Key.data(), Actual.data(), Actual.size());
+					Connection->second.AuthenticatedServerKey = Key;
+				}
 				if (Configuration.EnableNativeEgressWorker) {
 					std::uint64_t Generation = 0;
 					if (!SteamNetworkingSocketsLib::GargantuanConfigureNativeEgress(
@@ -745,6 +771,15 @@ namespace gargantuan::network {
 		}
 	};
 
+	bool IsConcreteGnsEndpoint(const TransportEndpoint &Endpoint) {
+		SteamNetworkingIPAddr Address;
+		Address.Clear();
+		if (!Endpoint.IsValid() || !SteamAPI_SteamNetworkingIPAddr_ParseString(&Address, Endpoint.Host.c_str()) || Address.m_port)
+			return false;
+		if (Address.IsIPv4()) return Address.GetIPv4() != 0;
+		return !Address.IsIPv6AllZeros();
+	}
+
 	bool GameNetworkingSocketsTransportConfiguration::IsValid() const {
 		if (EnableNativeDataArbitration && !EnableNativeEgressWorker) return false;
 		if (EnableNativeEgressWorker && !RequireExclusivePooledDomain) return false;
@@ -784,13 +819,15 @@ namespace gargantuan::network {
 			return Operation(TransportOperationStatus::MessageRejected);
 		if (!Configuration.OpaqueHandshakeMaterial.empty())
 			return Operation(TransportOperationStatus::MessageRejected);
+		State->RequireServerIdentity = Configuration.RequireServerIdentity;
+		State->ExpectedServerPublicKey = Configuration.ExpectedServerPublicKey;
 		SteamNetworkingIPAddr Address;
 		Address.Clear();
 		if (!SteamAPI_SteamNetworkingIPAddr_ParseString(&Address, Configuration.Endpoint.Host.c_str()))
 			return Operation(TransportOperationStatus::MessageRejected);
 		Address.m_port = Configuration.Endpoint.Port;
 		if (Global.ExclusivePooledOwner ||
-			(State->Configuration.RequireExclusivePooledDomain && Global.ReferenceCount))
+			((State->Configuration.RequireExclusivePooledDomain || Configuration.RequireServerIdentity) && Global.ReferenceCount))
 			return TerminalOperation(TransportOperationStatus::InvalidState,
 				{DisconnectReason::TransportFailure,
 				 "[Network:GNS] Exclusive pooled execution domain conflicts with an active adapter"});
@@ -844,6 +881,15 @@ namespace gargantuan::network {
 		State->Role = Configuration.Role;
 		State->Endpoint = Configuration.Endpoint;
 		State->Limits = Configuration.AdvertisedLimits;
+		if (Configuration.RequireServerIdentity) {
+			SteamNetworkingSocketsLib::GargantuanServerPublicKey Actual{};
+			if (!SteamNetworkingSocketsLib::GargantuanEnableServerIdentity(Global.Interface, Actual))
+				return TerminalOperation(TransportOperationStatus::TransportFailure,
+					{DisconnectReason::TransportFailure, "Unable to establish GNS server identity"});
+			TransportServerPublicKey Key{};
+			std::memcpy(Key.data(), Actual.data(), Actual.size());
+			State->ServerPublicKey = Key;
+		}
 
 		std::array<SteamNetworkingConfigValue_t, 6> Options;
 		int OptionCount = 4;
@@ -868,6 +914,15 @@ namespace gargantuan::network {
 			State->Listener = SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP(
 				Global.Interface, Address, OptionCount, Options.data()
 			);
+			if (State->Configuration.RetryPrivateListenPort && Configuration.RequireServerIdentity &&
+				IsLoopbackTransportEndpoint(Configuration.Endpoint)) {
+				for (unsigned Attempt = 1; State->Listener == k_HSteamListenSocket_Invalid && Attempt < 8; ++Attempt) {
+					Address.m_port = 49152 + (static_cast<unsigned>(Address.m_port) + 4051u) % 16384u;
+					State->Listener = SteamAPI_ISteamNetworkingSockets_CreateListenSocketIP(
+						Global.Interface, Address, OptionCount, Options.data());
+				}
+				State->Endpoint.Port = Address.m_port;
+			}
 			if (State->Listener == k_HSteamListenSocket_Invalid) {
 				return TerminalOperation(
 					TransportOperationStatus::TransportFailure,
@@ -1242,6 +1297,29 @@ namespace gargantuan::network {
 				Result.EstimatedRoundTripTime = std::chrono::milliseconds(Status.m_nPing);
 		}
 		return Result.IsValid() ? std::optional<NetworkStatistics>(Result) : std::nullopt;
+	}
+
+	std::optional<TransportEndpoint> GameNetworkingSocketsTransport::GetListeningEndpoint() const {
+		auto &Global = GlobalState();
+		std::lock_guard Lock(Global.Mutex);
+		if (!State->Started || State->Listener == k_HSteamListenSocket_Invalid) return {};
+		return State->Endpoint;
+	}
+
+	std::optional<TransportServerPublicKey> GameNetworkingSocketsTransport::LocalServerPublicKey() const {
+		auto &Global = GlobalState();
+		std::lock_guard Lock(Global.Mutex);
+		return State->Started && State->Role == TransportRole::Server ? State->ServerPublicKey : std::nullopt;
+	}
+
+	std::optional<TransportServerPublicKey> GameNetworkingSocketsTransport::AuthenticatedServerPublicKey(
+		ConnectionId Connection) const {
+		auto &Global = GlobalState();
+		std::lock_guard Lock(Global.Mutex);
+		if (!State->Started || State->Role != TransportRole::Client) return std::nullopt;
+		const auto Iterator = State->Connections.find(Connection);
+		return Iterator != State->Connections.end() && Iterator->second.State == ConnectionState::Connected
+			? Iterator->second.AuthenticatedServerKey : std::nullopt;
 	}
 
 	bool detail::NativeDiagnosticQuiescent() noexcept {

@@ -100,23 +100,11 @@ namespace gargantuan {
 		}
 
 		bool IsInWorld(const Instance &Value, const WorldRoot &World) {
-			auto Parent = Value.ParentReference.lock();
-			while (Parent) {
-				if (auto *Ancestor = dynamic_cast<WorldRoot *>(Parent.get())) return Ancestor == &World;
-				if (dynamic_cast<ViewportFrame *>(Parent.get())) return false;
-				Parent = Parent->ParentReference.lock();
-			}
-			return false;
+			return WorldRoot::GetEffectiveWorld(Value).get() == &World;
 		}
 
 		bool IsVisualInWorld(const Instance &Value, const WorldRoot &World) {
-			auto Parent = Value.ParentReference.lock();
-			for (std::size_t Depth = 0; Parent && Depth < SemanticSpatialResolver::MaximumAttachmentDepth; ++Depth) {
-				if (auto *Ancestor = dynamic_cast<WorldRoot *>(Parent.get())) return Ancestor == &World;
-				if (dynamic_cast<ViewportFrame *>(Parent.get())) return false;
-				Parent = Parent->ParentReference.lock();
-			}
-			return false;
+			return WorldRoot::GetEffectiveWorld(Value).get() == &World;
 		}
 
 		RenderCameraSnapshot BuildCamera(
@@ -464,7 +452,7 @@ namespace gargantuan {
 		) {
 			const auto Object = Body ? Body->GetObjectId() : ObjectId{};
 			if (!Body || Body->GetDestroyed() || Body->IsDestroying() ||
-				Body->FindFirstAncestorWhichIsA("WorldRoot").get() != &World) {
+				WorldRoot::GetEffectiveWorld(*Body).get() != &World) {
 				Diagnostic = {RenderExtractionIssue::DeadObject, Object, "Skipped a dead deformable object"};
 				return std::nullopt;
 			}
@@ -560,6 +548,11 @@ namespace gargantuan {
 				for (const auto &Draw : *Publication.TerrainDraws) if (Draw.Primitives)
 					Result = AddBounded(Result, MultiplyBounded(Draw.Primitives->size(), sizeof(RenderPrimitiveMaterialState)));
 			}
+			if (Publication.BlockGridDraws) {
+				Result = AddBounded(Result, MultiplyBounded(Publication.BlockGridDraws->size(), sizeof(RenderObjectCreate)));
+				for (const auto &Draw : *Publication.BlockGridDraws) if (Draw.Primitives)
+					Result = AddBounded(Result, MultiplyBounded(Draw.Primitives->size(), sizeof(RenderPrimitiveMaterialState)));
+			}
 			Result = AddBounded(Result, MultiplyBounded(Publication.Updates.size(), sizeof(RenderObjectUpdate)));
 			Result = AddBounded(Result, MultiplyBounded(Publication.Removes.size(), sizeof(RenderObjectRemove)));
 			Result = AddBounded(Result, MultiplyBounded(Publication.MeshCreates.size(), sizeof(RenderMeshCreate)));
@@ -572,12 +565,12 @@ namespace gargantuan {
 			Result = AddBounded(Result, MultiplyBounded(Publication.TextureUpdates.size(), sizeof(RenderTextureUpdate)));
 			Result = AddBounded(Result, MultiplyBounded(Publication.TextureRemoves.size(), sizeof(RenderTextureRemove)));
 			for (const auto &Create : Publication.MeshCreates)
-				if (Create.Vertices && Create.Indices)
+				if (Create.Vertices && Create.HasIndexData())
 					Result = AddBounded(
 						Result,
 						AddBounded(
 							MultiplyBounded(Create.Vertices->size(), sizeof(RenderVertex)),
-							MultiplyBounded(Create.Indices->size(), sizeof(std::uint32_t))
+							Create.GetIndexBytes()
 						)
 					);
 			for (const auto &Update : Publication.MeshVertexUpdates)
@@ -608,6 +601,17 @@ namespace gargantuan {
 			if (Publication.Viewports) for (const auto &Scene : *Publication.Viewports) {
 				if (!Scene) continue;
 				Result = AddBounded(Result, sizeof(RenderViewportScene));
+				if (Scene->Geometry) {
+					for (const auto &Mesh : Scene->Geometry->Meshes) {
+						Result = AddBounded(Result, sizeof(RenderMeshCreate));
+						if (Mesh.Vertices) Result = AddBounded(Result, MultiplyBounded(Mesh.Vertices->size(), sizeof(RenderVertex)));
+						if (Mesh.HasIndexData()) Result = AddBounded(Result, Mesh.GetIndexBytes());
+					}
+					if (Scene->Geometry->Terrain) Result = AddBounded(Result,
+						MultiplyBounded(Scene->Geometry->Terrain->size(), sizeof(RenderObjectCreate)));
+					if (Scene->Geometry->BlockGridPages) Result = AddBounded(Result,
+						MultiplyBounded(Scene->Geometry->BlockGridPages->size(), sizeof(RenderObjectCreate)));
+				}
 				for (const auto &Object : Scene->Objects) {
 					Result = AddBounded(Result, sizeof(RenderViewportObject));
 					if (Object.Visual.Primitives) Result = AddBounded(Result,
@@ -714,7 +718,7 @@ namespace gargantuan {
 	}
 
 	bool SameViewportScene(const RenderViewportScene &Left, const RenderViewportScene &Right) {
-		return Left.Viewport == Right.Viewport && Left.Camera == Right.Camera &&
+		return Left.Viewport == Right.Viewport && Left.World == Right.World && Left.Geometry == Right.Geometry && Left.Camera == Right.Camera &&
 			Left.Width == Right.Width && Left.Height == Right.Height && Left.AssetRevision == Right.AssetRevision &&
 			std::ranges::equal(Left.Objects, Right.Objects, [](const auto &A, const auto &B) {
 				const auto &First = A.Visual;
@@ -1221,10 +1225,10 @@ namespace gargantuan {
 		}
 		for (const auto &Create : Creates) {
 			if (!Create.Mesh.IsValid() || Create.TopologyRevision == 0 || Create.VertexRevision == 0 ||
-				!Create.Vertices || Create.Vertices->empty() || !Create.Indices || Create.Indices->empty() ||
+				!Create.Vertices || Create.Vertices->empty() || !Create.HasIndexData() || !Create.GetIndexCount() || Create.GetIndexCount() % 3 ||
 				PublishedAssetMeshes.contains(Create.Mesh))
 				throw std::invalid_argument("Render publisher rejects an invalid or duplicate asset mesh creation");
-			for (const auto Index : *Create.Indices) if (Index >= Create.Vertices->size())
+			if (!Create.AreIndicesInRange(Create.Vertices->size()))
 				throw std::invalid_argument("Render publisher rejects an out-of-range asset mesh index");
 			if (Create.SkinInfluences) {
 				if (!Create.Skeleton.IsValid() || Create.SkeletonJointCount == 0 ||
@@ -1236,7 +1240,7 @@ namespace gargantuan {
 			}
 			PublishedAssetMeshes.emplace(Create.Mesh, PublishedAssetMesh{
 				Create.TopologyRevision, Create.VertexRevision, Create.Vertices, Create.Indices, Create.Bounds,
-				Create.SkinInfluences, Create.Skeleton, Create.SkeletonJointCount
+				Create.SkinInfluences, Create.Skeleton, Create.SkeletonJointCount, Create.Indices16
 			});
 			PendingAssetMeshCreates.push_back(Create);
 		}
@@ -1298,6 +1302,42 @@ namespace gargantuan {
 		}
 	}
 
+	RenderPublicationPtr RenderPublisher::PublishPresentation(std::uint32_t Width, std::uint32_t Height) {
+		AssertAuthoritativeMutation("Application presentation publication");
+		if (!Width || !Height || LastPublicationId == std::numeric_limits<RenderPublicationId>::max())
+			throw std::invalid_argument("[Render:Application] Invalid viewport or exhausted publication identity");
+		auto Result = std::make_shared<RenderPublication>();
+		Result->Id = LastPublicationId + 1;
+		Result->FullResync = FullResyncRequested;
+		Result->BaseId = FullResyncRequested ? InvalidRenderPublicationId : LastPublicationId;
+		Result->Frame = {Width, Height, 1.0f, BuildCamera({}, Width, Height), {}};
+		Result->EnvironmentChanged = FullResyncRequested;
+		Result->UiChanged = FullResyncRequested || PendingUi != nullptr;
+		if (Result->UiChanged) Result->SharedUi = CommittedUi;
+		if (FullResyncRequested || ViewportsChanged) Result->Viewports = CommittedViewports;
+		if (FullResyncRequested) {
+			for (const auto &[Texture, State] : PublishedTextures)
+				Result->TextureCreates.push_back({Texture, State.Revision, State.Width, State.Height, State.Format, State.Pixels});
+			std::ranges::sort(Result->TextureCreates, {}, &RenderTextureCreate::Texture);
+		} else {
+			Result->TextureCreates = PendingTextureCreates;
+			Result->TextureUpdates = PendingTextureUpdates;
+			Result->TextureRemoves = PendingTextureRemoves;
+		}
+		if (EstimatePublicationBytes(*Result) > Dirty->GetLimits().MaximumPublicationBytes)
+			throw std::length_error("[Render:Application] GUI publication exceeds the renderer limit");
+		PendingTextureCreates.clear();
+		PendingTextureUpdates.clear();
+		PendingTextureRemoves.clear();
+		PendingUi.reset();
+		PendingTextureBytes = 0;
+		PendingUiGeometryBytes = 0;
+		ViewportsChanged = false;
+		FullResyncRequested = false;
+		LastPublicationId = Result->Id;
+		return Result;
+	}
+
 	RenderPublicationPtr RenderPublisher::Publish(
 		const WorldRoot &World,
 		const RenderCameraInput &CameraInput,
@@ -1308,21 +1348,34 @@ namespace gargantuan {
 		LastProfile = {};
 		if (LastPublicationId == std::numeric_limits<RenderPublicationId>::max())
 			throw std::overflow_error("RenderPublication identity exhausted and will not roll over");
-		const auto CurrentScope = World.GetReplicationScopeId();
-		if (!CurrentScope.IsValid()) throw std::invalid_argument("RenderPublication requires a live DataModel scope");
+		const auto Realm = World.GetDataModel();
+		if (!Realm || World.GetDestroyed() || World.IsDestroying() || Realm->GetDestroyed() || Realm->IsDestroying())
+			throw std::invalid_argument("RenderPublication requires a live WorldRoot and DataModel scope");
 		const auto Camera = BuildCamera(CameraInput, ViewportWidth, ViewportHeight);
 		std::optional<std::shared_ptr<AssetService>> Assets;
 		auto GetAssets = [&]() {
 			if (!Assets) Assets = FindAssetService(World);
 			return Assets->get();
 		};
+		const auto BeginVisualAssetObservation = [&] {
+			const auto *Service = GetAssets();
+			VisualAssetChangeSequence = Service ? Service->ReadChanges(0).NextSequence : 0;
+		};
 
-		if (PublishedWorld != &World || Scope != CurrentScope) {
+		const auto Activation = World.GetSpatialActivation();
+		if (PublishedWorld != &World || PublishedWorldActivation != Activation || PublishedWorldLifetime.expired() ||
+			PublishedRealm.owner_before(Realm) || Realm.owner_before(PublishedRealm)) {
+			const auto CurrentScope = Realm->GetObjectId();
+			if (!CurrentScope.IsValid()) throw std::invalid_argument("RenderPublication requires a live DataModel scope");
 			ClearVisualDependencies();
 			VisualAssetChangeSequence = 0;
 			VisualIncomplete = false;
 			if (Scope.IsValid()) Dirty->ReleaseConsumer(DirtyConsumer, Scope);
 			PublishedWorld = &World;
+			PublishedWorldLifetime = World.weak_from_this();
+			PublishedWorldActivation = Activation;
+			PublishedRealm = Realm;
+			PublishedGrids.clear();
 			Scope = CurrentScope;
 			FullResyncRequested = true;
 			PublishedItems.clear();
@@ -1393,12 +1446,21 @@ namespace gargantuan {
 			// Discover visual-only socket meshes once per full resync. The limit is above
 			// the saved scene object bound and also bounds runtime-only scenes.
 			std::vector<std::shared_ptr<Instance>> Pending;
+			const auto StructuralVisual = [](const std::shared_ptr<Instance> &Node) {
+				if (!Node || dynamic_cast<WorldRoot *>(Node.get()) || dynamic_cast<ViewportFrame *>(Node.get())) return false;
+				const auto *Member = dynamic_cast<SpatialDomainMember *>(Node.get());
+				return !Member || !Member->HasAssignedRegion();
+			};
 			Pending.reserve(std::min(World.Children.size(), MaximumVisualTraversal));
 			if (World.Children.size() <= MaximumVisualTraversal)
-				for (const auto &Child : World.Children) Pending.push_back(Child);
+				for (const auto &Child : World.Children) if (StructuralVisual(Child)) Pending.push_back(Child);
+			for (const auto &[Id, Weak] : World.GetExplicitSpatialRoots()) {
+				if (Pending.size() > MaximumVisualTraversal) break;
+				if (auto Root = Weak.lock()) Pending.push_back(std::move(Root));
+			}
 			std::vector<std::shared_ptr<AttachmentMesh>> Visuals;
 			std::size_t Visited = 1;
-			bool VisualOverflow = World.Children.size() > MaximumVisualTraversal;
+			bool VisualOverflow = World.Children.size() > MaximumVisualTraversal || Pending.size() > MaximumVisualTraversal;
 			while (!Pending.empty() && !VisualOverflow) {
 				auto Current = std::move(Pending.back());
 				Pending.pop_back();
@@ -1413,9 +1475,10 @@ namespace gargantuan {
 					Visuals.push_back(std::move(Visual));
 				}
 				for (auto It = Current->Children.rbegin(); It != Current->Children.rend(); ++It)
-					Pending.push_back(*It);
+					if (StructuralVisual(*It)) Pending.push_back(*It);
 			}
 			LastProfile.VisualTraversalObjects = Visited;
+			if (!Visuals.empty() || VisualOverflow) BeginVisualAssetObservation();
 			if (VisualOverflow) {
 				VisualIncomplete = true;
 				Result->VisualAttachmentsComplete = false;
@@ -1450,11 +1513,6 @@ namespace gargantuan {
 					ClearVisualDependencies();
 				}
 				else VisualIncomplete = false;
-			}
-			if (auto Model = World.GetDataModel()) {
-				const auto Service = Model->FindService("AssetService");
-				if (auto Assets = Service ? std::dynamic_pointer_cast<AssetService>(*Service) : nullptr)
-					VisualAssetChangeSequence = Assets->ReadChanges(VisualAssetChangeSequence).NextSequence;
 			}
 			std::vector<std::shared_ptr<DeformableBody>> OrderedDeformables;
 			OrderedDeformables.reserve(World.SoftBodies.size());
@@ -1491,7 +1549,7 @@ namespace gargantuan {
 			for (const auto &[Identity, Mesh] : OrderedAssetMeshes)
 				Result->MeshCreates.push_back({Identity, Mesh.TopologyRevision, Mesh.VertexRevision,
 					Mesh.Vertices, Mesh.Indices, Mesh.Bounds, Mesh.SkinInfluences, Mesh.Skeleton,
-					Mesh.SkeletonJointCount});
+					Mesh.SkeletonJointCount, Mesh.Indices16});
 			std::vector<std::pair<ObjectId, RenderAnimationPoseState>> OrderedAnimationPoses(
 				AnimationPoses.begin(), AnimationPoses.end());
 			std::ranges::sort(OrderedAnimationPoses, {},
@@ -1511,12 +1569,18 @@ namespace gargantuan {
 			std::ranges::sort(OrderedTextures, {}, &std::pair<RenderTextureIdentity, PublishedTexture>::first);
 			for (const auto &[Texture, State] : OrderedTextures)
 				Result->TextureCreates.push_back({Texture, State.Revision, State.Width, State.Height, State.Format, State.Pixels});
+			const auto Limit = Dirty->GetLimits().MaximumPublicationBytes;
+			GridMeshes Grids;
+			if (World.HasBlockGrids()) PrepareBlockGrids(World, *Result,
+				Limit - std::min(Limit, EstimatePublicationBytes(*Result)), Grids);
+			for (const auto &[Object, Grid] : Grids) Replacement.emplace(Object, Grid.Item);
 			auto Terrain = PrepareTerrain(*Result);
 			if (!Terrain) {
 				Dirty->RequestFullResync(Scope, "Render full-resync publication exceeds its byte limit");
 				throw std::length_error("Render full-resync publication exceeds its byte limit");
 			}
 			PublishedItems = std::move(Replacement);
+			PublishedGrids = std::move(Grids);
 			PublishedDeformables = std::move(DeformableReplacement);
 			CommittedAnimationPoses = AnimationPoses;
 			PublishedEnvironment = Environment;
@@ -1541,16 +1605,11 @@ namespace gargantuan {
 
 		if (FullResyncRequested || DirtyBatch.FullResyncRequired) return FullResync();
 		std::vector<ObjectId> VisualAssetDirty;
-		if (auto Model = World.GetDataModel()) {
-			const auto Service = Model->FindService("AssetService");
-			if (auto Assets = Service ? std::dynamic_pointer_cast<AssetService>(*Service) : nullptr) {
-				auto Changes = Assets->ReadChanges(VisualAssetChangeSequence);
+		if (!VisualDependencies.empty() || VisualIncomplete) {
+			if (const auto *Service = GetAssets()) {
+				auto Changes = Service->ReadChanges(VisualAssetChangeSequence);
 				VisualAssetChangeSequence = Changes.NextSequence;
-				// Physics can create AssetService after the first Part-only render
-				// publication. With no indexed visual attachments there is no asset
-				// dependent state to rebuild; the cursor is already advanced above.
-				if (Changes.RescanRequired && (!VisualDependencies.empty() || VisualIncomplete))
-					return FullResync();
+				if (Changes.RescanRequired) return FullResync();
 				for (const auto &Change : Changes.Changes)
 					if (const auto Dependents = VisualAssetDependents.find(Change.Reference);
 						Dependents != VisualAssetDependents.end())
@@ -1590,33 +1649,32 @@ namespace gargantuan {
 			DirtyObjects.assign(Expanded.begin(), Expanded.end());
 			DirtyObjects.reserve(DirtyObjects.size() + PendingAnimationObjects.size());
 		}
-		for (const auto &Record : DirtyBatch.Records)
-			if (const auto Dependents = VisualSourceDependents.find(Record.Object);
-				Dependents != VisualSourceDependents.end())
-				for (const auto Object : Dependents->second) {
-					DirtyObjects.emplace_back(Object, Record.Domains | RenderUpdateDomain::Transform);
-					++LastProfile.VisualDependencyExpansions;
-				}
+		// Capture contains unique sorted object IDs, as does the hierarchy expansion map.
+		// Only newly appended dependents or animation marks can disturb that order.
+		const auto CapturedObjects = DirtyObjects.size();
+		if (!VisualSourceDependents.empty()) {
+			for (const auto &Record : DirtyBatch.Records)
+				if (const auto Dependents = VisualSourceDependents.find(Record.Object);
+					Dependents != VisualSourceDependents.end())
+					for (const auto Object : Dependents->second) {
+						DirtyObjects.emplace_back(Object, Record.Domains | RenderUpdateDomain::Transform);
+						++LastProfile.VisualDependencyExpansions;
+					}
+		}
 		for (const auto Object : VisualAssetDirty)
 			DirtyObjects.emplace_back(Object, RenderUpdateDomain::Geometry | RenderUpdateDomain::Material);
-		std::ranges::sort(DirtyObjects, {}, &std::pair<ObjectId, RenderUpdateDomain>::first);
-		std::vector<std::pair<ObjectId, RenderUpdateDomain>> MergedDirty;
-		MergedDirty.reserve(DirtyObjects.size());
-		for (const auto &[Object, Domains] : DirtyObjects) {
-			if (!MergedDirty.empty() && MergedDirty.back().first == Object)
-				MergedDirty.back().second = MergedDirty.back().second | Domains;
-			else MergedDirty.emplace_back(Object, Domains);
-		}
-		DirtyObjects = std::move(MergedDirty);
-		if (!PendingAnimationObjects.empty()) {
+		for (const auto Object : PendingAnimationObjects)
+			DirtyObjects.emplace_back(Object, RenderUpdateDomain::AnimationPose);
+		if (CapturedObjects != DirtyObjects.size()) {
 			std::ranges::sort(DirtyObjects, {}, &std::pair<ObjectId, RenderUpdateDomain>::first);
-			for (const auto Object : PendingAnimationObjects) {
-				const auto Position = std::lower_bound(DirtyObjects.begin(), DirtyObjects.end(), Object,
-					[](const auto &Entry, ObjectId Value) { return Entry.first < Value; });
-				if (Position != DirtyObjects.end() && Position->first == Object)
-					Position->second = Position->second | RenderUpdateDomain::AnimationPose;
-				else DirtyObjects.insert(Position, {Object, RenderUpdateDomain::AnimationPose});
+			std::size_t Count = 0;
+			for (const auto &Entry : DirtyObjects) {
+				if (Count && DirtyObjects[Count - 1].first == Entry.first)
+					DirtyObjects[Count - 1].second = DirtyObjects[Count - 1].second | Entry.second;
+				else
+					DirtyObjects[Count++] = Entry;
 			}
+			DirtyObjects.resize(Count);
 		}
 		if (ProfilingEnabled)
 			LastProfile.DirtyExpansionNanoseconds = ProfileNanoseconds(ProfileClock::now() - ExpansionStart);
@@ -1634,15 +1692,14 @@ namespace gargantuan {
 										  (HasRenderUpdateDomain(Record.Domains, RenderUpdateDomain::Transform) &&
 											  LocalLightOwners.contains(Record.Object));
 									  });
-		auto Environment = PublishedEnvironment;
+		Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, PublishedEnvironment};
 		if (EnvironmentDirty) {
 			auto Candidate = BuildEnvironmentState(World, Result->Diagnostics);
 			if (!HasPublishedEnvironment || !Equal(Candidate, PublishedEnvironment)) {
-				Environment = std::move(Candidate);
+				Result->Frame.Environment = std::move(Candidate);
 				Result->EnvironmentChanged = true;
 			}
 		}
-		Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, Environment};
 		for (const auto &Diagnostic : DirtyBatch.Diagnostics)
 			Result->Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow, {}, Diagnostic});
 		Result->Updates.reserve(DirtyObjects.size());
@@ -1654,6 +1711,7 @@ namespace gargantuan {
 		for (const auto &[Object, Domains] : DirtyObjects) {
 			const auto ExtractionStart = ProfilingEnabled ? ProfileClock::now() : ProfileClock::time_point{};
 			auto Previous = PublishedItems.find(Object);
+			if (PublishedGrids.contains(Object)) continue;
 			auto InstanceValue = ObjectRegistry::Get().Lookup(Object);
 			auto PartValue = std::dynamic_pointer_cast<Part>(InstanceValue);
 			auto MeshPartValue = std::dynamic_pointer_cast<MeshPart>(InstanceValue);
@@ -1671,6 +1729,9 @@ namespace gargantuan {
 					HasRenderUpdateDomain(Domains, RenderUpdateDomain::Hierarchy) ||
 					HasRenderUpdateDomain(Domains, RenderUpdateDomain::Geometry) ||
 					HasRenderUpdateDomain(Domains, RenderUpdateDomain::Material);
+				// The first attachment reads authoritative assets during extraction. Start its
+				// journal cursor before that read so changes racing extraction remain observable.
+				if (VisualDependencies.empty() && !VisualIncomplete) BeginVisualAssetObservation();
 				if (RefreshIndex && !IndexVisual(AttachmentMeshValue)) {
 					VisualIncomplete = true;
 					Dirty->RequestFullResync(Scope, "AttachmentMesh dependency index exceeded its bound");
@@ -1884,6 +1945,11 @@ namespace gargantuan {
 		Result->TextureCreates = PendingTextureCreates;
 		Result->TextureUpdates = PendingTextureUpdates;
 		Result->TextureRemoves = PendingTextureRemoves;
+		std::optional<GridMeshes> Grids;
+		if (World.HasBlockGrids() || !PublishedGrids.empty()) {
+			const auto Limit = Dirty->GetLimits().MaximumPublicationBytes;
+			PrepareBlockGrids(World, *Result, Limit - std::min(Limit, EstimatePublicationBytes(*Result)), Grids.emplace());
+		}
 		auto Terrain = PrepareTerrain(*Result);
 		if (!Terrain) {
 			Dirty->RequestFullResync(Scope, "Incremental render publication exceeds its byte limit");
@@ -1894,10 +1960,11 @@ namespace gargantuan {
 				ProfileNanoseconds(ProfileClock::now() - FinalConstructionStart);
 		const auto ReconciliationStart = ProfilingEnabled ? ProfileClock::now() : ProfileClock::time_point{};
 		try {
-			PublishedItems.reserve(PublishedItems.size() + Result->Creates.size());
+			if (!Result->Creates.empty()) PublishedItems.reserve(PublishedItems.size() + Result->Creates.size());
 			for (const auto &Remove : Result->Removes) PublishedItems.erase(Remove.Object);
 			for (const auto &Create : Result->Creates) PublishedItems.emplace(Create.Item.Object, Create.Item);
 			for (const auto &Update : Result->Updates) PublishedItems.at(Update.Object) = Update.Item;
+			if (Grids) PublishedGrids = std::move(*Grids);
 			for (const auto Object : DeformableCacheRemoves) PublishedDeformables.erase(Object);
 			for (const auto &[Object, State] : DeformableCacheUpdates)
 				PublishedDeformables.insert_or_assign(Object, State);

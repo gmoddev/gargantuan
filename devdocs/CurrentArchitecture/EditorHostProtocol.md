@@ -5,7 +5,35 @@ adds the optional `RuntimeDistributionPolicy` packaging capability, stateless
 revision-bound policy inspection, and a completion receipt for the exact
 published package. Signing and content keys are native provider inputs.
 
+## Spatial domain inspection and editor views
+
+`GetSpatialDomainState` accepts an edit DataModel Scope and Object identifying its attached Workspace or SpatialRegion. It reports the activation, tracked Parts, registered BlockGrids, terrain collision runtime presence and active collision-request counts grouped by observed readiness. Requesting this snapshot performs no capture or package loading. The separate Play form accepts only the active PlaySessionId and reports the live camera domain with its own runtime Scope. Stale or mixed identities fail.
+
+`SetEditorSpatialView` takes the same edit Scope and Object, requires ViewportControl and selects that domain for both rendering and picking. Selecting Workspace restores the outdoor view. The selection uses the existing transient Workspace.CurrentSpatialRegion. Play and preview own their respective views and reject this edit command.
+
 ## Implemented boundary
+
+### Native BlockGrid face authoring
+
+`DefineBlockGridBlock` retains its scoped `Object`, current grid `Revision`,
+definition key, shape and RGB color fields. It additionally accepts optional
+`TopMaterial`, `BottomMaterial`, `SideMaterial`, `FaceMaterials` and `FaceUV`.
+Face dictionaries admit only `Right`, `Left`, `Top`, `Bottom`, `Back` and `Front`
+(local +X, -X, +Y, -Y, +Z and -Z). Individual face material entries override the
+three convenience defaults; the existing whole `Material` is the fallback.
+Material roles accept canonical project asset IDs or `asset://` project refs,
+never built-in refs or `material:` placement aliases.
+
+Each face UV entry is an object containing only optional `QuarterTurns`
+(integer 0..3) and `Scale` (finite 1/16..16). Unknown keys, arrays, wrong scalar
+types and values outside those bounds reject before a mutation command is
+submitted. Asset resolution then verifies roles and the bounded transitive
+content closure through the same canonical native descriptor as Luau authoring.
+Imported Mesh definitions reject primitive face overrides. Successful definitions
+retain the ordinary Studio capability, generation/scope, project/grid revision,
+transaction, mutation gateway and undo/redo paths. Rejected requests preserve
+the prior palette and authoritative revision. The existing command name and
+envelope remain unchanged; no Studio UI or application settings are added here.
 
 Gargantuan Studio is a separately authored private application. The public
 Gargantuan repository owns the engine, protocol specification, wire schemas,

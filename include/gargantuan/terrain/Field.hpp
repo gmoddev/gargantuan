@@ -26,6 +26,9 @@ namespace gargantuan::terrain {
         StaleDependency,
         WrongField,
         RevisionExhausted,
+        OwnedBytesExceeded,
+        DirectoryEntriesExceeded,
+        PreparedBytesExceeded,
     };
 
     [[nodiscard]] std::string_view GetFieldErrorText(FieldError Error) noexcept;

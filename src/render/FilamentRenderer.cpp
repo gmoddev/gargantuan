@@ -479,8 +479,9 @@ namespace gargantuan {
 			Resource = {};
 		}
 
+		template<class Index>
 		void CreateMesh(MeshResource &Target, const std::shared_ptr<const std::vector<FilamentVertex>> &Vertices,
-			const std::shared_ptr<const std::vector<std::uint32_t>> &Indices, const RenderBounds &Bounds) {
+			const std::shared_ptr<const std::vector<Index>> &Indices, const RenderBounds &Bounds) {
 			Target.Bounds = Bounds;
 			Target.IndexCount = static_cast<std::uint32_t>(Indices->size());
 			Target.Vertices = filament::VertexBuffer::Builder()
@@ -494,7 +495,8 @@ namespace gargantuan {
 					offsetof(FilamentVertex, UV), sizeof(FilamentVertex))
 				.build(*Engine);
 			Target.Indices = filament::IndexBuffer::Builder()
-				.indexCount(Target.IndexCount).bufferType(filament::IndexBuffer::IndexType::UINT).build(*Engine);
+				.indexCount(Target.IndexCount).bufferType(sizeof(Index) == 2 ? filament::IndexBuffer::IndexType::USHORT :
+					filament::IndexBuffer::IndexType::UINT).build(*Engine);
 			if (!Target.Vertices || !Target.Indices) throw std::runtime_error("Filament could not create mesh buffers");
 			Target.Vertices->setBufferAt(*Engine, 0, UploadBuffer(Vertices));
 			Target.Indices->setBuffer(*Engine, UploadBuffer(Indices));
@@ -758,8 +760,8 @@ namespace gargantuan {
 				if (Pose.Mode != RenderAnimationSkinningMode::CpuFallback)
 					throw std::invalid_argument("Filament qualification requires CPU fallback meshes for animation");
 			for (const auto &Mesh : Publication.MeshCreates)
-				if (Mesh.Vertices && Mesh.Indices && (Mesh.Indices->size() > MAXIMUM_PENDING_UPLOAD_BYTES / sizeof(std::uint32_t) ||
-					Mesh.Indices->size() % 3 != 0 ||
+				if (Mesh.Vertices && (!Mesh.HasIndexData() || Mesh.GetIndexBytes() > MAXIMUM_PENDING_UPLOAD_BYTES ||
+					Mesh.GetIndexCount() % 3 != 0 ||
 					Mesh.Vertices->size() > MAXIMUM_PENDING_UPLOAD_BYTES / sizeof(FilamentVertex)))
 					throw std::invalid_argument("Filament publication mesh exceeds native buffer limits");
 			for (const auto &Texture : Publication.TextureCreates)
@@ -786,9 +788,10 @@ namespace gargantuan {
 			Entries.reserve(Entries.size() + Publication.Creates.size());
 			for (const auto &Create : Publication.MeshCreates) {
 				const auto Vertices = ConvertVertices(*Create.Vertices);
-				CreateMesh(Meshes[Create.Mesh], Vertices, Create.Indices, Create.Bounds);
+				if (Create.Indices16) CreateMesh(Meshes[Create.Mesh], Vertices, Create.Indices16, Create.Bounds);
+				else CreateMesh(Meshes[Create.Mesh], Vertices, Create.Indices, Create.Bounds);
 				LastMetrics.NativeVertexUploadBytes += Vertices->size() * sizeof(FilamentVertex)
-					+ Create.Indices->size() * sizeof(std::uint32_t);
+					+ Create.GetIndexBytes();
 			}
 			for (const auto &Update : Publication.MeshVertexUpdates) {
 				auto &Mesh = Meshes.at(Update.Mesh);

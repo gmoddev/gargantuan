@@ -11,6 +11,8 @@
       "Description": "Maps bounded physical input bindings to semantic gameplay actions.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -94,6 +96,8 @@
       "Description": "Owns bounded runtime animation tracks for the skinned MeshPart that directly contains it.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -108,6 +112,130 @@
       "Signals": []
     },
     {
+      "Name": "ApplicationService",
+      "Kind": "Service",
+      "Source": "assets/services/ApplicationService.luau",
+      "SourceSha256": "892d0ad79bf2c28ec36f9829d7a63d83cf3c17a38b8ed56140ca76fe8dd8735c",
+      "Description": "Controls the enclosing standalone application.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "Since": "0.9.0",
+      "DefaultOverrides": "{}",
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [
+        {
+          "Name": "CreatePlatformLobby",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Creates a bounded public project lobby. A lobby advertises a session identity, but does not create or authenticate an authoritative game server.",
+          "LuauSignature": "(self: ApplicationService, Options: {Name: string, SessionId: string, Capacity: number?}) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "DownloadPlatformContent",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Requests a validated current-application content download and waits for the native provider completion callback. Cancellation does not roll back a Steam-owned download.",
+          "LuauSignature": "(self: ApplicationService, Id: string) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "FindPlatformLobbies",
+          "AsLuau": true,
+          "Description": "Queries up to 32 actual provider lobbies matching the project and discovery protocol. Metadata is untrusted and is never an admission grant.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "GetPlatformCapabilities",
+          "AsLuau": true,
+          "Description": "Returns actual optional platform availability and individually supported capabilities. Discovery does not establish authenticated game admission.",
+          "LuauSignature": "(self: ApplicationService) -> {Provider: string, ApplicationId: string, Available: boolean, Error: string, Lobbies: boolean, Content: boolean, StructureData: boolean, TrustedSessionBroker: boolean, IdentityTickets: boolean, Entitlements: boolean, Achievements: boolean, Statistics: boolean, CloudSaves: boolean, WorkshopPublishing: boolean, Invitations: boolean, Overlay: boolean}"
+        },
+        {
+          "Name": "GetPlayerSettings",
+          "AsLuau": true,
+          "Description": "Returns effective native window settings, profile audio controls, frame cap and previous host opportunity timings. GPU work is not inferred from CPU clocks.",
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}, Timing: {FrameIntervalNanoseconds: number, CpuWorkNanoseconds: number, SimulationNanoseconds: number, PresentationWaitNanoseconds: number, PacingWaitNanoseconds: number, SimulationSteps: number, GpuMeasurementAvailable: boolean}} | {Ok: false, Code: string, Message: string}"
+        },
+        {
+          "Name": "GetPlayerSettingsCapabilities",
+          "AsLuau": true,
+          "Description": "Returns native display and presentation capabilities and bounded display information for the local application.",
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {Available: boolean, Windowed: boolean, Borderless: boolean, Exclusive: boolean, VSync: boolean, Immediate: boolean, Mailbox: boolean, ShadowQuality: boolean, RenderDistance: boolean, RenderQuality: boolean, Displays: {{Id: number, Name: string, Width: number, Height: number, RefreshRate: number}}}} | {Ok: false, Code: string, Message: string}"
+        },
+        {
+          "Name": "GetPreferences",
+          "AsLuau": true,
+          "Description": "Reads bounded project/profile preferences from the local application, independently of world saves. Missing data returns schema zero, revision zero and empty values.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> {Ok: boolean, Value: {SchemaVersion: number, Revision: string, Values: {[string]: boolean | number | string}}?, Code: string?, Message: string?}}"
+        },
+        {
+          "Name": "GetState",
+          "AsLuau": true,
+          "Description": "Returns the state of the local presentation, when available.",
+          "LuauSignature": "(self: ApplicationService) -> (\"Starting\" | \"Running\" | \"Closing\")?"
+        },
+        {
+          "Name": "GetSubscribedPlatformContent",
+          "AsLuau": true,
+          "Description": "Returns metadata and installed/download state for up to 64 current-application subscriptions.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "JoinPlatformLobby",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Requests lobby membership. Gameplay joining still uses SessionService and its trusted one-use grant handoff.",
+          "LuauSignature": "(self: ApplicationService, Id: string) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "LeavePlatformLobby",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Leaves the current platform lobby without changing gameplay authority.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "QueryPlatformContent",
+          "AsLuau": true,
+          "Description": "Queries a bounded page of provider content for this platform application. Provider results are metadata, not executable assets.",
+          "LuauSignature": "(self: ApplicationService, Page: number?) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "Quit",
+          "AsLuau": true,
+          "Description": "Requests application shutdown after the current callback.",
+          "LuauSignature": "(self: ApplicationService) -> { Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }"
+        },
+        {
+          "Name": "ReadPlatformStructure",
+          "AsLuau": true,
+          "Description": "Returns an immutable validated version-1 data-only structure from installed, current, subscribed provider content. No paths, executable code or arbitrary assets are exposed.",
+          "LuauSignature": "(self: ApplicationService, Id: string) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "SetPlayerSettings",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Applies bounded local player options. Unknown or unsupported options fail explicitly. Effective state is returned even after a partial native platform failure; Pending reports asynchronous window transitions. Persist accepted preferences through the application preference store.",
+          "LuauSignature": "(self: ApplicationService, Options: {WindowMode: (\"Windowed\" | \"Borderless\" | \"Exclusive\")?, Width: number?, Height: number?, DisplayId: number?, PresentationMode: (\"VSync\" | \"Immediate\" | \"Mailbox\")?, FrameRateLimit: number?, MasterVolume: number?, MenuMusicVolume: number?, GameplayMusicVolume: number?, EffectsVolume: number?, RenderQuality: (\"Low\" | \"Medium\" | \"High\")?, ShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\")?, RenderDistance: number?}) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}} | {Ok: false, Code: string, Message: string, Effective: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}?}"
+        },
+        {
+          "Name": "SetPreferences",
+          "AsLuau": true,
+          "Description": "Atomically replaces up to 64 scalar settings using the exact read revision. Schema downgrades fail. Unknown outcomes require read-back before retry.",
+          "LuauSignature": "(self: ApplicationService, Options: {SchemaVersion: number, ExpectedRevision: string, Values: {[string]: boolean | number | string}}) -> {Await: (self: any) -> {Ok: boolean, Value: {SchemaVersion: number, Revision: string, Values: {[string]: boolean | number | string}}?, Code: string?, Message: string?}}"
+        }
+      ],
+      "Signals": [
+        {
+          "Name": "Closing",
+          "Description": "Fires once when the local host commits to closing the application.",
+          "Args": "{t.Bool}"
+        }
+      ]
+    },
+    {
       "Name": "AssetService",
       "Kind": "Service",
       "Source": "assets/services/AssetService.luau",
@@ -115,6 +243,8 @@
       "Description": "Resolves stable project and built-in asset references through one bounded catalog.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.4.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -148,6 +278,8 @@
       "Description": "Defines a point and orientation relative to an ancestor BasePart, optional canonical skeleton joint, or another Attachment.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -193,6 +325,8 @@
       "Description": "Rigid visual-only mesh at an Attachment's semantic transform; it has no physics body.",
       "Extends": "Attachment",
       "Abstract": false,
+      "Since": "0.6.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -286,6 +420,8 @@
       "Description": "Controls master and fixed category audio gain for the local runtime session.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.4.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -349,10 +485,12 @@
       "Name": "BasePart",
       "Kind": "Class",
       "Source": "assets/classes/BasePart.luau",
-      "SourceSha256": "6f4dc2bd7dfe1ae403d89d515321b663c8d62045f077b205351f1ffab070dcd6",
+      "SourceSha256": "9a62c7dbdf11a4310146b0e833514de2c058baf3e6e434447ea050b72df42795",
       "Description": "Abstract class for workspace objects that physically interact.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -540,6 +678,18 @@
           "Category": "Behavior"
         },
         {
+          "Name": "SpatialRegion",
+          "Description": "Explicit independent spatial domain for this part and its spatial descendants. An unset value uses the enclosing world.",
+          "Type": "t.Optional(t.Instance(\"SpatialRegion\", true))",
+          "Unmodified": "std::nullopt",
+          "OverrideRead": "GetSpatialRegion",
+          "OverrideWrite": "SetSpatialRegion",
+          "MaterializationDependency": "Hard",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "World"
+        },
+        {
           "Name": "Transparency",
           "Description": "The visual transparency of this instance",
           "Type": "t.Float",
@@ -631,6 +781,301 @@
       ]
     },
     {
+      "Name": "BlockGrid",
+      "Kind": "Class",
+      "Source": "assets/classes/BlockGrid.luau",
+      "SourceSha256": "75fe2253f2a65a80d3e76d55a46e7322d99af198c2dc9ef68b2808c6a4149133",
+      "Description": "A discrete construction grid with native, automatically partitioned cells.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [
+        {
+          "Name": "BlockRevision",
+          "Type": "t.String",
+          "Unmodified": "'\"\"'",
+          "OverrideRead": "GetBlockRevision",
+          "Writable": false,
+          "Editable": false,
+          "Category": "Grid",
+          "Description": "Opaque scoped revision of this grid. Read it after a change."
+        },
+        {
+          "Name": "CFrame",
+          "Type": "t.CFrame",
+          "Unmodified": "gargantuan::CFrame()",
+          "OverrideRead": "GetCFrame",
+          "OverrideWrite": "SetCFrame",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Transform",
+          "EditorHint": "CFrameComponents",
+          "Description": "Rigid grid-local to world transform."
+        },
+        {
+          "Name": "CanCollide",
+          "Type": "t.Bool",
+          "Unmodified": "true",
+          "OverrideRead": "GetCanCollide",
+          "OverrideWrite": "SetCanCollide",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Collision",
+          "Description": "Participate in physical collision."
+        },
+        {
+          "Name": "CanQuery",
+          "Type": "t.Bool",
+          "Unmodified": "true",
+          "OverrideRead": "GetCanQuery",
+          "OverrideWrite": "SetCanQuery",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Collision",
+          "Description": "Participate in opt-in world queries."
+        },
+        {
+          "Name": "CellSize",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "OverrideRead": "GetCellSize",
+          "OverrideWrite": "SetCellSize",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Grid",
+          "Description": "Uniform world units per cell. Choose 0.5, 1, 2, 3, or 4 while empty."
+        },
+        {
+          "Name": "MotionMode",
+          "Type": "t.String",
+          "Unmodified": "'\"Static\"'",
+          "OverrideRead": "GetMotionMode",
+          "Writable": false,
+          "Editable": false,
+          "Category": "Physics",
+          "Description": "Current authoritative Static or Dynamic simulation mode."
+        },
+        {
+          "Name": "SpatialRegion",
+          "Type": "t.Optional(t.Instance(\"SpatialRegion\", true))",
+          "Unmodified": "std::nullopt",
+          "OverrideRead": "GetSpatialRegion",
+          "OverrideWrite": "SetSpatialRegion",
+          "Serializable": true,
+          "Replicated": true,
+          "MaterializationDependency": "Hard",
+          "Category": "World",
+          "Description": "Optional independent spatial domain. Without an assignment the grid uses its enclosing world."
+        },
+        {
+          "Name": "Visible",
+          "Type": "t.Bool",
+          "Unmodified": "true",
+          "OverrideRead": "GetVisible",
+          "OverrideWrite": "SetVisible",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Appearance",
+          "Description": "Participate in rendering."
+        }
+      ],
+      "Methods": [
+        {
+          "Name": "BeginEdit",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Expected: string?) -> { SetBlock: (unknown, Vector3, string, { Up: string, Front: string }?) -> (), RemoveBlock: (unknown, Vector3) -> (), Fill: (unknown, Vector3, Vector3, string, { Up: string, Front: string }?) -> (), Clear: (unknown, Vector3, Vector3) -> (), SetValue: (unknown, Vector3, string, boolean | number) -> (), CopyRegion: (unknown, Vector3, Vector3, Vector3) -> (), MoveRegion: (unknown, Vector3, Vector3, Vector3) -> (), WritePacked: (unknown, Vector3, Vector3, { Size: Vector3, Bindings: {[string]: string}, Palette: {{ Definition: string, Orientation: { Up: string, Front: string } }}, Cells: buffer }) -> (), Commit: (unknown) -> string, Cancel: (unknown) -> () }",
+          "Description": "Starts a bounded edit guarded by the current or supplied revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "CellToWorld",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3) -> Vector3",
+          "Description": "Returns the world position of a cell center.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "Clear",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> string",
+          "Description": "Clears a half-open grid-local box atomically.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "DefineBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Key: string, Spec: { Shape: (\"Cube\" | \"Slab\" | \"Wedge\" | \"Stairs\" | \"Mesh\")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: (\"Shape\" | \"None\" | \"Asset\")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }) -> string",
+          "Description": "Registers a project definition and returns the current grid revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "DefineChannel",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Name: string, Spec: { Kind: \"Bool\" | \"UInt8\" | \"Int32\" | \"Float32\", Default: boolean | number, Persistent: boolean?, Audience: (\"Server\" | \"RelevantPeers\")?, Indexed: boolean?, OnCopy: (\"Default\" | \"Value\")? }) -> string",
+          "Description": "Declares a typed channel with an implicit shared default.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "ExtractRegion",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Expected: string) -> BlockGrid",
+          "Description": "Transfers up to 4096 cells into a new static sibling and preserves world positions and channel values.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "Fill",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Definition: string, Rotation: { Up: string, Front: string }?) -> string",
+          "Description": "Fills a half-open grid-local box atomically.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "FindActive",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Channel: string, Bounds: { Min: Vector3, MaxExclusive: Vector3 }) -> { Step: (unknown, number) -> { Status: \"More\" | \"Complete\" | \"Found\" | \"Limit\" | \"Unavailable\" | \"Expired\" | \"Cancelled\", Cells: {Vector3}, Revision: string, Match: Vector3? }, Cancel: (unknown) -> () }",
+          "Description": "Traverses nondefault members of an indexed channel.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "FindConnected",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Starts: {Vector3}, Options: {Bounds: { Min: Vector3, MaxExclusive: Vector3 }, Filter: { Definitions: {string}?, Where: { Channel: string, Equals: boolean | number }? }?, Adjacency: (\"Face\" | \"Edge\" | \"Corner\")?, UsePorts: boolean?, StopAt: {string}?, MaxVisited: number?}) -> { Step: (unknown, number) -> { Status: \"More\" | \"Complete\" | \"Found\" | \"Limit\" | \"Unavailable\" | \"Expired\" | \"Cancelled\", Cells: {Vector3}, Revision: string, Match: Vector3? }, Cancel: (unknown) -> () }",
+          "Description": "Starts incremental native traversal of a pinned grid view.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "GetAssemblyState",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid) -> { Mode: \"Static\" | \"Dynamic\", CFrame: CFrame, LinearVelocity: Vector3, AngularVelocity: Vector3, Mass: number, CenterOfMass: Vector3, LocalCenterOfMass: Vector3, LocalInertia: {Vector3} }",
+          "Description": "Reads current native mass, center, inertia columns, pose and velocity.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "GetBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3) -> { Definition: string, Orientation: { Up: string, Front: string } }?",
+          "Description": "Returns a block or nil for verified air. Unavailable replica cells raise an error.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "GetCollisionInfo",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid) -> { Available: boolean, Ready: boolean, ReservedPieces: number, PreparedProviders: number, InstalledProviders: number, WorldReservedPieces: number, MaximumProviders: number, MaximumWorldPieces: number }",
+          "Description": "Observes current native collision reservations and preparation without advancing publication. Piece and provider counts differ for grouped static cuboids; these are diagnostics, not future edit admission guarantees.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "GetDefinitionDigest",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Key: string) -> string",
+          "Description": "Returns the canonical SHA-256 digest of a definition.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "GetRevision",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid) -> string",
+          "Description": "Returns an opaque scoped grid revision.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "GetValue",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3, Channel: string) -> (boolean | number)",
+          "Description": "Reads a typed value from an occupied cell.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "IsRegionAvailable",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> boolean",
+          "Description": "Reports whether every cell in a half-open local region has installed content, including verified air.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "MergeFrom",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Source: BlockGrid, Expected: string, ExpectedSource: string) -> string",
+          "Description": "Moves an aligned sibling's occupied cells, preserving grid identity and conserving momentum when both are dynamic.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "Raycast",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?",
+          "Description": "Returns the closest exact current cell hit on the world segment.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "ReadPacked",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ({ Size: Vector3, Bindings: {[string]: string}, Palette: {{ Definition: string, Orientation: { Up: string, Front: string } }}, Cells: buffer } & { Revision: string })",
+          "Description": "Reads a bounded X-fastest uint16 geometry buffer with pinned definition digests. The buffer excludes channel overrides.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "ReadRegion",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Selector: { Definitions: {string}?, Where: { Channel: string, Equals: boolean | number }? }?) -> { Revision: string, Cells: {{ Position: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } } }} }",
+          "Description": "Returns matching occupied cells in Z, Y, X order with X varying fastest.",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "RemoveBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3) -> string",
+          "Description": "Clears one cell.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "ReplaceDefinition",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Key: string, Spec: { Shape: (\"Cube\" | \"Slab\" | \"Wedge\" | \"Stairs\" | \"Mesh\")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: (\"Shape\" | \"None\" | \"Asset\")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }, Expected: string) -> string",
+          "Description": "Replaces a registered definition at the expected grid revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "SetAssemblyVelocity",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Linear: Vector3, Angular: Vector3, Expected: string) -> string",
+          "Description": "Sets world-space linear and angular velocity on a dynamic construction.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "SetBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3, Definition: string, Rotation: { Up: string, Front: string }?) -> string",
+          "Description": "Places a built-in or registered definition at an integer cell.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "SetMotionMode",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Mode: \"Static\" | \"Dynamic\", Expected: string) -> string",
+          "Description": "Switches between static construction and a bounded dynamic convex assembly.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "SplitRegion",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Expected: string) -> BlockGrid",
+          "Description": "Splits a moving convex grid into two nonempty moving siblings with inherited rigid-body velocities.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "WorldToCell",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Position: Vector3) -> Vector3",
+          "Description": "Returns the local cell containing the world point.",
+          "RequiredCapability": "ReadDataModel"
+        }
+      ],
+      "Signals": []
+    },
+    {
       "Name": "Camera",
       "Kind": "Class",
       "Source": "assets/classes/Camera.luau",
@@ -638,6 +1083,8 @@
       "Description": "Class that defines the 3D view of a world.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -739,10 +1186,12 @@
       "Name": "Character",
       "Kind": "Class",
       "Source": "assets/classes/Character.luau",
-      "SourceSha256": "10ab138ee837187498915ed13dd69d9b6cebe75feae5a700ea3fc135d68a5e7f",
+      "SourceSha256": "92e600db580cbbf1d35c685b4f692faba91c05c956cf9057edaefe2f69ff2260",
       "Description": "A movable character semantic root with one authoritative motion-admission boundary.",
       "Extends": "Folder",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -782,6 +1231,13 @@
       ],
       "Methods": [
         {
+          "Name": "GetMotionWorld",
+          "Description": "Returns the live collision world of this Character's spatial root for read-only motion previews, or nil when unavailable.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: Character) -> WorldRoot?"
+        },
+        {
           "Name": "Move",
           "Description": "Requests bounded collision-authoritative world movement and returns the accepted result.",
           "AsLuau": true,
@@ -798,6 +1254,8 @@
       "Description": "A narrow runtime bridge between replaceable Character policy and native network authority.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -878,6 +1336,8 @@
       "Description": "Rectangular fixed-topology deformable cloth grid.",
       "Extends": "DeformableBody",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -913,6 +1373,8 @@
       "Description": "Abstract class for constraint-based instances.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -955,14 +1417,82 @@
       "Name": "DataModel",
       "Kind": "Class",
       "Source": "assets/classes/DataModel.luau",
-      "SourceSha256": "345655541b68ce479c2ca12d09f7c8aac8d64f8db8375697fc7bad27ca293342",
+      "SourceSha256": "14d15d75a2be98b178648dcbefeeed303df5029bbfa7e2d13ce628ae6c65eb5e",
       "Description": "Class that provides the root hierachy and services",
       "Extends": "ServiceProvider",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
-      "Properties": [],
-      "Methods": [],
+      "Properties": [
+        {
+          "Name": "ApplicationEntry",
+          "Description": "Project-local durable SourceId of the standalone client entry. Empty uses direct startup.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        },
+        {
+          "Name": "WorldCompatibleBaselines",
+          "Description": "JSON array of at most 16 exact predecessor world fingerprints explicitly declared compatible by the creator. This declares data compatibility; it does not transform world records.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        },
+        {
+          "Name": "WorldDataVersion",
+          "Description": "Creator-owned persistent world data format. Set with WorldGeneratorVersion to declare compatibility across package updates; empty retains strict legacy fingerprint matching.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        },
+        {
+          "Name": "WorldGeneratorVersion",
+          "Description": "Creator-owned persistent baseline and generator contract. Change when existing world records cannot safely replay over a new generator or baseline.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        }
+      ],
+      "Methods": [
+        {
+          "Name": "IsMainMenuVisible",
+          "Description": "Reads the current application's menu visibility.",
+          "AsLuau": true,
+          "LuauSignature": "(self: DataModel) -> boolean"
+        },
+        {
+          "Name": "SetGameplayInputEnabled",
+          "Description": "Controls local input delivery to the active gameplay session.",
+          "AsLuau": true,
+          "LuauSignature": "(self: DataModel, Enabled: boolean) -> { Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }"
+        },
+        {
+          "Name": "SetMainMenu",
+          "Description": "Registers the application's ScreenGui. Pass nil to clear the selection.",
+          "AsLuau": true,
+          "LuauSignature": "(self: DataModel, Menu: ScreenGui?) -> { Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }"
+        },
+        {
+          "Name": "SetMainMenuVisible",
+          "Description": "Shows or hides the registered application menu.",
+          "AsLuau": true,
+          "LuauSignature": "(self: DataModel, Visible: boolean) -> { Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }"
+        }
+      ],
       "Signals": []
     },
     {
@@ -973,6 +1503,8 @@
       "Description": "Submits bounded persistence work to the server's configured provider.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.6.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "ServerOnly",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -1016,6 +1548,8 @@
       "Description": "Abstract engine-owned deformable body with backend-neutral material and budget controls.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1138,6 +1672,8 @@
       "Description": "Checks provider-neutral semantic entitlements for runtime-owned Player identities.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.4.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -1165,6 +1701,8 @@
       "Description": "Compatibility class that imports a project-relative source directory through SourceMount",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1204,6 +1742,8 @@
       "Description": "Simple container for instances, offers little additional functionality",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -1218,6 +1758,8 @@
       "Description": "Class that renders a simple rectangle, best-suited as a container",
       "Extends": "GuiObject",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -1232,6 +1774,8 @@
       "Description": "Abstract class for compiling shader bytecode",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1253,6 +1797,8 @@
       "Description": "Abstract class for instances that compose graphical user interface",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -1267,6 +1813,8 @@
       "Description": "Intermediate abstract class for instances that compose 2D graphical user interface",
       "Extends": "GuiBase",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1377,6 +1925,8 @@
       "Description": "Runtime-only pointer routing data with explicit propagation consumption",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1453,6 +2003,8 @@
       "Description": "Abstract class for instances that compose 2D graphical user interface",
       "Extends": "GuiBase2d",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1613,6 +2165,8 @@
       "Description": "A focusable image control with pointer and keyboard activation",
       "Extends": "ImageLabel",
       "Abstract": false,
+      "Since": "0.6.0",
+      "DefaultOverrides": "{ { Property = \"BackgroundTransparency\", Value = 0 }, { Property = \"BackgroundColor3\", Value = { 0.18, 0.22, 0.30 } }, { Property = \"Interactable\", Value = true }, { Property = \"Selectable\", Value = true }, { Property = \"InputSink\", Value = \"Activate\" }, }",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -1627,6 +2181,8 @@
       "Description": "A retained GUI object that presents a logical image resource",
       "Extends": "GuiObject",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{ { Property = \"BackgroundTransparency\", Value = 1 }, }",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1678,6 +2234,8 @@
       "Description": "A persistent semantic action whose local runtime state is inspectable.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1754,6 +2312,8 @@
       "Description": "A persistent physical binding with four normalized modifier slots.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1902,6 +2462,8 @@
       "Description": "A persistent enabled input-action context with deterministic priority.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -1951,6 +2513,8 @@
       "Description": "Class that describes a user input at an instant.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2003,6 +2567,8 @@
       "Description": "Owns persistent input contexts and local derived action evaluation.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -2030,6 +2596,8 @@
       "Description": "Abstract class for all instances which can be part of the DataModel",
       "Extends": null,
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2281,6 +2849,8 @@
       "Description": "Owns bounded proximity discovery, activation validation, hold state, and presentation state.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2375,6 +2945,8 @@
       "Description": "Connects two attachment frames as a ball socket, hinge, slider, or distance joint.",
       "Extends": "Constraint",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2495,6 +3067,8 @@
       "Description": "Character specialization using the bounded native capsule movement primitive.",
       "Extends": "Character",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2540,6 +3114,8 @@
       "Description": "Abstract root for an ordered two-dimensional GUI layer",
       "Extends": "GuiBase2d",
       "Abstract": true,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2579,6 +3155,8 @@
       "Description": "Owns the authored global environment and lighting semantics for one DataModel.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2772,6 +3350,8 @@
       "Description": "Abstract emitter with a rigid pose relative to its nearest BasePart or WorldRoot.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2859,6 +3439,8 @@
       "Description": "Abstract class for compiling Lua bytecode",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2945,6 +3527,8 @@
       "Description": "A BasePart rendered from a canonical AssetService mesh",
       "Extends": "BasePart",
       "Abstract": false,
+      "Since": "0.3.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -2993,6 +3577,8 @@
       "Description": "Class that contains a Lua module which can be required at runtime",
       "Extends": "LuaSourceContainer",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3020,6 +3606,8 @@
       "Description": "Class that renders a primitive shape",
       "Extends": "BasePart",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3040,10 +3628,12 @@
       "Name": "Player",
       "Kind": "Class",
       "Source": "assets/classes/Player.luau",
-      "SourceSha256": "2e9a68bf8f123300c321f3fef873505972acde44701a8bbfe8e7a112230e0427",
+      "SourceSha256": "f8c22850f518d438d6e019f3155849451ed93727df2f26ae79795d841f68d5dc",
       "Description": "A gameplay player identity whose lifetime is independent from transport connections.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3098,6 +3688,13 @@
           "Description": "Clears and deterministically destroys the current character."
         },
         {
+          "Name": "RequestSpatialTransfer",
+          "Description": "Requests admission for the player's controlled root to a destination WorldRoot. A running server Script owns the resulting status handle.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Player, Destination: WorldRoot, DestinationPose: CFrame, Minimum: Vector3, Maximum: Vector3) -> ({ GetStatus: (self: unknown) -> (\"Pending\" | \"Applied\" | \"CommittedUnconfirmed\" | \"Canceled\" | \"Stale\" | \"Denied\" | \"Busy\" | \"Expired\"), Cancel: (self: unknown) -> (\"Pending\" | \"Applied\" | \"CommittedUnconfirmed\" | \"Canceled\" | \"Stale\" | \"Denied\" | \"Busy\" | \"Expired\") }?, string?)"
+        },
+        {
           "Name": "ResetCharacter",
           "Description": "Resets the current character through the same spawn contract."
         },
@@ -3133,6 +3730,8 @@
       "Description": "The runtime-owned screen interface container for one player.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3147,6 +3746,8 @@
       "Description": "Owns DataModel-scoped gameplay player identities and local player lifecycle.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3208,6 +3809,8 @@
       "Description": "An omnidirectional local emitter.",
       "Extends": "LocalLight",
       "Abstract": false,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3222,6 +3825,8 @@
       "Description": "Provides access to the system process.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3253,6 +3858,8 @@
       "Description": "Declares a bounded world interaction anchored by an ancestor BasePart or Attachment.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3334,6 +3941,8 @@
       "Description": "Bounded local environment source with a spatial influence volume; the global Sky remains independent.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3505,6 +4114,8 @@
       "Description": "Internal base for replicated application messaging instances",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3519,6 +4130,8 @@
       "Description": "Reliable ordered bounded application event",
       "Extends": "RemoteEventBase",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3533,6 +4146,8 @@
       "Description": "Internal base for bounded remote events",
       "Extends": "RemoteBase",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3612,6 +4227,8 @@
       "Description": "Bounded reliable request and terminal response",
       "Extends": "RemoteBase",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3681,6 +4298,8 @@
       "Description": "Provides a container for shared assets across the client and server.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Replicated",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3695,6 +4314,8 @@
       "Description": "Fixed-topology elastic lattice that recovers its translated rest shape.",
       "Extends": "DeformableBody",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3736,15 +4357,41 @@
       "Name": "RunService",
       "Kind": "Service",
       "Source": "assets/services/RunService.luau",
-      "SourceSha256": "9d2f10b57e33fdd244f94a1e4f9a224fb3eaa8c858c6d9222baa984e470a22d7",
+      "SourceSha256": "87c141c4a0f71a45df82582137d7272cb195bad8d59d18ee4298342616284061",
       "Description": "Provides access to the runtime.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
-      "Methods": [],
+      "Methods": [
+        {
+          "Name": "IsGameplayPaused",
+          "AsLuau": true,
+          "Description": "Returns the committed gameplay pause state.",
+          "LuauSignature": "(self: RunService) -> boolean"
+        },
+        {
+          "Name": "PauseGameplay",
+          "AsLuau": true,
+          "Description": "Requests a pause at the next simulation boundary.",
+          "LuauSignature": "(self: RunService) -> { Await: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "ResumeGameplay",
+          "AsLuau": true,
+          "Description": "Releases the caller's gameplay pause.",
+          "LuauSignature": "(self: RunService) -> { Await: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        }
+      ],
       "Signals": [
+        {
+          "Name": "GameplayPauseChanged",
+          "Description": "Fired in presentation when the effective gameplay hold changes.",
+          "Args": "{ t.Bool }"
+        },
         {
           "Name": "PostSimulation",
           "Description": "Fired after simulating WorldRoots. Listeners receive the delta time",
@@ -3770,6 +4417,8 @@
       "Description": "A screen-space GUI root resolved against the runtime viewport and safe area",
       "Extends": "LayerCollector",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3801,6 +4450,8 @@
       "Description": "Class that runs the source code in an asynchronous thread",
       "Extends": "LuaSourceContainer",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3834,6 +4485,8 @@
       "Description": "A retained clipped viewport whose children are translated by a semantic canvas position",
       "Extends": "Frame",
       "Abstract": false,
+      "Since": "0.3.0",
+      "DefaultOverrides": "{ { Property = \"Interactable\", Value = true }, { Property = \"Selectable\", Value = true }, { Property = \"InputSink\", Value = \"All\" }, }",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -3897,6 +4550,8 @@
       "Description": "Abstract class that owns registered singleton services. Canonical direct member access and GetService lazily resolve the same service; FindService never constructs.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -3932,6 +4587,71 @@
       ]
     },
     {
+      "Name": "SessionService",
+      "Kind": "Service",
+      "Source": "assets/services/SessionService.luau",
+      "SourceSha256": "14a4095ee227acbc6f752e083aec4ef960aac6c6d21a6c8f70c92a8313fa6607",
+      "Description": "Controls the gameplay session owned by a standalone application.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "Since": "0.9.0",
+      "DefaultOverrides": "{}",
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [
+        {
+          "Name": "FindServers",
+          "AsLuau": true,
+          "Description": "Lists current sessions supplied by the native launcher for the selected source.",
+          "LuauSignature": "(self: SessionService, Source: \"LAN\" | \"Node\" | \"Steam\", Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: {Items: {{Id: string, Name: string}}, NextCursor: string?} } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: {Items: {{Id: string, Name: string}}, NextCursor: string?} } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "GetSession",
+          "AsLuau": true,
+          "Description": "Returns a session snapshot.",
+          "LuauSignature": "(self: SessionService) -> { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? }"
+        },
+        {
+          "Name": "Host",
+          "AsLuau": true,
+          "Description": "Opens an enrolled multiplayer Server and joins it as a player.",
+          "LuauSignature": "(self: SessionService, Options: {SaveId: string?, MaxPlayers: number?, Discovery: (\"LAN\" | \"Node\" | \"Steam\")?}?) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Join",
+          "AsLuau": true,
+          "Description": "Connects to an admitted direct target.",
+          "LuauSignature": "(self: SessionService, Target: ({Kind: \"Direct\", Address: string} | {Kind: \"Listing\", Id: string})) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Leave",
+          "AsLuau": true,
+          "Description": "Retires the current gameplay session.",
+          "LuauSignature": "(self: SessionService) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Reconnect",
+          "AsLuau": true,
+          "Description": "Starts a fresh connection to the last remote session after leaving or disconnecting.",
+          "LuauSignature": "(self: SessionService) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "StartLocal",
+          "AsLuau": true,
+          "Description": "Starts an offline world or its provisioned private Server.",
+          "LuauSignature": "(self: SessionService, Options: { SaveId: string?, PrivateServer: boolean? }?) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        }
+      ],
+      "Signals": [
+        {
+          "Name": "Changed",
+          "Description": "Fires with an immutable snapshot at each committed session transition.",
+          "Args": "{{kind = \"c\", cType = \"gargantuan::SessionSnapshot\", luauType = Info, cIncludes = {'\"gargantuan/runtime/SessionSnapshot.hpp\"'}}}"
+        }
+      ]
+    },
+    {
       "Name": "Sky",
       "Kind": "Class",
       "Source": "assets/classes/Sky.luau",
@@ -3939,6 +4659,8 @@
       "Description": "Declares one six-face visual skybox; it is effective only as a direct Lighting child.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4037,6 +4759,8 @@
       "Description": "Pins one stable deformable vertex to a world-space position when parented beneath a DeformableBody.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4080,6 +4804,8 @@
       "Description": "Serializable material controls shared by deformable bodies.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4175,6 +4901,8 @@
       "Description": "Plays one canonical AssetService Audio asset as a 2D or hierarchy-anchored 3D voice.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.4.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4302,6 +5030,34 @@
       ]
     },
     {
+      "Name": "SpatialRegion",
+      "Kind": "Class",
+      "Source": "assets/classes/SpatialRegion.luau",
+      "SourceSha256": "158fff8a4a3440a36132855476ebdb1b6c4407faaa2f1c8ffb9519793bfc0c61",
+      "Description": "An independent spatial domain. Positions, physics, and inherited world queries are local to this domain.",
+      "Extends": "WorldRoot",
+      "Abstract": false,
+      "Since": "0.9.0",
+      "DefaultOverrides": "{}",
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [
+        {
+          "Name": "Terrain",
+          "Description": "The terrain field owned by this spatial domain.",
+          "Type": "t.Instance(\"Terrain\")",
+          "Unmodified": "nullptr",
+          "OverrideRead": "GetTerrain",
+          "Writable": false,
+          "WriteLevel": "Never",
+          "Category": "World",
+          "Editable": false
+        }
+      ],
+      "Methods": [],
+      "Signals": []
+    },
+    {
       "Name": "SpotLight",
       "Kind": "Class",
       "Source": "assets/classes/SpotLight.luau",
@@ -4309,6 +5065,8 @@
       "Description": "A local emitter directed along its LightCFrame's negative Z axis.",
       "Extends": "LocalLight",
       "Abstract": false,
+      "Since": "0.5.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4335,6 +5093,8 @@
       "Description": "Provides authored screen interface templates for new players.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "ServerOnly",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -4349,6 +5109,8 @@
       "Description": "Provides bounded, DataModel-scoped Instance tag membership and indexed queries.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -4393,6 +5155,97 @@
       "Signals": []
     },
     {
+      "Name": "Terrain",
+      "Kind": "Class",
+      "Source": "assets/classes/Terrain.luau",
+      "SourceSha256": "2c55b832b44d7fd169e6ca01764c7ce094c9696a1c4cc3b2fd86b0f816c1028a",
+      "Description": "The protected volumetric terrain of the Workspace.",
+      "Extends": "Instance",
+      "Abstract": true,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [
+        {
+          "Name": "CancelEdit",
+          "Description": "Requests cancellation of a pending edit ticket before commit.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Ticket: string) -> boolean"
+        },
+        {
+          "Name": "ClearRegion",
+          "Description": "Admits the replacement of a bounded lattice region with air.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Min: Vector3, MaxExclusive: Vector3) -> string"
+        },
+        {
+          "Name": "FillBall",
+          "Description": "Admits an asynchronous solid sphere brush and returns a ticket.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Center: Vector3, Radius: number, Material: number) -> string"
+        },
+        {
+          "Name": "FillBlock",
+          "Description": "Admits an axis-aligned solid box brush and returns a ticket.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Center: Vector3, Size: Vector3, Material: number) -> string"
+        },
+        {
+          "Name": "GetEditStatus",
+          "Description": "Returns the pending or terminal receipt of a recent edit ticket. Capacity denials retain Status LimitExceeded and may include a Resource category and Diagnostic explaining field, render or collision admission.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain, Ticket: string) -> { Status: string, Revision: string?, CollisionReady: boolean, Diagnostic: string?, Resource: string? }?"
+        },
+        {
+          "Name": "GetGridInfo",
+          "Description": "Returns the sampling configuration and committed field revision of this world.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain) -> { SampleSpacing: number?, Revision: string?, FieldAvailable: boolean, EditingAvailable: boolean, MaximumSampleCoordinate: number, MaximumRegionSamples: number }"
+        },
+        {
+          "Name": "PaintBall",
+          "Description": "Admits an asynchronous material brush and returns a ticket.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Center: Vector3, Radius: number, Material: number) -> string"
+        },
+        {
+          "Name": "ReadRegion",
+          "Description": "Reads a bounded half-open region addressed by integer lattice coordinates. Samples are packed in X, Y, Z order with X varying fastest.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain, Min: Vector3, MaxExclusive: Vector3) -> (buffer, string)"
+        },
+        {
+          "Name": "RemoveBall",
+          "Description": "Admits an asynchronous excavation brush and returns a ticket.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Center: Vector3, Radius: number) -> string"
+        },
+        {
+          "Name": "SmoothRegion",
+          "Description": "Admits one bounded signed-field smoothing pass at the given strength.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Min: Vector3, MaxExclusive: Vector3, Strength: number) -> string"
+        },
+        {
+          "Name": "WriteRegion",
+          "Description": "Admits a bounded lattice region replacement from a packed buffer.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Min: Vector3, MaxExclusive: Vector3, Samples: buffer, ExpectedRevision: string?) -> string"
+        }
+      ],
+      "Signals": []
+    },
+    {
       "Name": "TextBox",
       "Kind": "Class",
       "Source": "assets/classes/TextBox.luau",
@@ -4400,6 +5253,8 @@
       "Description": "A bounded UTF-8 editable text control with code-point-safe caret and selection state",
       "Extends": "TextLabel",
       "Abstract": false,
+      "Since": "0.3.0",
+      "DefaultOverrides": "{ { Property = \"BackgroundTransparency\", Value = 0 }, { Property = \"BackgroundColor3\", Value = { 0.08, 0.10, 0.14 } }, { Property = \"TextXAlignment\", Value = \"Left\" }, { Property = \"Interactable\", Value = true }, { Property = \"Selectable\", Value = true }, { Property = \"InputSink\", Value = \"All\" }, }",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4498,6 +5353,8 @@
       "Description": "A focusable text control with pointer and keyboard activation",
       "Extends": "TextLabel",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{ { Property = \"BackgroundTransparency\", Value = 0 }, { Property = \"BackgroundColor3\", Value = { 0.18, 0.22, 0.30 } }, { Property = \"Interactable\", Value = true }, { Property = \"Selectable\", Value = true }, { Property = \"InputSink\", Value = \"Activate\" }, }",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -4512,6 +5369,8 @@
       "Description": "A retained GUI object that presents shaped UTF-8 text",
       "Extends": "GuiObject",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{ { Property = \"BackgroundTransparency\", Value = 1 }, }",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4595,6 +5454,8 @@
       "Description": "Creates runtime tweens of writable properties on live Instances.",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.6.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -4617,6 +5478,8 @@
       "Description": "A deterministic one-axis layout for direct GuiObject siblings",
       "Extends": "GuiBase",
       "Abstract": false,
+      "Since": "0.2.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4648,6 +5511,8 @@
       "Description": "Best-effort unordered bounded application event",
       "Extends": "RemoteEventBase",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -4662,6 +5527,8 @@
       "Description": "Best-effort newest-wins bounded application state event",
       "Extends": "RemoteEventBase",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [],
@@ -4676,6 +5543,8 @@
       "Description": "Provides user input events, including keyboard, mouse, touch, and gamepads",
       "Extends": "Instance",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4916,10 +5785,12 @@
       "Name": "ViewportFrame",
       "Kind": "Class",
       "Source": "assets/classes/ViewportFrame.luau",
-      "SourceSha256": "4114197792eaf2c19c1edfe208016b54236692374be6ad6ec5c1e8e6c90414e4",
+      "SourceSha256": "5ca5d7b7a8e4501a25b42f58c6469178be280c31a35c1a082f65d7a320d10485",
       "Description": "Composes a local 3D presentation scene into a GUI rectangle.",
       "Extends": "GuiObject",
       "Abstract": false,
+      "Since": "0.9.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4953,6 +5824,17 @@
           "Serializable": true,
           "Replicated": true,
           "Category": "Appearance"
+        },
+        {
+          "Name": "SpatialRegion",
+          "Description": "Live spatial domain shown by this camera. Unset uses this frame's local presentation children.",
+          "Type": "t.Optional(t.Instance(\"SpatialRegion\", true))",
+          "Unmodified": "std::nullopt",
+          "OverrideRead": "GetSpatialRegion",
+          "OverrideWrite": "SetSpatialRegion",
+          "Serializable": false,
+          "Replicated": false,
+          "Category": "Camera"
         }
       ],
       "Methods": [],
@@ -4966,6 +5848,8 @@
       "Description": "\tConnects two BaseParts together such that their relative position and orientation remain the same.",
       "Extends": "Constraint",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -4993,10 +5877,12 @@
       "Name": "Workspace",
       "Kind": "Service",
       "Source": "assets/services/Workspace.luau",
-      "SourceSha256": "84dcb8c984784cbbc9ed31c5b81c129e651e2b9df7d6c49d3dbe3cd814dd02cc",
+      "SourceSha256": "f2ef4501c3c882fb9f599cf2fd181f8b1076522119272efd6b65da202fb8f1b6",
       "Description": "Provides a physical 3D workspace",
       "Extends": "WorldRoot",
       "Abstract": false,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -5008,6 +5894,28 @@
           "WriteLevel": "Never",
           "Category": "Camera",
           "Editable": false
+        },
+        {
+          "Name": "CurrentSpatialRegion",
+          "Description": "SpatialRegion shown by the main camera. Leave unset for the ordinary Workspace.",
+          "Type": "t.Optional(t.Instance(\"SpatialRegion\"))",
+          "Unmodified": "std::nullopt",
+          "OverrideRead": "GetCurrentSpatialRegion",
+          "OverrideWrite": "SetCurrentSpatialRegion",
+          "Serializable": false,
+          "Replicated": false,
+          "Category": "Camera"
+        },
+        {
+          "Name": "Terrain",
+          "Description": "The world-owned terrain object.",
+          "Type": "t.Instance(\"Terrain\")",
+          "Unmodified": "nullptr",
+          "OverrideRead": "GetTerrain",
+          "Writable": false,
+          "WriteLevel": "Never",
+          "Category": "World",
+          "Editable": false
         }
       ],
       "Methods": [],
@@ -5017,10 +5925,12 @@
       "Name": "WorldRoot",
       "Kind": "Class",
       "Source": "assets/classes/WorldRoot.luau",
-      "SourceSha256": "197cba029075ed325a1b142e29f442bcb26b26e4edb3e8eb193aae20e5f9be5c",
+      "SourceSha256": "8e246ff69adc3571b5a9fc55955dbf59cfa7004c616373ff4e329b64989a8383",
       "Description": "Abstract class for a physical 3D world.",
       "Extends": "Instance",
       "Abstract": true,
+      "Since": "0.1.0",
+      "DefaultOverrides": "{}",
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
@@ -5036,13 +5946,13 @@
           "Name": "BoxCast",
           "Description": "Sweeps an oriented box along Direction.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Size: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Size: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         },
         {
           "Name": "CapsuleCast",
           "Description": "Sweeps a capsule along Direction. Height includes both caps; the local axis is Y.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         },
         {
           "Name": "GetDeformableInfo",
@@ -5060,19 +5970,19 @@
           "Name": "GetPartsInBox",
           "Description": "Returns overlaps for an oriented box, with bounded immutable results.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Size: Vector3, Params: RaycastParams?, MaxResults: number?) -> { Parts: {BasePart}, Truncated: boolean }"
+          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Size: Vector3, Params: RaycastParams?, MaxResults: number?) -> { Parts: {BasePart}, Truncated: boolean, Terrain: Terrain?, BlockGrids: {BlockGrid}?, GridCells: {{ Grid: BlockGrid, Cell: Vector3, Revision: string }}? }"
         },
         {
           "Name": "GetPartsInCapsule",
           "Description": "Returns overlaps for a local-Y capsule; Height includes both caps.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Params: RaycastParams?, MaxResults: number?) -> { Parts: {BasePart}, Truncated: boolean }"
+          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Params: RaycastParams?, MaxResults: number?) -> { Parts: {BasePart}, Truncated: boolean, Terrain: Terrain?, BlockGrids: {BlockGrid}?, GridCells: {{ Grid: BlockGrid, Cell: Vector3, Revision: string }}? }"
         },
         {
           "Name": "GetPartsInSphere",
           "Description": "Returns collidable overlapping parts in stable identity order with explicit truncation; MaxResults is 1 through 256.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Params: RaycastParams?, MaxResults: number?) -> { Parts: {BasePart}, Truncated: boolean }"
+          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Params: RaycastParams?, MaxResults: number?) -> { Parts: {BasePart}, Truncated: boolean, Terrain: Terrain?, BlockGrids: {BlockGrid}?, GridCells: {{ Grid: BlockGrid, Cell: Vector3, Revision: string }}? }"
         },
         {
           "Name": "GetSoftBodyStepInfo",
@@ -5090,13 +6000,96 @@
           "Name": "Raycast",
           "Description": "Casts a bounded rigid-physics ray whose Direction magnitude is its maximum distance.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+        },
+        {
+          "Name": "RequestCollisionArea",
+          "Description": "Holds an observation of applied collision for this world in an authorized running server Script. Each Script execution owns its handles. Seconds defaults to five.",
+          "AsLuau": true,
+          "LuauSignature": "(self: WorldRoot, Minimum: Vector3, Maximum: Vector3, Seconds: number?, Priority: (\"Background\" | \"Normal\" | \"Interactive\")?) -> ({ GetStatus: (self: unknown) -> { Life: \"Active\" | \"Released\" | \"Expired\" | \"Stale\", Collision: \"Pending\" | \"Ready\" | \"Unavailable\", Revision: string }, SetArea: (self: unknown, Minimum: Vector3, Maximum: Vector3) -> boolean, SetPriority: (self: unknown, Priority: \"Background\" | \"Normal\" | \"Interactive\") -> boolean, Renew: (self: unknown, Seconds: number) -> boolean, Release: (self: unknown) -> () }?, string?)"
         },
         {
           "Name": "SphereCast",
           "Description": "Sweeps a sphere; Direction magnitude is distance. Initial overlaps are ignored.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+        }
+      ],
+      "Signals": []
+    },
+    {
+      "Name": "WorldSaveService",
+      "Kind": "Service",
+      "Source": "assets/services/WorldSaveService.luau",
+      "SourceSha256": "619d9689c40e96f607507744612096142999b5e4be35b47ebc3c3ca35daaddfb",
+      "Description": "Manages world slots in the local project profile.",
+      "Extends": "Instance",
+      "Abstract": false,
+      "Since": "0.9.0",
+      "DefaultOverrides": "{}",
+      "ServicePolicy": "Default",
+      "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
+      "Properties": [],
+      "Methods": [
+        {
+          "Name": "AdoptCompatibility",
+          "AsLuau": true,
+          "Description": "Adopts the current baseline only when the trusted package explicitly accepts the exact previous baseline. Does not transform saved data.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string, ExpectedBaseline: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Create",
+          "AsLuau": true,
+          "Description": "Commits a world slot with an optional seed.",
+          "LuauSignature": "(self: WorldSaveService, Options: {Name: string, Seed: string?}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Delete",
+          "AsLuau": true,
+          "Description": "Marks an inactive world deleted while retaining its recoverable data. Does not reclaim disk space.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "GetCurrentWorld",
+          "AsLuau": true,
+          "Description": "Reads the selected save in authoritative gameplay.",
+          "LuauSignature": "(self: WorldSaveService) -> { Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string }"
+        },
+        {
+          "Name": "List",
+          "AsLuau": true,
+          "Description": "Lists saved worlds, compatibility and recovery state. Migrating slots expose an opaque RecoveryId and cannot start until native maintenance resolves them.",
+          "LuauSignature": "(self: WorldSaveService, Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "ListDeleted",
+          "AsLuau": true,
+          "Description": "Lists recoverable deleted worlds by their original identities.",
+          "LuauSignature": "(self: WorldSaveService, Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Rename",
+          "AsLuau": true,
+          "Description": "Atomically renames a stable world slot.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string, Name: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "ResolveCreate",
+          "AsLuau": true,
+          "Description": "Reads a world slot after an uncertain create outcome.",
+          "LuauSignature": "(self: WorldSaveService, RecoveryId: string) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Restore",
+          "AsLuau": true,
+          "Description": "Restores a deleted slot by its original identity.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "UpdateMetadata",
+          "AsLuau": true,
+          "Description": "Atomically replaces up to 16 scalar metadata fields and an optional preview asset reference.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string, Metadata: {[string]: boolean | number | string}, Preview: string?}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
         }
       ],
       "Signals": []
@@ -5252,7 +6245,8 @@
       "Path": "include/gargantuan/audio/AudioBackend.hpp",
       "Types": [
         "AudioBackendMetrics",
-        "IAudioBackend"
+        "IAudioBackend",
+        "IAudioOutput"
       ]
     },
     {
@@ -5265,6 +6259,135 @@
         "Impl",
         "SemanticSpatialResolver",
         "Sound"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Assembly.hpp",
+      "Types": [
+        "AssemblyProjection",
+        "Instance",
+        "WorldRoot"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/AssetAudience.hpp",
+      "Types": [
+        "Field"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Assets.hpp",
+      "Types": [
+        "AssetService",
+        "ResolvedBlockAssets"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Edit.hpp",
+      "Types": [
+        "BindingDelta",
+        "BindingEdit",
+        "CellDelta",
+        "EditRequest",
+        "GridTransferEdit",
+        "MotionEdit",
+        "Patch"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Field.hpp",
+      "Types": [
+        "Block",
+        "Candidate",
+        "Catalog",
+        "Cell",
+        "CellOrder",
+        "CellState",
+        "ChannelData",
+        "ChannelKind",
+        "ChannelSpec",
+        "ChannelState",
+        "DataProfile",
+        "Entry",
+        "Field",
+        "Leaf",
+        "Link",
+        "LinkOrder",
+        "PackedStateWrite",
+        "PackedWrite",
+        "Region",
+        "ReplicaCoverage",
+        "ReplicaPageRange",
+        "ReplicaPages",
+        "StateChange",
+        "Transfer",
+        "ValueWrite",
+        "Write"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Geometry.hpp",
+      "Types": [
+        "AssetBinding",
+        "Definition",
+        "Face",
+        "Geometry",
+        "Piece",
+        "PieceKind",
+        "ResolvedBlockAssets",
+        "ResourcePin",
+        "Shape",
+        "UV"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Momentum.hpp",
+      "Types": [
+        "RigidMass",
+        "RigidVelocity"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Persistence.hpp",
+      "Types": [
+        "Segment",
+        "SegmentCapture",
+        "SegmentManifest",
+        "SegmentRequirements"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Picking.hpp",
+      "Types": [
+        "CellHit"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/RuntimeHandles.hpp",
+      "Types": [
+        "Handle",
+        "HandleSet"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Transfer.hpp",
+      "Types": [
+        "GridLattice",
+        "TransferFields",
+        "TransferMotion"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/Traversal.hpp",
+      "Types": [
+        "Adjacency",
+        "Filter",
+        "Offset",
+        "Page",
+        "PageStatus",
+        "Traversal",
+        "TraversalOptions",
+        "ValueTest"
       ]
     },
     {
@@ -5295,6 +6418,15 @@
       ]
     },
     {
+      "Path": "include/gargantuan/classes/BlockGrid.hpp",
+      "Types": [
+        "AssetService",
+        "BlockGrid",
+        "BlockGridTransferStamp",
+        "MutationGateway"
+      ]
+    },
+    {
       "Path": "include/gargantuan/classes/Camera.hpp",
       "Types": [
         "Camera"
@@ -5307,6 +6439,8 @@
         "CharacterMotionRequest",
         "CharacterMotionResult",
         "CharacterMotionSource",
+        "SpatialTransferAdapters",
+        "SpatialTransferFrame",
         "WorldRoot"
       ]
     },
@@ -5327,7 +6461,10 @@
       "Types": [
         "AssetService",
         "DataModel",
-        "ScopedAuthoritativeRevisionDeferral"
+        "DefaultNetworkSpatialProfile",
+        "PackageBuilder",
+        "ScopedAuthoritativeRevisionDeferral",
+        "SpatialRegion"
       ]
     },
     {
@@ -5429,7 +6566,8 @@
       "Types": [
         "DataModel",
         "Instance",
-        "StackValue"
+        "StackValue",
+        "WorldRoot"
       ]
     },
     {
@@ -5559,7 +6697,9 @@
     {
       "Path": "include/gargantuan/classes/Script.hpp",
       "Types": [
+        "GameplayResumeBudget",
         "Script",
+        "ScriptSecurityContext",
         "ScriptStatus"
       ]
     },
@@ -5602,9 +6742,24 @@
       ]
     },
     {
+      "Path": "include/gargantuan/classes/SpatialRegion.hpp",
+      "Types": [
+        "SpatialRegion"
+      ]
+    },
+    {
       "Path": "include/gargantuan/classes/SpotLight.hpp",
       "Types": [
         "SpotLight"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/classes/Terrain.hpp",
+      "Types": [
+        "Field",
+        "Terrain",
+        "Workspace",
+        "WorldRoot"
       ]
     },
     {
@@ -5669,12 +6824,30 @@
       "Path": "include/gargantuan/classes/WorldRoot.hpp",
       "Types": [
         "AssetService",
+        "BlockGrid",
+        "BlockGridParticipant",
+        "BlockGridWorldState",
         "CFrameDirtyCallbackProfile",
+        "ChunkPublicationCandidate",
         "DynamicReadbackPolicy",
         "DynamicReadbackRecord",
+        "EditStatus",
+        "Field",
+        "GameSession",
+        "GridCell",
+        "GridCollisionInfo",
         "LocalLight",
         "OverlapResult",
+        "PhysicsStage",
         "ReflectionProbe",
+        "RenderCameraInput",
+        "RenderState",
+        "Terrain",
+        "TerrainMaterialPalette",
+        "TerrainMutation",
+        "TerrainRuntime",
+        "TerrainTicketInfo",
+        "TerrainTickets",
         "WorldRaycastResult",
         "WorldRoot",
         "WorldRootTestAccess"
@@ -5851,10 +7024,15 @@
       "Path": "include/gargantuan/editor/EditorHost.hpp",
       "Types": [
         "AnimationPreviewJob",
+        "EditViewportSource",
         "EditorHost",
+        "EditorNodeDevelopmentPersistence",
+        "GridClipboardState",
         "GuiPreviewState",
         "PackageJob",
+        "PresentedEditFrame",
         "SemanticSpatialResolver",
+        "TerrainAuthoringState",
         "Workspace"
       ]
     },
@@ -5866,7 +7044,8 @@
         "EditorViewportFrame",
         "EditorViewportPick",
         "EditorViewportRenderer",
-        "SDLRendererMetrics"
+        "SDLRendererMetrics",
+        "WorldRoot"
       ]
     },
     {
@@ -5881,11 +7060,24 @@
     {
       "Path": "include/gargantuan/editor/PlaySession.hpp",
       "Types": [
+        "ApplicationPresentation",
+        "ExecutionProfile",
+        "IAudioOutput",
         "IPersistenceProvider",
+        "Phase",
+        "PlayApplication",
         "PlayDiagnostic",
+        "PlayExecutionDiagnostics",
+        "PlayRootDebugPause",
+        "PlayScriptBinding",
+        "PlayScriptFailureLocation",
+        "PlayScriptSources",
         "PlaySession",
         "PlaySessionId",
-        "PlaySessionState"
+        "PlaySessionState",
+        "PlayStreamingDiagnostics",
+        "SimulationTimeline",
+        "WorldStorage"
       ]
     },
     {
@@ -5946,7 +7138,9 @@
     {
       "Path": "include/gargantuan/filesystem/Project.hpp",
       "Types": [
+        "DurableTerrainState",
         "PersistenceSnapshot",
+        "PreparedGame",
         "Project"
       ]
     },
@@ -6006,13 +7200,15 @@
       "Types": [
         "AnimationRuntime",
         "DataModel",
+        "GuiApplicationFrame",
         "GuiObject",
         "GuiPointerAction",
         "GuiPointerInput",
         "GuiRuntime",
         "GuiRuntimeMode",
         "Impl",
-        "RenderPublisher"
+        "RenderPublisher",
+        "ScreenGui"
       ]
     },
     {
@@ -6041,7 +7237,9 @@
         "Instance",
         "LuaSourceContainer",
         "Player",
-        "PlayerGui"
+        "PlayerGui",
+        "ScreenGui",
+        "StarterGuiTemplate"
       ]
     },
     {
@@ -6096,6 +7294,19 @@
       ]
     },
     {
+      "Path": "include/gargantuan/network/BlockGridStream.hpp",
+      "Types": [
+        "GridReplicaContent",
+        "GridReuseRange",
+        "GridStreamKind",
+        "GridStreamMessage",
+        "GridStreamReceiver",
+        "GridStreamScope",
+        "GridTransferFence",
+        "Result"
+      ]
+    },
+    {
       "Path": "include/gargantuan/network/CharacterNetwork.hpp",
       "Types": [
         "AuthoritativeCharacterNetwork",
@@ -6146,6 +7357,13 @@
       ]
     },
     {
+      "Path": "include/gargantuan/network/GameAdmission.hpp",
+      "Types": [
+        "GameAdmissionRequest",
+        "IGameAdmissionProvider"
+      ]
+    },
+    {
       "Path": "include/gargantuan/network/GameNetworkingSocketsTransport.hpp",
       "Types": [
         "GameNetworkingSocketsTransport",
@@ -6159,7 +7377,9 @@
         "DataModel",
         "Engine",
         "GameSession",
+        "GameSessionAdmissionMode",
         "GameSessionConfiguration",
+        "GameSessionLifecycleCounts",
         "GameSessionMetrics",
         "GameSessionPeerIdentity",
         "GameSessionRole",
@@ -6167,12 +7387,14 @@
         "GameSessionTestAccess",
         "Implementation",
         "LuaSourceContainer",
-        "Player"
+        "Player",
+        "TerrainSessionData"
       ]
     },
     {
       "Path": "include/gargantuan/network/GameSessionProtocol.hpp",
       "Types": [
+        "GameSessionAuthenticatedClientHello",
         "GameSessionClientHello",
         "GameSessionClientReady",
         "GameSessionMessageKind",
@@ -6365,7 +7587,8 @@
         "PeerRelevanceSelection",
         "ReplicationRelevance",
         "ReplicationRelevanceConfiguration",
-        "ReplicationRelevanceMetrics"
+        "ReplicationRelevanceMetrics",
+        "SpatialStagingGrant"
       ]
     },
     {
@@ -6415,9 +7638,50 @@
       ]
     },
     {
+      "Path": "include/gargantuan/network/SpatialTransfer.hpp",
+      "Types": [
+        "BasePart",
+        "SpatialAppliedBinding",
+        "SpatialTransferAdapters",
+        "SpatialTransferFrame",
+        "SpatialTransferPhase",
+        "SpatialTransferReplica",
+        "SpatialTransferReservations",
+        "SpatialTransferScope",
+        "SpatialTransferServer",
+        "SpatialTransferStatus",
+        "SpatialTransferStep",
+        "SpatialWireProvider",
+        "State",
+        "Table",
+        "WorldRoot"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/network/SpatialTransferProtection.hpp",
+      "Types": [
+        "DataModel",
+        "Instance",
+        "Player",
+        "SpatialTransferProtection",
+        "SpatialTransferTicket"
+      ]
+    },
+    {
       "Path": "include/gargantuan/network/Statistics.hpp",
       "Types": [
         "NetworkStatistics"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/network/TerrainSession.hpp",
+      "Types": [
+        "ArtifactRange",
+        "TerrainFragmentView",
+        "TerrainSessionData",
+        "TerrainSessionWindow",
+        "TerrainWindowIdentity",
+        "TerrainWindowOffer"
       ]
     },
     {
@@ -6438,8 +7702,10 @@
       "Types": [
         "ContentUnit",
         "DataModel",
+        "DistributedPlayerCapture",
         "GamePayload",
         "LuaSourceContainer",
+        "PackageAudience",
         "PackageBuildRequest",
         "PackageBuildResult",
         "PackageBuilder",
@@ -6451,10 +7717,45 @@
         "PackageInspection",
         "PackagePhase",
         "PackagePhaseTiming",
+        "PackageRuntimeLoadMode",
         "PackageSizeBreakdown",
         "Project",
+        "RuntimeDistributionAdmission",
+        "RuntimeDistributionCodeCatalog",
         "RuntimePackagePayload",
-        "RuntimeSchemaRegistry"
+        "RuntimeSchemaRegistry",
+        "RuntimeScriptCode"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/packaging/RuntimeDistribution.hpp",
+      "Types": [
+        "BaseFilesystem",
+        "RuntimeDistributionDiagnostics",
+        "RuntimeDistributionError",
+        "RuntimeDistributionKeyAccess",
+        "RuntimeDistributionPlan",
+        "RuntimeDistributionPreset",
+        "RuntimeDistributionRepresentation",
+        "RuntimeDistributionRequest",
+        "RuntimeDistributionScript",
+        "RuntimeDistributionTarget"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/packaging/RuntimePackageCrypto.hpp",
+      "Types": [
+        "IRuntimePackageKeyProvider",
+        "IRuntimePackageSigner",
+        "IRuntimePackageTrustProvider",
+        "RuntimePackageCryptoStatus",
+        "RuntimePackageKeyRequest",
+        "RuntimePackageKeyScope",
+        "RuntimePackagePlaintext",
+        "RuntimePackageProvisionedSecurity",
+        "RuntimePackageProvisioningMode",
+        "RuntimePackageProvisioningUse",
+        "RuntimePackageSecret"
       ]
     },
     {
@@ -6467,6 +7768,7 @@
     {
       "Path": "include/gargantuan/persistence/PersistenceProvider.hpp",
       "Types": [
+        "ILocalMutationReceipts",
         "IPersistenceProvider",
         "PersistenceCapabilities",
         "PersistenceComparison",
@@ -6512,6 +7814,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/physics/PhysicsTriangleMesh.hpp",
+      "Types": [
+        "PhysicsTriangleMesh"
+      ]
+    },
+    {
       "Path": "include/gargantuan/physics/PhysicsTypes.hpp",
       "Types": [
         "PhysicsBodyDesc",
@@ -6525,8 +7833,10 @@
         "PhysicsConstraintKind",
         "PhysicsContactEvent",
         "PhysicsContactPhase",
+        "PhysicsConvexChild",
         "PhysicsKinematicMotionRequest",
         "PhysicsKinematicMotionResult",
+        "PhysicsMassProperties",
         "PhysicsOperationResult",
         "PhysicsOperationStatus",
         "PhysicsQueryFilter",
@@ -6538,7 +7848,6 @@
         "PhysicsShapeKind",
         "PhysicsStepConfig",
         "PhysicsStepResult",
-        "PhysicsTriangleMesh",
         "PhysicsWorldConfig"
       ]
     },
@@ -6569,6 +7878,21 @@
         "SoftBodyStepProfile",
         "SoftBodyStepResult",
         "SoftBodyWorldLimits"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/platform/CreatorPlatform.hpp",
+      "Types": [
+        "CreatorPlatformCapabilities",
+        "ICreatorPlatformProvider",
+        "PlatformAction",
+        "PlatformContent",
+        "PlatformLobby",
+        "PlatformOperation",
+        "PlatformRequest",
+        "PlatformResult",
+        "PlatformStructure",
+        "StructureCell"
       ]
     },
     {
@@ -6606,6 +7930,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/platform/SteamCreatorPlatform.hpp",
+      "Types": [
+        "SteamCreatorPlatformConfiguration"
+      ]
+    },
+    {
       "Path": "include/gargantuan/reflection/Enums.hpp",
       "Types": [
         "gargantuan",
@@ -6615,6 +7945,12 @@
     {
       "Path": "include/gargantuan/reflection/InstanceClassRegistry.hpp",
       "Types": []
+    },
+    {
+      "Path": "include/gargantuan/reflection/PreRunCollection.hpp",
+      "Types": [
+        "PreRunChunk"
+      ]
     },
     {
       "Path": "include/gargantuan/reflection/PreRunRegistration.hpp",
@@ -6630,6 +7966,7 @@
     {
       "Path": "include/gargantuan/reflection/RuntimeSchema.hpp",
       "Types": [
+        "ClassNameHash",
         "CustomSubclassPolicy",
         "Instance",
         "RuntimeSchemaRegistry",
@@ -6664,6 +8001,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/ApplicationDisplay.hpp",
+      "Types": [
+        "ApplicationDisplay"
+      ]
+    },
+    {
       "Path": "include/gargantuan/render/FilamentRenderer.hpp",
       "Types": [
         "FilamentFrameMetrics",
@@ -6677,6 +8020,12 @@
         "Mesh",
         "UIVertex",
         "Vertex"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/render/PlayerGraphicsOverlay.hpp",
+      "Types": [
+        "PlayerGraphicsOverlay"
       ]
     },
     {
@@ -6719,8 +8068,11 @@
         "AssetService",
         "AttachmentMesh",
         "Camera",
+        "DataModel",
+        "Page",
         "PublishedAssetMesh",
         "PublishedDeformable",
+        "PublishedGrid",
         "PublishedSky",
         "PublishedTexture",
         "RenderCameraInput",
@@ -6758,6 +8110,7 @@
         "RenderMaterialState",
         "RenderMaterialTextureSlot",
         "RenderMeshCreate",
+        "RenderMeshDomain",
         "RenderMeshIdentity",
         "RenderMeshIdentityHash",
         "RenderMeshRemove",
@@ -6786,6 +8139,7 @@
         "RenderUiVertex",
         "RenderUpdateDomain",
         "RenderVertex",
+        "RenderViewportGeometry",
         "RenderViewportObject",
         "RenderViewportScene",
         "alignas"
@@ -6822,6 +8176,49 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/SpatialViewportCapture.hpp",
+      "Types": [
+        "AnimationRuntime",
+        "SpatialRegion",
+        "SpatialViewportCapture",
+        "State",
+        "ViewportFrame"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/ApplicationPresentation.hpp",
+      "Types": [
+        "ApplicationPresentation",
+        "AudioRuntime",
+        "IAudioOutput",
+        "InputService",
+        "OwnedConnection",
+        "RunService",
+        "Script",
+        "ScriptEngine",
+        "SignalConnection"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/ApplicationSession.hpp",
+      "Types": [
+        "ApplicationPresentation",
+        "ApplicationSession",
+        "DataModel",
+        "IPersistenceProvider",
+        "Instance",
+        "Operation",
+        "SessionAdmissionFailure",
+        "SessionCommand",
+        "SessionFailure",
+        "SessionInvitation",
+        "SessionListing",
+        "SessionSnapshot",
+        "WorldInUse",
+        "lua_State"
+      ]
+    },
+    {
       "Path": "include/gargantuan/runtime/AttributeValidation.hpp",
       "Types": []
     },
@@ -6830,9 +8227,11 @@
       "Types": [
         "AttributeTransactionChange",
         "AuthoritativeTransactionHistory",
+        "BlockGridTransactionChange",
         "CommittedTransaction",
         "DataModel",
         "ExtensionTransactionChange",
+        "GridTransferHistory",
         "OpenTransaction",
         "PropertyTransactionChange",
         "ReparentTransactionChange",
@@ -6878,6 +8277,16 @@
       ]
     },
     {
+      "Path": "include/gargantuan/runtime/CreatorPlatformRuntime.hpp",
+      "Types": [
+        "ApplicationPresentation",
+        "CreatorPlatformRuntime",
+        "Instance",
+        "State",
+        "lua_State"
+      ]
+    },
+    {
       "Path": "include/gargantuan/runtime/DataModelRoot.hpp",
       "Types": [
         "DataModel",
@@ -6888,6 +8297,7 @@
       "Path": "include/gargantuan/runtime/EngineProviderConfiguration.hpp",
       "Types": [
         "EngineProviderConfiguration",
+        "IAudioOutput",
         "IEntitlementProvider",
         "IPersistenceProvider"
       ]
@@ -6921,6 +8331,7 @@
       "Path": "include/gargantuan/runtime/MutationGateway.hpp",
       "Types": [
         "AddTagCommand",
+        "CancelTerrainEditCommand",
         "CreateObjectCommand",
         "DestroyObjectCommand",
         "DuplicateObjectCommand",
@@ -6936,6 +8347,8 @@
         "RemoveTagCommand",
         "ReparentObjectCommand",
         "RestoreSubtreeCommand",
+        "SubmitBlockGridEditCommand",
+        "SubmitTerrainEditCommand",
         "UpdateAttributeCommand",
         "UpdateExtensionPropertyCommand",
         "UpdatePropertyCommand",
@@ -6952,6 +8365,20 @@
         "Instance",
         "ObjectId",
         "ObjectRegistry"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/PlayerSettings.hpp",
+      "Types": [
+        "PlayerDisplayInfo",
+        "PlayerDisplayProvider",
+        "PlayerDisplaySettings",
+        "PlayerFrameTiming",
+        "PlayerGraphicsSettings",
+        "PlayerSettings",
+        "PlayerSettingsCapabilities",
+        "PlayerSettingsRuntime",
+        "PlayerSimulationCadence"
       ]
     },
     {
@@ -6984,16 +8411,53 @@
       ]
     },
     {
+      "Path": "include/gargantuan/runtime/SessionSnapshot.hpp",
+      "Types": [
+        "SessionSnapshot"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/SimulationTimeline.hpp",
+      "Types": [
+        "Hold",
+        "SimulationTimeline"
+      ]
+    },
+    {
       "Path": "include/gargantuan/runtime/Snapshot.hpp",
       "Types": [
         "Instance",
         "Snapshot",
+        "SnapshotAudience",
         "SnapshotCustomClassState",
         "SnapshotExtensionState",
         "SnapshotLoadProfile",
         "SnapshotLoadResult",
         "SnapshotObject",
         "SnapshotParseResult"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/SpatialDestination.hpp",
+      "Types": [
+        "SpatialCollisionProvider",
+        "SpatialDestinationBounds",
+        "SpatialDestinationReceipt",
+        "SpatialInstalledCollider",
+        "SpatialMovementProfile",
+        "SpatialMovementRequest",
+        "SpatialProviderReceipt"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/SpatialDomainMember.hpp",
+      "Types": [
+        "CFrame",
+        "Instance",
+        "SpatialDomainMember",
+        "SpatialRegion",
+        "State",
+        "WorldRoot"
       ]
     },
     {
@@ -7007,6 +8471,24 @@
         "SpatialRegionQueryScratch",
         "SpatialRegionQueryVolume",
         "SpatialRegionStatus"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/SpatialResidency.hpp",
+      "Types": [
+        "SpatialCollisionCondition",
+        "SpatialCollisionLease",
+        "SpatialCollisionQueue",
+        "SpatialCollisionSnapshot",
+        "SpatialCollisionWork",
+        "SpatialDemandPriority",
+        "SpatialDemandStatistics",
+        "SpatialLeaseLife",
+        "SpatialRequestFailure",
+        "SpatialResidencyAudience",
+        "State",
+        "WorldRoot",
+        "lua_State"
       ]
     },
     {
@@ -7068,8 +8550,30 @@
       ]
     },
     {
+      "Path": "include/gargantuan/runtime/WorldCatalog.hpp",
+      "Types": [
+        "ApplicationPreferences",
+        "Phase",
+        "WorldCatalog",
+        "WorldCatalogAction",
+        "WorldCatalogResult",
+        "WorldSlot",
+        "lua_State"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/WorldMigration.hpp",
+      "Types": [
+        "WorldMigrationConfiguration",
+        "WorldMigrationPlan",
+        "WorldMigrationResult"
+      ]
+    },
+    {
       "Path": "include/gargantuan/scripting/ExecutionBudget.hpp",
-      "Types": []
+      "Types": [
+        "GameplayResumeBudget"
+      ]
     },
     {
       "Path": "include/gargantuan/scripting/ModuleResolution.hpp",
@@ -7083,12 +8587,29 @@
       "Types": []
     },
     {
+      "Path": "include/gargantuan/scripting/RootScriptDebug.hpp",
+      "Types": [
+        "RootScriptDebugTurn"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/scripting/RuntimeScriptCode.hpp",
+      "Types": [
+        "LuaSourceContainer",
+        "RuntimeScriptCode",
+        "RuntimeScriptCompilation",
+        "RuntimeScriptDiagnostics"
+      ]
+    },
+    {
       "Path": "include/gargantuan/scripting/ScriptEngine.hpp",
       "Types": [
+        "ApplicationPresentation",
         "IPersistenceProvider",
         "ModuleScript",
         "PersistenceRuntime",
         "RemoteFunction",
+        "RootDebugState",
         "Script",
         "ScriptEngine",
         "SignalConnection",
@@ -7183,6 +8704,12 @@
         "InputContext",
         "InputService",
         "UserInputService"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/services/ApplicationService.hpp",
+      "Types": [
+        "ApplicationService"
       ]
     },
     {
@@ -7289,6 +8816,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/services/SessionService.hpp",
+      "Types": [
+        "SessionService"
+      ]
+    },
+    {
       "Path": "include/gargantuan/services/StarterGui.hpp",
       "Types": [
         "StarterGui"
@@ -7319,7 +8852,105 @@
     {
       "Path": "include/gargantuan/services/Workspace.hpp",
       "Types": [
+        "ServiceProvider",
+        "Terrain",
         "Workspace"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/services/WorldSaveService.hpp",
+      "Types": [
+        "WorldSaveService"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/ActiveChunkRegistry.hpp",
+      "Types": [
+        "ActiveChunkRegistry",
+        "ChunkWorkTicket",
+        "KeyHash"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/ChunkCodec.hpp",
+      "Types": [
+        "ChunkCodecError",
+        "DecodedChunk"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/DomainTerrainBindings.hpp",
+      "Types": []
+    },
+    {
+      "Path": "include/gargantuan/terrain/Field.hpp",
+      "Types": [
+        "BoxBrush",
+        "BrickStorageMode",
+        "BrushMode",
+        "ChangedChunk",
+        "ChunkInfo",
+        "ChunkVersion",
+        "CommitResult",
+        "CommittedFieldCapture",
+        "Entry",
+        "Field",
+        "FieldError",
+        "FieldLimits",
+        "FieldStats",
+        "Page",
+        "PreparedEdit",
+        "SampleWrite",
+        "Snapshot",
+        "SnapshotLease",
+        "SphereBrush"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/Manifest.hpp",
+      "Types": [
+        "TerrainArtifactDigest",
+        "TerrainChunkRef",
+        "TerrainDatasetId",
+        "TerrainManifest",
+        "TerrainManifestError"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/Persistence.hpp",
+      "Types": [
+        "TerrainArtifact",
+        "TerrainArtifactId",
+        "TerrainArtifactPurpose",
+        "TerrainCapture",
+        "TerrainCaptureIndex",
+        "TerrainCapturedChunk",
+        "TerrainPersistenceError",
+        "TerrainPersistenceLimits"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/Surface.hpp",
+      "Types": [
+        "CollisionSurfaceMesh",
+        "CollisionSurfacePolicy",
+        "SurfaceInput",
+        "SurfaceLimits",
+        "SurfaceMesh",
+        "SurfacePoint",
+        "SurfaceStatus",
+        "SurfaceVertex"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/Types.hpp",
+      "Types": [
+        "ChunkKey",
+        "GridSpec",
+        "Sample",
+        "SampleBox",
+        "SamplePoint",
+        "WorldPoint"
       ]
     }
   ]

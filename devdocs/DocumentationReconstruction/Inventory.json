@@ -189,14 +189,40 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "cmake/notices/MC33.txt",
+      "Purpose": "MC33++ v5.4 pattern data and case selection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "cmake/notices/MSVC-Runtime.txt",
-      "Purpose": "Microsoft Visual C++ Runtime",
+      "Purpose": "Windows prerequisite for this Gargantuan game or dedicated server",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "49f6b7c5efd97bea4e10d80cbfecee69c3a6ab42",
         "Date": "2026-08-24T23:58:32-04:00",
         "Subject": "Implement standalone packaging foundation"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/OpenSSL3.txt",
+      "Purpose": "OpenSSL 3.x",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],
@@ -214,6 +240,32 @@
         "Date": "2026-09-02T08:54:11-04:00",
         "Subject": "Integrate production Character game sessions"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/Steamworks.txt",
+      "Purpose": "This optional runtime includes the Steamworks API redistributable from Valve.",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/Unicode-Data.txt",
+      "Purpose": "UNICODE LICENSE V3",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],
@@ -434,6 +486,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/ApplicationProfiles.md",
+      "Purpose": "Local application profiles and world management",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/AssetCollisionFoundation2B.md",
       "Purpose": "Asset Foundation 2B: canonical mesh collision",
       "LastMeaningfulUpdate": {
@@ -585,7 +653,24 @@
         "src/runtime/SemanticSpatialResolver.cpp",
         "src/services/AudioMixService.cpp",
         "tests/AudioFoundationBenchmark.cpp",
-        "tests/AudioFoundationTests.cpp"
+        "tests/AudioFoundationTests.cpp",
+        "tests/StandalonePackageAudio.md"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/AuthenticatedSpatialSessions.md",
+      "Purpose": "Authenticated spatial session candidate",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandaloneAuthenticatedSpatial.md"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -688,6 +773,19 @@
         "src/network/Scheduler.cpp",
         "tests/ReplicationBenchmark.cpp",
         "tests/ReplicationTests.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/BlockGridStorage.md",
+      "Purpose": "Native BlockGrid cell field and binary dataset",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/blockgrid/gameplay/PoweredGate.luau"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -1220,10 +1318,13 @@
         "Subject": "Compose Input Actions and Script bindings with spatial streaming"
       },
       "RelevantSourceSubsystem": [
+        "cmake/ClangSanitizerPaths.cmake",
         "cmake/GameNetworkingSockets.cmake",
         "cmake/gns/vcpkg.json",
         "src/TraceEvent/Parsers/KernelTraceEventParser.cs",
         "src/libraries/System.Diagnostics.Process/src/System/Diagnostics/Process.Windows.cs",
+        "src/video/...",
+        "tests/ClangSanitizerPaths.py",
         "tests/Foundation3LCoreAcceptance20261021.json",
         "tests/Foundation3LFinalAcceptance.md",
         "tools/classgen",
@@ -1237,6 +1338,26 @@
       "ObsoleteTermMentions": [
         "Filament"
       ]
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/CreatorPlatformProvider.md",
+      "Purpose": "Optional creator platform candidate",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/platform/CreatorPlatform.hpp",
+        "src/host/player/SessionDirectory.hpp",
+        "src/platform/CreatorPlatform.cpp",
+        "src/platform/SteamCreatorPlatform.cpp",
+        "src/runtime/CreatorPlatformRuntime.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
     },
     {
       "Path": "devdocs/CurrentArchitecture/CrossFoundationPackageSpatialIntegration.md",
@@ -1833,6 +1954,29 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/NativePlayerSettings.md",
+      "Purpose": "Native player settings candidate",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/runtime/PlayerSettings.hpp",
+        "src/host/player/StandalonePlayer.cpp",
+        "src/render/Renderer.cpp",
+        "src/runtime/ApplicationPresentation.cpp",
+        "src/services/ApplicationService.cpp",
+        "tests/PlayerSettingsTests.cpp",
+        "tests/StandalonePackageAudio.md",
+        "tests/StandalonePlayerSettings.md"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/NetworkSchedulerContract.md",
       "Purpose": "Network scheduler contract",
       "LastMeaningfulUpdate": {
@@ -2292,7 +2436,7 @@
       "Path": "devdocs/CurrentArchitecture/PlaySession.md",
       "Purpose": "Minimal local Play session",
       "LastMeaningfulUpdate": {
-        "Date": "2026-08-24",
+        "Date": "2026-11-28",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -2510,7 +2654,7 @@
       "Path": "devdocs/CurrentArchitecture/PreRunAuthoring.md",
       "Purpose": "Canonical PreRun source authoring",
       "LastMeaningfulUpdate": {
-        "Date": "2026-10-29",
+        "Date": "2026-11-27",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -2884,6 +3028,21 @@
       "StatusLabel": "Unverified",
       "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
       "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/RenderIndexStorage.md",
+      "Purpose": "Lossless renderer index storage",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
     },
     {
       "Path": "devdocs/CurrentArchitecture/RendererBackendBoundary.md",
@@ -3698,6 +3857,32 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/SpatialMovementAdmission.md",
+      "Purpose": "Native spatial collision demand and movement admission",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/SpatialQueryProviderFiltering.md",
+      "Purpose": "Spatial query provider filtering",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/SpatialRuntimeProjectionFoundation3K.md",
       "Purpose": "Spatial runtime projection foundation 3K",
       "LastMeaningfulUpdate": {
@@ -3800,6 +3985,60 @@
       "StatusLabel": "Unverified",
       "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
       "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/TerrainFoundation1.md",
+      "Purpose": "Terrain Foundation 1 implementation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/developing/editor-host.mdx"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/TerrainObject.md",
+      "Purpose": "Workspace terrain ownership and field reads",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/FoundationTests.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/TerrainResourceDiagnostics.md",
+      "Purpose": "Terrain resource admission diagnostics",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/TerrainTextureProjection.md",
+      "Purpose": "Opt-in Terrain texture projection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
     },
     {
       "Path": "devdocs/CurrentArchitecture/TrustedResidencyDemandFoundation3M.md",
@@ -3937,6 +4176,32 @@
         "src/scripting/ScriptEngine.cpp",
         "src/services/AssetService.cpp",
         "tests/PhysicsBackendTests.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain campaign provenance, independent review and integrity contract",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/DocumentationReconstruction/CreatorReference.md",
+      "Purpose": "Creator reference coverage",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tools/docs/GenerateReference.py"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain campaign provenance, independent review and integrity contract",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/DocumentationReconstruction/CreatorValidation.md",
+      "Purpose": "Creator reference validation and handoff",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -4241,6 +4506,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/FutureArchitecture/PreRunExplorerService.md",
+      "Purpose": "PreRun as an Explorer service",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/PreRunBootstrapTests.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/FutureArchitecture/PreparedPropertyCommitArchitecture.md",
       "Purpose": "Prepared property commit architecture",
       "LastMeaningfulUpdate": {
@@ -4375,6 +4653,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/FutureArchitecture/TerrainFoundation2.md",
+      "Purpose": "Terrain follow-on implementation assignment",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/FutureArchitecture/evidence/Foundation3LEgressStage1/Stage1Plan.md",
       "Purpose": "Foundation 3L egress Stage 1 diagnostic plan",
       "LastMeaningfulUpdate": null,
@@ -4406,6 +4697,112 @@
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
       "ProposedAction": "Preserve dated snapshot; route readers to reconstructed current references",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/Evidence.md",
+      "Purpose": "Experimental evidence and independent review",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/Examples.md",
+      "Purpose": "Four creator workflows",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/Inventory.md",
+      "Purpose": "Implementation inventory and reference engines",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/classes/SpatialRegion.luau",
+        "assets/services/AudioMixService.luau",
+        "assets/services/RunService.luau",
+        "include/gargantuan/network/GameAdmission.hpp",
+        "src/Engine.cpp",
+        "src/animation/AnimationRuntime.cpp",
+        "src/audio/AudioRuntime.cpp",
+        "src/classes/Script.cpp",
+        "src/classes/ViewportFrame.cpp",
+        "src/datatypes/Signal.cpp",
+        "src/editor/PlaySession.cpp",
+        "src/gui/GuiRuntime.cpp",
+        "src/host/player/JoinProof.hpp",
+        "src/host/player/PlayerHost.cpp",
+        "src/host/server/ServerHost.cpp",
+        "src/network/GameSession.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/Pause.md",
+      "Purpose": "What PauseGameplay suspends",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/README.md",
+      "Purpose": "Standalone application and gameplay lifecycle",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/Roadmap.md",
+      "Purpose": "Implementation and qualification gates",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Research/StandaloneLifecycle/Supervisor.md",
+      "Purpose": "Production supervisor prompt",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
       "ObsoleteTermMentions": []
     },
     {
@@ -4478,6 +4875,19 @@
       },
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/CreatorMaturityCampaign.md",
+      "Purpose": "Standalone and creator maturity campaign",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tools/evidence"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -4711,12 +5121,42 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GantriaUnifiedEngine.md",
+      "Purpose": "Gantria unified Engine integration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GasGameplayIntegration.md",
       "Purpose": "GAS Foundation 1 and Gameplay Foundation 7 integration",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/OrdinaryPhysicsAblations.md",
+      "Purpose": "Ordinary Workspace physics comparisons",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/PhysicsBackendTests.cpp",
+        "tests/SpatialConstructionStepAttribution.py",
+        "tests/SpatialConstructionStepProfile.py",
+        "tests/SpatialTransferTests.cpp",
+        "tests/terrain/TerrainCoordinatorTests.cpp"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -4912,6 +5352,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/RuntimeDistributionFoundation1.md",
+      "Purpose": "Runtime Distribution Foundation 1 qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/runtime-distribution-1/WindowsCryptoAsan.log",
+        "assets/runtime-distribution-1/WindowsCryptoRelease.log",
+        "assets/runtime-distribution-1/WindowsGsesCodec.log",
+        "tests/RuntimeDistributionQualification.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/RuntimeFoundation6Qualification.md",
       "Purpose": "Runtime Foundation 6 qualification",
       "LastMeaningfulUpdate": null,
@@ -4946,6 +5402,667 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/RuntimeReleaseLicensing.md",
+      "Purpose": "Player and Server release licensing",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tools/distribution/build_runtime_source.py",
+        "tools/distribution/release_inventory.py",
+        "tools/distribution/test_release_compliance.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialConstructionCampaign.md",
+      "Purpose": "Spatial Domains and BlockGrid production ledger",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/api/block-grid-and-spatial-domains.mdx",
+        "src/content/docs/developing/block-construction.mdx",
+        "tests/blockgrid/gameplay/SpatialCost.server.luau"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialConstructionPassiveTen.md",
+      "Purpose": "Ten-trial passive frame comparison",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/runtime/SpatialDomainMember.hpp",
+        "src/classes/WorldRoot.cpp",
+        "tests/SpatialConstructionOrdinaryFrames.py",
+        "tests/SpatialConstructionWholeStep.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialConstructionQualification.md",
+      "Purpose": "Spatial construction production qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "cmake/ClangSanitizerPaths.cmake",
+        "cmake/GameNetworkingSockets.cmake",
+        "cmake/gns/NativeEgressWorker.inc",
+        "cmake/gns/ReliableServiceFeedbackBridge.cpp",
+        "src/SDL.c",
+        "src/classes/Script.cpp",
+        "src/editor/EditorViewport.cpp",
+        "src/host/server/ServerHost.cpp",
+        "src/include/gargantuan/datatypes/Signal.hpp",
+        "src/player/PlayerMain.cpp",
+        "src/server/ServerMain.cpp",
+        "src/vendor/sdl/src/SDL.c",
+        "tests/ClangSanitizerPaths.py",
+        "tests/FoundationTests.cpp",
+        "tests/GameSessionTests.cpp",
+        "tests/GasDocumentTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialFinalStabilization.md",
+      "Purpose": "Spatial construction final acceptance register",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/editor/PlaySession.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialJointDomains.md",
+      "Purpose": "Joints across coincident spatial domains",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialCreatorTrial.py",
+        "tests/creator/spatial/JointDomains.server.luau"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialMovingCompounds.md",
+      "Purpose": "Moving construction qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/blockgrid/Persistence.cpp",
+        "src/blockgrid/State.cpp",
+        "src/classes/BlockGridMotion.cpp",
+        "src/classes/BlockGridWorld.cpp",
+        "src/classes/SpatialDestination.cpp",
+        "src/classes/SpatialRegion.cpp",
+        "src/content/docs/api/block-grid-and-spatial-domains.mdx",
+        "src/editor/EditorHost.cpp",
+        "src/editor/PlaySession.cpp",
+        "src/network/BlockGridInterest.cpp",
+        "src/network/BlockGridPeer.cpp",
+        "src/network/BlockGridStream.cpp",
+        "src/packaging/ClientPackage.cpp",
+        "src/runtime/MutationGateway.cpp",
+        "src/runtime/SpatialDomainMember.cpp",
+        "src/serialization/GasDocument.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialMovingCompounds/WindowsCandidateGeneratedYard.txt",
+      "Purpose": "EditorHost source 238e18c0c, normal Windows MSVC Release",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionYardInput.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryAttribution.md",
+      "Purpose": "Ordinary Workspace slow-step attribution",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionStepAttribution.py",
+        "tests/SpatialConstructionStepProfile.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryBuildQualification.md",
+      "Purpose": "Ordinary Workspace build qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/CharacterNetworkingTests.cpp",
+        "tests/PackagingTests.cpp",
+        "tests/PhysicsBackendTests.cpp",
+        "tests/RuntimeDistributionQualification.py",
+        "tests/RuntimePackageCryptoTests.cpp",
+        "tests/SpatialConstructionIntegrationTests.cpp",
+        "tests/SpatialDomainLighting.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryNativeCounters.md",
+      "Purpose": "Ordinary Workspace native counter scope",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/runtime/DefaultLocomotion.luau",
+        "tests/PrepareSpatialOrdinaryOperations.py",
+        "tests/PrepareSpatialOrdinaryProfile.py",
+        "tests/SpatialOrdinaryDiagnosticEvidence.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryOptimized.md",
+      "Purpose": "Ordinary Workspace whole-step qualification after runtime changes",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionPrecision.py",
+        "tests/SpatialConstructionPrecisionAnalysis.py",
+        "tests/SpatialOrdinaryIndependentAudit.py",
+        "tests/SpatialOrdinaryResume.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryPrecision.md",
+      "Purpose": "Ordinary Workspace whole-step measurement",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionPrecision.py",
+        "tests/SpatialConstructionPrecisionAnalysis.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryRecovery.md",
+      "Purpose": "Ordinary Workspace performance recovery",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/classes/Instance.cpp",
+        "src/runtime/SpatialDomainMember.cpp",
+        "tests/SpatialOrdinaryLocomotionProfile.py",
+        "tests/SpatialOrdinaryScriptCalls.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialOrdinaryStairDomain.md",
+      "Purpose": "Stock locomotion on a low step in two domains",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialOrdinaryStairDomain.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilization/InterruptedProcess.md",
+      "Purpose": "Interrupted anchored process",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/editor/EditorHost.cpp",
+        "src/editor/PlaySession.cpp",
+        "tests/SpatialConstructionPrecision.py",
+        "tests/SpatialConstructionWholeStep.py",
+        "tests/SpatialStabilizationInterruptedSensitivity.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilization/InterruptedSuccessorContract.md",
+      "Purpose": "Interrupted qualification and one uninterrupted replacement",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionPrecision.py",
+        "tests/SpatialConstructionPrecisionAnalysis.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilization/PausedViewOriginal/ProcessOutput.txt",
+      "Purpose": "[Editor:PausedDomain] default Workspace 2880 0 True",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilization/PausedViewOriginal/SameSizeProcessOutput.txt",
+      "Purpose": "[Editor:PausedDomain] default Workspace 2880 0 True",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilization/PausedViewQualificationContract.md",
+      "Purpose": "Exact-product qualification after paused Play view repair",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionPrecision.py",
+        "tests/SpatialConstructionPrecisionAnalysis.py",
+        "tests/SpatialOrdinaryIndependentAudit.py",
+        "tests/SpatialPausedDomainPresentation.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilizationGateReview.md",
+      "Purpose": "Independent whole-step performance review",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialInterruptedGateReview.py",
+        "tests/SpatialStabilizationGateReview.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilizationPerformance.md",
+      "Purpose": "Spatial stabilization performance qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/RenderProjection.cpp",
+        "tests/SpatialCharacterRouteProbe.py",
+        "tests/SpatialConstructionPrecision.py",
+        "tests/SpatialConstructionPrecisionAnalysis.py",
+        "tests/SpatialConstructionStepAttribution.py",
+        "tests/SpatialConstructionStepProfile.py",
+        "tests/SpatialMovingPlatformProbe.py",
+        "tests/SpatialOrdinaryIndependentAudit.py",
+        "tests/SpatialOrdinaryScriptCalls.py",
+        "tests/SpatialPausedDomainPresentation.py",
+        "tests/SpatialRenderProjectionAblation.cpp",
+        "tests/SpatialRenderProjectionAblation.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilizationPlatform.md",
+      "Purpose": "Spatial stabilization platform qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/editor/PlaySession.cpp",
+        "tests/SpatialConstructionYardInput.py",
+        "tests/SpatialConstructionYardMultiplayer.py",
+        "tests/SpatialPausedDomainPresentation.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilizationSignedGui.md",
+      "Purpose": "Executable PlayerGui code in distributed packages",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/classes/Player.cpp",
+        "src/gui/PlayerGuiScope.cpp",
+        "src/network/GameSession.cpp",
+        "src/packaging/ClientPackage.cpp",
+        "src/packaging/PackageBuilder.cpp",
+        "tests/PackagedPlayerGuiLifecycle.py",
+        "tests/RuntimeDistributionQualification.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialStabilizationWindowsReplacement.md",
+      "Purpose": "Windows package replacement and recovery",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/packaging/PackageBuilder.cpp",
+        "src/packaging/WindowsPackagePublication.hpp",
+        "tests/RuntimeDistributionQualification.py",
+        "tests/WindowsPackageReplacement.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SpatialYardRecovery.md",
+      "Purpose": "Construction Yard SQLite recovery",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/SpatialConstructionYardMultiplayer.py",
+        "tests/SpatialYardRecoverySoak.luau",
+        "tests/SpatialYardRecoverySoak.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/StandaloneLifecycle.md",
+      "Purpose": "Standalone lifecycle qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/RuntimeDistributionQualification.py",
+        "tests/StandaloneLifecycleTiming.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainCampaign.md",
+      "Purpose": "Volumetric terrain campaign ledger",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/developing/editor-host.mdx"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainChunkCodec.md",
+      "Purpose": "Terrain Foundation 1 native chunk artifact",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/terrain/ChunkCodec.hpp",
+        "include/gargantuan/terrain/Field.hpp",
+        "include/gargantuan/terrain/Manifest.hpp",
+        "src/filesystem/ProjectIdentity.cpp",
+        "tests/terrain/codec/ChunkCodecTests.cpp",
+        "tests/terrain/codec/TerrainManifestTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainFoundation1.md",
+      "Purpose": "Terrain Foundation 1 qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/terrain/TerrainRuntimeTests.cpp",
+        "tests/terrain/gameplay",
+        "tests/terrain/gameplay/AdmissionPressure.luau"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainHeightColumns.md",
+      "Purpose": "Lossless terrain height column storage",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/terrain/ChunkCodec.cpp",
+        "src/terrain/Field.cpp",
+        "src/terrain/Surface.cpp",
+        "tests/terrain/storage/HeightColumnPage.hpp",
+        "tests/terrain/storage/HeightColumnQualification.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainLodQualification.md",
+      "Purpose": "Native MC33 mixed visual density investigation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/terrain/Surface.cpp",
+        "src/terrain/VisualDensity.cpp",
+        "src/terrain/VisualDensityOverlap.cpp",
+        "src/terrain/VisualDensityPrefetch.cpp",
+        "src/terrain/VisualDensityView.hpp",
+        "tests/terrain/lod/TerrainLodOffscreen.cpp",
+        "tests/terrain/lod/TerrainLodQualification.cpp",
+        "tests/terrain/lod/TerrainLodQualification.csv",
+        "tests/terrain/lod/TerrainVisualDensity.csv",
+        "tests/terrain/lod/TerrainVisualDensityGuard.csv",
+        "tests/terrain/lod/TerrainVisualDensityGuardRender.csv",
+        "tests/terrain/lod/TerrainVisualDensityRender.cpp",
+        "tests/terrain/lod/TerrainVisualDensityRender.csv",
+        "tests/terrain/lod/TerrainVisualDensityView.csv",
+        "tests/terrain/lod/TerrainVisualOverlapAudit.hpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainMaterials.md",
+      "Purpose": "Terrain material palette and render qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainMetadata.md",
+      "Purpose": "Terrain Foundation 1 active metadata qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/terrain/ActiveChunkRegistry.hpp",
+        "src/entt/entity/sparse_set.hpp",
+        "src/runtime/ExecutionDomain.cpp",
+        "src/runtime/JobSystem.cpp",
+        "src/storage/table.c",
+        "tests/terrain/metadata/ActiveChunkRegistryTests.cpp",
+        "tests/terrain/metadata/MetadataBenchmark.cpp",
+        "tests/terrain/metadata/MetadataBenchmark.csv",
+        "tests/terrain/metadata/MetadataJobProbe.cpp",
+        "tests/terrain/metadata/MetadataJobProbe.csv"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainNetworkBootstrap.md",
+      "Purpose": "Terrain Foundation 2 network qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainPersistence.md",
+      "Purpose": "Native terrain persistence qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/terrain/Persistence.hpp",
+        "tests/terrain/codec/TerrainPersistenceTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainPhysics.md",
+      "Purpose": "Terrain collider staging and native provider qualification",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-26",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/datatypes/CFrame.cpp",
+        "src/datatypes/Enum.cpp",
+        "src/physics/Box3DPhysicsBackend.cpp",
+        "src/physics/PhysicsBackend.cpp",
+        "src/reflection/Enums.cpp",
+        "src/scripting/ScriptSecurity.cpp",
+        "src/terrain/PhysicsStage.cpp",
+        "src/terrain/Surface.cpp",
+        "tests/terrain/physics/TerrainPhysicsStageTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainRuntimeScale.md",
+      "Purpose": "Terrain storage and native startup scale",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainSurface.md",
+      "Purpose": "Terrain surface and conditioning",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-26",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/terrain/Surface.cpp",
+        "tests/terrain/surface/TerrainSurfaceTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/TerrainWireParity.md",
+      "Purpose": "Cross-platform native terrain wire qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/terrain/codec/RunTerrainWireQualification.sh",
+        "tests/terrain/codec/TerrainWireParity.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/TrustedResidencyDemand3M.md",
       "Purpose": "Foundation 3M qualification",
       "LastMeaningfulUpdate": null,
@@ -4954,6 +6071,84 @@
         "Date": "2026-11-05T07:44:50-05:00",
         "Subject": "Integrate canonical geometry and bounded spatial streaming"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/ConstructionAcceptance.md",
+      "Purpose": "Practical game construction latency acceptance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/WorldScalabilityConstruction.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/GroundworkScaleRunner.md",
+      "Purpose": "Actual Groundwork scale trials — candidate harness",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/WorldScalabilityGroundwork.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/LocomotionLowStep.md",
+      "Purpose": "One-metre ledge fallback",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/LocomotionReview.md",
+      "Purpose": "Independent locomotion review",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/PlayerRuntimeTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/Terrain384.md",
+      "Purpose": "Preserved 384 m Hybrid resource denial",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalabilityCampaign.md",
+      "Purpose": "World scalability and rendering maturity campaign",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],
@@ -4994,6 +6189,19 @@
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
       "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/AuthenticatedSpatialSessions.md",
+      "Purpose": "Compose authenticated admission with spatial sessions",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
       "ObsoleteTermMentions": []
     },
     {
@@ -5077,6 +6285,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/D05-private-team-authoring.md",
+      "Purpose": "D05: Private Team Create authoring session",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/GAS-Protected-Exports.md",
       "Purpose": "Protected GAS exports",
       "LastMeaningfulUpdate": null,
@@ -5084,6 +6305,19 @@
       "RelevantSourceSubsystem": [
         "cmake/GameNetworkingSockets.cmake",
         "src/packaging/PackageBuilder.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/OptionalCreatorPlatformProvider.md",
+      "Purpose": "Optional creator platform provider",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -5100,6 +6334,71 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/content/docs/developing/render-extraction.mdx"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/Runtime-Distribution-1.md",
+      "Purpose": "Runtime distribution foundation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/StandaloneLifecycle.md",
+      "Purpose": "Standalone application and gameplay lifetime",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/TerrainFoundation1.md",
+      "Purpose": "World-owned terrain and private chunk execution",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/TerrainNetworkBootstrap.md",
+      "Purpose": "Multiplayer terrain delivery and collision admission",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/WorldSaveCompatibility.md",
+      "Purpose": "Persistent world compatibility across game updates",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -5229,6 +6528,35 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/protocols/Authenticated-Spatial-GSES-v21.md",
+      "Purpose": "Authenticated spatial GSES versions 21 and 22",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/protocols/Distributed-Player-Package-v3.md",
+      "Purpose": "Distributed Player package format 3",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/catalog.json"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/protocols/GAS-Authoring-v1.md",
       "Purpose": "GAS authoring and package input",
       "LastMeaningfulUpdate": null,
@@ -5257,6 +6585,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/protocols/Runtime-Distribution-Package-v4.md",
+      "Purpose": "Format 4 runtime distribution",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/protocols/gameplay-possession.md",
       "Purpose": "Gameplay possession wire formats",
       "LastMeaningfulUpdate": null,
@@ -5267,6 +6608,19 @@
       "Status": "Unverified",
       "StatusLabel": "Unverified",
       "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/api/block-grid-and-spatial-domains.mdx",
+      "Purpose": "BlockGrid and spatial domains",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
       "ObsoleteTermMentions": []
     },
     {
@@ -5372,6 +6726,19 @@
       "RelevantSourceSubsystem": [
         "src/classes/WorldRootQueries.cpp",
         "src/datatypes/RaycastParams.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/developing/block-construction.mdx",
+      "Purpose": "Block construction and independent spaces",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -5735,6 +7102,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/src/content/docs/guides/creator-workflows.mdx",
+      "Purpose": "Creator workflows",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/src/content/docs/guides/first-project.mdx",
       "Purpose": "Your first project",
       "LastMeaningfulUpdate": null,
@@ -5761,6 +7141,35 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/src/content/docs/guides/procedural-generation.mdx",
+      "Purpose": "Generate a procedural world",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/guides/reference-data.mdx",
+      "Purpose": "API data and Studio integration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/data/PublicApi.json",
+        "tools/docs/GenerateReference.py"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": [
+        "instanceclass"
+      ]
+    },
+    {
       "Path": "docs/src/content/docs/guides/roblox-deviations.mdx",
       "Purpose": "Porting from Roblox",
       "LastMeaningfulUpdate": null,
@@ -5781,6 +7190,19 @@
       ]
     },
     {
+      "Path": "docs/src/content/docs/guides/standalone-application.mdx",
+      "Purpose": "Standalone menus, pause and sessions",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/src/content/docs/index.mdx",
       "Purpose": "Gargantuan developer documentation",
       "LastMeaningfulUpdate": null,
@@ -5789,6 +7211,97 @@
         "Date": "2026-08-06T01:31:46+07:00",
         "Subject": "feat: whole lotta work"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/applicationservice.md",
+      "Purpose": "ApplicationService lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/character.md",
+      "Purpose": "Character lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/datamodel.md",
+      "Purpose": "DataModel lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/index.md",
+      "Purpose": "Standalone lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/runservice.md",
+      "Purpose": "RunService lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/sessionservice.md",
+      "Purpose": "SessionService lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/lifecycle-reference/worldsaveservice.md",
+      "Purpose": "WorldSaveService lifecycle reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],
@@ -5846,6 +7359,1878 @@
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
       "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/actionmap.md",
+      "Purpose": "ActionMap",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/animator.md",
+      "Purpose": "Animator",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/applicationservice.md",
+      "Purpose": "ApplicationService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/assetservice.md",
+      "Purpose": "AssetService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/attachment.md",
+      "Purpose": "Attachment",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/attachmentmesh.md",
+      "Purpose": "AttachmentMesh",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/audiomixservice.md",
+      "Purpose": "AudioMixService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/basepart.md",
+      "Purpose": "BasePart",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/blockgrid.md",
+      "Purpose": "BlockGrid",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/camera.md",
+      "Purpose": "Camera",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/character.md",
+      "Purpose": "Character",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/charactercontrolservice.md",
+      "Purpose": "CharacterControlService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/cloth.md",
+      "Purpose": "Cloth",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/constraint.md",
+      "Purpose": "Constraint",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/datamodel.md",
+      "Purpose": "DataModel",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/datastoreservice.md",
+      "Purpose": "DataStoreService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/deformablebody.md",
+      "Purpose": "DeformableBody",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/entitlementservice.md",
+      "Purpose": "EntitlementService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/filelink.md",
+      "Purpose": "FileLink",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/folder.md",
+      "Purpose": "Folder",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/frame.md",
+      "Purpose": "Frame",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/glslsourcecontainer.md",
+      "Purpose": "GlslSourceContainer",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/guibase.md",
+      "Purpose": "GuiBase",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/guibase2d.md",
+      "Purpose": "GuiBase2d",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/guiinputevent.md",
+      "Purpose": "GuiInputEvent",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/guiobject.md",
+      "Purpose": "GuiObject",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/imagebutton.md",
+      "Purpose": "ImageButton",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/imagelabel.md",
+      "Purpose": "ImageLabel",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/inputaction.md",
+      "Purpose": "InputAction",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/inputbinding.md",
+      "Purpose": "InputBinding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/inputcontext.md",
+      "Purpose": "InputContext",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/inputobject.md",
+      "Purpose": "InputObject",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/inputservice.md",
+      "Purpose": "InputService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/instance.md",
+      "Purpose": "Instance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/interactionservice.md",
+      "Purpose": "InteractionService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/jointconstraint.md",
+      "Purpose": "JointConstraint",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/kinematiccharacter.md",
+      "Purpose": "KinematicCharacter",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/layercollector.md",
+      "Purpose": "LayerCollector",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/lighting.md",
+      "Purpose": "Lighting",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/locallight.md",
+      "Purpose": "LocalLight",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/luasourcecontainer.md",
+      "Purpose": "LuaSourceContainer",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/meshpart.md",
+      "Purpose": "MeshPart",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/modulescript.md",
+      "Purpose": "ModuleScript",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/part.md",
+      "Purpose": "Part",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/player.md",
+      "Purpose": "Player",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/playergui.md",
+      "Purpose": "PlayerGui",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/players.md",
+      "Purpose": "Players",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/pointlight.md",
+      "Purpose": "PointLight",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/processservice.md",
+      "Purpose": "ProcessService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/proximityprompt.md",
+      "Purpose": "ProximityPrompt",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/reflectionprobe.md",
+      "Purpose": "ReflectionProbe",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/remotebase.md",
+      "Purpose": "RemoteBase",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/remoteevent.md",
+      "Purpose": "RemoteEvent",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/remoteeventbase.md",
+      "Purpose": "RemoteEventBase",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/remotefunction.md",
+      "Purpose": "RemoteFunction",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/replicatedstorage.md",
+      "Purpose": "ReplicatedStorage",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/rubberbody.md",
+      "Purpose": "RubberBody",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/runservice.md",
+      "Purpose": "RunService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/screengui.md",
+      "Purpose": "ScreenGui",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/script.md",
+      "Purpose": "Script",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/scrollingframe.md",
+      "Purpose": "ScrollingFrame",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/serviceprovider.md",
+      "Purpose": "ServiceProvider",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/sessionservice.md",
+      "Purpose": "SessionService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/sky.md",
+      "Purpose": "Sky",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/softbodyattachment.md",
+      "Purpose": "SoftBodyAttachment",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/softbodymaterial.md",
+      "Purpose": "SoftBodyMaterial",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/sound.md",
+      "Purpose": "Sound",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/spatialregion.md",
+      "Purpose": "SpatialRegion",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/spotlight.md",
+      "Purpose": "SpotLight",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/startergui.md",
+      "Purpose": "StarterGui",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/tags.md",
+      "Purpose": "Tags",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/terrain.md",
+      "Purpose": "Terrain",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/textbox.md",
+      "Purpose": "TextBox",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/textbutton.md",
+      "Purpose": "TextButton",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/textlabel.md",
+      "Purpose": "TextLabel",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/tweenservice.md",
+      "Purpose": "TweenService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/uilistlayout.md",
+      "Purpose": "UIListLayout",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/unreliableremoteevent.md",
+      "Purpose": "UnreliableRemoteEvent",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/unreliablesequencedremoteevent.md",
+      "Purpose": "UnreliableSequencedRemoteEvent",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/userinputservice.md",
+      "Purpose": "UserInputService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/viewportframe.md",
+      "Purpose": "ViewportFrame",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/weldconstraint.md",
+      "Purpose": "WeldConstraint",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/workspace.md",
+      "Purpose": "Workspace",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/worldroot.md",
+      "Purpose": "WorldRoot",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/worldsaveservice.md",
+      "Purpose": "WorldSaveService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/animationtrack.md",
+      "Purpose": "AnimationTrack",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/animation/AnimationTrack.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/axes.md",
+      "Purpose": "Axes native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibAxes.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/base.md",
+      "Purpose": "Base native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibBase.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/cframe.md",
+      "Purpose": "CFrame native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibCFrame.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/color3.md",
+      "Purpose": "Color3 native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibColor3.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/enum.md",
+      "Purpose": "Enum native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibEnum.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/enumitem.md",
+      "Purpose": "EnumItem",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/datatypes/Enum.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/instance.md",
+      "Purpose": "Instance native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibInstance.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/random.md",
+      "Purpose": "Random native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibRandom.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/raycastparams.md",
+      "Purpose": "RaycastParams native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibRaycastParams.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/rect.md",
+      "Purpose": "Rect",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/datatypes/Rect.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/require.md",
+      "Purpose": "Require native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibRequire.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/signal.md",
+      "Purpose": "Signal native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibSignal.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/signalconnection.md",
+      "Purpose": "SignalConnection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/datatypes/Signal.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/task.md",
+      "Purpose": "Task native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibTask.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/tweeninfo.md",
+      "Purpose": "TweenInfo native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibTweenInfo.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/udim.md",
+      "Purpose": "UDim native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibUDim.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/udim2.md",
+      "Purpose": "UDim2 native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibUDim2.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/vector2.md",
+      "Purpose": "Vector2 native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibVector2.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/vector3.md",
+      "Purpose": "Vector3 native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibVector3.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/accessibilityrole.md",
+      "Purpose": "AccessibilityRole",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/animationplaybackstate.md",
+      "Purpose": "AnimationPlaybackState",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/automaticsize.md",
+      "Purpose": "AutomaticSize",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/cameratype.md",
+      "Purpose": "CameraType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/easingdirection.md",
+      "Purpose": "EasingDirection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/easingstyle.md",
+      "Purpose": "EasingStyle",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/fontstyle.md",
+      "Purpose": "FontStyle",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/fontweight.md",
+      "Purpose": "FontWeight",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/guieventphase.md",
+      "Purpose": "GuiEventPhase",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/guifilldirection.md",
+      "Purpose": "GuiFillDirection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/guiimagescaletype.md",
+      "Purpose": "GuiImageScaleType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/guipointerbutton.md",
+      "Purpose": "GuiPointerButton",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/guipointertype.md",
+      "Purpose": "GuiPointerType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/guistate.md",
+      "Purpose": "GuiState",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/inputactiontype.md",
+      "Purpose": "InputActionType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/inputbindingtype.md",
+      "Purpose": "InputBindingType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/inputsink.md",
+      "Purpose": "InputSink",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/keycode.md",
+      "Purpose": "KeyCode",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/keycodestringformat.md",
+      "Purpose": "KeyCodeStringFormat",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/modifierkey.md",
+      "Purpose": "ModifierKey",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/mousebehavior.md",
+      "Purpose": "MouseBehavior",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/normalid.md",
+      "Purpose": "NormalId",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/playbackstate.md",
+      "Purpose": "PlaybackState",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/preferredinput.md",
+      "Purpose": "PreferredInput",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/raycastfiltertype.md",
+      "Purpose": "RaycastFilterType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/rotationorder.md",
+      "Purpose": "RotationOrder",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/runcontext.md",
+      "Purpose": "RunContext",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/scrollingdirection.md",
+      "Purpose": "ScrollingDirection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/signaltype.md",
+      "Purpose": "SignalType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/soundmixcategory.md",
+      "Purpose": "SoundMixCategory",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/soundplaybackstate.md",
+      "Purpose": "SoundPlaybackState",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/swipedirection.md",
+      "Purpose": "SwipeDirection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/textxalignment.md",
+      "Purpose": "TextXAlignment",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/textyalignment.md",
+      "Purpose": "TextYAlignment",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/userinputstate.md",
+      "Purpose": "UserInputState",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/userinputtype.md",
+      "Purpose": "UserInputType",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/enums/zindexbehavior.md",
+      "Purpose": "ZIndexBehavior",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/index.md",
+      "Purpose": "Creator reference",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/ConstructionYard/README.md",
+      "Purpose": "Construction Yard",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
       "ObsoleteTermMentions": []
     },
     {
@@ -5915,6 +9300,45 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "assets/NOTICE.md"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/StandaloneConstructionYard/README.md",
+      "Purpose": "Standalone Construction Yard",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/TerrainFoundation1/README.md",
+      "Purpose": "Terrain Foundation 1 sample",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/TerrainQuarry/README.md",
+      "Purpose": "Terrain Quarry",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -6053,6 +9477,59 @@
         "tests/NewPhysicalGameSessionFarmNodeTlsTests.ps1",
         "tests/PhysicalFarmNodeResourcesTests.ps1",
         "tests/PhysicalGameSessionFarmNodeTests.ps1"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandaloneAuthenticatedSpatial.md",
+      "Purpose": "Installed authenticated spatial acceptance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandaloneAuthenticatedSpatial.py"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandaloneAuthenticatedSpatialPhysical.md",
+      "Purpose": "Installed spatial application: two physical PCs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandalonePackageAudio.md",
+      "Purpose": "Installed public player audio controls",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/RunPackageAudioPrivateDesktop.ps1",
+        "tests/StandalonePackageAudio.py"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandalonePlayerSettings.md",
+      "Purpose": "Installed player settings acceptance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandalonePlayerSettings.py"
       ],
       "Status": "Incomplete",
       "StatusLabel": "Current but incomplete",

@@ -83,10 +83,32 @@ The shipped Luau layer owns all replaceable default behavior:
   non-colliding visual RootPart, handles the Player spawn signal, and owns
   teardown;
 - `DefaultLocomotion.luau` maps semantic actions to camera-relative movement,
-  integrates gravity, decides jump/ground/slope state, previews bounded step
-  queries, and commits every accepted segment through `Character:Move`;
+  integrates gravity, decides jump/ground/slope state, previews bounded steps in
+  `Character:GetMotionWorld()`, and commits each segment through `Character:Move`.
+  The preview resolves the spatial root's current effective world independently of
+  the camera. A missing live world skips the preview;
 - `DefaultActionMap.luau` names the default physical bindings; and
 - `DefaultCamera.luau` follows `Player.Character` and owns orbit policy.
+
+Offline step assist's ordinary path previews only the horizontal displacement
+left after the initial accepted movement. Its candidate, including the downward segment's
+slide, must fit the original horizontal tick budget and improve forward
+progress before any step segments commit. If that path fails against an actual
+unwalkable blocking face, a bounded fallback uses up to four further neutral
+capsule previews to find higher support, validate the exact lift and validate
+the unspent request from that lift's actual position. The lift must reach the
+requested rise, and any horizontal lift projection enters the total tick budget.
+The radius-sized support search never becomes committed horizontal travel;
+walkable slope contacts cannot enter this fallback. Actual final movement still
+supplies Grounded and floor facts, including brief unsupported ledge intervals.
+It adds no fixed forward inset and
+does not step during a newly requested grounded jump. This corrects repeated
+uphill contacts accelerating actual travel independently of reported velocity.
+The 30/60/120Hz native slope regression measures each accepted displacement;
+existing low-obstacle, flat speed and jump tests remain applicable. The exact
+one-metre ledge regression and policy-only evidence are retained in
+`devdocs/Validation/WorldScalability/LocomotionLowStep.md`. Network
+command policy does not run this offline step-assist route.
 
 Network roles preserve the same ownership split. `DefaultCharacterAssembly`
 is the headless-safe server assembler, `DefaultNetworkLocomotion` is the shared

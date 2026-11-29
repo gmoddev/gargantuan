@@ -60,9 +60,9 @@ return c({
 			luauSignature = "(self: Terrain, Min: Vector3, MaxExclusive: Vector3, Strength: number) -> string",
 		},
 		GetEditStatus = {
-			description = "Returns the pending or terminal receipt of a recent edit ticket.",
+			description = "Returns the pending or terminal receipt of a recent edit ticket. Capacity denials retain Status LimitExceeded and may include a Resource category and Diagnostic explaining field, render or collision admission.",
 			asLuau = true,
-			luauSignature = "(self: Terrain, Ticket: string) -> { Status: string, Revision: string?, CollisionReady: boolean }?",
+			luauSignature = "(self: Terrain, Ticket: string) -> { Status: string, Revision: string?, CollisionReady: boolean, Diagnostic: string?, Resource: string? }?",
 		},
 		CancelEdit = {
 			description = "Requests cancellation of a pending edit ticket before commit.",

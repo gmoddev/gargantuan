@@ -291,6 +291,36 @@ namespace {
 		}
 		if (SDL_GPUTextureSupportsFormat(Gpu.get(), SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
 			SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
+			{
+				CacheFixture Generated(Gpu.get());
+				constexpr RenderTextureIdentity TerrainColor{950, 1}, GridColor{951, 1}, HiddenColor{952, 1};
+				RenderPublication GeneratedPublication{.FullResync = true};
+				const auto Pixels = std::make_shared<const std::vector<std::uint8_t>>(4 * 4 * 4, 128);
+				for (const auto Texture : {TerrainColor, GridColor, HiddenColor})
+					GeneratedPublication.TextureCreates.push_back({Texture, 1, 4, 4,
+						RenderTextureFormat::Rgba8Unorm, Pixels});
+				RenderMaterialState TerrainMaterial;
+				TerrainMaterial.ShadingModel = RenderShadingModel::MetallicRoughness;
+				TerrainMaterial.BaseColorTexture = TerrainColor;
+				auto TerrainDraws = std::make_shared<RenderTerrainDraws>();
+				TerrainDraws->push_back({.Material = TerrainMaterial});
+				GeneratedPublication.TerrainDraws = TerrainDraws;
+				auto GridDraws = std::make_shared<RenderTerrainDraws>();
+				auto GridMaterial = TerrainMaterial;
+				GridMaterial.BaseColorTexture = GridColor;
+				auto Ranges = std::make_shared<std::vector<RenderPrimitiveMaterialState>>();
+				Ranges->push_back({0, 3, GridMaterial});
+				GridDraws->push_back({.Primitives = Ranges});
+				auto HiddenMaterial = TerrainMaterial;
+				HiddenMaterial.BaseColorTexture = HiddenColor;
+				GridDraws->push_back({.Material = HiddenMaterial, .Visible = false});
+				GeneratedPublication.BlockGridDraws = GridDraws;
+				Generated.Cache.ApplyPublication(GeneratedPublication);
+				Require(Generated.Cache.FindMaterialTexture(TerrainColor, true).NativeSrgb &&
+					Generated.Cache.FindMaterialTexture(GridColor, true).NativeSrgb &&
+					!Generated.Cache.FindMaterialTexture(HiddenColor, true).NativeSrgb,
+					"generated visible draw materials receive native color views in their first publication");
+			}
 			constexpr std::uint32_t SourceDimension = 256;
 			constexpr std::uint64_t SourceBytes = SourceDimension * SourceDimension * 4ull;
 			constexpr RenderTextureIdentity FirstSource{900, 1}, LateSource{932, 1};

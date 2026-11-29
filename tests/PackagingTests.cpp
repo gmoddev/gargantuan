@@ -1,4 +1,5 @@
 #include "gargantuan/Engine.hpp"
+#include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/FileLink.hpp"
 #include "gargantuan/classes/Folder.hpp"
@@ -6,6 +7,7 @@
 #include "gargantuan/classes/ModuleScript.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/Project.hpp"
@@ -16,6 +18,9 @@
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "PackageSourcePaths.hpp"
+#include "../src/packaging/ApplicationTemplate.hpp"
+#include "gargantuan/runtime/ApplicationPresentation.hpp"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -28,12 +33,36 @@
 #include <nlohmann/json.hpp>
 #include <ranges>
 #include <span>
+#include <sstream>
 #include <string>
 #include <thread>
 
 namespace {
 	using namespace gargantuan;
 	using Json = nlohmann::ordered_json;
+
+	void TestCompatibilityContractMaterialization() {
+		auto World = std::make_shared<DataModel>();
+		World->SetWorldDataVersion("record-format-1");
+		World->SetWorldGeneratorVersion("generator-1");
+		World->SetWorldCompatibleBaselines("[]");
+		std::shared_ptr<Instance> Root = World;
+		const auto Encoded = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		for (const auto Context : {ScriptSecurityContext::ServerRuntime(), ScriptSecurityContext::ClientRuntime()}) {
+			for (const auto *Name : {"WorldDataVersion", "WorldGeneratorVersion", "WorldCompatibleBaselines"})
+				if (World->ApplyPropertyMutation(Name, std::string("changed"), Enums::Permission::Engine, Context) != MutationStatus::Unauthorized)
+					throw std::runtime_error("Gameplay changed an authoring-only world contract");
+			ScriptSecurityScope Gameplay(Context);
+			std::istringstream Input(Encoded);
+			const auto Decoded = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Input);
+			const auto Restored = std::dynamic_pointer_cast<DataModel>(Decoded.Instance);
+			if (!Decoded.Ok || !Restored || Restored->GetWorldDataVersion() != "record-format-1" ||
+				Restored->GetWorldGeneratorVersion() != "generator-1" || Restored->GetWorldCompatibleBaselines() != "[]")
+				throw std::runtime_error("Native materialization lost the authoring contract under a gameplay caller");
+			Restored->Destroy();
+		}
+		World->Destroy();
+	}
 
 	class TestWorkspace final {
 	  public:
@@ -64,6 +93,106 @@ namespace {
 		if (!Condition) throw std::runtime_error(std::string(Message));
 	}
 
+	void TestApplicationPackage(const Project &ProjectValue, const std::shared_ptr<DataModel> &World,
+		const std::filesystem::path &Runtime, const std::filesystem::path &Destination) {
+		auto FolderValue = std::make_shared<Folder>();
+		FolderValue->SetName("Title");
+		FolderValue->SetArchivable(true);
+		FolderValue->SetParent(World);
+		auto Entry = std::make_shared<Script>();
+		Entry->SetParent(FolderValue);
+		Entry->SetArchivable(true);
+		Entry->SetRunContext(Enums::RunContext::Client);
+		Entry->SetSource("local Menu = Instance.new('ScreenGui'); Menu.Parent = script.Parent; assert(game:SetMainMenu(Menu).Ok)");
+		World->SetApplicationEntry(Entry->GetSourceId());
+		FolderValue->SetName("RenamedTitle");
+		const auto Capture = [&] {
+			const auto Revision = World->GetAuthoritativeRevision();
+			return PackageBuilder::Capture(ProjectValue, World, Revision, Revision);
+		};
+		auto Private = std::make_shared<FileLink>();
+		Private->SetParent(FolderValue);
+		Private->SetArchivable(true);
+		bool Rejected = false;
+		try { (void)Capture(); } catch (const std::exception &) { Rejected = true; }
+		Require(Rejected, "application capture accepted FileLink");
+		Private->Destroy();
+		auto Payload = Capture();
+		Require(Payload.ApplicationTemplate && Payload.ProjectJson.find(Entry->GetSourceId()) == std::string::npos,
+			"application code was not separated from the gameplay package");
+		for (const bool InvalidAliases : {false, true}) {
+			auto Invalid = Payload;
+			auto InvalidScene = Json::parse(Invalid.ProjectJson);
+			InvalidScene["Properties"]["WorldDataVersion"] = {{"String", "format-1"}};
+			if (InvalidAliases) {
+				InvalidScene["Properties"]["WorldGeneratorVersion"] = {{"String", "generator-1"}};
+				InvalidScene["Properties"]["WorldCompatibleBaselines"] = {{"String", "[\"wildcard*\"]"}};
+			}
+			Invalid.ProjectJson = InvalidScene.dump();
+			const auto Refused = PackageBuilder::Build({.Payload = std::move(Invalid), .RuntimeDistributionRoot = Runtime,
+				.OutputDirectory = Destination.parent_path() / "InvalidWorldContract"});
+			Require(!Refused.Ok && !std::filesystem::exists(Refused.OutputDirectory),
+				"package admission published an invalid persistent-world compatibility declaration");
+		}
+		const auto Built = PackageBuilder::Build({.Payload = std::move(Payload), .RuntimeDistributionRoot = Runtime,
+			.OutputDirectory = Destination});
+		Require(Built.Ok, "standalone package build failed");
+		std::vector<PackageDiagnostic> Diagnostics;
+		auto Loaded = PackageBuilder::Load(Destination, Diagnostics);
+		Require(Loaded && Loaded->ApplicationTemplate && Loaded->Inspection.FormatVersion == StandalonePackageFormatVersion,
+			"packaged application template did not survive admission");
+		const auto LegacyBaseline = application_template::WorldBaseline(*Loaded);
+		auto Updated = *Loaded;
+		auto Scene = Json::parse(Updated.ProjectJson);
+		Scene["Properties"]["WorldDataVersion"] = {{"String", "profile-1"}};
+		Scene["Properties"]["WorldGeneratorVersion"] = {{"String", "terrain-1"}};
+		Scene["Properties"]["WorldCompatibleBaselines"] = {{"String", Json::array({LegacyBaseline}).dump()}};
+		Updated.ProjectJson = Scene.dump();
+		const auto DeclaredBaseline = application_template::WorldBaseline(Updated);
+		Require(DeclaredBaseline.starts_with("world-v2/") && application_template::MatchesWorldBaseline(Updated, LegacyBaseline),
+			"declared legacy compatibility was not admitted");
+		auto PresentationUpdate = Updated;
+		Scene["Properties"]["Name"] = {{"String", "New menu and camera defaults"}};
+		Scene["Children"].push_back({{"ClassName", "ModuleScript"}, {"Properties", {{"Source", {{"String", "return {CameraPitch = 0.25, Arrival = 'Ready'}"}}}}}});
+		PresentationUpdate.ProjectJson = Scene.dump();
+		PresentationUpdate.Assets.CatalogJson += " ";
+		PresentationUpdate.Inspection.Revision++;
+		Require(application_template::WorldBaseline(PresentationUpdate) == DeclaredBaseline,
+			"compatible script, camera, catalog or revision update invalidated the declared world format");
+		Scene["Properties"]["WorldGeneratorVersion"]["String"] = "terrain-2";
+		PresentationUpdate.ProjectJson = Scene.dump();
+		Require(application_template::WorldBaseline(PresentationUpdate) != DeclaredBaseline,
+			"incompatible generator version reused the old world format");
+		PresentationUpdate = Updated;
+		PresentationUpdate.Inspection.Identity = ProjectId::New();
+		Require(application_template::WorldBaseline(PresentationUpdate) != DeclaredBaseline,
+			"different games shared a declared world compatibility identity");
+		PresentationUpdate = Updated;
+		PresentationUpdate.PreRunSource = "-- changed persistent runtime schema";
+		Require(application_template::WorldBaseline(PresentationUpdate) != DeclaredBaseline,
+			"runtime schema change was silently accepted");
+		Scene = Json::parse(Updated.ProjectJson);
+		Scene["Properties"]["WorldGeneratorVersion"]["String"] = "";
+		bool IncompleteRejected = false;
+		try { (void)application_template::DeclaredWorldBaseline(Updated.Inspection.Identity, Scene.dump(), ""); }
+		catch (const std::exception &) { IncompleteRejected = true; }
+		Require(IncompleteRejected, "incomplete creator world contract was accepted");
+		Scene["Properties"]["WorldGeneratorVersion"]["String"] = "terrain-1";
+		for (const auto &Aliases : {Json::array({"arbitrary baseline"}), Json::array({LegacyBaseline, LegacyBaseline}), Json::array({42})}) {
+			Scene["Properties"]["WorldCompatibleBaselines"]["String"] = Aliases.dump();
+			bool InvalidRejected = false;
+			try { (void)application_template::CompatibleWorldBaselines(Scene.dump()); }
+			catch (const std::exception &) { InvalidRejected = true; }
+			Require(InvalidRejected, "invalid predecessor compatibility declaration was accepted");
+		}
+		auto Graph = application_template::Load(*Loaded->ApplicationTemplate);
+		Require(Graph.Entry->GetSourceId() == Entry->GetSourceId(), "materialized the wrong entry");
+		ApplicationPresentation App(Graph.World, Graph.Entry, Runtime / "runtime" / "GargantuanSans.ttf");
+		Require(App.IsMainMenuVisible(), "packaged entry did not register its menu");
+		World->SetApplicationEntry("");
+		FolderValue->Destroy();
+	}
+
 	std::string ReadText(const std::filesystem::path &Path) {
 		std::ifstream Input(Path, std::ios::binary);
 		if (!Input) throw std::runtime_error("Could not read packaging test fixture");
@@ -74,6 +203,61 @@ namespace {
 		std::ofstream Output(Path, std::ios::binary | std::ios::trunc);
 		Output.write(Text.data(), static_cast<std::streamsize>(Text.size()));
 		if (!Output) throw std::runtime_error("Could not write packaging test fixture");
+	}
+
+	void CheckPrivatePathScanner(const std::filesystem::path &Fixture) {
+		using namespace gargantuan::test;
+		const std::array<std::string, 2> Roots{"/src", "/authoring/project with spaces"};
+		std::istringstream Relative("vendor/src/file ./src/part ../src/x /src-extra /src2 /other/src/part");
+		Require(!FindPackagePath(Relative, Roots), "relative source paths or similar directory names matched /src");
+		for (const auto Offset : {std::size_t(0), PackageScanChunkBytes-4, PackageScanChunkBytes-1, PackageScanChunkBytes}) {
+			std::istringstream Input(std::string(Offset, '\0') + "/src");
+			const auto Match = FindPackagePath(Input, Roots);
+			Require(Match && Match->RootIndex == 0 && Match->Offset == Offset, "missed exact root or chunk-edge path");
+		}
+		std::istringstream Embedded(std::string(PackageScanChunkBytes-1, 'v') + "/src/relative.cpp");
+		Require(!FindPackagePath(Embedded, Roots), "chunk overlap lost the preceding relative path component");
+		std::istringstream Longer(std::string(PackageScanChunkBytes-4, '\0') + "/srcExtra/File");
+		Require(!FindPackagePath(Longer, Roots), "chunk overlap lost the following path component");
+		constexpr std::size_t LateOffset = 16 * 1024 * 1024 + PackageScanChunkBytes - 3;
+		{
+			std::ofstream Output(Fixture, std::ios::binary);
+			Output.seekp(LateOffset);
+			Output << Roots[1] << "/entry.cpp";
+			Require(Output.good(), "could not write the large package path scanner fixture");
+		}
+		std::ifstream Late(Fixture, std::ios::binary);
+		const auto Match = FindPackagePath(Late, Roots);
+		Require(Match && Match->RootIndex == 1 && Match->Offset == LateOffset,
+			"missed an absolute authoring path past 16 MiB spanning two scan chunks");
+		const std::array<std::string, 1> Drive{"c:/project/authorroot"};
+		for (const auto *Spelling : {R"(binary:C:\PROJECT\AuthorRoot\part.cpp)",
+			R"(binary:C:\project/AuthorRoot\part.cpp)", "binary:C:/Project/AuthorRoot/part.cpp"}) {
+			std::istringstream Native(Spelling);
+			const auto WindowsMatch = FindPackagePath(Native, Drive, PackagePathStyle::Windows);
+			Require(WindowsMatch && WindowsMatch->Offset == 7, "missed a native or mixed-separator Windows authoring path");
+		}
+		std::istringstream Siblings(R"(C:\project/AuthorRoot-extra\file C:/PROJECT/AuthorRoot2/x vendor\src\file .\project\authorroot\file)");
+		Require(!FindPackagePath(Siblings, Drive, PackagePathStyle::Windows), "matched a sibling or relative Windows path");
+		for (const auto Style : {PackagePathStyle::Windows, PackagePathStyle::Posix}) {
+			const std::string Volume = Style == PackagePathStyle::Windows ? "c:" : "";
+			const std::array GnsRoots{Volume + "/build/_deps/gamenetworkingsockets-src", Volume + "/external checkout/gns"};
+			for (std::size_t I = 0; I < GnsRoots.size(); ++I) {
+				std::istringstream Absolute(GnsRoots[I] + "/src/steamnetworkingsockets/diagnostic.cpp");
+				const auto Hit = FindPackagePath(Absolute, GnsRoots, Style);
+				Require(Hit && Hit->RootIndex == I && Hit->Offset == 0, "missed the populated GNS source checkout");
+			}
+			std::istringstream RelativeGns("./GameNetworkingSockets/src/steamnetworkingsockets/diagnostic.cpp");
+			Require(!FindPackagePath(RelativeGns, GnsRoots, Style), "relative GNS diagnostic matched a private checkout");
+		}
+	}
+
+	void RequirePublicPackagePaths(const std::filesystem::path &File, std::span<const std::string> Roots) {
+		std::ifstream Input(File, std::ios::binary);
+		if (!Input) throw std::runtime_error("Could not open packaged file " + File.string());
+		if (const auto Hit = test::FindPackagePath(Input, Roots))
+			throw std::runtime_error("Private path " + Roots[Hit->RootIndex] + " in " + File.string() +
+				" at byte " + std::to_string(Hit->Offset));
 	}
 
 	bool HasError(const std::vector<PackageDiagnostic> &Diagnostics) {
@@ -243,6 +427,122 @@ namespace {
 		Require(!PackageBuilder::Load(Development, Diagnostics, {}, LoopbackDevelopmentClient),
 			"scoped admission still rejects corrupt manifest bytes");
 		std::cout << "[Package:Terrain] Client verified its manifest and code without local GTCH leaves\n";
+	}
+
+	void TestReleaseSpatialTerrain(Project &ProjectValue, const std::filesystem::path &PlayerRuntime,
+		const std::filesystem::path &Root) {
+		const auto ServerRuntime = std::filesystem::absolute(GARGANTUAN_SERVER_RUNTIME_DISTRIBUTION_ROOT).lexically_normal();
+		const auto World = ProjectValue.DeserializeGame();
+		const auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
+		const auto Region = std::make_shared<SpatialRegion>();
+		Region->SetName("PrivateReleaseTerrainMarker"); Region->SetParent(Space);
+		const auto Install = [](WorldRoot &Owner, terrain::Sample Value) {
+			auto Field = std::make_unique<terrain::Field>();
+			const std::array Writes{terrain::SampleWrite{{2, 3, 4}, Value}};
+			const std::array Keys{terrain::GetChunkKey(Writes.front().Point)};
+			auto Prepared = terrain::Field::Prepare(Field->Capture(Keys).value(), Writes).value();
+			Require(Field->Commit(std::move(Prepared)).has_value(), "prepare spatial server terrain");
+			Owner.RestoreTerrainField(std::move(Field));
+		};
+		Install(*Space, {-321, 2}); Install(*Region, {-777, 3});
+		WriteText(ProjectValue.Root / ".gargantuan/package-audience.json", R"({"Version":1,"SharedAssets":[]})");
+		WriteText(ProjectValue.Root / ".gargantuan/runtime-distribution.json",
+			Json({{"Version", 1}, {"SessionIdentity", ProjectId::New().ToString()}}).dump());
+		World->InitializeLoadedProjectRevision();
+		const auto Revision = World->GetAuthoritativeRevision();
+		const auto ServerPayload = PackageBuilder::Capture(ProjectValue, World, Revision, Revision, PackageAudience::Trusted,
+			RuntimeDistributionRequest{.Target = RuntimeDistributionTarget::DedicatedServer});
+		const auto ClientPayload = PackageBuilder::Capture(ProjectValue, World, Revision, Revision, PackageAudience::DistributedPlayer,
+			RuntimeDistributionRequest{.Target = RuntimeDistributionTarget::DistributedPlayer});
+		Require(ServerPayload.DistributionPlan->SpatialContent && ServerPayload.TerrainArtifacts.size() == 4 &&
+			!ServerPayload.DistributionPlan->WorkspaceTerrainManifest.empty(), "capture complete mixed-domain server closure");
+		Require(ServerPayload.DistributionPlan->ClientCodeIdentity == ClientPayload.DistributionPlan->ClientCodeIdentity &&
+			ServerPayload.DistributionPlan->WorkspaceTerrainManifest == ClientPayload.DistributionPlan->WorkspaceTerrainManifest &&
+			ServerPayload.DistributionPlan->WorkspaceTerrainSpacingShift == ClientPayload.DistributionPlan->WorkspaceTerrainSpacingShift,
+			"spatial server/client code or public terrain pin differs");
+		Require(ClientPayload.DistributedPlayer && ClientPayload.ProjectJson.empty() && ClientPayload.TerrainArtifacts.empty() &&
+			ClientPayload.GridSegments.empty(), "distributed capture contains authoritative geometry");
+		const auto Server = Root / "ReleaseSpatialServer", Client = Root / "ReleaseSpatialPlayer";
+		auto Unbound = ServerPayload;
+		Unbound.DistributionPlan->WorkspaceTerrainManifest.clear();
+		const auto UnboundOutput = Root / "ReleaseSpatialUnbound";
+		Require(!Build(Unbound, ServerRuntime, UnboundOutput).Ok && !std::filesystem::exists(UnboundOutput),
+			"builder published spatial authority without its Workspace binding");
+		auto Leaked = ClientPayload; Leaked.TerrainArtifacts = ServerPayload.TerrainArtifacts;
+		const auto LeakedOutput = Root / "ReleaseSpatialLeaked";
+		Require(!Build(Leaked, PlayerRuntime, LeakedOutput).Ok && !std::filesystem::exists(LeakedOutput),
+			"builder published trusted terrain artifacts into a distributed audience");
+		const auto Built = Build(ServerPayload, ServerRuntime, Server);
+		if (!Built.Ok) {
+			for (const auto &Diagnostic : Built.Diagnostics)
+				std::cerr << "[Package:SpatialRelease] " << Diagnostic.Code << ": " << Diagnostic.Message << '\n';
+		}
+		Require(Built.Ok, "Release spatial server terrain package rejected");
+		Require(Build(ClientPayload, PlayerRuntime, Client).Ok, "Release spatial distributed package rejected");
+		std::vector<PackageDiagnostic> Diagnostics;
+		const auto Loaded = PackageBuilder::Load(Server, Diagnostics, {}, PackageRuntimeLoadMode::LoopbackDevelopmentClient);
+		Require(Loaded && Loaded->LoadMode == PackageRuntimeLoadMode::Complete && Loaded->TerrainArtifacts.size() == 4 &&
+			Loaded->Inspection.Configuration == PackageConfiguration::Release && Loaded->SpatialContent,
+			"Release spatial server did not completely admit all terrain owners");
+		const auto Restored = PackageBuilder::LoadWorld(*Loaded, Server);
+		const auto RestoredSpace = std::dynamic_pointer_cast<Workspace>(Restored->GetService("Workspace"));
+		const auto RestoredRegion = std::dynamic_pointer_cast<SpatialRegion>(RestoredSpace->FindFirstChild(Region->GetName(), false));
+		Require(RestoredSpace->GetTerrain()->GetField().Read({2, 3, 4}).value() == terrain::Sample{-321, 2} &&
+			RestoredRegion && RestoredRegion->GetTerrain()->GetField().Read({2, 3, 4}).value() == terrain::Sample{-777, 3},
+			"Release spatial server lost Workspace or private-domain terrain");
+		Restored->Destroy();
+		Require(HasDiagnostic(PackageBuilder::Validate(Server, PackageAudience::DistributedPlayer), "AudienceMismatch"),
+			"distributed audience admitted authoritative server terrain");
+		const auto ClientLoaded = PackageBuilder::Load(Client, Diagnostics);
+		Require(ClientLoaded && ClientLoaded->ClientCodeJson && ClientLoaded->TerrainArtifacts.empty() && ClientLoaded->ProjectJson.empty() &&
+			!ClientLoaded->ClientCodeJson->contains("PrivateReleaseTerrainMarker"), "distributed package leaked a private terrain owner");
+		for (const auto &Entry : std::filesystem::recursive_directory_iterator(Client / "content"))
+			Require(Entry.path().extension() != ".gtch" && Entry.path().extension() != ".gtmf", "distributed package shipped authored terrain artifacts");
+
+		const auto OriginalManifest = ReadText(Server / "game.package.json");
+		const auto CheckManifest = [&](auto &&Edit, std::string_view Code, std::string_view Message) {
+			auto Manifest = Json::parse(OriginalManifest); Edit(Manifest);
+			const auto Table = Manifest["Content"].dump();
+			Manifest["ContentTableSha256"] = AssetContentId::Hash(std::span(
+				reinterpret_cast<const std::uint8_t *>(Table.data()), Table.size())).ToString();
+			WriteText(Server / "game.package.json", Manifest.dump());
+			Require(!PackageBuilder::Load(Server, Diagnostics, {}, PackageRuntimeLoadMode::LoopbackDevelopmentClient) &&
+				HasDiagnostic(Diagnostics, Code), Message);
+			WriteText(Server / "game.package.json", OriginalManifest);
+		};
+		CheckManifest([](Json &Manifest) { Manifest["RuntimeDistribution"].erase("WorkspaceTerrain"); }, "InvalidTerrainClosure",
+			"Release spatial terrain accepted a missing public manifest pin");
+		CheckManifest([](Json &Manifest) { Manifest["RuntimeDistribution"]["WorkspaceTerrain"]["Manifest"] = std::string(64, 'b'); },
+			"InvalidTerrainClosure", "Release spatial terrain accepted a different public manifest pin");
+		CheckManifest([](Json &Manifest) { Manifest["RuntimeDistribution"]["WorkspaceTerrain"]["SpacingShift"] = 1; },
+			"InvalidTerrainClosure", "Release spatial terrain accepted spacing inconsistent with GTMF");
+		CheckManifest([](Json &Manifest) {
+			auto &Metadata = Manifest["RuntimeDistribution"];
+			Metadata["Version"] = 1; Metadata.erase("SpatialContent"); Metadata.erase("WorkspaceTerrain");
+		}, "UnsupportedTerrainTarget", "nonspatial dedicated target admitted authored terrain");
+		CheckManifest([](Json &Manifest) { Manifest["RuntimeDistribution"]["Target"] = "DistributedPlayer"; },
+			"AudienceViolation", "server executable accepted a distributed runtime target");
+		for (const auto &Artifact : ServerPayload.TerrainArtifacts) {
+			if (Artifact.Id.Purpose != terrain::TerrainArtifactPurpose::Chunk) continue;
+			const auto Relative = (std::filesystem::path("content") / terrain::GetTerrainArtifactPath(Artifact.Id).value()).generic_string();
+			const auto Bytes = ReadText(Server / Relative);
+			Require(std::filesystem::remove(Server / Relative), "remove owned workspace/domain chunk fixture");
+			Require(!PackageBuilder::Load(Server, Diagnostics, {}, PackageRuntimeLoadMode::LoopbackDevelopmentClient),
+				"managed Release authority deferred a missing Workspace/domain chunk");
+			CheckManifest([&](Json &Manifest) {
+				auto &Content = Manifest["Content"];
+				Content.erase(std::ranges::find_if(Content, [&](const Json &Entry) { return Entry["Path"] == Relative; }));
+			}, "InvalidTerrainClosure", "complete terrain closure accepted a missing chunk pin");
+			WriteText(Server / Relative, Bytes);
+			auto Corrupt = Bytes; Corrupt.front() ^= 1; WriteText(Server / Relative, Corrupt);
+			CheckManifest([&](Json &Manifest) {
+				for (auto &Entry : Manifest["Content"]) if (Entry["Path"] == Relative)
+					Entry["Sha256"] = AssetContentId::Hash(std::span(reinterpret_cast<const std::uint8_t *>(Corrupt.data()), Corrupt.size())).ToString();
+			}, "InvalidTerrainClosure", "rewritten package hashes bypassed the canonical GTMF chunk binding");
+			WriteText(Server / Relative, Bytes);
+		}
+		Require(!HasError(PackageBuilder::Validate(Server)), "tamper tests did not restore the valid server package");
+		World->Destroy();
 	}
 
 	void RequireNoPrivateBackendArtifacts(const std::filesystem::path &Root) {
@@ -668,8 +968,10 @@ int main() {
 	} Sdl;
 	try {
 		TestWorkspace Workspace;
+		CheckPrivatePathScanner(Workspace.Root / "path-scan-fixture.bin");
 		const auto Runtime = std::filesystem::absolute(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT).lexically_normal();
 		BootstrapProjectRuntimeSchema(Workspace.ProjectRoot);
+		TestCompatibilityContractMaterialization();
 		DiskFilesystem Filesystem(Workspace.ProjectRoot);
 		auto ProjectValue = Project::fromExisting(&Filesystem);
 		auto ReopenedProject = Project::fromExisting(&Filesystem);
@@ -678,6 +980,8 @@ int main() {
 			"project identity did not remain stable across reopen"
 		);
 		TestTerrainClientBootstrap(ProjectValue, Runtime, Workspace.Root);
+		TestReleaseSpatialTerrain(ProjectValue, Runtime, Workspace.Root);
+		TestApplicationPackage(ProjectValue, ProjectValue.DeserializeGame(), Runtime, Workspace.Root / "Standalone");
 		auto World = ProjectValue.DeserializeGame();
 		// The sample's dynamic and skinned subtrees correctly remain bootstrap.
 		// Give this partition/determinism fixture an explicitly static unit.
@@ -777,7 +1081,14 @@ int main() {
 				Loaded->Assets.Artifacts.size() == Payload.Assets.Artifacts.size(),
 			"validated package payload did not load with its stable identity/assets"
 		);
-		const auto SourcePath = Workspace.ProjectRoot.generic_string();
+		const std::array PrivateRoots{
+			test::PackagePathRoot(Workspace.ProjectRoot),
+			test::PackagePathRoot(GARGANTUAN_PACKAGE_SOURCE_ROOT),
+			test::PackagePathRoot(GARGANTUAN_PACKAGE_BUILD_ROOT),
+#ifdef GARGANTUAN_PACKAGE_GNS_ROOT
+			test::PackagePathRoot(GARGANTUAN_PACKAGE_GNS_ROOT),
+#endif
+		};
 		std::filesystem::remove_all(Workspace.ProjectRoot);
 		BootstrapPackagedRuntimeSchema(Loaded->PreRunSource);
 		auto PackagedWorld = PackageBuilder::LoadWorld(*Loaded, ReleaseA);
@@ -916,21 +1227,15 @@ int main() {
 				Entry["Path"].get<std::string>().find("telemetry") == std::string::npos,
 				"optional telemetry entered the standalone runtime package"
 			);
-		for (const auto &Entry : Manifest["Content"]) {
-			const auto PackageFile = ReleaseA / std::filesystem::path(Entry["Path"].get<std::string>());
-			if (std::filesystem::file_size(PackageFile) <= 16 * 1024 * 1024) {
-				const auto Content = ReadText(PackageFile);
-				const auto EngineSourceRoot = std::filesystem::path(GARGANTUAN_FIRST_COMPLETE_GAME_ROOT)
-										  .parent_path()
-										  .parent_path();
-				Require(
-					Content.find(SourcePath) == std::string::npos &&
-						Content.find(EngineSourceRoot.string()) == std::string::npos &&
-						Content.find(EngineSourceRoot.generic_string()) == std::string::npos,
-					"package content exposed the authoring source root"
-				);
-			}
-		}
+		RequirePublicPackagePaths(ReleaseA / "game.package.json", PrivateRoots);
+		for (const auto &Entry : Manifest["Content"])
+			RequirePublicPackagePaths(ReleaseA / Entry.at("Path").get<std::string>(), PrivateRoots);
+		const std::filesystem::path ServerRuntime = GARGANTUAN_SERVER_RUNTIME_DISTRIBUTION_ROOT;
+		const auto ServerManifestFile = ServerRuntime / "runtime-distribution.json";
+		RequirePublicPackagePaths(ServerManifestFile, PrivateRoots);
+		const auto ServerManifest = Json::parse(ReadText(ServerManifestFile));
+		for (const auto &Entry : ServerManifest.at("Files"))
+			RequirePublicPackagePaths(ServerRuntime / Entry.at("Path").get<std::string>(), PrivateRoots);
 
 		const auto OptionalRuntime = Workspace.Root / "RuntimeWithOptionalTelemetry";
 		std::filesystem::copy(Runtime, OptionalRuntime, std::filesystem::copy_options::recursive);

@@ -9,6 +9,14 @@
 #include "OrdinaryServicePolicy.hpp"
 
 #include "GameSessionTestAccess.hpp"
+#include "BlockGridPeer.hpp"
+#include "ReplicaNotifications.hpp"
+#include "SpatialAudience.hpp"
+#include "DomainTerrainEnvelope.hpp"
+#include "SpatialMotionWindow.hpp"
+#include "gargantuan/network/SpatialTransferProtection.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 
 #include "gargantuan/Engine.hpp"
 #include "gargantuan/Log.hpp"
@@ -23,6 +31,7 @@
 #include "gargantuan/classes/PlayerGui.hpp"
 #include "gargantuan/classes/RemoteBase.hpp"
 #include "gargantuan/classes/ScreenGui.hpp"
+#include "gargantuan/classes/Script.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/gui/PlayerGuiScope.hpp"
@@ -44,10 +53,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <limits>
 #include <map>
+#include <mutex>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <variant>
@@ -59,6 +71,17 @@ namespace gargantuan::network {
 		constexpr std::size_t MaximumGameSessionPollEventsPerCall = 128;
 		constexpr std::size_t MaximumPossessionPosesPerPeer = 16;
 		constexpr std::uint64_t PossessionPoseIntervalTicks = 3;
+		std::atomic<std::uint64_t> NextGameAdmissionRequestId{1};
+
+		std::uint64_t AllocateGameAdmissionRequestId() {
+			auto Current = NextGameAdmissionRequestId.load(std::memory_order_relaxed);
+			while (Current != 0) {
+				const auto Next = Current == std::numeric_limits<std::uint64_t>::max() ? 0 : Current + 1;
+				if (NextGameAdmissionRequestId.compare_exchange_weak(Current, Next,
+					std::memory_order_relaxed)) return Current;
+			}
+			return 0;
+		}
 
 		enum class PeerPhase : std::uint8_t { TransportConnected, BootstrapPending, Accepted, Ready };
 
@@ -151,20 +174,34 @@ namespace gargantuan::network {
 	}
 
 	bool GameSessionConfiguration::IsValid() const {
+		const bool AdmissionValid = AdmissionMode == GameSessionAdmissionMode::DevelopmentLocal
+			? !AdmissionProvider && !AdmissionProof && !RequireServerIdentity && !ExpectedServerPublicKey &&
+			  (AllowInsecureDevelopmentNetwork || IsLoopbackTransportEndpoint(Endpoint))
+			: AdmissionMode == GameSessionAdmissionMode::Authenticated && !AllowInsecureDevelopmentNetwork &&
+			  (IsLoopbackTransportEndpoint(Endpoint) ||
+				(Role == GameSessionRole::Server ? RequireServerIdentity : ExpectedServerPublicKey.has_value())) &&
+			  (Role == GameSessionRole::Server ? static_cast<bool>(AdmissionProvider) && !AdmissionProof
+											   && !ExpectedServerPublicKey
+											   : !AdmissionProvider && AdmissionProof.has_value() && !RequireServerIdentity &&
+												 (!ExpectedServerPublicKey || std::any_of(ExpectedServerPublicKey->begin(),
+													 ExpectedServerPublicKey->end(), [](std::byte Value) { return Value != std::byte{}; })));
 		return Endpoint.IsValid() && Limits.IsValid() && HandshakeTimeoutTicks > 0 &&
 			   HandshakeTimeoutTicks <= DefaultGameSessionHandshakeTimeoutTicks * 10 && Relevance.IsValid() &&
 			   StructuralReplication.IsValid() &&
+			   (!ResolveInitialSpatialAudience || (SpatialContent && Role == GameSessionRole::Server)) &&
+			   (!SpatialContent || ((IsLoopbackTransportEndpoint(Endpoint) || AdmissionMode == GameSessionAdmissionMode::Authenticated) && !ReliableService &&
+				Limits.MaximumReliableMessageBytes >= MaximumGridStreamFragment + 128)) &&
 			   (!ReliableService || (Role == GameSessionRole::Server && ReliableService->IsValid() &&
 				ReliableService->MaximumConnections <= MaximumGameSessionPeers)) &&
 			   (!DeclareNormalOrdinaryService || Role == GameSessionRole::Client) &&
-			   (!TerrainBootstrap || (IsLoopbackTransportEndpoint(Endpoint) && !ReliableService && RuntimeDistributionIdentity.empty() &&
+			   (!TerrainBootstrap || ((IsLoopbackTransportEndpoint(Endpoint) || (SpatialContent && AdmissionMode == GameSessionAdmissionMode::Authenticated)) && !ReliableService && (RuntimeDistributionIdentity.empty() || SpatialContent) &&
 				TerrainBootstrap->Binding.IsValid() && TerrainBootstrap->Directory.Project.IsValid() &&
 				TerrainBootstrap->Directory.Grid.IsValid() &&
 				Limits.MaximumReliableMessageBytes >= TerrainFragmentHeaderBytes + MaximumTerrainFragmentBytes &&
 				(Role == GameSessionRole::Server ? TerrainBootstrap->Source.size() == TerrainBootstrap->Directory.Chunks.size()
 												 : TerrainBootstrap->Source.empty()))) &&
 			   (RuntimeDistributionIdentity.empty() || IsGameSessionDistributionIdentity(RuntimeDistributionIdentity)) &&
-			   (AllowInsecureDevelopmentNetwork || IsLoopbackTransportEndpoint(Endpoint));
+			   AdmissionValid && (AdmissionMode != GameSessionAdmissionMode::Authenticated || !TerrainBootstrap || SpatialContent);
 	}
 
 	NetworkLimits GameSessionConfiguration::DefaultLimits() {
@@ -181,6 +218,12 @@ namespace gargantuan::network {
 	}
 
 	struct GameSession::Implementation {
+		struct AdmissionSlot {
+			std::mutex Mutex;
+			std::optional<std::optional<PlayerIdentity>> Result;
+			bool Closed = false;
+		};
+
 		struct PresentedAction {
 			CharacterActionState Action;
 			std::shared_ptr<AnimationTrack> Track;
@@ -218,7 +261,56 @@ namespace gargantuan::network {
 			bool Offered{};
 		};
 
+		struct SessionSpatialTransfer {
+			enum class CheckpointState { Waiting, Publishing, Installed };
+			struct Request {
+				SpatialTransferScope Scope;
+				SpatialDestinationBounds Bounds;
+				std::uint64_t Serial{}, PossessionRevision{}, FocusRevision{}, SourceActivation{}, DestinationActivation{};
+				CFrame SourcePose, DestinationPose;
+				SpatialTransferClock::time_point Deadline;
+				std::optional<SpatialTransferFrame> WaitingOffer;
+				SpatialResidencyAudience Issuer;
+				std::shared_ptr<SpatialTransferStatus> Observation;
+				const char *OfferPendingReason{};
+				bool Started{}, Committed{}, Applying{};
+				CheckpointState Checkpoint{CheckpointState::Waiting};
+			};
+			std::uint64_t LastSerial{};
+			std::optional<Request> Pending;
+			std::optional<SpatialTransferStatus> Result;
+			SpatialTransferServer Server;
+			SpatialTransferReplica Replica;
+		};
+
+		struct DomainTerrainDelivery {
+			ObjectId Region;
+			std::uint64_t Grant{};
+			terrain::GridSpec Grid;
+			TerrainWindowIdentity Acknowledged;
+			std::optional<TerrainSessionWindow> Window;
+			TerrainVersions Versions{};
+			std::optional<TerrainTransfer> Pending;
+			std::shared_ptr<TerrainReceiveWork> Receiving;
+			std::vector<std::uint8_t> Bytes;
+			std::weak_ptr<WorldRoot> InstalledOwner;
+			std::shared_ptr<const WorldRoot::TerrainMotionGuard> Coverage;
+			std::uint64_t InstalledLifetime{};
+			~DomainTerrainDelivery() {
+				if (Pending && Pending->Sending) Pending->Sending->Stop.request_stop();
+				if (Receiving) Receiving->Stop.request_stop();
+			}
+		};
+
 		struct Peer {
+			struct TransferDomain {
+				SpatialAudienceFrame Frame;
+				std::shared_ptr<const SpatialStagingGrant> Grant;
+				std::shared_ptr<BlockGridPeer> Grids;
+				SpatialTransferClock::time_point Expires;
+				AssetContentId EmptyTerrainPin;
+				std::shared_ptr<DomainTerrainDelivery> Terrain;
+			};
 			struct PoseBinding {
 				std::uint64_t Epoch = 0;
 				std::uint64_t LastSentTick = 0;
@@ -228,9 +320,23 @@ namespace gargantuan::network {
 			std::uint64_t ConnectedTick = 0;
 			std::uint64_t Nonce = 0;
 			std::uint64_t SessionEpoch = 0;
+			std::uint16_t ProtocolVersion = GameSessionProtocolVersion;
+			std::uint64_t AdmissionRequestId = 0;
+			std::shared_ptr<AdmissionSlot> Admission;
+			bool SpatialAdmissionReserved = false;
+			bool TerrainAdmissionReserved = false;
 			ReplicationEpoch Replication;
 			NetworkLimits Limits;
 			ObjectId PlayerObject;
+			ObjectId AuthorizedSpatialRegion;
+			std::shared_ptr<SessionSpatialTransfer> SpatialTransfer;
+			std::uint64_t TransferFocusRevision{1};
+			std::shared_ptr<BlockGridPeer> Grids;
+			std::unique_ptr<TransferDomain> Staging;
+			std::shared_ptr<DomainTerrainDelivery> NamedTerrain;
+			std::uint64_t CurrentGrantGeneration{}, LastStagingSerial{};
+			std::optional<SpatialMotionWindow> MotionWindow;
+			std::uint64_t LastMotionSerial{}, NextMotionCheckTick{}, MotionDomainActivation{};
 			std::uint32_t PlayerId = 0;
 			std::optional<TerrainSessionWindow> TerrainWindow;
 			TerrainWindowIdentity TerrainIdentity;
@@ -238,6 +344,7 @@ namespace gargantuan::network {
 			terrain::Revision CheckedTerrainRevision{};
 			std::optional<TerrainTransfer> TerrainPending;
 			bool TerrainAdmitted = false;
+			std::uint64_t RetiredBootstrapSerial{};
 			std::optional<TerrainMotionRegion> ReleasedTerrain;
 			std::optional<std::uint64_t> TerrainReleaseStartedTick;
 			std::shared_ptr<Player> PlayerValue;
@@ -274,7 +381,12 @@ namespace gargantuan::network {
 		std::vector<std::uint8_t> TerrainReceiveBuffer;
 		std::unique_ptr<terrain::Field> ReceivedTerrain;
 		std::shared_ptr<TerrainReceiveWork> ClientTerrainWork;
+		std::array<std::shared_ptr<TerrainReceiveWork>, 2> NamedTerrainDecodeSlots;
+		std::uint64_t NamedTerrainPublication{};
 		std::shared_ptr<const WorldRoot::TerrainMotionGuard> TerrainMotionAdmission;
+		std::shared_ptr<const DataModel::DefaultNetworkSpatialProfile> NetworkSpatialProfile;
+		std::shared_ptr<SpatialTransferProtection> SpatialProtection;
+		std::shared_ptr<const WorldRoot::SpatialMotionGuard> SpatialMotionAdmission;
 		NetworkScheduler Scheduler;
 		GameplayInputServer ServerPossessionInput{Scheduler};
 		GameplayInputClient ClientPossessionInput{Scheduler};
@@ -297,7 +409,14 @@ namespace gargantuan::network {
 		std::optional<detail::ReliableByteAdmission> ByteAdmission;
 		Engine *Runtime = nullptr;
 		GameSessionStatus Status = GameSessionStatus::Created;
+		bool Dispatching{};
+		struct DispatchScope {
+			bool &Active;
+			explicit DispatchScope(bool &Value) : Active(Value) { Active=true; }
+			~DispatchScope() { Active=false; }
+		};
 		std::string Failure;
+		std::optional<DisconnectReason> FailureReason;
 		GameSessionMetrics Metrics;
 		std::uint64_t CurrentTick = 0;
 		std::uint64_t TerrainTick = 0;
@@ -318,6 +437,7 @@ namespace gargantuan::network {
 		std::unique_ptr<AuthoritativeCharacterNetwork> Authority;
 		std::unique_ptr<PredictedCharacterNetwork> Prediction;
 		std::set<ObjectId> ServerCharacters;
+		std::set<ObjectId> TransferPoseSubjects;
 		std::set<ObjectId> ServerRemoteObjects;
 		std::set<ObjectId> ClientCharacterObjects;
 		std::set<ObjectId> ClientRemoteObjects;
@@ -345,6 +465,8 @@ namespace gargantuan::network {
 			  Runtime(ServerRuntime) {
 			if (!Transport || !Configuration.IsValid())
 				throw std::invalid_argument("[Network:Session] Game session configuration is invalid");
+			Configuration.StructuralReplication.ScopeSpatialDomains = Configuration.SpatialContent;
+			Configuration.Relevance.ScopeSpatialDomains = Configuration.SpatialContent;
 			if (Configuration.Role == GameSessionRole::Server && !Runtime)
 				throw std::invalid_argument("[Network:Session] Server game session requires an Engine runtime");
 			if (Configuration.Role == GameSessionRole::Client && Runtime)
@@ -499,7 +621,7 @@ namespace gargantuan::network {
 				Scheduler,
 				[this](ConnectionId Connection, ObjectId Object) {
 					const auto *View = Replication->GetView(Connection);
-					return View && View->Knows(Object);
+					return Configuration.SpatialContent ? Replication->CanDeliverSpatialContent(Connection,Object) : View && View->Knows(Object);
 				},
 				[](ObjectId Object) { return ObjectRegistry::Get().Lookup(Object); }
 			);
@@ -590,6 +712,7 @@ namespace gargantuan::network {
 					return Runtime->CharacterControl->EvaluateMovement(Command, CharacterValue);
 				}
 			);
+			if (Configuration.SpatialContent) Prediction->SetPredictionEnabled(false);
 			Prediction->SetTerminalHandler([this](ConnectionId FailedConnection, const DisconnectInfo &Information) {
 				PendingPeerFailures.try_emplace(FailedConnection, Information);
 			});
@@ -620,7 +743,7 @@ namespace gargantuan::network {
 				[this](const CharacterActionDefinition &Definition, bool Predictable) {
 					return Prediction->RegisterAction(Definition, Predictable);
 				},
-				[this](bool Enabled) { Prediction->SetPredictionEnabled(Enabled); },
+				[this](bool Enabled) { Prediction->SetPredictionEnabled(Enabled && !Configuration.SpatialContent); },
 				[this, Connection](std::uint64_t Tick, glm::vec2 Move, float Facing, bool Jump) {
 					const auto PeerIterator = Peers.find(Connection);
 					const auto PlayerValue = Runtime->Players->GetLocalPlayer().value_or(nullptr);
@@ -674,10 +797,13 @@ namespace gargantuan::network {
 			if (Configuration.Role == GameSessionRole::Server) {
 				try {
 					const auto Owner = Runtime && Runtime->Workspace ? Runtime->Workspace->GetTerrain() : nullptr;
+					if (Runtime && Runtime->DataModel)
+					NetworkSpatialProfile = Runtime->DataModel->AcquireDefaultNetworkSpatialProfile(Configuration.SpatialContent);
 					if ((Configuration.TerrainBootstrap && (!Owner || !Runtime->Workspace->IsTerrainCollisionReady())) ||
 						(!Configuration.TerrainBootstrap && Owner && Owner->GetField().GetStats().MaterializedPages))
 						throw std::runtime_error("[Terrain:Network] Server terrain lacks collision or a delivery binding");
 					if (Configuration.TerrainBootstrap) AttachTerrainMotionAdmission(*Runtime->WorldRoot);
+					if (Configuration.SpatialContent) AttachSpatialProtection();
 					InitializeServerManagers();
 				} catch (...) {
 					FailSession({DisconnectReason::ResourceExhaustion, "Server session initialization failed"});
@@ -694,7 +820,16 @@ namespace gargantuan::network {
 				.Role = Configuration.Role == GameSessionRole::Server ? TransportRole::Server : TransportRole::Client,
 				.Endpoint = Configuration.Endpoint,
 				.AdvertisedLimits = Configuration.Limits,
+				.RequireServerIdentity = Configuration.RequireServerIdentity,
+				.ExpectedServerPublicKey = Configuration.ExpectedServerPublicKey,
 			});
+			if (Result.Succeeded() && Configuration.RequireServerIdentity &&
+				!Transport->LocalServerPublicKey()) {
+				FailSession({DisconnectReason::TransportFailure, "Server transport identity unavailable"});
+				return {.Status = TransportOperationStatus::TransportFailure,
+					.TerminalDisconnect = DisconnectInfo{DisconnectReason::TransportFailure,
+						"Server transport identity unavailable"}};
+			}
 			if (Result.Succeeded() && InjectFailure(detail::GameSessionFailurePoint::TransportStart)) {
 				FailSession({DisconnectReason::ResourceExhaustion, "Injected transport-start acquisition failure"});
 				return {
@@ -720,6 +855,10 @@ namespace gargantuan::network {
 		}
 
 		void ReleaseSessionResources() {
+			if (SpatialProtection) SpatialProtection->Retire();
+			SpatialMotionAdmission.reset();
+			SpatialProtection.reset();
+			NetworkSpatialProfile.reset();
 			TerrainMotionAdmission.reset();
 			if (ClientTerrainWork) ClientTerrainWork->Stop.request_stop();
 			ClientTerrainWork.reset();
@@ -780,8 +919,9 @@ namespace gargantuan::network {
 					static_cast<std::uint32_t>(Reason)});
 		}
 		void FailSession(DisconnectInfo Information) {
-			if (Status == GameSessionStatus::Failed || Status == GameSessionStatus::Closed) return;
+			if (Status == GameSessionStatus::Closing || Status == GameSessionStatus::Failed || Status == GameSessionStatus::Closed) return;
 			RecordPooledLifecycle(detail::PooledLifecyclePoint::FailSession, PrimaryConnection.value_or(ConnectionId{}), Information.Reason);
+			FailureReason = Information.Reason;
 			const auto Diagnostic = Information.Diagnostic.size() <= 512 ? Information.Diagnostic
 																		 : Information.Diagnostic.substr(0, 512);
 			Status = GameSessionStatus::Closing;
@@ -792,7 +932,7 @@ namespace gargantuan::network {
 		}
 
 		void Stop() {
-			if (Status == GameSessionStatus::Closed || Status == GameSessionStatus::Failed) return;
+			if (Status == GameSessionStatus::Closing || Status == GameSessionStatus::Closed || Status == GameSessionStatus::Failed) return;
 			RecordPooledLifecycle(detail::PooledLifecyclePoint::LocalStop, PrimaryConnection.value_or(ConnectionId{}), DisconnectReason::LocalShutdown);
 			const bool TransportStarted = Status != GameSessionStatus::Created;
 			Status = GameSessionStatus::Closing;
@@ -822,9 +962,10 @@ namespace gargantuan::network {
 		}
 
 		bool IsTerrainMotionReleased(ConnectionId Connection) const {
+			const auto PeerValue = Peers.find(Connection);
+			if (PeerValue != Peers.end() && HasTransfer(PeerValue->second)) return false;
 			if (!Configuration.TerrainBootstrap) return true;
-			const auto Found = Peers.find(Connection);
-			return Found != Peers.end() && HasTerrainMotionRelease(Found->second);
+			return PeerValue != Peers.end() && (!UsesBootstrapTerrain(PeerValue->second) || HasTerrainMotionRelease(PeerValue->second));
 		}
 
 		static TerrainVersions GetTerrainVersions(const terrain::Field &Field, terrain::ChunkKey Center) {
@@ -840,7 +981,7 @@ namespace gargantuan::network {
 		}
 
 		bool TerrainMotionAllowed(const Peer &Value, glm::vec3 Position, glm::vec3 Extents) const {
-			if (!Configuration.TerrainBootstrap) return true;
+			if (!UsesBootstrapTerrain(Value)) return true;
 			if (Value.Phase != PeerPhase::Ready || !Value.TerrainWindow ||
 				!HasTerrainMotionRelease(Value) || !Runtime->Workspace->IsTerrainCollisionReady())
 				return false;
@@ -897,14 +1038,132 @@ namespace gargantuan::network {
 			return Submitted.Accepted();
 		}
 
+#include "SpatialSessionTransfer.inl"
+
+		void AttachSpatialProtection() {
+			AttachSpatialMotion();
+			SpatialProtection = Runtime->DataModel->AcquireSpatialTransferProtection([this](ObjectId Object) {
+				const auto Controls = [&](const std::shared_ptr<Player> &PlayerValue) {
+					if (!PlayerValue) return false;
+					const auto Actor = TerrainFocusActor(PlayerValue);
+					if (Actor && Actor->GetObjectId() == Object) return true;
+					if (const auto CharacterValue = std::dynamic_pointer_cast<Character>(Actor))
+						if (const auto Root = CharacterValue->GetRootPart()) return (*Root)->GetObjectId() == Object;
+					return false;
+				};
+				if (Configuration.Role == GameSessionRole::Client) return Controls(Runtime->Players->GetLocalPlayer().value_or(nullptr));
+				for (const auto &[Connection,Value] : Peers)
+					if (Value.Phase == PeerPhase::Ready && !PendingPeerFailures.contains(Connection) && Controls(Value.PlayerValue)) return true;
+				return false;
+			});
+			if (Configuration.Role == GameSessionRole::Server) BindCreatorTransfers();
+		}
+
+#include "SpatialSessionContent.inl"
+#include "SpatialSessionTerrain.inl"
+#include "SpatialSessionMotion.inl"
+
+		std::shared_ptr<BlockGrid> ResolveGrid(ConnectionId Connection, const Peer &Value, ObjectId Id, bool Staged) const {
+			if (Staged && (!Value.Staging || SpatialTransferClock::now() >= Value.Staging->Expires ||
+				!std::ranges::binary_search(Value.Staging->Grant->Objects, Id))) return {};
+			const auto Region = Staged ? Value.Staging->Grant->Region : Value.AuthorizedSpatialRegion;
+			const bool Server = Configuration.Role == GameSessionRole::Server;
+			if (Server && (!Replication || !Replication->CanDeliverSpatialContent(Connection,Id))) return {};
+			auto Grid = std::dynamic_pointer_cast<BlockGrid>(Server ? ObjectRegistry::Get().Lookup(Id) : Replica.Resolve(Id));
+			if (!Grid || !Runtime || Grid->IsDestroying() || Grid->GetDestroyed() ||
+				SpatialRegion::FindAttachedWorld(*Grid) != Runtime->DataModel) return {};
+			auto Owner = WorldRoot::GetEffectiveWorld(*Grid);
+			if (Owner == Runtime->Workspace) return Region == ObjectId{} ? Grid : nullptr;
+			if (!Owner || !std::dynamic_pointer_cast<SpatialRegion>(Owner) ||
+				SpatialRegion::FindAttachedWorld(*Owner) != Runtime->DataModel) return {};
+			const auto Source = Server ? std::optional(Owner->GetObjectId()) : Replica.GetSourceObject(*Owner);
+			return Source && *Source == Region ? Grid : nullptr;
+		}
+
+#include "BlockGridInterest.inl"
+		Peer *FindGridPeer(ConnectionId Connection, const std::shared_ptr<BlockGridPeer> &Lane, bool Staged) {
+			const auto It=Peers.find(Connection);
+			if (!Lane || It==Peers.end() || It->second.Phase!=PeerPhase::Ready || PendingPeerFailures.contains(Connection)) return nullptr;
+			auto &Value=It->second;
+			if (Staged) return Value.Staging && Value.Staging->Grids==Lane ? &Value : nullptr;
+			return Value.Grids==Lane ? &Value : nullptr;
+		}
+
+		void PumpGridLane(ConnectionId Connection, Peer &Value, bool Staged) {
+			const auto Lane=Staged ? Value.Staging->Grids : Value.Grids;
+			const auto Find=[&](ObjectId Id) -> std::shared_ptr<BlockGrid> {
+				const auto PeerValue=FindGridPeer(Connection,Lane,Staged);
+				return PeerValue ? ResolveGrid(Connection,*PeerValue,Id,Staged) : nullptr;
+			};
+			const auto Send=[&](const GridStreamMessage &Frame) {
+				auto PeerValue=FindGridPeer(Connection,Lane,Staged);
+				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame));
+			};
+			Lane->Pump(Find,Send,TerrainTick,GetGridInterest(Connection,Value,Staged));
+		}
+
+		void PumpGrids(ConnectionId Connection) {
+			const auto It=Peers.find(Connection);
+			if (It==Peers.end()) return;
+			const auto Lane=It->second.Grids;
+			auto *Value=FindGridPeer(Connection,Lane,false);
+			if (!Value) return;
+			try {
+				PumpSpatialMotion(Connection,*Value);
+				PumpDomainTerrain(Connection,*Value,Value->NamedTerrain,Value->AuthorizedSpatialRegion,Value->CurrentGrantGeneration,nullptr);
+				PumpGridLane(Connection,*Value,false);
+				Value=FindGridPeer(Connection,Lane,false);
+				if (!Value || !Value->Staging) return;
+				const auto Now=SpatialTransferClock::now();
+				if (Now<Value->Staging->Expires) {
+					PumpDomainTerrain(Connection,*Value,Value->Staging->Terrain,Value->Staging->Grant->Region,
+						Value->Staging->Frame.Serial,&Value->Staging->Frame.Bounds);
+					PumpGridLane(Connection,*Value,true);
+				} else if (Configuration.Role==GameSessionRole::Server) {
+					if (!ReleaseTransferDomain(Connection,Value->Staging->Frame.Serial))
+						throw std::runtime_error("[Spatial:Network] Expired audience could not be released");
+				} else if (Now>=Value->Staging->Expires+std::chrono::seconds(2)) {
+					throw std::runtime_error("[Spatial:Network] Expired audience awaiting disposition");
+				}
+			} catch (const std::exception &Error) {
+				if (FindGridPeer(Connection,Lane,false))
+					PendingPeerFailures.try_emplace(Connection,DisconnectInfo{DisconnectReason::ResourceExhaustion,Error.what()});
+			}
+		}
+		void ReceiveGrid(const ReceivedMessageEvent &Message, Peer &Value) {
+			if (!Value.Grids || Value.Phase != PeerPhase::Ready || Message.Delivery != DeliveryMode::ReliableOrdered ||
+				Message.Traffic != TrafficClass::Control || !std::holds_alternative<std::monostate>(Message.Order)) {
+				Reject(Message.Connection,DisconnectReason::ProtocolViolation,"Grid stream outside the negotiated session");
+				return;
+			}
+			try {
+				const auto Parsed = DecodeGridStream(Message.Payload);
+				if (!Parsed || Parsed->Scope.Epoch != Value.SessionEpoch)
+					throw std::invalid_argument("[BlockGrid:Network] Malformed or foreign grid frame");
+				const auto Generation = Parsed->Scope.GrantGeneration;
+				const bool Staged = Value.Staging && Generation == Value.Staging->Frame.Serial;
+				if (!Staged && Generation != Value.CurrentGrantGeneration) {
+					if (Generation <= Value.LastStagingSerial) return;
+					throw std::invalid_argument("[BlockGrid:Network] Unissued audience generation");
+				}
+				const auto Lane=Staged ? Value.Staging->Grids : Value.Grids;
+				Lane->Receive(*Parsed,[&](ObjectId Id) -> std::shared_ptr<BlockGrid> {
+					const auto PeerValue=FindGridPeer(Message.Connection,Lane,Staged);
+					return PeerValue ? ResolveGrid(Message.Connection,*PeerValue,Id,Staged) : nullptr;
+				},TerrainTick);
+			} catch (const std::exception &Error) {
+				Reject(Message.Connection,DisconnectReason::ProtocolViolation,Error.what());
+			}
+		}
+
 		bool CanReceiveTerrain(const ReceivedMessageEvent &Message, const Peer &Value) const {
-			return Configuration.TerrainBootstrap &&
+			return UsesBootstrapTerrain(Value) &&
 				(Value.Phase == PeerPhase::Accepted || Value.Phase == PeerPhase::Ready) &&
 				Message.Delivery == DeliveryMode::ReliableOrdered && Message.Traffic == TrafficClass::Control &&
 				std::holds_alternative<std::monostate>(Message.Order);
 		}
 
-		auto FindTerrainSendSlot() {
+		decltype(TerrainSendSlots)::iterator FindTerrainSendSlot() {
 			for (auto &Slot : TerrainSendSlots)
 				if (Slot && Slot->Completion->IsComplete()) Slot.reset();
 			return std::ranges::find_if(TerrainSendSlots, [](const auto &Slot) { return !Slot; });
@@ -944,7 +1203,8 @@ namespace gargantuan::network {
 				Transfer.Offer.ManifestByteCount = static_cast<std::uint32_t>(Transfer.Window->ManifestBytes.size());
 				try {
 					const auto Pinned = SelectTerrainSessionWindow(*Configuration.TerrainBootstrap, Transfer.Offer.Center);
-					if (Pinned.ManifestDigest == Transfer.Window->ManifestDigest) Transfer.Offer.ManifestByteCount = 0;
+					if (!Configuration.SpatialContent && Pinned.ManifestDigest == Transfer.Window->ManifestDigest)
+						Transfer.Offer.ManifestByteCount = 0;
 				} catch (const std::length_error &) {
 					// The edit may make the live window fit when the original package window cannot fit.
 				}
@@ -1001,7 +1261,7 @@ namespace gargantuan::network {
 			}
 			const auto &Field = Owner->GetField();
 			for (auto &[Connection, Value] : Peers) {
-				if (Value.Phase != PeerPhase::Ready || !Value.TerrainReleaseStartedTick) continue;
+				if (!UsesBootstrapTerrain(Value) || Value.Phase != PeerPhase::Ready || !Value.TerrainReleaseStartedTick) continue;
 				if (TerrainReleaseTimedOut(Value)) {
 					PendingPeerFailures.try_emplace(Connection,
 						DisconnectInfo{DisconnectReason::Timeout, "Terrain motion release timed out"});
@@ -1018,7 +1278,7 @@ namespace gargantuan::network {
 			for (std::size_t Visited = 0; Visited < Peers.size() && InFlight < Limit; ++Visited) {
 				if (Next == Peers.end()) Next = Peers.begin();
 				auto &[Connection, Value] = *Next++;
-				if (Value.Phase != PeerPhase::Ready || Value.TerrainPending || !Value.TerrainWindow ||
+				if (!UsesBootstrapTerrain(Value) || Value.Phase != PeerPhase::Ready || Value.TerrainPending || !Value.TerrainWindow ||
 					PendingPeerFailures.contains(Connection)) continue;
 				const bool Current = IsCurrentTerrainWindow(Field, Value);
 				if (Current) Value.CheckedTerrainRevision = Field.GetRevision();
@@ -1037,7 +1297,7 @@ namespace gargantuan::network {
 				}
 			}
 			for (auto &[Connection, Value] : Peers) {
-				if (Value.Phase != PeerPhase::Accepted && Value.Phase != PeerPhase::Ready) continue;
+				if (!UsesBootstrapTerrain(Value) || (Value.Phase != PeerPhase::Accepted && Value.Phase != PeerPhase::Ready)) continue;
 				try {
 					if (!Value.TerrainPending || PendingPeerFailures.contains(Connection)) continue;
 					if (TerrainTick - Value.TerrainPending->StartedTick >= Configuration.HandshakeTimeoutTicks) {
@@ -1056,6 +1316,10 @@ namespace gargantuan::network {
 
 		void ReceiveTerrainWindowReady(const ReceivedMessageEvent &Message, Peer &Value) {
 			const auto Ready = DecodeTerrainWindowReady(Message.Payload);
+			if (Configuration.Role==GameSessionRole::Server && !UsesBootstrapTerrain(Value) &&
+				Ready && Ready->SessionEpoch==Value.SessionEpoch && Ready->Serial<=Value.RetiredBootstrapSerial &&
+				Message.Delivery==DeliveryMode::ReliableOrdered && Message.Traffic==TrafficClass::Control &&
+				std::holds_alternative<std::monostate>(Message.Order)) return;
 			if (Configuration.Role == GameSessionRole::Client) {
 				if (!CanReceiveTerrain(Message, Value) || !ClientRuntimeAttached || !Value.TerrainReleaseStartedTick ||
 					Value.TerrainPending || !Value.TerrainWindow || !Ready || *Ready != Value.TerrainIdentity) {
@@ -1254,6 +1518,11 @@ namespace gargantuan::network {
 		}
 
 		void OnConnected(ConnectionId Connection) {
+			if (Configuration.Role == GameSessionRole::Client && Configuration.ExpectedServerPublicKey &&
+				Transport->AuthenticatedServerPublicKey(Connection) != Configuration.ExpectedServerPublicKey) {
+				Reject(Connection, DisconnectReason::ProtocolViolation, "Server transport identity differs");
+				return;
+			}
 			if (!Connection.IsValid() || Peers.size() >= MaximumGameSessionPeers ||
 				(Configuration.ReliableService && Peers.size() >= Configuration.ReliableService->MaximumConnections)) {
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Game session peer capacity reached");
@@ -1265,7 +1534,7 @@ namespace gargantuan::network {
 			Value.ReliableFeedback.DiagnosticPerformance = IsPooled() &&
 				Configuration.ReliableService->Pooled.DiagnosticPerformance;
 			Value.ConnectedTick = CurrentTick;
-			if (!Peers.emplace(Connection, Value).second) return;
+			if (!Peers.emplace(Connection, std::move(Value)).second) return;
 			++Metrics.TransportConnections;
 			if (Configuration.Role == GameSessionRole::Server) return;
 			if (PrimaryConnection) {
@@ -1287,24 +1556,105 @@ namespace gargantuan::network {
 			PeerValue.Nonce = Configuration.ClientNonce != 0
 								  ? Configuration.ClientNonce
 								  : (static_cast<std::uint64_t>(Connection.Generation) << 32) | Connection.Slot;
-			if (!QueueSession(
-					Connection, GameSessionClientHello{PeerValue.Nonce, Configuration.Limits,
-						GetTerrainBinding(), Configuration.RuntimeDistributionIdentity}, Configuration.Limits
-				))
+			const GameSessionMessage Hello = Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated
+				? GameSessionMessage(GameSessionAuthenticatedClientHello{
+					PeerValue.Nonce, Configuration.Limits, *Configuration.AdmissionProof, Configuration.RuntimeDistributionIdentity,
+					GetTerrainBinding(), Configuration.SpatialContent})
+				: GameSessionMessage(GameSessionClientHello{PeerValue.Nonce, Configuration.Limits, GetTerrainBinding(),
+					Configuration.RuntimeDistributionIdentity, Configuration.SpatialContent});
+			if (!QueueSession(Connection, Hello, Configuration.Limits))
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Client hello could not be queued");
 		}
 
-		void AcceptServerPeer(ConnectionId Connection, const GameSessionClientHello &Hello) {
+		void FinishServerPeer(ConnectionId Connection, PlayerIdentity Identity) {
 			const auto AcceptanceStarted = std::chrono::steady_clock::now();
 			auto Iterator = Peers.find(Connection);
-			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::TransportConnected) {
+			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::TransportConnected) return;
+			auto &PeerValue = Iterator->second;
+			const auto PlayerCreationStarted = std::chrono::steady_clock::now();
+			try {
+				PeerValue.PlayerValue = Runtime->Players->CreateSessionPlayer(std::move(Identity));
+				PeerValue.PlayerObject = PeerValue.PlayerValue->GetObjectId();
+				ConnectionsByPlayer.emplace(PeerValue.PlayerObject, Connection);
+				if (Configuration.SpatialContent) {
+					if (Configuration.ResolveInitialSpatialAudience)
+						PeerValue.AuthorizedSpatialRegion = Configuration.ResolveInitialSpatialAudience(*PeerValue.PlayerValue);
+
+					PeerValue.Grids = std::make_shared<BlockGridPeer>(true,PeerValue.SessionEpoch,PeerValue.AuthorizedSpatialRegion,Configuration.SharedGridAssets);
+					PeerValue.SpatialAdmissionReserved = false;
+				}
+			} catch (const std::exception &) {
+				++Metrics.RejectedHandshakes;
+				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server Player creation failed");
+				return;
+			}
+			Metrics.PlayerCreationCpuNanoseconds += static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - PlayerCreationStarted
+				)
+					.count()
+			);
+			PeerValue.PlayerId = static_cast<std::uint32_t>(PeerValue.PlayerValue->GetPlayerId());
+			++Metrics.PlayersCreated;
+			if (UsesBootstrapTerrain(PeerValue)) {
+				const auto &Terrain = Configuration.TerrainBootstrap;
+				try {
+					const auto Position = GetTerrainFocusBounds(TerrainFocusActor(PeerValue.PlayerValue)).Position;
+					const auto Center = GetTerrainSessionCenter(Terrain->Directory.Grid, {Position.x, Position.y, Position.z});
+					if (!Center) throw std::invalid_argument("[Terrain:Network] Spawn is outside the terrain profile");
+					if (!BeginTerrainWindow(PeerValue, Runtime->Workspace->GetTerrain()->GetField(), *Center))
+						throw std::runtime_error("[Terrain:Network] Terrain worker capacity is unavailable");
+				} catch (const std::exception &) {
+					Reject(Connection, DisconnectReason::ResourceExhaustion, "Server terrain spawn window is unavailable");
+					return;
+				}
+			}
+			const auto RelevanceStarted = std::chrono::steady_clock::now();
+			if (!Relevance->AddPeer(Connection, PeerValue.PlayerObject, OwnerSpatialRoot(PeerValue.PlayerValue, *Relevance), PeerValue.AuthorizedSpatialRegion)) {
+				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server relevance registration failed");
+				return;
+			}
+			Metrics.RelevanceInitializationCpuNanoseconds += static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - RelevanceStarted
+				).count());
+			const auto *Selection = Relevance->GetSelection(Connection);
+			if (!Selection) {
+				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server relevance selection is unavailable");
+				return;
+			}
+			auto Registered = Replication->RegisterPeerPlanned(Connection, PeerValue.Replication, Relevance->GetSelectionSnapshot(Connection));
+			if (!Registered.Succeeded()) {
+				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server replication registration failed");
+				return;
+			}
+			PeerValue.Phase = PeerPhase::BootstrapPending;
+			PeerValue.TerrainAdmissionReserved = false;
+			Metrics.SessionAcceptanceCpuNanoseconds += static_cast<std::uint64_t>(
+				std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - AcceptanceStarted
+				).count());
+		}
+
+		void AcceptServerPeer(ConnectionId Connection, const GameSessionClientHello &Hello, std::uint16_t ProtocolVersion,
+			const std::array<std::byte, GameAdmissionProofBytes> *Proof = nullptr) {
+			auto Iterator = Peers.find(Connection);
+			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::TransportConnected ||
+				Iterator->second.Admission) {
 				++Metrics.RejectedHandshakes;
 				Reject(Connection, DisconnectReason::ProtocolViolation, "Duplicate or out-of-order client hello");
 				return;
 			}
-			if (Hello.TerrainBinding != GetTerrainBinding()) {
+			const bool Authenticated = Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated;
+			if (Authenticated != IsAuthenticatedGameSessionVersion(ProtocolVersion) ||
+				Authenticated != (Proof != nullptr)) {
 				++Metrics.RejectedHandshakes;
-				Reject(Connection, DisconnectReason::IncompatibleVersion, "Client terrain package does not match the server");
+				Reject(Connection, DisconnectReason::IncompatibleVersion, "Game session admission mode does not match");
+				return;
+			}
+			if (Hello.SpatialContent != Configuration.SpatialContent || Hello.TerrainBinding != GetTerrainBinding()) {
+				++Metrics.RejectedHandshakes;
+				Reject(Connection, DisconnectReason::IncompatibleVersion, "Client native content profile differs from the server");
 				return;
 			}
 			if (Hello.RuntimeDistributionIdentity != Configuration.RuntimeDistributionIdentity) {
@@ -1313,9 +1663,14 @@ namespace gargantuan::network {
 				return;
 			}
 			auto Limits = NegotiateNetworkLimits(Configuration.Limits, Hello.AdvertisedLimits);
+			if (Configuration.SpatialContent && (!Limits || Limits->MaximumReliableMessageBytes < MaximumGridStreamFragment + 128 ||
+				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.SpatialAdmissionReserved || bool(Entry.second.Grids); }) >= 8)) {
+				Reject(Connection, DisconnectReason::ResourceExhaustion, "Spatial delivery capacity is unavailable");
+				return;
+			}
 			if (Configuration.TerrainBootstrap && (!Limits ||
 				Limits->MaximumReliableMessageBytes < TerrainFragmentHeaderBytes + MaximumTerrainFragmentBytes ||
-				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.TerrainPending.has_value(); })
+				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.TerrainAdmissionReserved || Entry.second.TerrainPending.has_value(); })
 					>= MaximumTerrainBootstrapPeers)) {
 				++Metrics.RejectedHandshakes;
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Terrain bootstrap capacity is unavailable");
@@ -1332,73 +1687,83 @@ namespace gargantuan::network {
 			PeerValue.SessionEpoch = NextSessionEpoch++;
 			PeerValue.Replication = ReplicationEpoch(NextReplicationEpoch++);
 			PeerValue.Limits = *Limits;
-			const auto PlayerCreationStarted = std::chrono::steady_clock::now();
-			try {
-				PeerValue.PlayerValue = Runtime->Players->CreateSessionPlayer({
-					"session-development",
-					"peer-" + std::to_string(PeerValue.SessionEpoch),
-				});
-				PeerValue.PlayerObject = PeerValue.PlayerValue->GetObjectId();
-				ConnectionsByPlayer.emplace(PeerValue.PlayerObject, Connection);
-			} catch (const std::exception &) {
+			PeerValue.ProtocolVersion = ProtocolVersion;
+			PeerValue.SpatialAdmissionReserved = Configuration.SpatialContent;
+			PeerValue.TerrainAdmissionReserved = Configuration.TerrainBootstrap != nullptr;
+			if (!Authenticated) {
+				FinishServerPeer(Connection, {"session-development", "peer-" + std::to_string(PeerValue.SessionEpoch)});
+				return;
+			}
+			std::size_t Pending = 0;
+			for (const auto &[OtherConnection, OtherPeer] : Peers) {
+				(void)OtherConnection;
+				Pending += OtherPeer.Admission != nullptr;
+			}
+			const auto RequestId = Pending < MaximumPendingGameAdmissions ? AllocateGameAdmissionRequestId() : 0;
+			if (RequestId == 0) {
 				++Metrics.RejectedHandshakes;
-				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server Player creation failed");
+				Reject(Connection, DisconnectReason::ResourceExhaustion, "Game admission capacity reached");
 				return;
 			}
-			Metrics.PlayerCreationCpuNanoseconds += static_cast<std::uint64_t>(
-				std::chrono::duration_cast<std::chrono::nanoseconds>(
-					std::chrono::steady_clock::now() - PlayerCreationStarted
-				)
-					.count()
-			);
-			PeerValue.PlayerId = static_cast<std::uint32_t>(PeerValue.PlayerValue->GetPlayerId());
-			++Metrics.PlayersCreated;
-			if (const auto &Terrain = Configuration.TerrainBootstrap) {
-				try {
-					const auto Position = GetTerrainFocusBounds(TerrainFocusActor(PeerValue.PlayerValue)).Position;
-					const auto Center = GetTerrainSessionCenter(Terrain->Directory.Grid, {Position.x, Position.y, Position.z});
-					if (!Center) throw std::invalid_argument("[Terrain:Network] Spawn is outside the terrain profile");
-					if (!BeginTerrainWindow(PeerValue, Runtime->Workspace->GetTerrain()->GetField(), *Center))
-						throw std::runtime_error("[Terrain:Network] Terrain worker capacity is unavailable");
-				} catch (const std::exception &) {
-					Reject(Connection, DisconnectReason::ResourceExhaustion, "Server terrain spawn window is unavailable");
-					return;
+			PeerValue.AdmissionRequestId = RequestId;
+			PeerValue.Admission = std::make_shared<AdmissionSlot>();
+			std::weak_ptr<AdmissionSlot> WeakSlot = PeerValue.Admission;
+			const GameAdmissionRequest Request{PeerValue.AdmissionRequestId, Connection, Hello.Nonce, *Proof};
+			bool Started = false;
+			try {
+				Started = Configuration.AdmissionProvider->Begin(Request, [WeakSlot](std::optional<PlayerIdentity> Identity) {
+					if (auto Slot = WeakSlot.lock()) {
+						std::scoped_lock Lock(Slot->Mutex);
+						if (!Slot->Closed && !Slot->Result) Slot->Result.emplace(std::move(Identity));
+					}
+				});
+			} catch (...) {
+				Started = false;
+			}
+			if (!Started) {
+				++Metrics.RejectedHandshakes;
+				Reject(Connection, DisconnectReason::AuthenticationFailure, "Game admission provider unavailable");
+			}
+		}
+
+		void ProcessPendingAdmissions() {
+			std::vector<std::pair<ConnectionId, std::optional<PlayerIdentity>>> Completed;
+			for (auto &[Connection, PeerValue] : Peers) {
+				if (!PeerValue.Admission) continue;
+				std::scoped_lock Lock(PeerValue.Admission->Mutex);
+				if (PeerValue.Admission->Closed || !PeerValue.Admission->Result) continue;
+				Completed.emplace_back(Connection, std::move(*PeerValue.Admission->Result));
+				PeerValue.Admission->Closed = true;
+			}
+			for (auto &[Connection, Identity] : Completed) {
+				auto Iterator = Peers.find(Connection);
+				if (Iterator == Peers.end() || !Iterator->second.Admission ||
+					Iterator->second.Phase != PeerPhase::TransportConnected) continue;
+				Iterator->second.Admission.reset();
+				if (!Identity) {
+					++Metrics.RejectedHandshakes;
+					Reject(Connection, DisconnectReason::AuthenticationFailure, "Game admission denied");
+					continue;
 				}
+				try {
+					ValidatePlayerIdentity(*Identity);
+				} catch (const std::exception &) {
+					++Metrics.RejectedHandshakes;
+					Reject(Connection, DisconnectReason::AuthenticationFailure, "Game admission identity invalid");
+					continue;
+				}
+				FinishServerPeer(Connection, std::move(*Identity));
 			}
-			const auto RelevanceStarted = std::chrono::steady_clock::now();
-			if (!Relevance->AddPeer(Connection, PeerValue.PlayerObject, OwnerSpatialRoot(PeerValue.PlayerValue, *Relevance))) {
-				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server relevance registration failed");
-				return;
-			}
-			Metrics.RelevanceInitializationCpuNanoseconds += static_cast<std::uint64_t>(
-				std::chrono::duration_cast<std::chrono::nanoseconds>(
-					std::chrono::steady_clock::now() - RelevanceStarted
-				)
-					.count()
-			);
-			const auto *Selection = Relevance->GetSelection(Connection);
-			if (!Selection) {
-				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server relevance selection is unavailable");
-				return;
-			}
-			auto Registered = Replication->RegisterPeerPlanned(Connection, PeerValue.Replication, Relevance->GetSelectionSnapshot(Connection));
-			if (!Registered.Succeeded()) {
-				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server replication registration failed");
-				return;
-			}
-			PeerValue.Phase = PeerPhase::BootstrapPending;
-			Metrics.SessionAcceptanceCpuNanoseconds += static_cast<std::uint64_t>(
-				std::chrono::duration_cast<std::chrono::nanoseconds>(
-					std::chrono::steady_clock::now() - AcceptanceStarted
-				)
-					.count()
-			);
+
 		}
 
 		void AcceptClientSession(ConnectionId Connection, const GameSessionServerAccepted &Accepted) {
 			auto Iterator = Peers.find(Connection);
 			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::TransportConnected ||
-				Accepted.Nonce != Iterator->second.Nonce || Accepted.TerrainBinding != GetTerrainBinding()) {
+				Accepted.Nonce != Iterator->second.Nonce || Accepted.TerrainBinding != GetTerrainBinding() ||
+				Accepted.SpatialContent != Configuration.SpatialContent ||
+				Accepted.Version != (Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated ?
+					(Configuration.SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion) : GameSessionProtocolVersion)) {
 				++Metrics.RejectedHandshakes;
 				Reject(
 					Connection, DisconnectReason::ProtocolViolation, "Server acceptance does not match the client hello"
@@ -1425,7 +1790,11 @@ namespace gargantuan::network {
 			}
 			auto &PeerValue = Iterator->second;
 			PeerValue.Phase = PeerPhase::Accepted;
+			PeerValue.ProtocolVersion = Accepted.Version;
 			PeerValue.SessionEpoch = Accepted.SessionEpoch;
+			PeerValue.AuthorizedSpatialRegion = Accepted.AuthorizedSpatialRegion;
+			if (Configuration.SpatialContent)
+				PeerValue.Grids = std::make_shared<BlockGridPeer>(false,PeerValue.SessionEpoch,PeerValue.AuthorizedSpatialRegion);
 			PeerValue.Replication = Accepted.Replication;
 			PeerValue.Limits = Accepted.NegotiatedLimits;
 			PeerValue.PlayerObject = Accepted.Player;
@@ -1485,9 +1854,17 @@ namespace gargantuan::network {
 						throw std::runtime_error("Managed PlayerGui script binding is incompatible");
 				};
 			}
-			auto Result = Replica.ApplyFrame(*Frame, Prepare);
+			// Configuration callbacks may stop the session. Dispatch only after the applier
+			// has published its receiver, semantic snapshot and next sequence together.
+			const bool DeferSignals=Configuration.SpatialContent && ClientRuntimeAttached && Frame->Kind==ReplicationMessageKind::Incremental;
+			auto Result=DeferSignals ? Replica.ApplyFrameWithDeferredSignals(*Frame,Prepare) : Replica.ApplyFrame(*Frame,Prepare);
+			if (DeferSignals && !Peers.contains(Message.Connection)) return;
 			Metrics.ClientStructuralApplyNanoseconds += static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ApplyStarted).count());
+			if (Result.Status == ReplicaApplyStatus::CommittedObserverFailure) {
+				FailSession({DisconnectReason::LocalShutdown, std::move(Result.Message)});
+				return;
+			}
 			if (!Result.Succeeded()) {
 				Reject(
 					Message.Connection,
@@ -1504,10 +1881,16 @@ namespace gargantuan::network {
 			const auto LocalPeer = PrimaryConnection ? Peers.find(*PrimaryConnection) : Peers.end();
 			const auto TrustedOwner = LocalPeer != Peers.end() ? LocalPeer->second.PlayerObject : ObjectId{};
 			bool CharacterProjected = false;
+			const bool SpatialReplica = ClientRuntimeAttached && LocalPeer != Peers.end() && LocalPeer->second.Grids;
+			bool GridMembershipChanged = false;
+			std::optional<ScopedSignalDeferral> GridRetirements;
+			if (SpatialReplica) GridRetirements.emplace();
 			for (const auto &Operation : Frame->Operations) {
 				const auto Object = ReplicationObject(Operation.Intent);
+				const auto *Property = std::get_if<PropertyReplicationUpdate>(&Operation.Intent);
+				if (SpatialReplica && (std::holds_alternative<ReparentReplication>(Operation.Intent) ||
+					(Property && Property->PropertyName == "SpatialRegion"))) GridMembershipChanged = true;
 				if (Object == TrustedOwner) {
-					const auto *Property = std::get_if<PropertyReplicationUpdate>(&Operation.Intent);
 					CharacterProjected = CharacterProjected || IsPublishReplication(Operation.Intent) ||
 						(Property && Property->PropertyName == "Character");
 				}
@@ -1521,6 +1904,7 @@ namespace gargantuan::network {
 						return;
 					}
 					auto ReplicaObject = Replica.Resolve(Object);
+					if (SpatialReplica && std::dynamic_pointer_cast<BlockGrid>(ReplicaObject)) GridMembershipChanged = true;
 					if (std::dynamic_pointer_cast<KinematicCharacter>(ReplicaObject))
 						ClientCharacterObjects.insert(Object);
 					if (std::dynamic_pointer_cast<RemoteBase>(ReplicaObject)) ClientRemoteObjects.insert(Object);
@@ -1539,6 +1923,10 @@ namespace gargantuan::network {
 					// can destroy a subtree before its later bounded Leave frames arrive.
 					// The post-apply sweep already retires those local registrations.
 					const bool WasKnown = ClientKnownObjects.erase(Object) != 0;
+					if (LocalPeer != Peers.end() && LocalPeer->second.Grids) {
+						LocalPeer->second.Grids->Forget(Object);
+						if (LocalPeer->second.Staging) LocalPeer->second.Staging->Grids->Forget(Object);
+					}
 					ClientCharacterObjects.erase(Object);
 					ClientRemoteObjects.erase(Object);
 					PendingClientGuiCode.erase(Object);
@@ -1559,8 +1947,19 @@ namespace gargantuan::network {
 					}
 				}
 			}
+			// ApplyFrame has finished all reparenting and explicit assignments, including ancestor moves.
+			// Retire obsolete subscriptions first so their content cannot clear a new lane's installation.
+			if (GridMembershipChanged) {
+				auto &Value = LocalPeer->second;
+				Value.Grids->Prune([&](ObjectId Id) { return ResolveGrid(Message.Connection,Value,Id,false); });
+				if (Value.Staging) Value.Staging->Grids->Prune([&](ObjectId Id) { return ResolveGrid(Message.Connection,Value,Id,true); });
+			}
 			for (auto Iterator = ClientKnownObjects.begin(); Iterator != ClientKnownObjects.end();) {
-				if (Replica.Resolve(*Iterator)) {
+				if (const auto Known = Replica.Resolve(*Iterator)) {
+					if (GridMembershipChanged && std::dynamic_pointer_cast<BlockGrid>(Known)) {
+						try { TrackGrid(Message.Connection,LocalPeer->second,*Iterator); }
+						catch (const std::exception &Error) { FailSession({DisconnectReason::ResourceExhaustion,Error.what()}); return; }
+					}
 					++Iterator;
 					continue;
 				}
@@ -1583,6 +1982,13 @@ namespace gargantuan::network {
 				ClientRemoteObjects.erase(*Iterator);
 				PendingClientGuiCode.erase(*Iterator);
 				Iterator = ClientKnownObjects.erase(Iterator);
+			}
+			if (GridRetirements) {
+				if (!detail::DispatchReplicaNotifications(*GridRetirements, "content retirement after structural publication")) {
+					FailSession({DisconnectReason::LocalShutdown, detail::CommittedObserverFailureMessage});
+					return;
+				}
+				if (!Peers.contains(Message.Connection)) return;
 			}
 			BaselineApplied = BaselineApplied || Frame->Kind == ReplicationMessageKind::Baseline;
 			if (ClientRuntimeAttached && !SynchronizeClientGraph()) {
@@ -1654,7 +2060,7 @@ namespace gargantuan::network {
 			if (!PlayerValue) return;
 			const auto Gui = PlayerValue->GetPlayerGui().value_or(nullptr);
 			if (!Gui) return;
-			if (Configuration.TerrainBootstrap && !PeerIterator->second.TerrainAdmitted) {
+			if (UsesBootstrapTerrain(PeerIterator->second) && !PeerIterator->second.TerrainAdmitted) {
 				if (!ReceivedTerrain || !Root) return;
 				try {
 					const auto Space = std::dynamic_pointer_cast<Workspace>(Root->GetService("Workspace"));
@@ -1693,10 +2099,11 @@ namespace gargantuan::network {
 			const auto RegistrationStarted = std::chrono::steady_clock::now();
 			auto Iterator = Peers.find(Connection);
 			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::Accepted ||
+				Ready.Version != Iterator->second.ProtocolVersion ||
 				Ready.SessionEpoch != Iterator->second.SessionEpoch ||
 				Ready.Replication != Iterator->second.Replication || Ready.Player != Iterator->second.PlayerObject ||
-				Ready.TerrainBinding != GetTerrainBinding() ||
-				(Configuration.TerrainBootstrap && (!Iterator->second.TerrainWindow || Iterator->second.TerrainPending ||
+				Ready.TerrainBinding != GetTerrainBinding() || Ready.SpatialContent != Configuration.SpatialContent ||
+				(UsesBootstrapTerrain(Iterator->second) && (!Iterator->second.TerrainWindow || Iterator->second.TerrainPending ||
 					!Runtime->Workspace->IsTerrainCollisionReady()))) {
 				Reject(
 					Connection,
@@ -1731,7 +2138,8 @@ namespace gargantuan::network {
 					}
 			}
 			++Metrics.ReadyPeers;
-			if (Configuration.TerrainBootstrap) {
+			if (UsesBootstrapTerrain(PeerValue)) {
+				PeerValue.TerrainAdmitted = true;
 				PeerValue.TerrainReleaseStartedTick = TerrainTick;
 				LOG_INFO(App, "[Terrain:Network] Server admitted gameplay after verified terrain readiness");
 			}
@@ -1767,7 +2175,10 @@ namespace gargantuan::network {
 			}
 			if (Configuration.Role == GameSessionRole::Server) {
 				if (const auto *Hello = std::get_if<GameSessionClientHello>(&*Decoded))
-					AcceptServerPeer(Connection, *Hello);
+					AcceptServerPeer(Connection, *Hello, GameSessionProtocolVersion);
+				else if (const auto *Hello = std::get_if<GameSessionAuthenticatedClientHello>(&*Decoded))
+					AcceptServerPeer(Connection, {Hello->Nonce, Hello->AdvertisedLimits, Hello->TerrainBinding, Hello->RuntimeDistributionIdentity, Hello->SpatialContent},
+						Hello->SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion, &Hello->Proof);
 				else if (const auto *Ready = std::get_if<GameSessionClientReady>(&*Decoded))
 					ReadyServerPeer(Connection, *Ready);
 				else
@@ -1794,6 +2205,22 @@ namespace gargantuan::network {
 			const auto Magic = FrameMagic(Received.Payload);
 			if (Magic == 0x53455347) {
 				HandleSessionMessage(Received.Connection, Received);
+				return;
+			}
+			if (Magic == SpatialMotionWindowMagic) {
+				ReceiveMotionWindow(Received, PeerIterator->second);
+				return;
+			}
+			if (Magic == DomainTerrainMagic) {
+				ReceiveDomainTerrain(Received, PeerIterator->second);
+				return;
+			}
+			if (Magic == SpatialAudienceMagic) {
+				ReceiveSpatialAudience(Received, PeerIterator->second);
+				return;
+			}
+			if (IsGridStream(Received.Payload)) {
+				ReceiveGrid(Received,PeerIterator->second);
 				return;
 			}
 			if (IsTerrainWindowOffer(Received.Payload)) {
@@ -1832,6 +2259,10 @@ namespace gargantuan::network {
 				);
 				return;
 			}
+			if (IsSpatialTransfer(Received.Payload)) {
+				ReceiveSpatialTransfer(Received, PeerIterator->second);
+				return;
+			}
 			if (IsGameplayInputFrame(Received.Payload)) {
 				if (Configuration.Role == GameSessionRole::Server)
 					(void)ServerPossessionInput.HandleReceived(Received, std::max(CurrentTick, std::uint64_t{1}));
@@ -1859,8 +2290,21 @@ namespace gargantuan::network {
 			}
 		}
 
-		std::size_t Poll() {
+		std::vector<ReceivedMessageEvent> HeldBaseline;
+		std::size_t HeldBaselineBytes = 0;
+
+		std::size_t Poll(bool PrivateHold = false) {
+			if (Dispatching || Status==GameSessionStatus::Closing || Status==GameSessionStatus::Closed || Status==GameSessionStatus::Failed) return 0;
+			DispatchScope Dispatch(Dispatching);
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::SessionPoll);
+			if (!PrivateHold && !HeldBaseline.empty()) {
+				for (const auto &Message : HeldBaseline) {
+					if (Status == GameSessionStatus::Failed || Status == GameSessionStatus::Closed) break;
+					HandleReceived(Message);
+				}
+				HeldBaseline.clear();
+				HeldBaselineBytes = 0;
+			}
 			std::array<TransportEvent, MaximumGameSessionPollEventsPerCall> Buffer;
 			const auto Count = runtime_detail::MeasureWork(runtime_detail::WorkPhase::TransportPoll,
 				[&] { return Transport->PollEvents(Buffer); });
@@ -1868,16 +2312,29 @@ namespace gargantuan::network {
 			for (std::size_t Index = 0; Index < Count; ++Index) {
 				auto Event = std::move(Buffer[Index]);
 				if (const auto *Changed = std::get_if<ConnectionStateEvent>(&Event)) {
-					if (Changed->Current == ConnectionState::Connected)
-						OnConnected(Changed->Connection);
+					if (Changed->Current == ConnectionState::Connected) {
+						if (PrivateHold) Reject(Changed->Connection, DisconnectReason::ResourceExhaustion, "Private session is held");
+						else OnConnected(Changed->Connection);
+					}
 					else if (Changed->Current == ConnectionState::Closed) {
 						if (Configuration.Role == GameSessionRole::Client)
-							FailSession({DisconnectReason::RemoteShutdown, "Game server connection closed"});
+							FailSession({Changed->Reason.value_or(DisconnectReason::RemoteShutdown), "Game server connection closed"});
 						else
 							TearDownPeer(Changed->Connection);
 					}
 				} else if (const auto *Received = std::get_if<ReceivedMessageEvent>(&Event)) {
-					HandleReceived(*Received);
+					if (!PrivateHold) HandleReceived(*Received);
+					else if (Configuration.Role == GameSessionRole::Client && Received->Delivery == DeliveryMode::ReliableOrdered &&
+						FrameMagic(Received->Payload) != RemoteMagic && !IsGameplayInputFrame(Received->Payload)) {
+						// Preserve already ordered authoritative baseline traffic for the next
+						// live poll. Transient samples and authored calls expire at the hold.
+						if (HeldBaseline.size() >= 128 || Received->Payload.size() > 1024 * 1024 - HeldBaselineBytes)
+							FailSession({DisconnectReason::ResourceExhaustion, "Private baseline backlog exceeded"});
+						else {
+							HeldBaselineBytes += Received->Payload.size();
+							HeldBaseline.push_back(std::move(std::get<ReceivedMessageEvent>(Event)));
+						}
+					}
 				} else if (const auto *Disconnected = std::get_if<DisconnectedEvent>(&Event)) {
 					if (Configuration.Role == GameSessionRole::Client)
 						FailSession(Disconnected->Information);
@@ -1892,6 +2349,10 @@ namespace gargantuan::network {
 			return Count;
 		}
 
+		bool CanUseReplica(ConnectionId Connection, const ReplicationView &View, ObjectId Object) const {
+			return Configuration.SpatialContent ? Replication->CanDeliverSpatialContent(Connection,Object) : View.Knows(Object);
+		}
+
 		void SynchronizeServerGraph() {
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::GraphSynchronization);
 			if (!Runtime || !Authority || !Remotes || !Relevance) return;
@@ -1904,7 +2365,7 @@ namespace gargantuan::network {
 				std::set<ObjectId> DesiredRemotes;
 				for (const auto Remote : ServerRemoteObjects) {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphRemotes);
-					if (View->Knows(Remote)) DesiredRemotes.insert(Remote);
+					if (CanUseReplica(Connection,*View,Remote)) DesiredRemotes.insert(Remote);
 				}
 				bool PeerHealthy = true;
 				for (const auto Remote : PeerValue.MaterializedRemotes)
@@ -1946,8 +2407,8 @@ namespace gargantuan::network {
 						ObjectRegistry::Get().Lookup(Character)
 					);
 					auto RootPart = CharacterValue ? CharacterValue->GetRootPart() : std::nullopt;
-					const bool Materialized = View->Knows(Character) && RootPart &&
-						View->Knows((*RootPart)->GetObjectId());
+					const bool Materialized = CanUseReplica(Connection,*View,Character) && RootPart &&
+						CanUseReplica(Connection,*View,(*RootPart)->GetObjectId());
 					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphKnownChecks);
 					if (!Materialized) runtime_detail::CountWork(runtime_detail::WorkCounter::GraphIrrelevant);
 					runtime_detail::RecordWorkDisposition(runtime_detail::WorkPhase::GraphSynchronization, Materialized);
@@ -1984,7 +2445,7 @@ namespace gargantuan::network {
 				PeerValue.MaterializedCharacters = std::move(DesiredCharacters);
 
 				auto CharacterValue = LegacyCharacter(PeerValue.PlayerValue);
-				const auto Desired = CharacterValue ? CharacterValue->GetObjectId() : ObjectId{};
+				const auto Desired = CharacterValue && !HasTransfer(PeerValue) ? CharacterValue->GetObjectId() : ObjectId{};
 				if (Desired == PeerValue.ControlledCharacter) continue;
 				if (PeerValue.ControlledCharacter.IsValid()) {
 					if (!Authority->RevokeControl(
@@ -2002,7 +2463,7 @@ namespace gargantuan::network {
 					++Metrics.CharacterControlRevocations;
 				}
 				PeerValue.ControlledCharacter = {};
-				if (Desired.IsValid() && View->Knows(Desired) && PeerValue.MaterializedCharacters.contains(Desired)) {
+				if (Desired.IsValid() && CanUseReplica(Connection,*View,Desired) && PeerValue.MaterializedCharacters.contains(Desired)) {
 					if (Authority->BindControl(Connection, Desired, std::max(CurrentTick, std::uint64_t{1}))) {
 						PeerValue.ControlledCharacter = Desired;
 						++Metrics.CharacterControlBindings;
@@ -2049,12 +2510,12 @@ namespace gargantuan::network {
 					DisconnectReason::ResourceExhaustion, "[Gameplay:Possession] Control lease admission failed"});
 			};
 			const auto Target = [this](ConnectionId Connection, const Peer &PeerValue) -> ObjectId {
-				if (PeerValue.Phase != PeerPhase::Ready || !PeerValue.PlayerValue ||
+				if (PeerValue.Phase != PeerPhase::Ready || !PeerValue.PlayerValue || HasTransfer(PeerValue) ||
 					PendingPeerFailures.contains(Connection)) return {};
 				const auto Entity = GenericPossession(*PeerValue.PlayerValue);
 				const auto *View = Replication->GetView(Connection);
 				const auto Object = Entity ? Entity->GetObjectId() : ObjectId{};
-				return Object.IsValid() && View && View->Knows(Object) ? Object : ObjectId{};
+				return Object.IsValid() && View && CanUseReplica(Connection,*View,Object) ? Object : ObjectId{};
 			};
 			// Retire old leases first so a transfer is independent of connection order.
 			for (auto &[Connection, PeerValue] : Peers) {
@@ -2102,7 +2563,13 @@ namespace gargantuan::network {
 			if (PeerValue.ControlledPossession != Object || PeerValue.ControlledPossessionRevision != Revision ||
 				glm::distance(Part->GetCFrame().Position, Transform.Position) > Character::MaximumMotionTranslation)
 				return false;
-			if (Configuration.TerrainBootstrap) {
+			if (Configuration.SpatialContent) {
+				const auto Domain = WorldRoot::GetEffectiveWorld(*Part);
+				const auto Proof = Domain ? Domain->SpatialMotionAdmission.lock() : nullptr;
+				const glm::vec3 Extents(glm::length(Part->GetSize()) * 0.5f);
+				if (!Proof || !(*Proof)(*Domain,Object,Part->GetCFrame().Position,Transform.Position,Extents)) return false;
+			}
+			if (Configuration.TerrainBootstrap && !PeerValue.AuthorizedSpatialRegion.IsValid()) {
 				const glm::vec3 Extents(glm::length(Part->GetSize()) * 0.5f);
 				if (!TerrainMotionAllowed(PeerValue, Part->GetCFrame().Position, Extents) ||
 					!TerrainMotionAllowed(PeerValue, Transform.Position, Extents)) return false;
@@ -2176,13 +2643,13 @@ namespace gargantuan::network {
 				{
 					runtime_detail::WorkScope Selection(runtime_detail::WorkPhase::GameplayPoseRelevance);
 					std::size_t Visited = 0;
-					if (Owned.IsValid() && ActivePossessionPoses.contains(Owned) && View->Knows(Owned))
+					if (Owned.IsValid() && !IsTransferSubject(Owned) && ActivePossessionPoses.contains(Owned) && CanUseReplica(Connection,*View,Owned))
 						Desired[Count++] = Owned;
 					for (const auto &[Object, Pose] : ActivePossessionPoses) {
 						(void)Pose;
 						if (Count == Desired.size()) break;
 						++Visited;
-						if (Object != Owned && View->Knows(Object)) Desired[Count++] = Object;
+						if (Object != Owned && !IsTransferSubject(Object) && CanUseReplica(Connection,*View,Object)) Desired[Count++] = Object;
 					}
 					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GameplayPoseRelevance, Visited);
 				}
@@ -2231,7 +2698,7 @@ namespace gargantuan::network {
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::GameplayPoseReceive);
 			auto Message = runtime_detail::MeasureWork(runtime_detail::WorkPhase::GameplayPoseDecode,
 				[&] { return DecodeGameplayPose(Received); });
-			if (!Message) return;
+			if (!Message || IsTransferSubject(std::visit([](const auto &Value) { return Value.Part; }, *Message))) return;
 			if (const auto *Control = std::get_if<GameplayPoseControl>(&*Message)) {
 				if (!ClientPosePresentation.ApplyControl(*Control)) return;
 				if (auto Found = ClientPossessionPoses.find(Control->Part); Found != ClientPossessionPoses.end()) {
@@ -2479,6 +2946,13 @@ namespace gargantuan::network {
 		void TearDownPeer(ConnectionId Connection) {
 			RecordPooledLifecycle(detail::PooledLifecyclePoint::PeerTeardown, Connection, DisconnectReason::LocalShutdown);
 			auto Iterator = Peers.find(Connection);
+			if (Iterator != Peers.end() && Iterator->second.AdmissionRequestId != 0) {
+				if (Iterator->second.Admission) {
+					std::scoped_lock Lock(Iterator->second.Admission->Mutex);
+					Iterator->second.Admission->Closed = true;
+					Iterator->second.Admission->Result.reset();
+				}
+			}
 			if (IsPooled()) {
 				// Closing is not a release. Purge first, reconcile the immutable
 				// old-generation receipt, cancel unsent work, then release the slot.
@@ -2504,8 +2978,19 @@ namespace gargantuan::network {
 				(void)detail::ReliableServiceFeedbackAccess::Release(*Transport, Connection);
 			}
 			if (Iterator == Peers.end()) return;
+			RetireSessionTransfer(Connection, Iterator->second);
 			auto PeerValue = std::move(Iterator->second);
 			Peers.erase(Iterator);
+			std::optional<ScopedSignalDeferral> GridRetirements;
+			if (PeerValue.Grids && Configuration.Role==GameSessionRole::Client) GridRetirements.emplace();
+			if (Configuration.SpatialContent && Configuration.Role==GameSessionRole::Client && Runtime && ClientRuntimeAttached)
+				RetireBootstrapTerrain(PeerValue,true);
+			RetireDomainTerrain(PeerValue.NamedTerrain,true);
+			if (PeerValue.Staging) {
+				RetireDomainTerrain(PeerValue.Staging->Terrain,true);
+				PeerValue.Staging->Grids->Retire();
+			}
+			if (PeerValue.Grids) PeerValue.Grids->Retire();
 			if (PeerValue.TerrainPending && PeerValue.TerrainPending->Sending)
 				PeerValue.TerrainPending->Sending->Stop.request_stop();
 			ConnectionsByPlayer.erase(PeerValue.PlayerObject);
@@ -2559,6 +3044,12 @@ namespace gargantuan::network {
 				ClientGuiCharacter = {};
 				PrimaryConnection.reset();
 			}
+			if (GridRetirements) {
+				// These observers run after local slot retirement. Finish the session teardown even if one throws.
+				(void)detail::DispatchReplicaNotifications(*GridRetirements, "peer retirement");
+			}
+			if (PeerValue.AdmissionRequestId != 0)
+				Configuration.AdmissionProvider->Release(PeerValue.AdmissionRequestId);
 		}
 
 		void ObserveOrdinaryQueue(ConnectionId Connection, Peer &PeerValue, std::uint64_t Now) {
@@ -2587,6 +3078,8 @@ namespace gargantuan::network {
 			}
 		}
 		void Step(std::uint64_t SimulationTick) {
+			if (Dispatching) return;
+			DispatchScope Dispatch(Dispatching);
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::SessionStep);
 			if (Status == GameSessionStatus::Created || Status == GameSessionStatus::Starting ||
 				Status == GameSessionStatus::Closing || Status == GameSessionStatus::Closed ||
@@ -2594,9 +3087,13 @@ namespace gargantuan::network {
 				return;
 			if (!DrainFailures()) return;
 			// PlayerHost switches from its bootstrap counter to Engine ticks at runtime attachment.
-			if (Configuration.TerrainBootstrap)
+			if (Configuration.TerrainBootstrap || Configuration.SpatialContent)
 				SaturatingAdd(TerrainTick, SimulationTick > CurrentTick ? SimulationTick - CurrentTick : std::uint64_t{1});
 			CurrentTick = SimulationTick;
+			if (Configuration.SpatialContent) {
+				PumpSpatialTransfers();
+				if (Status == GameSessionStatus::Closing || Status == GameSessionStatus::Closed || Status == GameSessionStatus::Failed) return;
+			}
 			// Residency consumes committed server Character facts, independently of
 			// 3E relevance and 3J accepted materialization. Full Player ObjectId
 			// generations scope focus lifetime across disconnect/session replacement.
@@ -2663,6 +3160,7 @@ namespace gargantuan::network {
 				++Metrics.HandshakeTimeouts;
 				Reject(Connection, DisconnectReason::Timeout, "Game session handshake timed out");
 			}
+			if (Configuration.Role == GameSessionRole::Server) ProcessPendingAdmissions();
 
 			if (Configuration.Role == GameSessionRole::Server) {
 				for (auto &[Connection, PeerValue] : Peers) {
@@ -2802,7 +3300,8 @@ namespace gargantuan::network {
 				if (StructuralConnections.capacity() < Peers.size()) StructuralConnections.reserve(Peers.size());
 				bool HasPendingBootstrap = false;
 				for (const auto &[Connection, PeerValue] : Peers) {
-					if (PeerValue.Phase != PeerPhase::TransportConnected) StructuralConnections.push_back(Connection);
+					if (PeerValue.Phase != PeerPhase::TransportConnected && !HasCommittedTransfer(PeerValue))
+						StructuralConnections.push_back(Connection);
 					if (PeerValue.Phase != PeerPhase::TransportConnected)
 						runtime_detail::MaximumWork(runtime_detail::WorkCounter::JournalLagBeforeServiceMaximum,
 							Replication->GetJournalLag(Connection));
@@ -3137,10 +3636,14 @@ namespace gargantuan::network {
 											.Replication = Peer->second.Replication,
 											.Player = Peer->second.PlayerObject,
 											.PlayerId = Peer->second.PlayerId,
-											.Identity = SessionIdentityKind::DevelopmentLocal,
+											.Identity = IsAuthenticatedGameSessionVersion(Peer->second.ProtocolVersion)
+												? SessionIdentityKind::Authenticated : SessionIdentityKind::DevelopmentLocal,
 											.NegotiatedLimits = Peer->second.Limits,
 											.TerrainBinding = GetTerrainBinding(),
 											.RuntimeDistributionIdentity = Configuration.RuntimeDistributionIdentity,
+											.SpatialContent = Configuration.SpatialContent,
+											.AuthorizedSpatialRegion = Peer->second.AuthorizedSpatialRegion,
+											.Version = Peer->second.ProtocolVersion,
 										},
 										Peer->second.Limits
 									)) {
@@ -3382,6 +3885,16 @@ namespace gargantuan::network {
 				}
 			}
 			if (Configuration.Role == GameSessionRole::Server && Configuration.TerrainBootstrap) PumpServerTerrain();
+			if (Configuration.SpatialContent) {
+				std::optional<ConnectionId> Previous;
+				for (;;) {
+					const auto Next=Previous ? Peers.upper_bound(*Previous) : Peers.begin();
+					if (Next==Peers.end()) break;
+					Previous=Next->first;
+					if (Next->second.Grids) PumpGrids(*Previous);
+				}
+				if (Status==GameSessionStatus::Closing || Status==GameSessionStatus::Closed) return;
+			}
 			if (Status == GameSessionStatus::Failed) return;
 			if (!DrainFailures()) return;
 			if (Remotes) (void)Remotes->Pump(Configuration.Limits.MaximumMessagesPerTick);
@@ -3407,7 +3920,7 @@ namespace gargantuan::network {
 				RuntimeValue.DataModel != GetClientDataModel())
 				return false;
 			auto &PeerValue = Peers.at(*PrimaryConnection);
-			if (Configuration.TerrainBootstrap &&
+			if (UsesBootstrapTerrain(PeerValue) &&
 				(!TerrainMotionAdmission || !PeerValue.TerrainAdmitted || !PeerValue.TerrainPending || !PeerValue.TerrainPending->Window ||
 					!RuntimeValue.Workspace->IsTerrainCollisionReady())) {
 				FailSession({DisconnectReason::ResourceExhaustion, "Terrain collision is unavailable on the client"});
@@ -3415,8 +3928,14 @@ namespace gargantuan::network {
 			}
 			Runtime = &RuntimeValue;
 			try {
+				if (Configuration.SpatialContent) {
+					NetworkSpatialProfile = Runtime->DataModel->AcquireDefaultNetworkSpatialProfile(true);
+					AttachSpatialProtection();
+					for (const auto Id : ClientKnownObjects)
+						if (std::dynamic_pointer_cast<BlockGrid>(Replica.Resolve(Id))) TrackGrid(*PrimaryConnection, PeerValue, Id);
+				}
 				InitializeClientManagers();
-				if (Configuration.TerrainBootstrap &&
+				if (UsesBootstrapTerrain(PeerValue) &&
 					!QueueTerrainReady(*PrimaryConnection, PeerValue, std::move(*PeerValue.TerrainPending->Window)))
 					throw std::runtime_error("[Terrain:Network] Initial collision acknowledgment could not be queued");
 			} catch (...) {
@@ -3436,6 +3955,8 @@ namespace gargantuan::network {
 									   PeerValue.Replication,
 									   PeerValue.PlayerObject,
 									   GetTerrainBinding(),
+									   Configuration.SpatialContent,
+									   PeerValue.ProtocolVersion,
 								   }
 							   );
 			auto ReadyIntent = Ready ? MakeNetworkMessageIntent(
@@ -3464,7 +3985,7 @@ namespace gargantuan::network {
 				return false;
 			}
 			Status = GameSessionStatus::Ready;
-			if (Configuration.TerrainBootstrap) {
+			if (UsesBootstrapTerrain(PeerValue)) {
 				PeerValue.TerrainReleaseStartedTick = TerrainTick;
 				LOG_INFO(App, "[Terrain:Network] Client installed verified terrain collision before gameplay readiness");
 			}
@@ -3500,6 +4021,16 @@ namespace gargantuan::network {
 	std::size_t GameSession::Poll() {
 		return State->Poll();
 	}
+	std::size_t GameSession::PollPrivateHold() {
+		// The sole owner is already admitted. Close other handshakes at the
+		// boundary so no admission can be parked behind a frozen simulation.
+		std::vector<ConnectionId> Pending;
+		for (const auto &[Id, Peer] : State->Peers)
+			if (Peer.Phase != PeerPhase::Ready) Pending.push_back(Id);
+		for (const auto Id : Pending)
+			State->Reject(Id, DisconnectReason::ResourceExhaustion, "Private session is held");
+		return State->Poll(true);
+	}
 	void GameSession::Step(std::uint64_t SimulationTick) {
 		State->Step(SimulationTick);
 	}
@@ -3514,6 +4045,16 @@ namespace gargantuan::network {
 	}
 	const std::string &GameSession::GetFailure() const {
 		return State->Failure;
+	}
+	std::optional<DisconnectReason> GameSession::GetFailureReason() const {
+		return State->FailureReason;
+	}
+	GameSessionLifecycleCounts GameSession::GetLifecycleCounts() const noexcept {
+		return {
+			.AcceptedPeers = State->Metrics.AcceptedPeers,
+			.PlayersCreated = State->Metrics.PlayersCreated,
+			.PlayersRemoved = State->Metrics.PlayersRemoved,
+		};
 	}
 	GameSessionMetrics GameSession::GetMetrics() const {
 		// Bounded aggregates only; no peer labels or retained per-message history.
@@ -3725,8 +4266,33 @@ namespace gargantuan::network {
 		return Result;
 	}
 	bool GameSession::SetTrustedReplicationFocus(ConnectionId Connection, std::span<const glm::vec3> FocusPoints) {
-		return State->Configuration.Role == GameSessionRole::Server && State->Relevance &&
-			   State->Relevance->SetTrustedFocus(Connection, FocusPoints);
+		bool Changed{};
+		if (State->Configuration.Role != GameSessionRole::Server || !State->Relevance ||
+			!State->Relevance->SetTrustedFocus(Connection, FocusPoints, &Changed)) return false;
+		if (auto Found = State->Peers.find(Connection); Changed && Found != State->Peers.end()) {
+			if (++Found->second.TransferFocusRevision == 0) {
+				State->PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::ResourceExhaustion,
+					"[Spatial:Transfer] Trusted focus generation exhausted"});
+				return false;
+			}
+			if (State->HasTransfer(Found->second)) (void)State->CancelTransfer(Connection, Found->second);
+		}
+		return true;
+	}
+
+	SpatialTransferStatus GameSession::RequestSpatialTransfer(ConnectionId Connection, ObjectId Destination,
+		const CFrame &DestinationPose, const SpatialDestinationBounds &Bounds) {
+		return State->StartSpatialTransfer(Connection, Destination, DestinationPose, Bounds);
+	}
+	SpatialTransferStatus GameSession::CancelSpatialTransfer(ConnectionId Connection) {
+		const auto Found = State->Peers.find(Connection);
+		if (GetCurrentExecutionDomain() != ExecutionDomain::Main || State->Configuration.Role != GameSessionRole::Server ||
+			Found == State->Peers.end()) return SpatialTransferStatus::Denied;
+		return State->CancelTransfer(Connection, Found->second);
+	}
+	std::optional<SpatialTransferStatus> GameSession::GetSpatialTransferStatus(ConnectionId Connection) const {
+		const auto Found = State->Peers.find(Connection);
+		return Found != State->Peers.end() && Found->second.SpatialTransfer ? Found->second.SpatialTransfer->Result : std::nullopt;
 	}
 
 	bool detail::GameSessionTestAccess::VerifySpatialIndex(const GameSession &Session) {
@@ -3879,6 +4445,40 @@ namespace gargantuan::network {
 		const GameSession &Session, ConnectionId Connection) {
 		return Session.State->Scheduler.GetStatistics(Connection);
 	}
+	std::string detail::GameSessionTestAccess::DescribeSpatialMotion(const GameSession &Session, ConnectionId Connection) {
+		const auto *State = Session.State.get();
+		if (!State || !State->Runtime) return "no runtime";
+		const auto It = State->Peers.find(Connection);
+		if (It == State->Peers.end()) return "no peer";
+		const auto &Peer = It->second;
+		const auto Player = State->TransferPlayer(Connection, Peer);
+		const auto Subject = Player ? GetSpatialTransferSubject(*Player) : nullptr;
+		const auto World = Subject ? WorldRoot::GetEffectiveWorld(*Subject) : nullptr;
+		std::ostringstream Out;
+		Out << "epoch=" << Peer.SessionEpoch << " grant=" << Peer.CurrentGrantGeneration
+			<< " stage=" << bool(Peer.Staging) << " transfer=" << State->HasTransfer(Peer)
+			<< " serial=" << Peer.LastMotionSerial;
+		if (!World) return Out.str() + " no controlled world";
+		const auto Bounds = Peer.MotionWindow ? Peer.MotionWindow->Bounds : State->ControlledMotionArea(Player);
+		if (const auto &Offer = Peer.MotionWindow) {
+			Out << " offer=" << Offer->Serial << " installed=" << Offer->Installed << " digest=" << Offer->Digest.ToString()
+				<< " current=" << State->CheckMotionWindow(Connection, Peer, *World, *Subject, *Offer);
+		}
+		const auto Receipt = World->PrepareSpatialDestination(Bounds);
+		if (!Receipt) return Out.str() + " nativeError=" + std::to_string(static_cast<int>(Receipt.error()));
+		const auto Digest = State->MotionDigest(Connection, Peer, *World, *Subject, Bounds);
+		Out << " local=" << (Digest ? Digest->ToString() : "unavailable");
+		for (const auto &Native : Receipt->Providers) {
+			if (Native.Provider == SpatialCollisionProvider::Rigid && Native.Owner == Subject->GetObjectId()) continue;
+			const auto Binding = State->ProjectMotionProvider(Connection, Peer, *World, Native, Bounds);
+			Out << " provider[" << static_cast<int>(Native.Provider) << "," << Native.Owner.Slot << "," << Native.Installed.size() << "]=";
+			if (!Binding) Out << "unavailable";
+			else Out << Binding->Owner.Owner.Slot << "," << Binding->LogicalRevision << "," << Binding->CoverageRevision << ","
+				<< Binding->Content.ToString() << ",resolved=" << (State->ResolveTransferOwner(Binding->Owner) == Native.Owner);
+		}
+		return Out.str();
+	}
+
 	detail::GameSessionTestAccess::GameplayClientCounters detail::GameSessionTestAccess::GetGameplayClientCounters(
 		const GameSession &Session) {
 		const auto &State = *Session.State;

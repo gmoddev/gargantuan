@@ -31,6 +31,19 @@ namespace gargantuan::terrain {
         PublicationDenied,
         Unavailable,
         ReopenCapacityExceeded,
+        OutstandingEditsExceeded,
+        AffectedChunksExceeded,
+        ActiveChunksExceeded,
+        CohortGeometryBytesExceeded,
+        ResidentGeometryBytesExceeded,
+        RenderBytesExceeded,
+        RenderChunksExceeded,
+        FieldBytesExceeded,
+        FieldEntriesExceeded,
+        PreparedFieldBytesExceeded,
+        CollisionFootprintExceeded,
+        CollisionPreparedBytesExceeded,
+        CollisionChunksExceeded,
     };
 
     struct EditReceipt {
@@ -88,6 +101,7 @@ namespace gargantuan::terrain {
             std::optional<Revision> ExpectedRevision = std::nullopt);
         [[nodiscard]] bool Cancel(EditTicket Ticket) noexcept;
         [[nodiscard]] std::vector<EditReceipt> Poll(CohortPublisher &Publisher);
+        [[nodiscard]] bool NeedsPoll() const noexcept;
         [[nodiscard]] std::size_t GetPendingCount() const noexcept;
         [[nodiscard]] std::size_t GetActiveCount() const noexcept;
 

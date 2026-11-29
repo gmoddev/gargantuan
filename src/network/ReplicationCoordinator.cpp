@@ -30,6 +30,11 @@ namespace gargantuan::network {
 		constexpr auto AudioMixServiceId = SchemaId::FromNativeName("Engine", "AudioMixService");
 		constexpr auto PlayerGuiId = SchemaId::FromNativeName("Engine", "PlayerGui");
 		constexpr auto ViewportFrameId = SchemaId::FromNativeName("Engine", "ViewportFrame");
+		constexpr auto SpatialRegionId = SchemaId::FromNativeName("Engine", "SpatialRegion");
+		constexpr auto CharacterId = SchemaId::FromNativeName("Engine", "Character");
+		constexpr auto BasePartId = SchemaId::FromNativeName("Engine", "BasePart");
+		constexpr auto BlockGridId = SchemaId::FromNativeName("Engine", "BlockGrid");
+		constexpr auto SpatialPlayerId = SchemaId::FromNativeName("Engine", "Player");
 		constexpr std::size_t MaximumDependencyClosureDepth = 64;
 		constexpr std::size_t MaximumDependencyClosureObjects = MaximumPeerDesiredObjects;
 		constexpr std::size_t MaximumCatalogRefreshBatches = 16;
@@ -759,10 +764,110 @@ namespace gargantuan::network {
 		return false;
 	}
 
+	ObjectId ReplicationCoordinator::GetSpatialGrant(ObjectId Player) const {
+		if (SpatialGrants.empty()) return {};
+		const auto Grant = SpatialGrants.find(Player);
+		return Grant == SpatialGrants.end() ? ObjectId{} : Grant->second;
+	}
+
+	bool ReplicationCoordinator::InstallSpatialGrant(ObjectId Player, ObjectId Region, std::string &Error) {
+		if (!Configuration.ScopeSpatialDomains && !Region.IsValid()) return true;
+		if (!Configuration.ScopeSpatialDomains || !Player.IsValid()) {
+			Error = "A domain grant requires an authenticated spatial replication session";
+			return false;
+		}
+		const auto Recipient = Catalog.find(Player);
+		if (Recipient == Catalog.end() || RetiredObjects.contains(Player) || Recipient->second->Publication.ClassSchemaId != SpatialPlayerId) {
+			Error = "The spatial audience has no live Player in this world";
+			return false;
+		}
+		if (!Region.IsValid()) return true;
+		const auto It = Catalog.find(Region);
+		if (It == Catalog.end() || RetiredObjects.contains(Region) || It->second->Publication.ClassSchemaId != SpatialRegionId) {
+			Error = "The granted spatial region is unavailable in this world";
+			return false;
+		}
+		if (!SpatialGrants.emplace(Player, Region).second) {
+			Error = "A spatial grant is already bound to this player";
+			return false;
+		}
+		return true;
+	}
+
+	bool ReplicationCoordinator::MatchesSpatialAudience(const PeerRelevanceSelection &Selection, ObjectId Player) const {
+		const auto Stage = SpatialStages.find(Player);
+		return Selection.AuthorizedSpatialRegion == GetSpatialGrant(Player) &&
+			(Stage == SpatialStages.end() ? !Selection.Staging : Stage->second == Selection.Staging);
+	}
+	bool ReplicationCoordinator::ApplySpatialAudience(ConnectionId Connection,
+		std::shared_ptr<const PeerRelevanceSelection> Selection, std::uint64_t Tick) {
+		const auto Found = Peers.find(Connection);
+		if (!Configuration.ScopeSpatialDomains || !Selection || Found == Peers.end() || !Found->second.Planned ||
+			Found->second.PreparedCommit || Found->second.LocalPlayer != Selection->LocalPlayer) return false;
+		const auto Player = Selection->LocalPlayer;
+		const auto Previous = GetSpatialGrant(Player);
+		const auto Stage = SpatialStages.find(Player);
+		const auto OldStage = Stage == SpatialStages.end() ? nullptr : Stage->second;
+		if (MatchesSpatialAudience(*Selection, Player)) return true;
+		if (Selection->AuthorizedSpatialRegion != Previous && (!OldStage || Selection->Staging ||
+			Selection->AuthorizedSpatialRegion != OldStage->Region)) return false;
+		if (Selection->Staging && (OldStage || Selection->Staging->Region == Previous)) return false;
+		auto Set = [&](ObjectId Region, const std::shared_ptr<const SpatialStagingGrant> &Value) {
+			if (Region.IsValid()) SpatialGrants.insert_or_assign(Player,Region);
+			else SpatialGrants.erase(Player);
+			if (Value) SpatialStages.insert_or_assign(Player,Value);
+			else SpatialStages.erase(Player);
+		};
+		Set(Selection->AuthorizedSpatialRegion, Selection->Staging);
+		if (Selection->Staging) {
+			std::string Error;
+			const auto &Ids = Selection->Staging->Objects;
+			const auto Admitted = [&](ObjectId Id) {
+				return (Id == SourceRootId || Found->second.View.Knows(Id) || std::ranges::binary_search(Ids, Id)) &&
+					Catalog.contains(Id) && !RetiredObjects.contains(Id) && IsVisibleToPeer(Id, Player);
+			};
+			const auto HasClosure = [&](ObjectId Id) {
+				if (!Admitted(Id)) return false;
+				const auto &Node = Catalog.at(Id)->Publication;
+				if (Node.Parent && !Admitted(*Node.Parent)) return false;
+				for (const auto &[Name, Value] : Node.Properties) {
+					const auto *Ref = std::get_if<WireObjectReference>(&Value);
+					if (Ref && IsHardReference(Node, Name) && !HidesPlayerCharacter(Id, Name, Ref->Object.ToObjectId(), Player) &&
+						!Admitted(Ref->Object.ToObjectId())) return false;
+				}
+				return true;
+			};
+			if (!RefreshCatalog(Error) || !std::ranges::all_of(Ids, HasClosure)) {
+				Set(Previous, OldStage);
+				return false;
+			}
+		}
+		if (!RequestPlanning(Connection,Selection,Tick).Succeeded()) {
+			Set(Previous,OldStage);
+			return false;
+		}
+		return true;
+	}
 	bool ReplicationCoordinator::IsVisibleToPeer(ObjectId Object, ObjectId LocalPlayer) const {
 		const auto &Schema = FrozenSchema ? *FrozenSchema : detail::GetReplicationSchemaRegistry();
 		bool ViewportScene = false;
 		bool OwnedGui = false;
+		const auto Granted = Configuration.ScopeSpatialDomains ? GetSpatialGrant(LocalPlayer) : ObjectId{};
+		const auto Stage = SpatialStages.find(LocalPlayer);
+		const bool Staged = Stage != SpatialStages.end() && std::ranges::binary_search(Stage->second->Objects,Object);
+		const auto Permits = [&](ObjectId Region) {
+			return Region == Granted || (Staged && Stage->second->Region == Region);
+		};
+		bool SpatialParticipant = false, InsideGrant = false;
+		const auto CheckAssignment = [&](const PublishReplication &Node) {
+			const auto It = Node.Properties.find("SpatialRegion");
+			if (It == Node.Properties.end() || std::holds_alternative<std::monostate>(It->second)) return true;
+			const auto *Reference = std::get_if<WireObjectReference>(&It->second);
+			if (!Reference || !Permits(Reference->Object.ToObjectId()) || RetiredObjects.contains(Reference->Object.ToObjectId()))
+				return false;
+			InsideGrant = true;
+			return true;
+		};
 		for (std::size_t Depth = 0; Object.IsValid(); ++Depth) {
 			if (Depth > MaximumDependencyClosureDepth)
 				throw std::runtime_error("Replication service ancestry exceeds the existing closure limit");
@@ -773,6 +878,27 @@ namespace gargantuan::network {
 			if (!Definition) throw std::runtime_error("Replication service class definition is missing");
 			if (Definition->ServicePolicy == SchemaServicePolicy::ServerOnly ||
 				Publication.ClassSchemaId == AudioMixServiceId) return false;
+			if (Configuration.ScopeSpatialDomains) {
+				const bool Body = Definition->Id == BlockGridId || Definition->InheritedClassIds.contains(BasePartId) ||
+					Definition->Id == BasePartId;
+				if (Body) {
+					SpatialParticipant = true;
+					if (!CheckAssignment(Publication)) return false;
+				}
+				if (Definition->Id == CharacterId || Definition->InheritedClassIds.contains(CharacterId)) {
+					SpatialParticipant = true;
+					const auto Root = Publication.Properties.find("RootPart");
+					const auto *Ref = Root == Publication.Properties.end() ? nullptr : std::get_if<WireObjectReference>(&Root->second);
+					if (Ref) {
+						const auto Part = Catalog.find(Ref->Object.ToObjectId());
+						if (Part == Catalog.end() || !CheckAssignment(Part->second->Publication)) return false;
+					}
+				}
+				if (Publication.ClassSchemaId == SpatialRegionId) {
+					if (!Permits(Object) || RetiredObjects.contains(Object)) return false;
+					InsideGrant = true;
+				}
+			}
 			if (Publication.ClassSchemaId == PlayerGuiId) {
 				if (!LocalPlayer.IsValid() || Publication.Parent != LocalPlayer) return false;
 				OwnedGui = true;
@@ -781,7 +907,14 @@ namespace gargantuan::network {
 			if (!Publication.Parent) break;
 			Object = *Publication.Parent;
 		}
-		return !ViewportScene || OwnedGui;
+		if (ViewportScene) return OwnedGui;
+		return !SpatialParticipant || Permits({}) || InsideGrant;
+	}
+
+	bool ReplicationCoordinator::HidesPlayerCharacter(ObjectId Referrer, std::string_view Property, ObjectId Target, ObjectId Peer) const {
+		if (!Configuration.ScopeSpatialDomains || Property != "Character") return false;
+		const auto Owner = Catalog.find(Referrer);
+		return Owner != Catalog.end() && Owner->second->Publication.ClassSchemaId == SpatialPlayerId && !IsVisibleToPeer(Target,Peer);
 	}
 
 	bool ReplicationCoordinator::BuildDependencyClosure(
@@ -858,7 +991,8 @@ namespace gargantuan::network {
 			}
 			for (const auto &[Name, Value] : Publication.Properties) {
 				const auto *Reference = std::get_if<WireObjectReference>(&Value);
-				if (Reference && IsHardReference(Publication, Name)) {
+				if (Reference && IsHardReference(Publication, Name) &&
+					!HidesPlayerCharacter(Object,Name,Reference->Object.ToObjectId(),Selection.LocalPlayer)) {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::DependencyEdges);
 					Pending.push_back({Reference->Object.ToObjectId(), Depth + 1});
 				}
@@ -1124,6 +1258,10 @@ namespace gargantuan::network {
 			Error = "A structural frame is awaiting scheduler acceptance";
 			return false;
 		}
+		if (!MatchesSpatialAudience(Selection,Peer.LocalPlayer)) {
+			Error = "The requested selection does not match the trusted spatial audience";
+			return false;
+		}
 		if (Selection.LocalPlayer != Peer.LocalPlayer) {
 			Error = "The local player of a replication peer is immutable";
 			return false;
@@ -1307,6 +1445,7 @@ namespace gargantuan::network {
 				const auto *Reference = std::get_if<WireObjectReference>(&Value);
 				if (!Reference || !IsHardReference(Publication, Name)) continue;
 				const auto Target = Reference->Object.ToObjectId();
+				if (HidesPlayerCharacter(Object,Name,Target,Peer.LocalPlayer)) continue;
 				auto Dependency = Peer.PendingTransitions.find(Target);
 				if (Dependency != Peer.PendingTransitions.end() &&
 					Dependency->second.Kind == PendingTransitionKind::Leave)
@@ -1348,12 +1487,13 @@ namespace gargantuan::network {
 			SaturatingAdd(CandidateMetrics.StructuralTemplateHits, 1);
 			SaturatingAdd(CandidateMetrics.StructuralBytesReused, Found->second->RetainedBytes);
 		}
-		if (AllowSoftReferencePatches)
+		if (AllowSoftReferencePatches || Configuration.ScopeSpatialDomains)
 			for (const auto &[Name, Value] : Found->second->Publication.Properties) {
 				const auto *Reference = std::get_if<WireObjectReference>(&Value);
 				if (Reference && (!Known.contains(Reference->Object.ToObjectId()) ||
 					!IsVisibleToPeer(Reference->Object.ToObjectId(), LocalPlayer)) &&
-					!IsHardReference(Found->second->Publication, Name))
+					((AllowSoftReferencePatches && !IsHardReference(Found->second->Publication, Name)) ||
+						HidesPlayerCharacter(Object,Name,Reference->Object.ToObjectId(),LocalPlayer)))
 					Publish.NilProperties.Add(Name);
 			}
 		SaturatingAdd(CandidateMetrics.PeerPatchOperations, 1);
@@ -1387,7 +1527,8 @@ namespace gargantuan::network {
 			const auto Target = Reference->Object.ToObjectId();
 			const bool KnownAfterFrame = IsVisibleToPeer(Target, LocalPlayer) &&
 				((View.Knows(Target) && !Leaving.contains(Target)) || Entering.contains(Target));
-			if (!KnownAfterFrame && !IsHardReference(Found->second->Publication, Name)) Publish.NilProperties.Add(Name);
+			if (!KnownAfterFrame && (!IsHardReference(Found->second->Publication, Name) ||
+				HidesPlayerCharacter(Object,Name,Target,LocalPlayer))) Publish.NilProperties.Add(Name);
 		}
 		SaturatingAdd(CandidateMetrics.PeerPatchOperations, 1);
 		SaturatingAdd(CandidateMetrics.ReferencePatchOperations, Publish.NilProperties.Size());
@@ -1578,6 +1719,7 @@ namespace gargantuan::network {
 					if (const auto References = RemovalReferences.find(Object); References != RemovalReferences.end())
 						for (const auto &Reference : References->second)
 							if ((!Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard) &&
+								!HidesPlayerCharacter(Reference.Referrer,Reference.Property->Name,Object,CurrentPeer.LocalPlayer) &&
 								!Enqueue(Reference.Referrer)) return false;
 					continue;
 				}
@@ -1589,6 +1731,7 @@ namespace gargantuan::network {
 				for (const auto &[Name, Value] : Publication.Properties) {
 					const auto *Reference = std::get_if<WireObjectReference>(&Value);
 					if (Reference && IsHardReference(Publication, Name) &&
+						!HidesPlayerCharacter(Object,Name,Reference->Object.ToObjectId(),CurrentPeer.LocalPlayer) &&
 						!CurrentPeer.View.Knows(Reference->Object.ToObjectId()))
 						if (!Enqueue(Reference->Object.ToObjectId())) return false;
 				}
@@ -1631,7 +1774,8 @@ namespace gargantuan::network {
 						if (References == RemovalReferences.end()) continue;
 						for (const auto &Reference : References->second) {
 							if (Leaving.contains(Reference.Referrer) || std::ranges::binary_search(Group, Reference.Referrer)) continue;
-							const bool Hard = !Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard;
+							const bool Hard = (!Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard) &&
+								!HidesPlayerCharacter(Reference.Referrer,Reference.Property->Name,Object,CurrentPeer.LocalPlayer);
 							if (Hard && Reference.CurrentTarget.IsValid() &&
 								((!CurrentPeer.View.Knows(Reference.CurrentTarget) && !Entering.contains(Reference.CurrentTarget)) ||
 								 Leaving.contains(Reference.CurrentTarget) || std::ranges::binary_search(Group, Reference.CurrentTarget)))
@@ -1948,8 +2092,9 @@ namespace gargantuan::network {
 		if (!SourceRootId.IsValid() || !Connection.IsValid() || !Epoch.IsValid()) return {"Invalid replication peer or source"};
 		if (Peers.contains(Connection)) return {"Replication peer is already registered"};
 		for (const auto &[Existing, State] : Peers)
-			if (Existing.Slot == Connection.Slot && State.View.Connection.IsValid())
-				return {"A live replication peer already owns this connection slot"};
+			if ((Existing.Slot == Connection.Slot && State.View.Connection.IsValid()) ||
+				(Configuration.ScopeSpatialDomains && State.LocalPlayer == Selection.LocalPlayer))
+				return {"A live replication peer already owns this connection slot or spatial audience"};
 		PeerState State{{Connection, Epoch}, CatalogCursor, ReliableReplicationSequence(1)};
 		State.LocalPlayer = Selection.LocalPlayer;
 		State.PolicyManaged = true;
@@ -1957,7 +2102,11 @@ namespace gargantuan::network {
 		auto [Peer, Added] = Peers.emplace(Connection, std::move(State));
 		if (!Added) return {"Replication peer is already registered"};
 		std::string Error;
-		if (!RefreshCatalog(Error) || !RecordDesiredState(Peer->second, Selection, 0, Error)) {
+		if (!RefreshCatalog(Error) || !InstallSpatialGrant(Selection.LocalPlayer, Selection.AuthorizedSpatialRegion, Error)) {
+			Peers.erase(Peer);
+			return {std::move(Error)};
+		}
+		if (!RecordDesiredState(Peer->second, Selection, 0, Error)) {
 			RemovePeer(Connection);
 			return {std::move(Error)};
 		}
@@ -2395,6 +2544,9 @@ namespace gargantuan::network {
 								if (CurrentValue != CurrentObject->second->Publication.Properties.end())
 									Value = CurrentValue->second;
 							}
+							if (const auto *Target = std::get_if<WireObjectReference>(&Value); Target &&
+								HidesPlayerCharacter(Record.Object,Change.PropertyName,Target->Object.ToObjectId(),Peer->second.LocalPlayer))
+								Value = std::monostate{};
 							if (!ReferencesKnown(ReadView(), Value)) {
 								if (PolicyManaged && CurrentObject != Catalog.end()) {
 									if (!IsHardReference(CurrentObject->second->Publication, Change.PropertyName)) {
@@ -2662,6 +2814,8 @@ namespace gargantuan::network {
 	bool ReplicationCoordinator::RemovePeer(ConnectionId Connection) {
 		auto Peer = Peers.find(Connection);
 		if (Peer == Peers.end()) return false;
+		if (!SpatialGrants.empty()) SpatialGrants.erase(Peer->second.LocalPlayer);
+		SpatialStages.erase(Peer->second.LocalPlayer);
 		if (!FrozenQuote) detail::RecordStructuralCausal({.Kind = detail::StructuralCausalKind::PeerRemoved,
 			.Reason = detail::StructuralCausalReason::GenerationRemoved, .Connection = Connection, .SourceScope = SourceRootId});
 		PendingTransitionCount -= std::min(PendingTransitionCount, Peer->second.PendingTransitions.size());
@@ -2678,6 +2832,12 @@ namespace gargantuan::network {
 		Metrics.PlanningRecords = PlanningRecordCount;
 		Peers.erase(Peer);
 		return true;
+	}
+
+	bool ReplicationCoordinator::CanDeliverSpatialContent(ConnectionId Connection, ObjectId Object) const {
+		const auto Peer = Peers.find(Connection);
+		return Peer != Peers.end() && Peer->second.View.Knows(Object) &&
+			Peer->second.View.RelevantObjects.contains(Object) && IsVisibleToPeer(Object, Peer->second.LocalPlayer);
 	}
 
 	const ReplicationView *ReplicationCoordinator::GetView(ConnectionId Connection) const {

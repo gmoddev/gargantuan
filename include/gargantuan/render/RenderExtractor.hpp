@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <map>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -25,11 +26,13 @@ namespace gargantuan {
 	class AttachmentMesh;
 	class AnimationRuntime;
 	class AssetService;
+	class DataModel;
 	class SemanticSpatialResolver;
 	class Camera;
 	class ViewportFrame;
 	class WorldRoot;
 	namespace terrain { struct RenderState; }
+	namespace blockgrid { class Field; class Leaf; }
 
 	struct RenderCameraInput {
 		glm::vec3 Position{0.0f};
@@ -94,6 +97,7 @@ namespace gargantuan {
 			std::uint32_t ViewportHeight
 		);
 		void RequestFullResync() { FullResyncRequested = true; }
+		[[nodiscard]] RenderPublicationPtr PublishPresentation(std::uint32_t Width, std::uint32_t Height);
 		void SetUiFrame(RenderUiFrame UiFrame, ObjectId Source = {}, std::uint64_t SourceGeneration = 0);
 		void SetUiFrame(
 			std::shared_ptr<const RenderUiFrame> UiFrame,
@@ -152,6 +156,25 @@ namespace gargantuan {
 			std::uint64_t TopologyRevision = 0;
 			std::uint64_t VertexRevision = 0;
 		};
+		struct PublishedGrid {
+			struct Page {
+				RenderMeshCreate Resource;
+				std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+			};
+			RenderMeshCreate Resource;
+			RenderItem Item;
+			std::uint64_t Revision;
+			std::shared_ptr<const std::map<std::array<std::int32_t, 3>, std::uint32_t>> IsolatedCubeSlots;
+			std::size_t VacantSlots{};
+			bool Patched{};
+			std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+			std::shared_ptr<const blockgrid::Field> FieldSnapshot;
+			std::shared_ptr<const std::map<std::array<std::int32_t,3>,const blockgrid::Leaf *>> SourceLeaves;
+			std::shared_ptr<const std::map<std::array<std::int32_t,3>, Page>> Pages;
+		};
+		using GridMeshes = std::unordered_map<ObjectId, PublishedGrid>;
+		GridMeshes PublishedGrids;
+		void PrepareBlockGrids(const WorldRoot &World, RenderPublication &Result, std::size_t Budget, GridMeshes &Next) const;
 		struct PublishedTexture {
 			std::uint64_t Revision = 0;
 			std::uint32_t Width = 0;
@@ -168,6 +191,7 @@ namespace gargantuan {
 			std::shared_ptr<const std::vector<RenderSkinInfluence>> SkinInfluences;
 			RenderSkeletonIdentity Skeleton;
 			std::uint32_t SkeletonJointCount = 0;
+			std::shared_ptr<const std::vector<std::uint16_t>> Indices16;
 		};
 		struct PublishedSky {
 			ObjectId Source;
@@ -186,7 +210,10 @@ namespace gargantuan {
 		RenderDirtyConsumerId DirtyConsumer = InvalidRenderDirtyConsumerId;
 		RenderPublicationId LastPublicationId = InvalidRenderPublicationId;
 		ObjectId Scope;
+		std::weak_ptr<const DataModel> PublishedRealm;
+		std::weak_ptr<const Instance> PublishedWorldLifetime;
 		const WorldRoot *PublishedWorld = nullptr;
+		std::uint64_t PublishedWorldActivation = 0;
 		std::unordered_map<ObjectId, RenderItem> PublishedItems;
 		std::unordered_map<ObjectId, PublishedDeformable> PublishedDeformables;
 		std::unordered_map<RenderTextureIdentity, PublishedTexture, RenderTextureIdentityHash> PublishedTextures;

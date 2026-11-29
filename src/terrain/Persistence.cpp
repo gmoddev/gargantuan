@@ -22,6 +22,9 @@ namespace gargantuan::terrain {
         TerrainPersistenceError Convert(FieldError Error) noexcept {
             switch (Error) {
                 case FieldError::LimitExceeded: return TerrainPersistenceError::LimitExceeded;
+                case FieldError::OwnedBytesExceeded:
+                case FieldError::DirectoryEntriesExceeded:
+                case FieldError::PreparedBytesExceeded: return TerrainPersistenceError::LimitExceeded;
                 case FieldError::OutOfMemory: return TerrainPersistenceError::OutOfMemory;
                 default: return TerrainPersistenceError::CorruptArtifact;
             }

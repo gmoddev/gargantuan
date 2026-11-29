@@ -1,8 +1,17 @@
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/Terrain.hpp"
+#include "gargantuan/terrain/Field.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/runtime/SpatialDomainMember.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
+#include "gargantuan/runtime/ApplicationPresentation.hpp"
+#include "gargantuan/classes/ScreenGui.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/services/ActionMap.hpp"
@@ -28,7 +37,76 @@ namespace gargantuan {
 	namespace {
 		thread_local DataModel *DeferredRevisionWorld = nullptr;
 		thread_local bool *DeferredRevisionChanged = nullptr;
+
+		ApplicationPresentation *CurrentApplication(lua_State *L, Instance *Receiver) {
+			auto *Application = ScriptEngine::Get(L)->GetApplicationPresentation();
+			return Application && Application->IsCallerCurrent(*static_cast<DataModel *>(Receiver)) ? Application : nullptr;
+		}
+
+		int MenuResult(lua_State *L, bool Value, const char *Code = nullptr, const char *Message = nullptr) {
+			lua_createtable(L, 0, Code ? 3 : 2);
+			lua_pushboolean(L, !Code);
+			lua_setfield(L, -2, "Ok");
+			if (Code) {
+				lua_pushstring(L, Code);
+				lua_setfield(L, -2, "Code");
+				lua_pushstring(L, Message);
+				lua_setfield(L, -2, "Message");
+			} else {
+				lua_pushboolean(L, Value);
+				lua_setfield(L, -2, "Value");
+			}
+			lua_setreadonly(L, -1, true);
+			return 1;
+		}
 	}
+
+	int DataModel::SetGameplayInputEnabled(lua_State *L, Instance *Receiver) {
+		auto *App = CurrentApplication(L, Receiver);
+		if (!App) return MenuResult(L, false, "NotAuthorized", "The local application owns gameplay input.");
+		if (!lua_isboolean(L, 2)) return MenuResult(L, false, "InvalidOptions", "Input enablement must be a boolean.");
+		const bool Enabled = lua_toboolean(L, 2) != 0;
+		App->SetGameplayInput(Enabled);
+		return MenuResult(L, App->GameplayInputEnabled);
+	}
+
+	int DataModel::SetMainMenu(lua_State *L, Instance *Receiver) {
+		auto *App = CurrentApplication(L, Receiver);
+		if (!App) return MenuResult(L, false, "NotAuthorized", "A live application entry owns the main menu.");
+		std::shared_ptr<ScreenGui> Menu;
+		if (!lua_isnil(L, 2)) {
+			if (!StackValue<std::shared_ptr<ScreenGui>>::Is(L, 2))
+				return MenuResult(L, false, "InvalidMenu", "Select a ScreenGui in the application.");
+			Menu = StackValue<std::shared_ptr<ScreenGui>>::From(L, 2);
+		}
+		if (!App->SetMainMenu(std::move(Menu)))
+			return MenuResult(L, false, "InvalidMenu", "The application cannot present this ScreenGui.");
+		return MenuResult(L, true);
+	}
+
+	int DataModel::SetMainMenuVisible(lua_State *L, Instance *Receiver) {
+		auto *App = CurrentApplication(L, Receiver);
+		if (!App) return MenuResult(L, false, "NotAuthorized", "A live application entry owns the main menu.");
+		if (!lua_isboolean(L, 2)) return MenuResult(L, false, "InvalidOptions", "Visibility must be a boolean.");
+		if (!App->SetMainMenuVisible(lua_toboolean(L, 2) != 0))
+			return MenuResult(L, false, "NoMenu", "Register an application menu first.");
+		return MenuResult(L, App->IsMainMenuVisible());
+	}
+
+	int DataModel::IsMainMenuVisible(lua_State *L, Instance *Receiver) {
+		const auto *App = CurrentApplication(L, Receiver);
+		lua_pushboolean(L, App && App->IsMainMenuVisible());
+		return 1;
+	}
+	std::vector<std::shared_ptr<SpatialRegion>> DataModel::GetSpatialRegions() const {
+		std::vector<std::shared_ptr<SpatialRegion>> Result;
+		Result.reserve(SpatialRegions.size());
+		for (const auto &[Id, Weak] : SpatialRegions)
+			if (auto Region = Weak.lock(); Region && !Region->GetDestroyed() && !Region->IsDestroying())
+				Result.push_back(std::move(Region));
+		return Result;
+	}
+
 	DataModel::~DataModel() {
 		// Destroy() must leave final records readable while consumers own this
 		// world. Only the final shared-owner release retires the process caches.
@@ -42,6 +120,25 @@ namespace gargantuan {
 	void DataModel::EnsureAuthoritativeRevisionAvailable() const {
 		if (AuthoritativeRevision == std::numeric_limits<std::uint64_t>::max())
 			throw std::overflow_error("Authoritative project revision is exhausted");
+	}
+
+	void DataModel::CheckDefaultNetworkSpatialParticipant(const Instance &Node, bool SpatialContent) {
+		if (SpatialContent) return;
+		const auto *Assigned = dynamic_cast<const SpatialDomainMember *>(&Node);
+		if (dynamic_cast<const SpatialRegion *>(&Node) || dynamic_cast<const BlockGrid *>(&Node) ||
+			(Assigned && Assigned->HasAssignedRegion()))
+			throw std::invalid_argument("[Spatial:Network] This session protocol cannot materialize independent domains or native BlockGrid cells");
+	}
+
+	std::shared_ptr<const DataModel::DefaultNetworkSpatialProfile> DataModel::AcquireDefaultNetworkSpatialProfile(bool SpatialContent) {
+		if (auto Existing = NetworkSpatialProfile.lock()) {
+			if (Existing->SpatialContent != SpatialContent) throw std::invalid_argument("[Spatial:Network] Runtime spatial profiles differ");
+			return Existing;
+		}
+		for (const auto &Child : GetDescendants()) CheckDefaultNetworkSpatialParticipant(*Child, SpatialContent);
+		auto Profile = std::make_shared<const DefaultNetworkSpatialProfile>(DefaultNetworkSpatialProfile{SpatialContent});
+		NetworkSpatialProfile = Profile;
+		return Profile;
 	}
 
 	bool DataModel::HasDeferredRevision() const noexcept {
@@ -158,12 +255,26 @@ namespace gargantuan {
 	}
 
 	const DataModel::ServiceDefinitions &DataModel::GetServiceDefinitions() const {
+		if (ApplicationGraph) {
+			static const ServiceDefinitions Application{
+				{"AudioMixService", SchemaId::FromNativeName("Engine", "AudioMixService")},
+				{"RunService", SchemaId::FromNativeName("Engine", "RunService")},
+				{"SessionService", SchemaId::FromNativeName("Engine", "SessionService")},
+				{"WorldSaveService", SchemaId::FromNativeName("Engine", "WorldSaveService")},
+				{"ApplicationService", SchemaId::FromNativeName("Engine", "ApplicationService")},
+				{"TweenService", SchemaId::FromNativeName("Engine", "TweenService")},
+				{"AssetService", SchemaId::FromNativeName("Engine", "AssetService")},
+				{"InputService", SchemaId::FromNativeName("Engine", "InputService")},
+			};
+			return Application;
+		}
 		static const DataModel::ServiceDefinitions CONSTRUCTORS = {
 			{"ActionMap", SchemaId::FromNativeName("Engine", "ActionMap")},
 			{"AssetService", SchemaId::FromNativeName("Engine", "AssetService")},
 			{"AudioMixService", SchemaId::FromNativeName("Engine", "AudioMixService")},
 			{"CharacterControlService", SchemaId::FromNativeName("Engine", "CharacterControlService")},
 			{"DataStoreService", SchemaId::FromNativeName("Engine", "DataStoreService")},
+			{"WorldSaveService", SchemaId::FromNativeName("Engine", "WorldSaveService")},
 			{"EntitlementService", SchemaId::FromNativeName("Engine", "EntitlementService")},
 			{"InteractionService", SchemaId::FromNativeName("Engine", "InteractionService")},
 			{"InputService", SchemaId::FromNativeName("Engine", "InputService")},

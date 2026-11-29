@@ -171,7 +171,8 @@ struct ReplicationCoordinator::PlanningContinuation {
 						if (Index == Entry.ReferenceProperties.size()) break;
 						const auto &[Name, Value] = *Entry.ReferenceProperties[Index];
 						const auto *Reference = std::get_if<WireObjectReference>(&Value);
-						if (Reference && IsHardReference(Entry->Publication, Name)) {
+						if (Reference && IsHardReference(Entry->Publication, Name) &&
+							!Owner.HidesPlayerCharacter(Object,Name,Reference->Object.ToObjectId(),Peer.LocalPlayer)) {
 							Retain(Owner); Frontier.push_back({Reference->Object.ToObjectId(), Depth + 1});
 							runtime_detail::CountWork(runtime_detail::WorkCounter::DependencyEdges);
 						}
@@ -212,7 +213,8 @@ struct ReplicationCoordinator::PlanningContinuation {
 				const auto &Entry = Owner.Catalog.at(Object);
 				if (Index == Entry.ReferenceProperties.size()) break;
 				const auto &[Name, Value] = *Entry.ReferenceProperties[Index];
-				if (IsHardReference(Entry->Publication, Name)) AddReverse(std::get<WireObjectReference>(Value).Object.ToObjectId());
+				const auto Target = std::get<WireObjectReference>(Value).Object.ToObjectId();
+				if (IsHardReference(Entry->Publication, Name) && !Owner.HidesPlayerCharacter(Object,Name,Target,Peer.LocalPlayer)) AddReverse(Target);
 			}
 		}
 		if (!Baseline) {
@@ -282,7 +284,8 @@ struct ReplicationCoordinator::PlanningContinuation {
 						if (auto Found = RemovalReferences.find(Object); Found != RemovalReferences.end())
 							for (const auto &Reference : Found->second) {
 								co_yield 0;
-								if (!Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard)
+								if ((!Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard) &&
+									!Owner.HidesPlayerCharacter(Reference.Referrer,Reference.Property->Name,Object,Peer.LocalPlayer))
 									EnqueueGroup(Owner, Reference.Referrer, Kind);
 							}
 					} else {
@@ -294,7 +297,8 @@ struct ReplicationCoordinator::PlanningContinuation {
 							if (Index == Entry.ReferenceProperties.size()) break;
 							const auto &[Name, Value] = *Entry.ReferenceProperties[Index];
 							const auto Target = std::get<WireObjectReference>(Value).Object.ToObjectId();
-							if (IsHardReference(Entry->Publication, Name) && !Peer.View.Knows(Target)) EnqueueGroup(Owner, Target, Kind);
+							if (IsHardReference(Entry->Publication, Name) && !Peer.View.Knows(Target) &&
+								!Owner.HidesPlayerCharacter(Object,Name,Target,Peer.LocalPlayer)) EnqueueGroup(Owner, Target, Kind);
 						}
 					}
 				}
@@ -320,7 +324,8 @@ struct ReplicationCoordinator::PlanningContinuation {
 							++NewWork;
 							const auto ReferrerLeave = Working.PendingTransitions.find(Reference.Referrer);
 							if (ReferrerLeave != Working.PendingTransitions.end() && ReferrerLeave->second.Kind == PendingTransitionKind::Leave) ++Disappearing;
-							const bool Hard = !Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard;
+							const bool Hard = (!Reference.Property->Nullable || Reference.Property->MaterializationDependencyPolicy == InstanceProperty::MaterializationDependency::Hard) &&
+								!Owner.HidesPlayerCharacter(Reference.Referrer,Reference.Property->Name,Object,Peer.LocalPlayer);
 							if (Hard && Reference.CurrentTarget.IsValid() &&
 								((!Peer.View.Knows(Reference.CurrentTarget) && !Entering.contains(Reference.CurrentTarget)) || Leaving.contains(Reference.CurrentTarget) || Group.contains(Reference.CurrentTarget))) Blocked = true;
 						}
@@ -407,11 +412,12 @@ ReplicationScheduleResult ReplicationCoordinator::RegisterPeerPlanned(Connection
 	if (Peers.size() + DetachedPlanning.size() >= 1'024) return {"Structural planning peer limit exceeded"};
 	if (Peers.contains(Connection) || DetachedPlanning.contains(Connection)) return {"Replication peer identity is already registered or retiring"};
 	for (const auto &[Existing, State] : Peers) {
-		(void)State;
-		if (Existing.Slot == Connection.Slot) return {"A live replication peer already owns this connection slot"};
+		if (Existing.Slot == Connection.Slot || (Configuration.ScopeSpatialDomains && State.LocalPlayer == Selection->LocalPlayer))
+			return {"A live replication peer already owns this connection slot or spatial audience"};
 	}
 	std::string Error;
 	if (!RefreshCatalog(Error)) return {std::move(Error)};
+	if (!InstallSpatialGrant(Selection->LocalPlayer, Selection->AuthorizedSpatialRegion, Error)) return {std::move(Error)};
 	PeerState Peer{{Connection, Epoch}, CatalogCursor, ReliableReplicationSequence(1)};
 	Peer.LocalPlayer = Selection->LocalPlayer;
 	Peer.PolicyManaged = true;
@@ -429,6 +435,7 @@ ReplicationScheduleResult ReplicationCoordinator::RequestPlanning(ConnectionId C
 	if (Found == Peers.end() || !Found->second.Planned || !Selection) return {"Invalid structural planning peer"};
 	auto &Peer = Found->second;
 	if (Selection->LocalPlayer != Peer.LocalPlayer) return {"The local player of a replication peer is immutable"};
+	if (!MatchesSpatialAudience(*Selection,Peer.LocalPlayer)) return {"The selection does not match the trusted spatial audience"};
 	if (!Peer.PlanningError.empty()) return {Peer.PlanningError};
 	if (Peer.PreparedCommit) return {"A structural frame is awaiting scheduler acceptance"};
 	if (Selection->DesiredObjects.size() > MaximumPeerDesiredObjects || Selection->RequiredObjects.size() > MaximumPeerDesiredObjects)

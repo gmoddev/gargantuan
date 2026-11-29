@@ -24,9 +24,14 @@ namespace gargantuan {
 		std::string ProfileId;
 		LocalPersistenceLimits Limits;
 		bool CreateIfMissing = true;
+		bool RecordWorldWrites = false;
 	};
 
 	[[nodiscard]] bool SupportsDurableLocalPersistence() noexcept;
+	// Trusted host operation: caller holds the stable world writer. Never replaces
+	// an existing destination. Interrupted staging is retained for explicit recovery.
+	[[nodiscard]] PersistenceStatus CopyDurableLocalPersistence(const DurableLocalPersistenceConfiguration &Source,
+		const std::filesystem::path &Destination, PersistenceClock::time_point Deadline, std::stop_token Stop = {});
 
 	// A null provider means invalid native configuration or an unavailable build capability.
 	// Durable file access happens on the first Execute, within its cancellation and deadline.

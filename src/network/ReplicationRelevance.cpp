@@ -1,3 +1,4 @@
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/network/ReplicationRelevance.hpp"
 #include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
@@ -200,6 +201,8 @@ namespace gargantuan::network {
 		struct PeerState {
 			ObjectId LocalPlayer;
 			ObjectId OwnerCharacter;
+			ObjectId AuthorizedSpatialRegion;
+			std::shared_ptr<const SpatialStagingGrant> Staging;
 			std::vector<glm::vec3> TrustedFocus;
 			std::vector<glm::vec3> ResolvedFocus;
 			std::set<ObjectId> RelevantSpatialRoots;
@@ -421,6 +424,13 @@ namespace gargantuan::network {
 				Found->second.SpatialChanged.push_back(Object->GetPropertyChangedSignal("CFrame")->Connect(
 					[this, Id](std::monostate) { MarkSpatialDirty(Id); }
 				));
+				if (Configuration.ScopeSpatialDomains) {
+					const auto AudienceChanged = [this](std::monostate) { WorldDirty = true; NextWorkTick = 0; };
+					if (std::dynamic_pointer_cast<BasePart>(Object))
+						Found->second.SpatialChanged.push_back(Object->GetPropertyChangedSignal("SpatialRegion")->Connect(AudienceChanged));
+					if (Found->second.CharacterRoot)
+						Found->second.SpatialChanged.push_back(Object->GetPropertyChangedSignal("RootPart")->Connect(AudienceChanged));
+				}
 				if (std::dynamic_pointer_cast<BasePart>(Object))
 					Found->second.SpatialChanged.push_back(Object->GetPropertyChangedSignal("Size")->Connect(
 						[this, Id](std::monostate) { MarkSpatialDirty(Id); }
@@ -662,11 +672,12 @@ namespace gargantuan::network {
 							  : std::vector<glm::vec3>{};
 		}
 
-		bool BuildSelection(PeerState &Peer) {
+		bool BuildSelection(PeerState &Peer, bool ChangingGrant = false) {
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::RelevanceSelection);
 			std::set<ObjectId> Required = ReplicatedServiceRoots;
 			runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::RelevanceSelection, Required.size());
 			std::set<ObjectId> Desired = GlobalObjects;
+			if (Peer.Staging) Desired.insert(Peer.Staging->Objects.begin(), Peer.Staging->Objects.end());
 			runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::RelevanceSelection, GlobalObjects.size());
 			if (Peer.LocalPlayer.IsValid()) Required.insert(Peer.LocalPlayer);
 			if (const auto Gui = PlayerGuiObjects.find(Peer.LocalPlayer); Gui != PlayerGuiObjects.end()) {
@@ -678,6 +689,14 @@ namespace gargantuan::network {
 				runtime_detail::CountWork(runtime_detail::WorkCounter::RelevanceRoots);
 				auto Root = SpatialObjects.find(RootId);
 				if (Root == SpatialObjects.end()) continue;
+				if (Configuration.ScopeSpatialDomains) {
+					auto Member = Root->second.Object.lock();
+					if (!Member) continue;
+					if (const auto Actor = std::dynamic_pointer_cast<Character>(Member))
+						if (auto Body = Actor->GetRootPart()) Member = *Body;
+					const auto Region = std::dynamic_pointer_cast<SpatialRegion>(WorldRoot::GetEffectiveWorld(*Member));
+					if ((Region ? Region->GetObjectId() : ObjectId{}) != Peer.AuthorizedSpatialRegion) continue;
+				}
 				if (Root->second.CharacterRoot) Peer.RuntimeCharacterCandidates.push_back(RootId);
 				runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::RelevanceSelection, Root->second.Members.size());
 				Desired.insert(Root->second.Members.begin(), Root->second.Members.end());
@@ -690,16 +709,20 @@ namespace gargantuan::network {
 			runtime_detail::RecordWorkDisposition(runtime_detail::WorkPhase::RelevanceSelection, true, Desired.size());
 			if (Desired.size() > Configuration.MaximumDesiredObjectsPerPeer ||
 				Required.size() > Configuration.MaximumDesiredObjectsPerPeer) {
-				Fail("Peer relevance selection exceeds its object limit");
+				if (!ChangingGrant) Fail("Peer relevance selection exceeds its object limit");
 				return false;
 			}
-			if (Peer.Selection->LocalPlayer != Peer.LocalPlayer || !std::ranges::equal(Required, Peer.Selection->RequiredObjects) ||
+			if (Peer.Selection->LocalPlayer != Peer.LocalPlayer || Peer.Selection->AuthorizedSpatialRegion != Peer.AuthorizedSpatialRegion ||
+				Peer.Selection->Staging != Peer.Staging ||
+				!std::ranges::equal(Required, Peer.Selection->RequiredObjects) ||
 				!std::ranges::equal(Desired, Peer.Selection->DesiredObjects)) {
 				runtime_detail::WorkScope CommitWork(runtime_detail::WorkPhase::RelevanceCommit);
 				PeerRelevanceSelection Selection;
 				Selection.RequiredObjects.assign(Required.begin(), Required.end());
 				Selection.DesiredObjects.assign(Desired.begin(), Desired.end());
 				Selection.LocalPlayer = Peer.LocalPlayer;
+				Selection.AuthorizedSpatialRegion = Peer.AuthorizedSpatialRegion;
+				Selection.Staging = Peer.Staging;
 				Peer.Selection = std::make_shared<const PeerRelevanceSelection>(std::move(Selection));
 			}
 			return true;
@@ -854,7 +877,12 @@ namespace gargantuan::network {
 
 	ReplicationRelevance::~ReplicationRelevance() = default;
 
-	bool ReplicationRelevance::AddPeer(ConnectionId Connection, ObjectId LocalPlayer, ObjectId OwnerCharacter) {
+	bool ReplicationRelevance::AddPeer(ConnectionId Connection, ObjectId LocalPlayer, ObjectId OwnerCharacter, ObjectId AuthorizedSpatialRegion) {
+		if (AuthorizedSpatialRegion.IsValid()) {
+			const auto Region = std::dynamic_pointer_cast<SpatialRegion>(ObjectRegistry::Get().Lookup(AuthorizedSpatialRegion));
+			if (!State->Configuration.ScopeSpatialDomains || !Region ||
+				SpatialRegion::FindAttachedWorld(*Region).get() != State->SourceRoot.get()) return false;
+		}
 		if (!State->Healthy || !Connection.IsValid() || !LocalPlayer.IsValid() ||
 			State->Peers.size() >= MaximumReplicationRelevancePeers || State->Peers.contains(Connection))
 			return false;
@@ -867,7 +895,8 @@ namespace gargantuan::network {
 			if (Existing.Slot == Connection.Slot) return false;
 		}
 		auto [Iterator, Added] = State->Peers.emplace(
-			Connection, Implementation::PeerState{.LocalPlayer = LocalPlayer, .OwnerCharacter = OwnerCharacter}
+			Connection, Implementation::PeerState{.LocalPlayer = LocalPlayer, .OwnerCharacter = OwnerCharacter,
+				.AuthorizedSpatialRegion = AuthorizedSpatialRegion}
 		);
 		if (!Added || !State->UpdatePeer(Iterator->second, 0)) {
 			State->Peers.erase(Connection);
@@ -875,6 +904,37 @@ namespace gargantuan::network {
 		}
 		State->RefreshDesiredObjectGauge();
 		State->NextWorkTick = 0;
+		return true;
+	}
+
+	bool ReplicationRelevance::SetSpatialAudience(ConnectionId Connection, ObjectId Region,
+		std::shared_ptr<const SpatialStagingGrant> Staging) {
+		const auto It = State->Peers.find(Connection);
+		if (!State->Healthy || !State->Configuration.ScopeSpatialDomains || It == State->Peers.end()) return false;
+		const auto LiveRegion = [&](ObjectId Id) {
+			if (Id == ObjectId{}) return true;
+			const auto Live = std::dynamic_pointer_cast<SpatialRegion>(ObjectRegistry::Get().Lookup(Id));
+			return Live && SpatialRegion::FindAttachedWorld(*Live).get() == State->SourceRoot.get();
+		};
+		if (!LiveRegion(Region)) return false;
+		if (Staging && (!Staging->Serial || Staging->Region == Region || !LiveRegion(Staging->Region) ||
+			Staging->Objects.empty() || Staging->Objects.size() > MaximumSpatialStagingObjects ||
+			!std::ranges::is_sorted(Staging->Objects) ||
+			std::adjacent_find(Staging->Objects.begin(), Staging->Objects.end()) != Staging->Objects.end())) return false;
+		auto &Peer = It->second;
+		const auto PreviousRegion = Peer.AuthorizedSpatialRegion;
+		auto PreviousStage = std::exchange(Peer.Staging, std::move(Staging));
+		auto PreviousCandidates = std::move(Peer.RuntimeCharacterCandidates);
+		Peer.AuthorizedSpatialRegion = Region;
+		if (!State->BuildSelection(Peer, true)) {
+			Peer.AuthorizedSpatialRegion = PreviousRegion;
+			Peer.Staging = std::move(PreviousStage);
+			Peer.RuntimeCharacterCandidates = std::move(PreviousCandidates);
+			return false;
+		}
+		Peer.Dirty = Peer.CriticalDirty = true;
+		State->NextWorkTick = 0;
+		State->RefreshDesiredObjectGauge();
 		return true;
 	}
 
@@ -906,13 +966,15 @@ namespace gargantuan::network {
 			: ObjectId{};
 	}
 
-	bool ReplicationRelevance::SetTrustedFocus(ConnectionId Connection, std::span<const glm::vec3> FocusPoints) {
+	bool ReplicationRelevance::SetTrustedFocus(ConnectionId Connection, std::span<const glm::vec3> FocusPoints, bool *Changed) {
+		if (Changed) *Changed = false;
 		auto Peer = State->Peers.find(Connection);
 		if (Peer == State->Peers.end() || FocusPoints.size() > MaximumReplicationFocusPoints ||
 			std::ranges::any_of(FocusPoints, [](glm::vec3 Point) { return !Finite(Point); }))
 			return false;
 		if (std::ranges::equal(Peer->second.TrustedFocus, FocusPoints)) return true;
 		Peer->second.TrustedFocus.assign(FocusPoints.begin(), FocusPoints.end());
+		if (Changed) *Changed = true;
 		Peer->second.Dirty = true;
 		State->NextWorkTick = 0;
 		return true;

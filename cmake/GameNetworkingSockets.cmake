@@ -41,6 +41,7 @@ FetchContent_Declare(
 	GIT_PROGRESS TRUE
 )
 FetchContent_MakeAvailable(GameNetworkingSockets)
+GargantuanAddSanitizerSource(GameNetworkingSockets "${gamenetworkingsockets_SOURCE_DIR}")
 include("${CMAKE_CURRENT_LIST_DIR}/gns/ApplyServiceFairness.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/gns/ApplyReliableServiceFeedback.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/gns/ApplyPreciseSenderWake.cmake")
@@ -48,6 +49,9 @@ include("${CMAKE_CURRENT_LIST_DIR}/gns/ApplyPreciseSenderWake.cmake")
 if(NOT TARGET GameNetworkingSockets::static)
 	message(FATAL_ERROR "Pinned GameNetworkingSockets source did not provide GameNetworkingSockets::static")
 endif()
+# The socket thread includes Engine sources, and FetchContent can supply the
+# pinned dependency from a checkout outside both the Engine and its build tree.
+GargantuanMapRuntimeSourcePaths(GameNetworkingSockets_s "${gamenetworkingsockets_SOURCE_DIR}=./GameNetworkingSockets")
 
 if(GARGANTUAN_NATIVE_EGRESS_TEST_HOOKS)
 	# This option is explicitly off for production packages. The hooks are

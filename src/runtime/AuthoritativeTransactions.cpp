@@ -1,4 +1,6 @@
 #include "gargantuan/runtime/AuthoritativeTransactions.hpp"
+#include "PreparedGridTransfer.hpp"
+#include "gargantuan/blockgrid/Edit.hpp"
 
 #include "gargantuan/classes/DataModel.hpp"
 
@@ -64,6 +66,22 @@ namespace gargantuan {
 						   WireValueBytes(Typed.After);
 				else if constexpr (std::is_same_v<ChangeType, ReparentTransactionChange>)
 					return sizeof(Typed);
+				else if constexpr (std::is_same_v<ChangeType, BlockGridTransactionChange>) {
+					if (Typed.Transfer) return sizeof(Typed)+Typed.Transfer->Charge();
+					auto Bytes=sizeof(Typed)+sizeof(blockgrid::Patch);
+					if (Typed.Delta) {
+						Bytes+=Typed.Delta->Cells.capacity()*sizeof(blockgrid::CellDelta);
+						Bytes+=Typed.Delta->StateCells.capacity()*sizeof(blockgrid::StateChange);
+						if (Typed.Delta->Channel) Bytes+=Typed.Delta->Channel->Name.capacity();
+						Bytes+=Typed.Delta->Materials.capacity()*sizeof(blockgrid::Definition);
+						for (const auto& D:Typed.Delta->Materials) Bytes+=D.Key.capacity()+blockgrid::AssetPinCharge(D);
+						if (const auto& D=Typed.Delta->Binding;D) {
+							Bytes+=D->After.Key.capacity()+blockgrid::AssetPinCharge(D->After);
+							if (D->Before) Bytes+=D->Before->Key.capacity()+blockgrid::AssetPinCharge(*D->Before);
+						}
+					}
+					return Bytes;
+				}
 				else
 					return sizeof(Typed) + Typed.Objects.size() * sizeof(ObjectId) + Typed.PersistentSnapshot.size();
 			},
@@ -192,8 +210,13 @@ namespace gargantuan {
 						using ChangeType = std::decay_t<decltype(Typed)>;
 						if constexpr (std::is_same_v<ChangeType, PropertyTransactionChange>) {
 							Referenced.insert(Typed.Object); IncludeWireReference(Typed.Before); IncludeWireReference(Typed.After);
-						} else if constexpr (std::is_same_v<ChangeType, ScriptSourceTransactionChange>) {
+						} else if constexpr (std::is_same_v<ChangeType, ScriptSourceTransactionChange> ||
+							std::is_same_v<ChangeType, BlockGridTransactionChange>) {
 							Referenced.insert(Typed.Object);
+							if constexpr (std::is_same_v<ChangeType,BlockGridTransactionChange>) if (Typed.Transfer) {
+								Referenced.insert(Typed.Transfer->Source); Referenced.insert(Typed.Transfer->Destination);
+								Referenced.insert(Typed.Transfer->Parent); Referenced.insert(Typed.Transfer->Domain);
+							}
 						} else if constexpr (std::is_same_v<ChangeType, AttributeTransactionChange>) {
 							Referenced.insert(Typed.Object);
 							if (Typed.Before) IncludeWireReference(*Typed.Before);

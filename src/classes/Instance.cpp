@@ -1,11 +1,16 @@
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/blockgrid/Assembly.hpp"
 #include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/classes/LuaSourceContainer.hpp"
 #include "gargantuan/classes/Player.hpp"
 #include "gargantuan/classes/PlayerGui.hpp"
 #include "gargantuan/classes/Terrain.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/classes/ViewportFrame.hpp"
+#include "terrain/ScenePersistence.hpp"
 #include "gargantuan/gui/PlayerGuiScope.hpp"
 #include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -380,7 +385,7 @@ namespace gargantuan {
 		if (TerrainValue) {
 			const auto Owner = ParentReference.lock();
 			if (!Owner || !Owner->IsDestroying())
-				throw std::runtime_error("[Terrain:Ownership] Terrain retires with its Workspace");
+				throw std::runtime_error("[Terrain:Ownership] Terrain retires with its world");
 		}
 		if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(this);
 			WorkspaceValue && WorkspaceValue->GetTerrain() &&
@@ -403,6 +408,7 @@ namespace gargantuan {
 			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
 		if (!TerrainValue)
 			if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
+		if (const auto Realm=GetDataModel()) if (const auto Protection=Realm->GetSpatialTransferProtection()) Protection->CheckDestruction(*this);
 		DestroyingState = true;
 		Destroyed = true;
 		if (TerrainValue) TerrainValue->RetireField();
@@ -490,9 +496,14 @@ namespace gargantuan {
 
 	std::shared_ptr<DataModel> Instance::GetDataModel() const {
 		if (auto Owner = OwningDataModel.lock()) return Owner;
-		std::shared_ptr<Instance> root = const_cast<Instance *>(this)->shared_from_this();
-		while (auto parent = root->ParentReference.lock()) root = std::move(parent);
-		return std::dynamic_pointer_cast<DataModel>(root);
+		auto Root = ParentReference.lock();
+		if (!Root) {
+			// A detached prediction world can be stack-owned. Only a DataModel can be its own realm.
+			const auto *Realm = dynamic_cast<const DataModel *>(this);
+			return Realm ? std::static_pointer_cast<DataModel>(const_cast<DataModel *>(Realm)->shared_from_this()) : nullptr;
+		}
+		while (auto Parent = Root->ParentReference.lock()) Root = std::move(Parent);
+		return std::dynamic_pointer_cast<DataModel>(Root);
 	}
 
 	void Instance::PublishReplicationSubtree(ObjectId scope) {
@@ -599,19 +610,18 @@ namespace gargantuan {
 				throw std::invalid_argument(std::format("Cannot clone {} '{}': Archivable is false", Source->GetClassName(), Source->GetName()));
 			SourceNodes.push_back(Source);
 			for (auto Child = Source->Children.rbegin(); Child != Source->Children.rend(); ++Child)
-				Pending.emplace_back(*Child, Depth + 1);
+				if (!dynamic_cast<Terrain *>(Child->get())) Pending.emplace_back(*Child, Depth + 1);
 		}
 
-		std::string Encoded = InstanceSerialization::Serialize(
-			InstanceSerialization::InstanceFormat::Json, SourceRoot
-		);
+		blockgrid::SegmentCapture GridSegments;
+		std::string Encoded = InstanceSerialization::SerializeClone(SourceRoot,&GridSegments);
 		if (Encoded.size() > MaximumProtocolDocumentBytes)
 			throw std::length_error(std::format("Cannot clone {}: semantic state exceeds its byte limit", GetClassName()));
 		std::istringstream Input(std::move(Encoded));
 		InstanceSerialization::DeserializationState State;
 		{
 			ScopedChangeJournalSuppression Suppression;
-			State = InstanceSerialization::DeserializeClone(InstanceSerialization::InstanceFormat::Json, Input);
+			State = InstanceSerialization::DeserializeClone(InstanceSerialization::InstanceFormat::Json, Input,&GridSegments.Parts);
 		}
 		if (!State.Ok || !State.Instance) {
 			const auto Reason = State.Errors.empty() ? std::string("persistent state could not be reconstructed") : State.Errors.front();
@@ -621,6 +631,7 @@ namespace gargantuan {
 		auto CloneRoot = State.Instance;
 		std::vector<std::shared_ptr<Instance>> CloneNodes{CloneRoot};
 		CloneRoot->CollectDescendants(CloneNodes);
+		std::erase_if(CloneNodes, [](const auto &Node) { return dynamic_cast<Terrain *>(Node.get()) != nullptr; });
 		if (CloneNodes.size() != SourceNodes.size()) {
 			CloneRoot->Destroy();
 			throw std::runtime_error(std::format("Cannot clone {}: reconstructed subtree is inconsistent", GetClassName()));
@@ -632,9 +643,29 @@ namespace gargantuan {
 
 		try {
 			ScopedChangeJournalSuppression Suppression;
+			std::optional<ProjectId> CloneTerrainIdentity;
+			std::size_t TerrainBytes = 0, TerrainOwners = 0;
 			for (std::size_t Index = 0; Index < SourceNodes.size(); ++Index) {
 				auto &Source = SourceNodes[Index];
 				auto &Copy = CloneNodes[Index];
+				if (auto *Region = dynamic_cast<SpatialRegion *>(Source.get())) {
+					const auto Owner = Region->GetTerrain();
+					if (Owner && (Owner->GetField().GetRevision() || Owner->GetField().GetGrid() != terrain::GridSpec{})) {
+						if (!CloneTerrainIdentity) CloneTerrainIdentity = ProjectId::New();
+						const auto Id = static_cast<std::uint32_t>(Index + 1);
+						const auto Capture = terrain::CaptureDomainTerrain(*Region, *CloneTerrainIdentity, Id);
+						if (!Capture || ++TerrainOwners > terrain::MaximumDomainTerrainBindings ||
+							Capture->ClosureBytes > terrain::MaximumTerrainClosureBytes - TerrainBytes)
+							throw std::length_error("[Spatial:Clone] Domain terrain exceeds the clone budget");
+						TerrainBytes += Capture->ClosureBytes;
+						auto &NewRegion = static_cast<SpatialRegion &>(*Copy);
+						(void)NewRegion.GetTerrain();
+						NewRegion.RestoreTerrainField(terrain::LoadDomainTerrain(*CloneTerrainIdentity, Id, Capture->ManifestDigest,
+							[&](const terrain::TerrainArtifactId &Artifact, std::size_t Bound) {
+								return terrain::ReadCapturedTerrainArtifact(Capture->Artifacts, Artifact, Bound);
+							}));
+					}
+				}
 				auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
 				std::vector<std::string> PropertyNames;
 				PropertyNames.reserve(Definition->AllProperties.size());
@@ -688,7 +719,14 @@ namespace gargantuan {
 			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
 	}
 
-	void Instance::ValidatePropertyMutation(std::string_view propertyName, const std::any &value) const {
+	void Instance::ValidatePropertyMutation(std::string_view propertyName,const std::any &value) const {
+		if (const auto Realm=OwningDataModel.lock())
+			if (const auto Protection=Realm->GetSpatialTransferProtection(); Protection && !Protection->AllowsProperty(*this,propertyName,value))
+				throw std::invalid_argument("[Spatial:Protection] A protected movement or collision edit requires admission");
+		ValidateAdmittedSpatialProperty(propertyName,value);
+	}
+
+	void Instance::ValidateAdmittedSpatialProperty(std::string_view propertyName, const std::any &value) const {
 		if (dynamic_cast<const Terrain *>(this))
 			throw std::runtime_error("[Terrain:Ownership] Terrain identity properties are engine-owned");
 		auto *property = const_cast<Instance *>(this)->FindProperty(std::string(propertyName));
@@ -1228,8 +1266,11 @@ namespace gargantuan {
 		if (newParent && dynamic_cast<Terrain *>(newParent.get()))
 			throw std::runtime_error("[Terrain:Ownership] Terrain cannot contain Instances");
 		if (!DestroyingState) {
-			if (IsTerrain && (oldParent || !dynamic_cast<Workspace *>(newParent.get())))
-				throw std::runtime_error("[Terrain:Ownership] Terrain has one engine-owned Workspace parent");
+			if (IsTerrain) {
+				const auto *Owner = dynamic_cast<WorldRoot *>(newParent.get());
+				if (oldParent || !Owner || Owner->TerrainChild.lock().get() != this)
+					throw std::runtime_error("[Terrain:Ownership] Terrain requires its engine-owned world parent");
+			}
 			if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(this);
 				WorkspaceValue && WorkspaceValue->GetTerrain())
 				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace cannot be reparented");
@@ -1280,7 +1321,24 @@ namespace gargantuan {
 				throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
 			for (const auto &Child : Node->Children) pending.emplace_back(Child, Depth + 1);
 		}
+		if (!DestroyingState && newDataModel) if (const auto Protection=newDataModel->GetSpatialTransferProtection()) {
+			const auto Destination=newParent?WorldRoot::GetEffectiveWorld(*newParent):nullptr;
+			std::unordered_map<const Instance*,std::shared_ptr<WorldRoot>> Worlds;
+			for (const auto &Node:subtree) {
+				auto Next=Node==self?Destination:Worlds.at(Node->ParentReference.lock().get());
+				if (!newParent || dynamic_cast<ViewportFrame*>(Node.get())) Next.reset();
+				else if (auto Root=std::dynamic_pointer_cast<WorldRoot>(Node)) Next=std::move(Root);
+				else if (const auto *Member=dynamic_cast<const SpatialDomainMember*>(Node.get()); Member && Member->HasAssignedRegion())
+					Next=Member->GetAssignedRegion().value_or(nullptr);
+				if (!Protection->AllowsReparent(*Node,Next.get()))
+					throw std::invalid_argument("[Spatial:Protection] Reparenting would change a protected spatial participant");
+				Worlds.emplace(Node.get(),std::move(Next));
+			}
+		}
 		const auto oldScope = oldDataModel ? oldDataModel->GetObjectId() : ObjectId{};
+		ValidateBlockGridReparent(*this,newParent,subtree);
+		if (newParent && newDataModel && newDataModel->HasDefaultNetworkSpatialProfile())
+			for (const auto &Node : subtree) DataModel::CheckDefaultNetworkSpatialParticipant(*Node, newDataModel->SupportsNetworkSpatialContent());
 		bool FirstAdoption = !oldDataModel && newDataModel;
 		if (newParent && newDataModel && ParentDepth + SubtreeDepth > MaximumProtocolJsonDepth)
 			throw std::length_error("Cannot set Parent: hierarchy depth limit would be exceeded");
@@ -1524,9 +1582,8 @@ namespace gargantuan {
 	int Instance::LNewIndex(lua_State *L, Instance *self) {
 		return InvokeNativeCallback(L, [L, self] {
 			const char *key = luaL_checkstring(L, 2);
-			const auto ClassName = InstanceClassName(self);
 			if (self && self->GetDestroyed())
-				luaL_error(L, "Cannot set %s.%s on destroyed Instance '%s'", ClassName.c_str(), key, self->Name.c_str());
+				luaL_error(L, "Cannot set %s.%s on destroyed Instance '%s'", InstanceClassName(self).c_str(), key, self->Name.c_str());
 
 			if (key && self) {
 				const auto *property = self->FindProperty(key);
@@ -1536,20 +1593,20 @@ namespace gargantuan {
 							luaL_error(L, "Current script context cannot write property %s", key);
 						if (!property->IsStack(L, 3))
 							luaL_error(L, "Cannot set %s.%s: expected %s, got %s",
-								ClassName.c_str(), key, property->ReflectedTypedef.c_str(), luaL_typename(L, 3));
+								InstanceClassName(self).c_str(), key, property->ReflectedTypedef.c_str(), luaL_typename(L, 3));
 						// Validate enum identity before native conversion loses the source tag.
 						if (property->NativeEnumType && StackValue<EnumItem>::Is(L, 3)) {
 							const auto Item = StackValue<EnumItem>::From(L, 3);
 							if (!Item.EnumType || Item.EnumType->Name != *property->NativeEnumType ||
 								!Item.EnumType->FromValue(Item.Value))
 								luaL_error(L, "Cannot set %s.%s: expected Enum.%s",
-									ClassName.c_str(), key, property->NativeEnumType->c_str());
+									InstanceClassName(self).c_str(), key, property->NativeEnumType->c_str());
 						}
 						auto value = property->FromStack(L, 3);
 						const auto status = self->ApplyPropertyMutation(key, value);
 						if (status != MutationStatus::Success)
 							luaL_error(L, "Cannot set %s.%s on '%s': %s",
-								ClassName.c_str(), key, self->Name.c_str(), GetMutationStatusDescription(status));
+								InstanceClassName(self).c_str(), key, self->Name.c_str(), GetMutationStatusDescription(status));
 						return 0;
 					} else {
 						luaL_error(L, "Property %s is read-only", key);

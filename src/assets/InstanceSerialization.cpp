@@ -2,6 +2,9 @@
 #include "gargantuan/assets/GasInstanceSerialization.hpp"
 #include "assets/PreparedInstanceSerialization.hpp"
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/runtime/SpatialDomainMember.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/LuaSourceContainer.hpp"
 #include "gargantuan/classes/Sound.hpp"
@@ -84,12 +87,92 @@ namespace gargantuan::InstanceSerialization {
 
 	namespace {
 		using DocumentNodeIds = std::unordered_map<const Instance *, std::uint32_t>;
+		constexpr char BlockCellsKey[] = "NativeBlockCellsV1";
+		// Existing v5 worlds encode the default spatial domain by omission.
+		bool IsOptionalSpatialMembership(std::string_view Name, const InstanceProperty &Property) {
+			return Name == "SpatialRegion" && Property.Nullable &&
+				Property.ObjectReferenceClassSchemaId == SchemaId::FromNativeName("Engine", "SpatialRegion");
+		}
+
+		json ProjectCellBytes(std::span<const std::uint8_t> Bytes) {
+			if (Bytes.empty() || Bytes.size() > Gas::MaximumBinaryBytes)
+				throw std::length_error("[BlockGrid:Save] Cell payload exceeds the native GAS record limit");
+			constexpr char Digits[] = "0123456789abcdef";
+			constexpr std::size_t ChunkBytes = MaximumProtocolStringBytes / 2;
+			auto Result = json::array();
+			for (std::size_t Offset = 0; Offset < Bytes.size(); Offset += ChunkBytes) {
+				const auto Chunk = Bytes.subspan(Offset, std::min(ChunkBytes, Bytes.size() - Offset));
+				std::string Text(Chunk.size() * 2, '0');
+				for (std::size_t I = 0; I < Chunk.size(); ++I) {
+					Text[2*I] = Digits[Chunk[I] >> 4];
+					Text[2*I+1] = Digits[Chunk[I] & 15];
+				}
+				Result.push_back(std::move(Text));
+			}
+			return Result;
+		}
+
+		blockgrid::SegmentData ReadCellBytes(const json &Chunks) {
+			if (!Chunks.is_array() || Chunks.empty() ||
+				Chunks.size() > (Gas::MaximumBinaryBytes * 2 + MaximumProtocolStringBytes - 1) / MaximumProtocolStringBytes)
+				throw std::invalid_argument("[BlockGrid:Load] Invalid cell payload length");
+			const auto Nibble = [](char Digit) -> unsigned {
+				if (Digit >= '0' && Digit <= '9') return Digit - '0';
+				if (Digit >= 'a' && Digit <= 'f') return Digit - 'a' + 10;
+				throw std::invalid_argument("[BlockGrid:Load] Invalid cell payload encoding");
+			};
+			std::vector<std::uint8_t> Bytes;
+			for (const auto &Chunk : Chunks) {
+				if (!Chunk.is_string()) throw std::invalid_argument("[BlockGrid:Load] Expected cell bytes");
+				const auto &Text = Chunk.get_ref<const std::string &>();
+				if (Text.empty() || Text.size() % 2 || Text.size() > MaximumProtocolStringBytes ||
+					(&Chunk != &Chunks.back() && Text.size() != MaximumProtocolStringBytes) ||
+					Text.size() / 2 > Gas::MaximumBinaryBytes - Bytes.size())
+					throw std::invalid_argument("[BlockGrid:Load] Invalid cell byte count");
+				for (std::size_t I = 0; I < Text.size(); I += 2)
+					Bytes.push_back(static_cast<std::uint8_t>((Nibble(Text[I]) << 4) | Nibble(Text[I+1])));
+			}
+			return Bytes;
+		}
+		blockgrid::SegmentManifest ReadGridManifest(const json& Chunks) {
+			constexpr std::size_t MaximumBytes=41+32*((blockgrid::MaximumEncodedBytes+blockgrid::SegmentBytes-1)/blockgrid::SegmentBytes);
+			if (!Chunks.is_array() || Chunks.size()!=1 || !Chunks.front().is_string() ||
+				Chunks.front().get_ref<const std::string&>().size()>2*MaximumBytes)
+				throw std::invalid_argument("[BlockGrid:Load] Invalid cell manifest length");
+			return blockgrid::DecodeSegmentManifest(ReadCellBytes(Chunks));
+		}
+		blockgrid::SegmentRequirements CollectGridSegments(const json& Root) {
+			blockgrid::SegmentRequirements Result;
+			std::vector<const json*> Pending{&Root};
+			std::size_t Seen{};
+			while (!Pending.empty()) {
+				const auto* Node=Pending.back();Pending.pop_back();
+				if (++Seen>MaximumPersistenceObjects || !Node->is_object()) throw std::invalid_argument("[BlockGrid:Load] Invalid document hierarchy");
+				const auto Manifest=Node->find(blockgrid::SegmentKey);
+				if (Manifest!=Node->end()) {
+					if (Node->value("ClassName",std::string{})!="BlockGrid" || Node->contains(BlockCellsKey))
+						throw std::invalid_argument("[BlockGrid:Load] Conflicting or misplaced native cell manifest");
+					Result.Add(ReadGridManifest(*Manifest));
+				}
+				const auto Children=Node->find("Children");
+				if (Children!=Node->end()) {
+					if (!Children->is_array() || Children->size()>MaximumPersistenceObjects-Seen-Pending.size())
+						throw std::length_error("[BlockGrid:Load] Invalid document child count");
+					for (const auto& Child:*Children) Pending.push_back(&Child);
+				}
+			}
+			return Result;
+		}
 
 		template <class Visit>
 		void CollectDocumentNodes(std::span<const std::shared_ptr<Instance>> Roots, DocumentNodeIds &Ids,
-			Visit VisitNode, bool IncludesTerrain = false) {
+			Visit VisitNode, bool IncludesTerrain = false, const terrain::DomainTerrainBindings *Domains = nullptr,
+			bool GatheringDomains = false) {
 			if (Roots.size() > MaximumPersistenceObjects)
 				throw std::length_error("Instance persistence hierarchy exceeds its object limit");
+			if (Domains && (Domains->size() > terrain::MaximumDomainTerrainBindings ||
+				(!Domains->empty() && (Domains->begin()->first == 0 || Domains->rbegin()->first > MaximumPersistenceObjects))))
+				throw std::invalid_argument("Invalid domain terrain owner table");
 			struct PendingNode {
 				std::shared_ptr<Instance> Object;
 				std::size_t Depth;
@@ -120,6 +203,17 @@ namespace gargantuan::InstanceSerialization {
 				if (!Node || Depth > MaximumProtocolJsonDepth || Ids.size() >= MaximumPersistenceObjects)
 					throw std::length_error("Instance persistence hierarchy exceeds its depth or object limit");
 				const auto Id = static_cast<std::uint32_t>(Ids.size() + 1);
+				if (const auto *Member = dynamic_cast<const SpatialDomainMember *>(Node.get());
+					Member && Member->HasAssignedRegion() && !Member->GetAssignedRegion())
+					throw std::invalid_argument("[Spatial:Persistence] Clear or replace the destroyed domain assignment before saving");
+				if (!GatheringDomains) {
+					auto *Region = dynamic_cast<SpatialRegion *>(Node.get());
+					const auto Owner = Region ? Region->GetTerrain() : nullptr;
+					const bool Edited = Owner && (Owner->GetField().GetRevision() || Owner->GetField().GetGrid() != terrain::GridSpec{});
+					const auto Bound = Domains && Domains->contains(Id);
+					if (Edited != Bound || (Bound && !Domains->at(Id).IsValid()))
+						throw std::invalid_argument("[Terrain:Persistence] Domain terrain requires its matching place binding");
+				}
 				if (!Ids.emplace(Node.get(), Id).second)
 					throw std::invalid_argument("Instance persistence hierarchy repeats an object");
 				VisitNode(*Node, Parent);
@@ -133,6 +227,18 @@ namespace gargantuan::InstanceSerialization {
 						Pending.push_back({*Child, Depth + 1, Id});
 					}
 				}
+			}
+			if (Domains && !Domains->empty() && Domains->rbegin()->first > Ids.size())
+				throw std::invalid_argument("Domain terrain owner is outside the document");
+			if (!GatheringDomains && Roots.size() == 1 && dynamic_cast<DataModel *>(Roots.front().get())) {
+				const auto *World = static_cast<DataModel *>(Roots.front().get());
+				if (!World->GetSpatialRegions().empty())
+					for (const auto &[Node, Id] : Ids) {
+						const auto *Member = dynamic_cast<const SpatialDomainMember *>(Node);
+						const auto Target = Member ? Member->GetAssignedRegion() : std::nullopt;
+						if (Target && !Ids.contains(Target->get()))
+							throw std::invalid_argument("[Spatial:Persistence] An assigned domain is outside the saved hierarchy");
+					}
 			}
 		}
 
@@ -179,6 +285,9 @@ namespace gargantuan::InstanceSerialization {
 		// - Int32 and Int64 are merged into Int as those are irrelevant to Gargantuan
 
 		struct SerializationState {
+			bool Cloning{};
+			bool HasGridSegments{};
+			blockgrid::SegmentCapture* GridSegments{};
 			std::unordered_map<std::shared_ptr<Instance>, json> InstanceMap;
 			DocumentNodeIds NodeIds;
 			std::unordered_set<std::string> SourceIds;
@@ -243,6 +352,9 @@ namespace gargantuan::InstanceSerialization {
 			json &properties
 		) {
 			VisitSavedProperties(*definition, [&](const std::string &key, const InstanceProperty &property) {
+				if (key == "ApplicationEntry") {
+					if (const auto *World = dynamic_cast<DataModel *>(instance.get()); World && World->GetApplicationEntry().empty()) return;
+				}
 				if (property.ReadEnumValue) {
 					const auto Enum = ReadSavedEnum(*instance, property);
 					properties[key] = json::object({SerializedPair{"EnumItem", {Enum.EnumType, Enum.Item}}});
@@ -250,6 +362,7 @@ namespace gargantuan::InstanceSerialization {
 				}
 				if (property.ReadObjectReference) {
 					auto Referenced = property.ReadObjectReference(instance.get());
+					if (!Referenced && IsOptionalSpatialMembership(key, property)) return;
 					if (!Referenced) properties[key] = json::object({{"InstanceReference", nullptr}});
 					else if (auto Found = state.NodeIds.find(Referenced.get()); Found != state.NodeIds.end())
 						properties[key] = json::object({{"InstanceReference", Found->second}});
@@ -289,6 +402,12 @@ namespace gargantuan::InstanceSerialization {
 			serialized["ClassDefinitionVersion"] = definition->DefinitionVersion;
 			serialized["NodeId"] = state.NodeIds.at(instance.get());
 			serialized["Properties"] = properties;
+			if (auto Grid = dynamic_cast<const BlockGrid *>(instance.get())) {
+				auto Bytes=blockgrid::Encode(Grid->GetField(),state.Cloning?blockgrid::DataProfile::Clone:blockgrid::DataProfile::Authored);
+				if (state.GridSegments && Bytes.size()>blockgrid::SegmentBytes) {
+					serialized[blockgrid::SegmentKey]=ProjectCellBytes(state.GridSegments->Store(Bytes));state.HasGridSegments=true;
+				} else serialized[BlockCellsKey]=ProjectCellBytes(Bytes);
+			}
 			serialized["Attributes"] = json::object();
 			for (const auto &[name, value] : instance->GetAttributeValues(ScriptSecurityContext::CoreTrusted()))
 				serialized["Attributes"][name] = JsonCodec::EncodeWireValue(value);
@@ -334,18 +453,41 @@ namespace gargantuan::InstanceSerialization {
 		}
 	}
 
-	std::string Serialize(InstanceFormat format, std::shared_ptr<Instance> &instance,
-		std::optional<AssetContentId> TerrainManifest) {
+	void VisitDocumentRegions(const std::shared_ptr<DataModel> &Root, const std::function<void(SpatialRegion &, std::uint32_t)> &Visit) {
+		if (Root->GetSpatialRegions().empty()) return;
+		const std::shared_ptr<Instance> Base = Root;
+		DocumentNodeIds Ids;
+		CollectDocumentNodes(std::span(&Base, 1), Ids, [&](Instance &Owner, std::uint32_t) {
+			if (auto Region = dynamic_cast<SpatialRegion *>(&Owner)) Visit(*Region, Ids.at(&Owner));
+		}, true, nullptr, true);
+	}
+
+	static std::string SerializeTree(InstanceFormat format, std::shared_ptr<Instance> &instance,
+		std::optional<AssetContentId> TerrainManifest, const terrain::DomainTerrainBindings &Domains, bool Cloning,
+		blockgrid::SegmentCapture* GridSegments) {
 		switch (format) {
 		case InstanceFormat::Json: {
 			if (TerrainManifest && (!TerrainManifest->IsValid() || !dynamic_cast<DataModel *>(instance.get())))
 				throw std::invalid_argument("[Terrain:Persistence] The manifest requires a DataModel scene root");
 			Json::SerializationState state;
+			state.Cloning = Cloning;
+			state.GridSegments=GridSegments;
 			CollectDocumentNodes(std::span(&instance, 1), state.NodeIds, [](Instance &, std::uint32_t) {},
-				TerrainManifest.has_value());
+				TerrainManifest.has_value(), &Domains, Cloning);
 			auto serialized = Json::SerializeInstance(instance, state);
 			serialized["Version"] = TerrainManifest ? TerrainSceneVersion : 5;
+			if (!Domains.empty()) {
+				if (!dynamic_cast<DataModel *>(instance.get()) || Domains.size() > terrain::MaximumDomainTerrainBindings)
+					throw std::invalid_argument("[Terrain:Persistence] Invalid domain terrain table");
+				serialized["Version"] = DomainTerrainSceneVersion;
+				auto Entries = json::array();
+				for (const auto &[Node, Digest] : Domains) Entries.push_back({Node, Digest.ToString()});
+				serialized["DomainTerrain"] = std::move(Entries);
+			}
 			if (TerrainManifest) serialized["TerrainManifest"] = TerrainManifest->ToString();
+			if (state.HasGridSegments) {
+				serialized["GridBaseVersion"]=serialized["Version"];serialized["Version"]=SegmentedGridSceneVersion;
+			}
 			auto Encoded = JsonCodec::Encode(serialized, "Instance persistence");
 			if (!Encoded) throw std::runtime_error(Encoded.error().Format());
 			return std::move(*Encoded);
@@ -355,6 +497,15 @@ namespace gargantuan::InstanceSerialization {
 		}
 		}
 	};
+
+	std::string Serialize(InstanceFormat Format, std::shared_ptr<Instance> &Root, std::optional<AssetContentId> Manifest,
+		const terrain::DomainTerrainBindings &Domains,blockgrid::SegmentCapture* GridSegments) {
+		return SerializeTree(Format, Root, Manifest, Domains, false,GridSegments);
+	}
+
+	std::string SerializeClone(std::shared_ptr<Instance> Root,blockgrid::SegmentCapture* GridSegments) {
+		return SerializeTree(InstanceFormat::Json, Root, {}, {}, true,GridSegments);
+	}
 
 	std::string SerializeEmptyProject(InstanceFormat Format, std::string_view ProjectName) {
 		if (Format != InstanceFormat::Json)
@@ -373,6 +524,7 @@ namespace gargantuan::InstanceSerialization {
 
 	namespace {
 		struct GasCaptureBudget {
+			blockgrid::SegmentCapture Grids;
 			std::size_t ValueCount = 0;
 			std::size_t TextBytes = 0;
 
@@ -386,6 +538,11 @@ namespace gargantuan::InstanceSerialization {
 				if (++ValueCount > Gas::MaximumValues)
 					throw std::length_error("GAS document exceeds its value-count limit");
 				AddText(Name);
+				if (const auto *Binary = std::get_if<Gas::Binary>(&Value)) {
+					if (Binary->size() > Gas::MaximumBinaryBytes || Binary->size() > Gas::MaximumDocumentBytes - TextBytes)
+						throw std::length_error("[BlockGrid:Save] Native binary record exceeds document budget");
+					TextBytes += Binary->size();
+				}
 				const auto *Wire = std::get_if<WireValue>(&Value);
 				if (!Wire) return;
 				if (const auto *Text = std::get_if<std::string>(Wire)) AddText(*Text);
@@ -437,7 +594,18 @@ namespace gargantuan::InstanceSerialization {
 			Node.DefinitionVersion = Definition->DefinitionVersion;
 			Node.Name = Object.GetName();
 			Budget.AddText(Node.Name);
+			if (auto Grid = dynamic_cast<const BlockGrid *>(&Object)) {
+				auto Bytes=blockgrid::Encode(Grid->GetField());
+				const bool Segmented=Bytes.size()>blockgrid::SegmentBytes;
+				auto Entry=Node.SavedProperties.emplace(Segmented?blockgrid::SegmentKey:BlockCellsKey,
+					Segmented?Budget.Grids.Store(Bytes):std::move(Bytes)).first;
+				Budget.AddValue(Entry->first, Entry->second);
+			}
 			VisitSavedProperties(*Definition, [&](const std::string &Name, const InstanceProperty &Property) {
+				if (Name == "ApplicationEntry") {
+					if (const auto *World = dynamic_cast<DataModel *>(&Object); World && World->GetApplicationEntry().empty()) return;
+				}
+				if (IsOptionalSpatialMembership(Name, Property) && !Property.ReadObjectReference(&Object)) return;
 				auto Value = CaptureGasProperty(Object, Name, Property, Ids);
 				Budget.AddValue(Name, Value);
 				Node.SavedProperties.insert_or_assign(Name, std::move(Value));
@@ -475,7 +643,8 @@ namespace gargantuan::InstanceSerialization {
 			std::vector<std::pair<Instance *, std::uint32_t>> Ordered;
 			CollectDocumentNodes(Roots, Ids, [&](Instance &Object, std::uint32_t Parent) {
 				Ordered.emplace_back(&Object, Parent);
-			}, Kind == Gas::DocumentKind::Place && Result.Place && Result.Place->TerrainManifest.has_value());
+			}, Kind == Gas::DocumentKind::Place && Result.Place && Result.Place->TerrainManifest.has_value(),
+				Result.Place ? &Result.Place->Domains : nullptr);
 			Result.Nodes.reserve(Ordered.size());
 			GasCaptureBudget Budget;
 			std::unordered_set<std::string> SourceIds;
@@ -483,6 +652,7 @@ namespace gargantuan::InstanceSerialization {
 				CollectSourceId(*Object, SourceIds);
 				Result.Nodes.push_back(CaptureGasNode(*Object, Parent, Ids, Budget));
 			}
+			Result.GridSegments=std::move(Budget.Grids.Parts);
 			if (auto Validated = Gas::Encode(Result); !Validated) return std::unexpected(Validated.error());
 			return Result;
 		} catch (const std::length_error &Error) {
@@ -908,7 +1078,8 @@ namespace gargantuan::InstanceSerialization {
 			if (state.FormatVersion >= 5 && key != "Parent" &&
 				property->PersistencePolicy == InstanceProperty::Persistence::Saved &&
 				property->SemanticType == InstanceProperty::DataType::ObjectReference &&
-				property->ReadObjectReference && property->WriteObjectReference && !properties.contains(key)) {
+				property->ReadObjectReference && property->WriteObjectReference && !properties.contains(key) &&
+				!IsOptionalSpatialMembership(key, *property)) {
 				instance->Destroy();
 				return state.ReturnError("Reference property '{}' is missing in {}", key, state.FormatCurrentPath());
 			}
@@ -981,7 +1152,10 @@ namespace gargantuan::InstanceSerialization {
 					instance->Destroy();
 					return state.ReturnError("Validation failed for property '{}' in {}", key, state.FormatCurrentPath());
 				}
-				const auto status = instance->ApplyPropertyMutation(key, deserialized, Enums::Permission::Engine);
+				// Materialization is a native validation boundary, like the enum path
+				// above. It must not inherit the gameplay caller's property domain.
+				const auto status = instance->ApplyPropertyMutation(key, deserialized, Enums::Permission::Engine,
+					ScriptSecurityContext::CoreTrusted());
 				if (status != MutationStatus::Success) throw std::runtime_error("Serialized property mutation rejected");
 			} catch (const std::bad_any_cast &e) {
 				instance->Destroy();
@@ -1000,6 +1174,21 @@ namespace gargantuan::InstanceSerialization {
 			} catch (...) {
 				instance->Destroy();
 				return state.ReturnError("Unknown error setting property '{}' in {}", key, state.FormatCurrentPath());
+			}
+		}
+		const auto InlineCells=contents.find(BlockCellsKey), SegmentedCells=contents.find(blockgrid::SegmentKey);
+		if (InlineCells!=contents.end() || SegmentedCells!=contents.end()) {
+			try {
+				auto *Grid = dynamic_cast<BlockGrid *>(instance.get());
+				if (!Grid) throw std::invalid_argument("Unexpected native cell record on another class");
+				if (SegmentedCells!=contents.end()) {
+					if (!state.GridSegments || InlineCells!=contents.end()) throw std::invalid_argument("Missing or conflicting native cell segments");
+					const auto Manifest=ReadGridManifest(*SegmentedCells);
+					Grid->RestoreField(blockgrid::Decode(blockgrid::JoinSegments(Manifest,*state.GridSegments)));
+				} else Grid->RestoreField(blockgrid::Decode(ReadCellBytes(*InlineCells)));
+			} catch (const std::exception &Error) {
+				instance->Destroy();
+				return state.ReturnError("Invalid BlockGrid data in {}: {}", state.FormatCurrentPath(), Error.what());
 			}
 		}
 		if (auto Script = std::dynamic_pointer_cast<LuaSourceContainer>(instance)) {
@@ -1159,7 +1348,9 @@ namespace gargantuan::InstanceSerialization {
 
 	namespace {
 		std::expected<std::optional<AssetContentId>, std::string> GetTerrainManifest(const json &Contents) {
-			const bool TerrainVersion = Contents["Version"] == TerrainSceneVersion;
+			if (Contents["Version"] == DomainTerrainSceneVersion && !Contents.contains("TerrainManifest"))
+				return std::optional<AssetContentId>{};
+			const bool TerrainVersion = Contents["Version"] == TerrainSceneVersion || Contents["Version"] == DomainTerrainSceneVersion;
 			if (!TerrainVersion) {
 				if (Contents.contains("TerrainManifest"))
 					return std::unexpected("Terrain manifest requires the terrain scene version");
@@ -1175,24 +1366,74 @@ namespace gargantuan::InstanceSerialization {
 			return Digest;
 		}
 
-		std::expected<json, std::string> PrepareJson(std::string_view Encoded) {
+		std::expected<terrain::DomainTerrainBindings, std::string> DecodeDomainBindings(const json &Contents) {
+			terrain::DomainTerrainBindings Result;
+			const auto Entries = Contents.find("DomainTerrain");
+			if (Contents["Version"] != DomainTerrainSceneVersion) {
+				if (Entries != Contents.end()) return std::unexpected("Domain terrain requires scene version 7");
+				return Result;
+			}
+			if (!Contents.contains("ClassName") || Contents["ClassName"] != "DataModel" || Entries == Contents.end() || !Entries->is_array() ||
+				Entries->empty() || Entries->size() > terrain::MaximumDomainTerrainBindings)
+				return std::unexpected("Invalid domain terrain binding table");
+			std::uint32_t Previous = 0;
+			for (const auto &Entry : *Entries) {
+				if (!Entry.is_array() || Entry.size() != 2 || !Entry[0].is_number_unsigned() || !Entry[1].is_string())
+					return std::unexpected("Invalid domain terrain binding");
+				const auto Node = JsonCodec::DecodeUnsigned32(Entry[0]);
+				const auto &Encoded = Entry[1].get_ref<const std::string &>();
+				const auto Digest = AssetContentId::Parse(Encoded);
+				if (!Node || *Node <= Previous || *Node > MaximumPersistenceObjects || !Digest || !Digest->IsValid() ||
+					Digest->ToString() != Encoded) return std::unexpected("Invalid domain terrain identity or digest");
+				Result.emplace(*Node, *Digest);
+				Previous = *Node;
+			}
+			return Result;
+		}
+
+		std::expected<json, std::string> PrepareJson(std::string_view Encoded,blockgrid::SegmentRequirements* Grids=nullptr) {
 			if (Encoded.empty()) return std::unexpected("Instance document byte length is invalid");
 			auto Parsed = JsonCodec::Parse(Encoded, MaximumProtocolDocumentBytes, "Instance persistence");
 			if (!Parsed) return std::unexpected("Failed to parse JSON: " + Parsed.error().Format());
 			if (!Parsed->is_object()) return std::unexpected("Expected a JSON object");
+			if (Parsed->contains("Version") && (*Parsed)["Version"]==SegmentedGridSceneVersion) {
+				if (!Parsed->contains("GridBaseVersion") || !(*Parsed)["GridBaseVersion"].is_number_integer() ||
+					(*Parsed)["GridBaseVersion"]<5 || (*Parsed)["GridBaseVersion"]>DomainTerrainSceneVersion)
+					return std::unexpected("Invalid segmented scene profile");
+				const auto Underlying=(*Parsed)["GridBaseVersion"].get<int>();
+				try {
+					auto Found=CollectGridSegments(*Parsed);
+					if (Found.Parts.empty()) return std::unexpected("Missing native grid manifest");
+					if (Grids) *Grids=std::move(Found);
+				}
+				catch (const std::exception& E) { return std::unexpected(std::string(E.what())); }
+				(*Parsed)["Version"]=Underlying;
+			} else {
+				if (Parsed->contains("GridBaseVersion")) return std::unexpected("Invalid native grid scene header");
+				if (Grids) {
+					try {
+						*Grids=CollectGridSegments(*Parsed);
+						if (!Grids->Parts.empty()) return std::unexpected("A segmented grid requires scene version 8");
+					} catch (const std::exception& E) { return std::unexpected(std::string(E.what())); }
+				}
+			}
 			if (!Parsed->contains("Version") || !(*Parsed)["Version"].is_number_integer() ||
 				((*Parsed)["Version"] != 0 && (*Parsed)["Version"] != 1 && (*Parsed)["Version"] != 2 &&
 					(*Parsed)["Version"] != 3 && (*Parsed)["Version"] != 4 && (*Parsed)["Version"] != 5 &&
-					(*Parsed)["Version"] != TerrainSceneVersion))
+					(*Parsed)["Version"] != TerrainSceneVersion && (*Parsed)["Version"] != DomainTerrainSceneVersion))
 				return std::unexpected("Unsupported instance format version");
 			if (auto Manifest = GetTerrainManifest(*Parsed); !Manifest) return std::unexpected(std::move(Manifest.error()));
+			if (auto Domains = DecodeDomainBindings(*Parsed); !Domains) return std::unexpected(std::move(Domains.error()));
 			return std::move(*Parsed);
 		}
 
 		DeserializationState MaterializeJsonRoots(std::span<const json> Documents, int Version,
-			bool ApplyPendingTags, bool PreserveSourceIds, std::vector<std::shared_ptr<Instance>> &Roots) {
+			bool ApplyPendingTags, bool PreserveSourceIds, std::vector<std::shared_ptr<Instance>> &Roots,
+			const terrain::DomainTerrainBindings &Domains = {}, const DomainTerrainAdmission &AdmitDomains = {},
+			const blockgrid::SegmentMap* GridSegments=nullptr) {
 			DeserializationState state;
 			state.PreserveSourceIds = PreserveSourceIds;
+			state.GridSegments=GridSegments;
 			state.FormatVersion = static_cast<std::uint32_t>(Version);
 			auto Rollback = [&] {
 				// Failed child attachment can leave constructed nodes outside any root.
@@ -1255,6 +1496,12 @@ namespace gargantuan::InstanceSerialization {
 					if (dataModel) for (const auto &tag : tags)
 						(void)dataModel->Tags.Add(dataModel->GetObjectId(), instance->GetObjectId(), tag, ScriptSecurityContext::CoreTrusted());
 				}
+				for (const auto &[Id, Digest] : Domains) {
+					const auto It = state.DocumentNodes.find(Id);
+					auto *Region = It != state.DocumentNodes.end() ? dynamic_cast<SpatialRegion *>(It->second.get()) : nullptr;
+					if (!AdmitDomains || !Region) throw std::invalid_argument("Domain terrain has no authenticated spatial owner");
+					AdmitDomains(*Region, Id, Digest);
+				}
 				state.Ok = true;
 			} catch (const std::exception &error) {
 				state.PushError("Failed to resolve references or rebuild tag index: {}", error.what());
@@ -1268,16 +1515,18 @@ namespace gargantuan::InstanceSerialization {
 			return state;
 		}
 
-		DeserializationState MaterializeJson(const json &Contents, bool ApplyPendingTags, bool PreserveSourceIds = true) {
+		DeserializationState MaterializeJson(const json &Contents, bool ApplyPendingTags, bool PreserveSourceIds = true,
+			const DomainTerrainAdmission &AdmitDomains = {},const blockgrid::SegmentMap* GridSegments=nullptr) {
 			std::vector<std::shared_ptr<Instance>> Roots;
 			auto State = MaterializeJsonRoots(std::span(&Contents, 1), Contents["Version"].get<int>(),
-				ApplyPendingTags, PreserveSourceIds, Roots);
+				ApplyPendingTags, PreserveSourceIds, Roots, DecodeDomainBindings(Contents).value(), AdmitDomains,GridSegments);
 			if (State.Ok) State.Instance = std::move(Roots.front());
 			return State;
 		}
 
 		DeserializationState DeserializeImpl(InstanceFormat format, std::istream &input, bool ApplyPendingTags,
-			bool PreserveSourceIds = true, const TerrainSceneAdmission &AdmitTerrain = {}) {
+			bool PreserveSourceIds = true, const TerrainSceneAdmission &AdmitTerrain = {}, const DomainTerrainAdmission &AdmitDomains = {},
+			const blockgrid::SegmentMap* GridSegments=nullptr) {
 			DeserializationState state;
 			if (!input.good()) {
 				state.PushError("Bad stream from instance contents");
@@ -1292,17 +1541,29 @@ namespace gargantuan::InstanceSerialization {
 				state.PushError("Instance document byte length is invalid");
 				return state;
 			}
-			auto Prepared = PrepareJson(*Encoded);
+			blockgrid::SegmentRequirements RequiredGrids;
+			auto Prepared = PrepareJson(*Encoded,&RequiredGrids);
 			if (!Prepared) {
 				state.Errors.push_back(std::move(Prepared.error()));
 				return state;
 			}
 			const auto Manifest = GetTerrainManifest(*Prepared).value();
+			if ((*Prepared)["Version"] == DomainTerrainSceneVersion && (!AdmitDomains || !ApplyPendingTags)) {
+				state.PushError("Domain terrain requires authenticated place admission");
+				return state;
+			}
 			if (Manifest && (!AdmitTerrain || !ApplyPendingTags)) {
 				state.PushError("Terrain scene requires authenticated terrain artifact admission");
 				return state;
 			}
-			auto Result = MaterializeJson(*Prepared, ApplyPendingTags, PreserveSourceIds);
+			try {
+				if (Prepared->contains("GridBaseVersion") || (GridSegments && !GridSegments->empty())) {
+					if (!GridSegments || !Prepared->contains("GridBaseVersion")) throw std::invalid_argument("Missing or unreferenced native cell closure");
+					blockgrid::VerifySegments(RequiredGrids,*GridSegments);
+				}
+			} catch (const std::exception& E) { state.PushError("Invalid native grid closure: {}",E.what());return state; }
+			auto Result = MaterializeJson(*Prepared, ApplyPendingTags, PreserveSourceIds, AdmitDomains,GridSegments);
+			Result.GridSegments=nullptr;
 			if (Result.Ok && Manifest) {
 				try {
 					auto *World = dynamic_cast<DataModel *>(Result.Instance.get());
@@ -1369,7 +1630,15 @@ namespace gargantuan::InstanceSerialization {
 				!InstanceClassRegistry::IsConstructible(*Definition))
 				throw std::invalid_argument("GAS Instance class or definition version is unavailable");
 			auto Properties = json::object();
+			std::optional<json> Cells;
 			for (const auto &[Name, Value] : Node.SavedProperties) {
+				if (Name == BlockCellsKey || Name==blockgrid::SegmentKey) {
+					const auto *Bytes = std::get_if<Gas::Binary>(&Value);
+					if (Node.Class != SchemaId::FromNativeName("Engine", "BlockGrid") || !Bytes)
+						throw std::invalid_argument("GAS native cell record has invalid owner or type");
+					Cells = ProjectCellBytes(*Bytes);
+					continue;
+				}
 				const auto Property = Definition->AllProperties.find(Name);
 				if (Property == Definition->AllProperties.end() || !IsNativeSavedProperty(Name, *Property->second))
 					throw std::invalid_argument("GAS property is unknown or no longer saved: " + Name);
@@ -1384,7 +1653,7 @@ namespace gargantuan::InstanceSerialization {
 				if (!Text || !ProjectId::Parse(*Text) || !SourceIds.insert(*Text).second)
 					throw std::invalid_argument("GAS Script SourceId is missing, invalid or duplicated");
 			}
-			return json{
+			auto EncodedNode = json{
 				{"Name", Node.Name},
 				{"ClassName", Definition->ConstructionKind == SchemaClassConstructionKind::CustomData
 					? Definition->CanonicalName : Definition->ClassName},
@@ -1398,6 +1667,8 @@ namespace gargantuan::InstanceSerialization {
 				{"Tags", Node.Tags},
 				{"Children", json::array()},
 			};
+			if (Cells) EncodedNode[Node.SavedProperties.contains(blockgrid::SegmentKey)?blockgrid::SegmentKey:BlockCellsKey] = std::move(*Cells);
+			return EncodedNode;
 		}
 
 		std::vector<json> ProjectGasForest(const Gas::Document &Document) {
@@ -1424,7 +1695,7 @@ namespace gargantuan::InstanceSerialization {
 	}
 
 	GasMaterializationResult MaterializeGasDocument(const Gas::Document &Document, bool PreserveSourceIds,
-		const TerrainSceneAdmission &AdmitTerrain) {
+		const TerrainSceneAdmission &AdmitTerrain, const DomainTerrainAdmission &AdmitDomains) {
 		GasMaterializationResult Result;
 		try {
 			AssertAuthoritativeMutation("MaterializeGasDocument");
@@ -1432,11 +1703,14 @@ namespace gargantuan::InstanceSerialization {
 			// Native callers can assemble DTOs without decoding a file first.
 			if (auto Validated = Gas::Encode(Document); !Validated) return {{}, {Validated.error().Format()}};
 			const auto Manifest = Document.Place ? Document.Place->TerrainManifest : std::nullopt;
+			if (Document.Place && !Document.Place->Domains.empty() && !AdmitDomains)
+				return {{}, {"GAS domain terrain requires authenticated place admission"}};
 			if (Manifest && !AdmitTerrain)
 				return {{}, {"GAS terrain place requires authenticated terrain artifact admission"}};
 			const auto Projected = ProjectGasForest(Document);
 			auto State = MaterializeJsonRoots(Projected, 5, Document.Kind == Gas::DocumentKind::Place,
-				PreserveSourceIds, Result.Roots);
+				PreserveSourceIds, Result.Roots, Document.Place ? Document.Place->Domains : terrain::DomainTerrainBindings{}, AdmitDomains,
+				&Document.GridSegments);
 			if (State.Ok && Manifest) {
 				auto *World = Result.Roots.size() == 1 ? dynamic_cast<DataModel *>(Result.Roots.front().get()) : nullptr;
 				if (!World) throw std::invalid_argument("GAS terrain place requires one DataModel root");
@@ -1456,7 +1730,7 @@ namespace gargantuan::InstanceSerialization {
 		std::shared_ptr<const RuntimeSchemaRegistry> SchemaSnapshot) {
 		auto Prepared = PrepareJson(std::string_view(reinterpret_cast<const char *>(Bytes.data()), Bytes.size()));
 		if (!Prepared) return std::unexpected(std::move(Prepared.error()));
-		if ((*Prepared)["Version"] == TerrainSceneVersion)
+		if ((*Prepared)["Version"] == TerrainSceneVersion || (*Prepared)["Version"] == DomainTerrainSceneVersion)
 			return std::unexpected("Detached Instance content cannot own terrain");
 		if ((*Prepared)["Version"] == 5) {
 			struct NodeInfo {
@@ -1516,6 +1790,7 @@ namespace gargantuan::InstanceSerialization {
 					if (Name != "Parent" && Property->PersistencePolicy == InstanceProperty::Persistence::Saved &&
 						Property->SemanticType == InstanceProperty::DataType::ObjectReference &&
 						Property->ReadObjectReference && Property->WriteObjectReference &&
+						(Properties.contains(Name) || !IsOptionalSpatialMembership(Name, *Property)) &&
 						(!Properties.contains(Name) || !Properties[Name].is_object() ||
 							Properties[Name].size() != 1 || !Properties[Name].contains("InstanceReference")))
 						return std::unexpected("Version 5 content omits or mistypes a saved InstanceReference property");
@@ -1606,21 +1881,29 @@ namespace gargantuan::InstanceSerialization {
 		return MaterializeJson(Prepared->Contents, false);
 	}
 
-	std::expected<std::optional<AssetContentId>, std::string> InspectTerrainManifest(std::string_view Json) {
-		auto Parsed = PrepareJson(Json);
+	std::expected<std::optional<AssetContentId>, std::string> InspectTerrainManifest(std::string_view Json,
+		terrain::DomainTerrainBindings *Domains,blockgrid::SegmentRequirements* Grids) {
+		auto Parsed = PrepareJson(Json,Grids);
 		if (!Parsed) return std::unexpected(std::move(Parsed.error()));
+		if (Domains) *Domains = DecodeDomainBindings(*Parsed).value();
 		return GetTerrainManifest(*Parsed);
 	}
 
 	DeserializationState Deserialize(InstanceFormat format, std::istream &input,
-		const TerrainSceneAdmission &AdmitTerrain) {
-		return DeserializeImpl(format, input, true, true, AdmitTerrain);
+		const TerrainSceneAdmission &AdmitTerrain, const DomainTerrainAdmission &AdmitDomains,const blockgrid::SegmentMap* GridSegments) {
+		return DeserializeImpl(format, input, true, true, AdmitTerrain, AdmitDomains,GridSegments);
+	}
+	blockgrid::SegmentRequirements InspectGridSegments(std::string_view Text) {
+		blockgrid::SegmentRequirements Result;
+		const auto Parsed=PrepareJson(Text,&Result);
+		if (!Parsed) throw std::invalid_argument(Parsed.error());
+		return Result;
 	}
 
 	DeserializationState DeserializeDetached(InstanceFormat format, std::istream &input) {
 		return DeserializeImpl(format, input, false);
 	}
-	DeserializationState DeserializeClone(InstanceFormat Format, std::istream &Input) {
-		return DeserializeImpl(Format, Input, false, false);
+	DeserializationState DeserializeClone(InstanceFormat Format, std::istream &Input,const blockgrid::SegmentMap* GridSegments) {
+		return DeserializeImpl(Format, Input, false, false,{},{},GridSegments);
 	}
 }

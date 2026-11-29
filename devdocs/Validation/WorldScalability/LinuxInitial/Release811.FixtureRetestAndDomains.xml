@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-clang++-19"
+	tests="4"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname="fa0fdfcf36e2"
+	time="2"
+	timestamp="2026-11-29T02:01:14"
+	>
+	<testcase name="gargantuan_blockgrid_binding" classname="gargantuan_blockgrid_binding" time="0.0448604" status="run">
+		<properties>
+			<property name="cmake_labels" value="blockgrid;editorhost;luau;runtime;schema"/>
+		</properties>
+		<system-out>[BlockGrid:BindingTest] Class, actual VM edits, authority, grid picking and conflict checks passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_foundation" classname="gargantuan_foundation" time="1.25616" status="run">
+		<properties>
+			<property name="cmake_labels" value="editorhost;foundation;protocol;renderer;runtime;serialization"/>
+		</properties>
+		<system-out>ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Instance.Instance] retirement probe
+ERROR: [Runtime:Task] resumed retirement probe
+ERROR: [Runtime:...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_physics_backend" classname="gargantuan_physics_backend" time="0.78864" status="run">
+		<properties>
+			<property name="cmake_labels" value="physics;runtime"/>
+		</properties>
+		<system-out>ERROR: [Physics:Constraint] Constraint update failed for Workspace.Instance: Constraint description is invalid
+[Physics:DenseContactRegression] decoys=300 cache=256 sparse_ray=1 dense_ray=1 sparse_began=1 dense_began=1
+[Physics:ChunkSeam] left=1/0 across=0/0 right=0/0 away=0/1
+[Physics:JointPersistence] Decoded=1 Hinge=1 Slider=1 Spring=1
+[Physics:JointPersistence] A0=1 A1=1 Enabled=1 Type=Hinge Limit=1 Motor=1 Upper=0.4 SliderForce=1000 SpringHz=8
+[Physics:JointPersistence] Decoded=1 Hinge=1 Slider=1 Spring=1
+[Physics:JointPersistence] A0=1 A1=1 Enabled=1 Type=Hinge Limit=1 Motor=1 Upper=0.4 SliderForce=1000 SpringHz=8
+[Physics:Persistence] Kinematic=1 Group=7 Mask=129 LinearDamping=0.25 AngularDamping=0.5 GravityScale=1.5 Sleep=0 CCD=1
+All physics backend tests passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_spatial_domain" classname="gargantuan_spatial_domain" time="0.0264576" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;physics;rendering;spatial"/>
+		</properties>
+		<system-out>[Spatial:Domains] Native physics, render, membership and teardown passed.
+</system-out>
+	</testcase>
+</testsuite>

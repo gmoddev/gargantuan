@@ -3,9 +3,17 @@
 // License, v. 2.0.
 
 #include "gargantuan/editor/PlaySession.hpp"
+#include "gargantuan/runtime/SimulationTimeline.hpp"
+#include "gargantuan/runtime/ApplicationPresentation.hpp"
+#include "gargantuan/render/ApplicationDisplay.hpp"
+#include "gargantuan/services/WorldSaveService.hpp"
+#include "runtime/WorldWriter.hpp"
+#include "gargantuan/filesystem/Paths.hpp"
+#include "packaging/ApplicationTemplate.hpp"
 
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/InputService.hpp"
@@ -52,20 +60,172 @@ namespace gargantuan {
 		}
 	}
 
-	struct PlaySession::DevelopmentTimeline {
-		using Clock = std::chrono::steady_clock;
-		std::optional<Clock::time_point> PausedAt;
-		Clock::duration PausedTime{};
-
-		[[nodiscard]] Clock::time_point Now() const {
-			return (PausedAt ? *PausedAt : Clock::now()) - PausedTime;
-		}
-
-		void Resume() {
-			PausedTime += Clock::now() - *PausedAt;
-			PausedAt.reset();
-		}
+	struct PlaySession::PlayApplication {
+		std::unique_ptr<ApplicationPresentation> Presentation;
+		WorldFactory Open;
+		WorldStorage Storage;
+		std::weak_ptr<DataModel> Graph;
+		std::unique_ptr<host::WorldWriter> Writer;
+		std::unique_ptr<host::WorldSelectionReader> SelectedSlot;
+		std::shared_ptr<IPersistenceProvider> Selected;
+		std::unique_ptr<PersistenceRuntime> Opening;
+		std::shared_ptr<PersistenceHandle> Admission;
+		std::unique_ptr<PlaySession> Child;
+		RenderPublisher Publisher;
+		ApplicationDisplay Display;
+		std::chrono::steady_clock::time_point Last = std::chrono::steady_clock::now();
+		std::uint32_t Width, Height;
+		bool Preparing = false, GameplayResizePending = false;
+		GuiApplicationFrame Published{}, Displayed{};
+		RenderPublicationId LastPublication = InvalidRenderPublicationId;
 	};
+
+	const ApplicationPresentation *PlaySession::GetApplication() const {
+		return Application ? Application->Presentation.get() : nullptr;
+	}
+
+	std::shared_ptr<DataModel> PlaySession::GetWorld() const {
+		return Application && Application->Child ? Application->Child->GetWorld() : RuntimeWorld;
+	}
+
+	void PlaySession::StepApplication() {
+		auto &App = *Application;
+		auto *Menu = App.Presentation.get();
+		if (Menu) {
+			Menu->Gui.SetViewport({App.Width, App.Height, 1.0f, {}});
+			const auto Now = std::chrono::steady_clock::now();
+			if (!Menu->QuitRequested) Menu->Step(std::chrono::duration<float>(Now - App.Last).count());
+			App.Last = Now;
+			if (Menu->QuitRequested) {
+				const auto Result = PrepareStop();
+				if (Result == PersistenceStatus::Ok) Stop();
+				else if (Result != PersistenceStatus::Pending) {
+					Menu->QuitRequested = false;
+					AddDiagnostic("Error", "Application", std::string("World save during Quit: ") + GetPersistenceStatusName(Result));
+				}
+				return;
+			}
+			Menu->Sessions.PumpCatalog(*Menu);
+			Menu->Sessions.Commit(*Menu, [&](SessionCommand Command) {
+				switch (Command) {
+				case SessionCommand::Host: throw SessionAdmissionFailure::UnsupportedTopology;
+				case SessionCommand::StartLocal: {
+					if (Menu->Sessions.StartingPrivateServer()) throw SessionAdmissionFailure::UnsupportedTopology;
+					if (!std::exchange(App.Preparing, true)) return false;
+					const auto *Slot = Menu->Sessions.GetStartingSlot();
+					if (Slot && !App.Selected) {
+						if (!App.SelectedSlot) {
+							if (!App.Storage.Directory.empty()) App.Writer = std::make_unique<host::WorldWriter>(
+								App.Storage.Directory, *ProjectId::Parse(Slot->SaveId));
+							App.SelectedSlot = std::make_unique<host::WorldSelectionReader>(Menu->Sessions.GetCatalogReader(), *Slot);
+						}
+						if (!App.SelectedSlot->Poll()) return false;
+						App.Selected = App.Storage.Open(*Slot, false);
+						if (!App.Selected) throw SessionAdmissionFailure::Unavailable;
+						App.Opening = std::make_unique<PersistenceRuntime>(App.Selected, App.Graph);
+						App.Admission = App.Opening->Submit({.Store = "WorldAdmission", .Key = "Profile"});
+					}
+					if (App.Admission) {
+						App.Opening->Pump();
+						const auto Status = App.Admission->Poll().Status;
+						if (Status == PersistenceStatus::Pending) return false;
+						if (Status != PersistenceStatus::Ok && Status != PersistenceStatus::Missing)
+							throw SessionAdmissionFailure::Unavailable;
+						App.Admission.reset();
+						App.Opening.reset();
+					}
+					App.Child = App.Open(App.Width, App.Height, Menu->GetAudioOutput(), Slot, App.Selected);
+					App.GameplayResizePending = false;
+					App.Preparing = false;
+					break;
+				}
+				case SessionCommand::Leave:
+					if (auto Storage = App.Child->RuntimeEngine->Script->GetPersistenceRuntime()) {
+						const auto Status = Storage->PollWriteDrain(App.Selected != nullptr);
+						if (Status == PersistenceStatus::Pending) return false;
+						if (Status == PersistenceStatus::UnknownOutcome) throw SessionAdmissionFailure::UnknownOutcome;
+						if (Status != PersistenceStatus::Ok) throw SessionAdmissionFailure::SaveFailed;
+					}
+					App.Child.reset();
+					App.Selected.reset();
+					App.Writer.reset();
+					App.SelectedSlot.reset();
+					Menu->ReturnToMenu();
+					App.Publisher.RequestFullResync();
+					break;
+				case SessionCommand::Pause:
+				case SessionCommand::Resume: {
+					auto &Child = *App.Child;
+					const bool Held = Command == SessionCommand::Pause;
+					if (Held) (void)Child.ProcessEvent(FocusEvent{false});
+					Child.DebugClock->SetHeld(SimulationTimeline::Hold::Gameplay, Held);
+					Child.RuntimeEngine->Audio->SetPlaybackHeld(Held);
+					break;
+				}
+				case SessionCommand::Join: throw SessionAdmissionFailure::UnsupportedTopology;
+				}
+				return true;
+			}, [&] {
+				auto Status = PersistenceStatus::Ok;
+				if (App.Child) {
+					if (const auto Storage = App.Child->RuntimeEngine->Script->GetPersistenceRuntime()) {
+						Status = Storage->PollWriteDrain(App.Selected != nullptr);
+						if (Status == PersistenceStatus::Pending) return Status;
+					}
+				}
+				App.Preparing = false;
+				App.Admission.reset();
+				App.Opening.reset();
+				App.Child.reset();
+				App.Selected.reset();
+				App.Writer.reset();
+				App.SelectedSlot.reset();
+				return Status;
+			});
+			if (Menu->GameplayInputReleasePending) {
+				if (App.Child && !Menu->Sessions.IsPaused() && !Menu->Sessions.IsLeaving()) (void)App.Child->ProcessEvent(FocusEvent{false});
+				Menu->GameplayInputReleasePending = false;
+			}
+			if (Menu->QuitRequested) return;
+		}
+		if (Menu) Menu->FlushPresentation();
+		bool PublishedGame = false;
+		if (App.Child) {
+			auto &Child = *App.Child;
+			if (!Menu || (!Menu->Sessions.IsPaused() && !Menu->Sessions.IsLeaving())) {
+				if (std::exchange(App.GameplayResizePending, false)) Child.Resize(App.Width, App.Height);
+				Child.Step();
+			}
+			else if (auto Storage = Child.RuntimeEngine->Script->GetPersistenceRuntime()) Storage->Pump();
+			for (auto &Diagnostic : Child.DrainDiagnostics())
+				AddDiagnostic(std::move(Diagnostic.Severity), std::move(Diagnostic.Category),
+					std::move(Diagnostic.Message), std::move(Diagnostic.Source));
+			if (Child.GetState() != PlaySessionState::Running) { Stop(); return; }
+			for (auto &Frame : Child.TakeRenderPublications()) {
+				if (!Menu) QueuePublication(std::move(Frame));
+				else {
+					if (Frame->FullResync) App.Publisher.RequestFullResync();
+					Menu->Gui.Publish(App.Publisher);
+					QueuePublication(App.Display.Compose(Frame, *App.Publisher.PublishPresentation(App.Width, App.Height), true));
+				}
+				PublishedGame = true;
+			}
+		}
+		if (!Menu) return;
+		if (!PublishedGame) {
+			Menu->Gui.Publish(App.Publisher);
+			QueuePublication(App.Display.Compose({}, *App.Publisher.PublishPresentation(App.Width, App.Height), App.Child != nullptr));
+		}
+		if (!PendingRenderPublications.empty()) {
+			App.LastPublication = PendingRenderPublications.back()->Id;
+			App.Published = Menu->Gui.GetApplicationFrame();
+		}
+	}
+
+	void PlaySession::AcknowledgePresentation(RenderPublicationId Publication) {
+		if (auto *App = Application.get(); App && App->Presentation && App->LastPublication == Publication &&
+			App->Presentation->Gui.AcknowledgeApplicationFrame(App->Published)) App->Displayed = App->Published;
+	}
 
 	struct PlaySession::ExecutionProfile {
 		using WorkPhase = runtime_detail::WorkPhase;
@@ -114,6 +274,37 @@ namespace gargantuan {
 		return "Failed";
 	}
 
+	PlaySession::PlaySession(PlaySessionId SessionId, std::uint64_t Revision, std::uint32_t Width, std::uint32_t Height,
+		std::string Template, AssetRuntimeSnapshot Assets, bool AudioEnabled, WorldFactory Open, WorldStorage Storage)
+		: Id(SessionId), State(PlaySessionState::Starting), LaunchAuthoringRevision(Revision) {
+		auto Graph = application_template::Load(Template);
+		auto Service = std::dynamic_pointer_cast<AssetService>(Graph.World->GetService("AssetService"));
+		Service->LoadRuntimeAssetSnapshot(application_template::SelectAssets(Template, Assets));
+		Application = std::make_unique<PlayApplication>();
+		auto &App = *Application;
+		App.Open = std::move(Open);
+		App.Storage = std::move(Storage);
+		App.Graph = Graph.World;
+		App.Width = Width;
+		App.Height = Height;
+		App.Presentation = std::make_unique<ApplicationPresentation>(Graph.World, Graph.Entry,
+			Paths::GetExecutableDirectory() / "runtime" / "GargantuanSans.ttf",
+			[this](std::string Level, std::string Message) { AddDiagnostic(std::move(Level), "Application", std::move(Message)); },
+			AudioEnabled, [&App, World = Graph.World](ApplicationSession &Sessions) {
+				if (App.Storage.Open) Sessions.ConfigureCatalog(App.Storage.Catalog, World, App.Storage.Baseline, App.Storage.Open, App.Storage.CompatibleBaselines,
+					[Directory = App.Storage.Directory](const WorldSlot &Slot) -> std::shared_ptr<void> {
+						if (Directory.empty()) return std::make_shared<int>(0);
+						return std::make_shared<host::WorldWriter>(Directory, *ProjectId::Parse(Slot.SaveId));
+					});
+			});
+		if (!App.Presentation->HasMainMenu()) {
+			App.Presentation.reset();
+			App.Child = App.Open(Width, Height, {}, nullptr, {});
+		}
+		State = PlaySessionState::Running;
+		Step();
+	}
+
 	PlaySession::PlaySession(
 		PlaySessionId SessionId,
 		std::string LaunchContents,
@@ -126,11 +317,13 @@ namespace gargantuan {
 		bool AudioEnabled,
 		std::shared_ptr<IPersistenceProvider> Persistence,
 		const InstanceSerialization::TerrainSceneAdmission &AdmitTerrain,
-		PlayScriptSources Sources
+		PlayScriptSources Sources,
+		const InstanceSerialization::DomainTerrainAdmission &AdmitDomains,const blockgrid::SegmentMap* GridSegments,
+		std::shared_ptr<IAudioOutput> SharedAudio, bool ApplicationChild, const WorldSlot *Slot
 	) : Id(SessionId), State(PlaySessionState::Starting), LaunchAuthoringRevision(AuthoringRevision) {
 		if (Id.Value == 0 || AuthoringRevision == 0) throw std::invalid_argument("Play session identity and revision must be nonzero");
 		std::istringstream Input(std::move(LaunchContents));
-		auto Deserialized = InstanceSerialization::Deserialize(Format, Input, AdmitTerrain);
+		auto Deserialized = InstanceSerialization::Deserialize(Format, Input, AdmitTerrain, AdmitDomains,GridSegments);
 		if (!Deserialized.Ok || !Deserialized.Instance || !Deserialized.Instance->IsA("DataModel")) {
 			State = PlaySessionState::Failed;
 			throw std::runtime_error("Play launch snapshot could not construct a DataModel");
@@ -165,6 +358,7 @@ namespace gargantuan {
 				}
 			}
 		}
+		if (Slot) std::dynamic_pointer_cast<WorldSaveService>(RuntimeWorld->GetService("WorldSaveService"))->BindSlot(*Slot);
 		RuntimeWorld->MarkPersistenceSubtreeArchivable();
 		RuntimeWorld->Root = std::move(ProjectRoot);
 		auto RuntimeAssets = std::dynamic_pointer_cast<AssetService>(RuntimeWorld->GetService("AssetService"));
@@ -178,6 +372,7 @@ namespace gargantuan {
 		RuntimeRenderer = std::make_unique<HeadlessRenderer>(Vector2(Width, Height),
 			HeadlessRenderer::PublicationMode::DeferredGpuPresentation);
 		EngineProviderConfiguration Providers{.AudioEnabled = AudioEnabled};
+		Providers.AudioOutput = std::move(SharedAudio);
 		Providers.Persistence = std::move(Persistence);
 		RuntimeEngine = std::make_unique<Engine>(
 			RuntimeWorld,
@@ -190,7 +385,12 @@ namespace gargantuan {
 		if (Sources.DebugSourceId) {
 			if (!DebugTarget || !RuntimeEngine->Script->ArmRootScriptDebug(DebugTarget))
 				throw std::invalid_argument("[Editor:PlayDebugger] Script cannot start as a managed local root");
-			DebugClock = std::make_shared<DevelopmentTimeline>();
+		}
+		if (ApplicationChild) {
+			if (auto Storage = RuntimeEngine->Script->GetPersistenceRuntime()) Storage->TrackSessionWrites();
+		}
+		if (ApplicationChild || Sources.DebugSourceId) {
+			DebugClock = std::make_shared<SimulationTimeline>();
 			RuntimeEngine->SetDevelopmentClock([Clock = DebugClock] { return Clock->Now(); });
 		}
 		if (!Origins.empty()) RuntimeEngine->Script->SetScriptFailureObserver(
@@ -209,48 +409,64 @@ namespace gargantuan {
 		State = PlaySessionState::Running;
 		AddDiagnostic("Information", "Runtime", "Play session is running");
 		Step();
-		if (DebugClock && !DebugClock->PausedAt)
+		if (Sources.DebugSourceId && !IsRootDebugPaused())
 			AddDiagnostic("Warning", "Runtime", "The selected Script produced no executable root entry pause");
 	}
 
 	PlaySession::~PlaySession() { Stop(); }
 
 	void PlaySession::Step() {
+		if (Application && State == PlaySessionState::Running) { StepApplication(); return; }
 		if (State != PlaySessionState::Running || !RuntimeEngine || IsRootDebugPaused()) return;
 		if (Profile) Profile->Step(*RuntimeEngine);
 		else RuntimeEngine->Step();
 		if (DebugClock && RuntimeEngine->Script && RuntimeEngine->Script->GetPausedRootLine()) {
-			DebugClock->PausedAt = std::chrono::steady_clock::now();
+			DebugClock->SetHeld(SimulationTimeline::Hold::Debugger, true);
 			++DebugPauseSerial;
 		}
-		if (auto Publication = RuntimeRenderer->TakeLastPublication()) {
-			if (AwaitingRenderFullResync && !Publication->FullResync) {
-				// The requested full publication has not reached the renderer yet.
-			} else if (PendingRenderPublications.size() == MaximumPendingRenderPublications) {
-				PendingRenderPublications.clear();
-				AwaitingRenderFullResync = true;
-				RuntimeEngine->RenderPublishing.RequestFullResync();
-			} else {
-				if (Publication->FullResync) AwaitingRenderFullResync = false;
-				PendingRenderPublications.push_back(std::move(Publication));
-			}
-		}
+		QueuePublication(RuntimeRenderer->TakeLastPublication());
 		if (!RuntimeEngine->ProcessService->Alive) {
 			AddDiagnostic("Information", "Runtime", "Runtime requested exit");
 			Stop();
 		}
 	}
 
+	void PlaySession::QueuePublication(RenderPublicationPtr Publication) {
+		if (Publication) {
+			if (AwaitingRenderFullResync && !Publication->FullResync) {
+				// The requested full publication has not reached the renderer yet.
+			} else if (PendingRenderPublications.size() == MaximumPendingRenderPublications) {
+				RequestRenderFullResync();
+			} else {
+				if (Publication->FullResync) AwaitingRenderFullResync = false;
+				PendingRenderPublications.push_back(std::move(Publication));
+			}
+		}
+	}
+
 	HostEventResult PlaySession::ProcessEvent(const HostEvent &Event) {
+		if (Application && State == PlaySessionState::Running) {
+			auto &App = *Application;
+			if (auto *Menu = App.Presentation.get()) {
+				const bool Consumed = Menu->ProcessEvent(Event, App.Displayed);
+				auto TextInput = Menu->Gui.SynchronizeTextInput();
+				if (Consumed || TextInput || !Menu->GameplayInputEnabled ||
+					Menu->Sessions.IsPaused() || Menu->Sessions.IsLeaving())
+					return {Consumed || TextInput.has_value(), std::move(TextInput)};
+			}
+			return App.Child ? App.Child->ProcessEvent(Event) : HostEventResult{};
+		}
 		if (State != PlaySessionState::Running || !RuntimeEngine || IsRootDebugPaused()) return {};
 		return RuntimeEngine->ProcessEvent(Event);
 	}
 
 	bool PlaySession::IsRootDebugPaused() const {
-		return DebugClock && DebugClock->PausedAt.has_value();
+		if (Application && Application->Child) return Application->Child->IsRootDebugPaused();
+		return DebugClock && DebugClock->IsHeld(SimulationTimeline::Hold::Debugger);
 	}
 
 	std::optional<PlayRootDebugPause> PlaySession::GetRootDebugPause() const {
+		if (Application && Application->Child) return Application->Child->GetRootDebugPause();
 		if (!IsRootDebugPaused() || !DebugSource || !RuntimeEngine || !RuntimeEngine->Script) return std::nullopt;
 		auto Source = *DebugSource;
 		Source.Line = RuntimeEngine->Script->GetPausedRootLine();
@@ -258,8 +474,11 @@ namespace gargantuan {
 	}
 
 	bool PlaySession::ResumeRootDebug(std::uint32_t Serial, bool Step) {
+		if (Application && Application->Child) return Application->Child->ResumeRootDebug(Serial, Step);
 		const auto Pause = GetRootDebugPause();
 		if (!Pause || Pause->Serial != Serial || !Pause->CanResume || DebugPauseSerial == UINT32_MAX) return false;
+		const auto PreviousView = RuntimeEngine->Workspace->GetCurrentSpatialRegion().value_or(nullptr);
+		const auto PreviousActivation = PreviousView ? PreviousView->GetSpatialActivation() : 0;
 		try {
 			RuntimeEngine->Script->ResumeRootScriptDebug(Step);
 		} catch (...) {
@@ -267,16 +486,21 @@ namespace gargantuan {
 			throw;
 		}
 		if (RuntimeEngine->Script && RuntimeEngine->Script->GetPausedRootLine()) {
+			// A stepped line can switch charts while the simulation clock is held.
+			const auto View = RuntimeEngine->Workspace->GetCurrentSpatialRegion().value_or(nullptr);
+			if (View != PreviousView || (View && View->GetSpatialActivation() != PreviousActivation))
+				RequestRenderFullResync();
 			++DebugPauseSerial;
 			return true;
 		}
-		DebugClock->Resume();
+		DebugClock->SetHeld(SimulationTimeline::Hold::Debugger, false);
 		DebugSource.reset();
 		if (const auto Pending = std::exchange(DebugPendingResize, std::nullopt)) Resize(Pending->Width, Pending->Height);
 		return true;
 	}
 
 	void PlaySession::SetStreamingDiagnosticsEnabled(bool Enabled) {
+		if (Application && Application->Child) return Application->Child->SetStreamingDiagnosticsEnabled(Enabled);
 		if (!RuntimeEngine || State != PlaySessionState::Running) return;
 		auto NewProfile = Enabled && !Profile ? std::make_unique<ExecutionProfile>() : nullptr;
 		RuntimeEngine->SetStreamingDiagnosticsEnabled(Enabled);
@@ -285,6 +509,7 @@ namespace gargantuan {
 	}
 
 	PlayStreamingDiagnostics PlaySession::GetStreamingDiagnostics(ResidencyDiagnosticQuery Query) const {
+		if (Application && Application->Child) return Application->Child->GetStreamingDiagnostics(Query);
 		PlayStreamingDiagnostics Result;
 		if (RuntimeEngine) {
 			Result.Streaming = RuntimeEngine->GetStreamingDiagnostics(Query);
@@ -294,6 +519,7 @@ namespace gargantuan {
 	}
 
 	std::shared_ptr<InputService> PlaySession::GetInputForInspection() const {
+		if (Application && Application->Child) return Application->Child->GetInputForInspection();
 		if (State != PlaySessionState::Running || !RuntimeEngine || !RuntimeWorld) return {};
 		const auto &Input = RuntimeEngine->Input;
 		if (!Input || Input->GetDestroyed() || Input->GetReplicationScopeId() != RuntimeWorld->GetObjectId()) return {};
@@ -301,6 +527,20 @@ namespace gargantuan {
 	}
 
 	void PlaySession::Resize(std::uint32_t Width, std::uint32_t Height) {
+		if (Application) {
+			Application->Width = Width;
+			Application->Height = Height;
+			if (Application->Child) {
+				const auto &Menu = Application->Presentation;
+				if (Menu && (Menu->Sessions.IsPaused() || Menu->Sessions.IsLeaving())) {
+					Application->GameplayResizePending = true;
+					Application->Child->RuntimeRenderer->Resize(static_cast<int>(Width), static_cast<int>(Height));
+				}
+				else Application->Child->Resize(Width, Height);
+			}
+			RequestRenderFullResync();
+			return;
+		}
 		if (State != PlaySessionState::Running || !RuntimeRenderer) return;
 		RuntimeRenderer->Resize(static_cast<int>(Width), static_cast<int>(Height));
 		if (IsRootDebugPaused()) {
@@ -309,9 +549,21 @@ namespace gargantuan {
 		RequestRenderFullResync();
 	}
 
+	PersistenceStatus PlaySession::PrepareStop() {
+		if (!Application || !Application->Child || !Application->Child->RuntimeEngine) return PersistenceStatus::Ok;
+		const auto Storage = Application->Child->RuntimeEngine->Script->GetPersistenceRuntime();
+		return Storage ? Storage->PollWriteDrain(Application->Selected != nullptr) : PersistenceStatus::Ok;
+	}
+
 	void PlaySession::Stop() {
 		if (State == PlaySessionState::Stopped || State == PlaySessionState::Stopping) return;
 		State = PlaySessionState::Stopping;
+		if (Application && Application->Presentation) {
+			auto &Menu = *Application->Presentation;
+			Menu.CommitClose();
+			Menu.Sessions.FinishClose(Menu, PrepareStop());
+		}
+		Application.reset();
 		DebugSource.reset();
 		DebugPendingResize.reset();
 		Profile.reset();
@@ -338,15 +590,19 @@ namespace gargantuan {
 	}
 
 	std::vector<RenderPublicationPtr> PlaySession::TakeRenderPublications() {
-		if (AwaitingRenderFullResync && IsRootDebugPaused()) {
-			// A resized or replaced presentation sink needs a new full publication.
-			// Keep the runtime clock, scripts, and resize event parked while extracting it.
+		if (AwaitingRenderFullResync && RuntimeEngine && DebugClock &&
+			(IsRootDebugPaused() || DebugClock->IsHeld(SimulationTimeline::Hold::Gameplay))) {
+			// Project the selected chart into a new sink or after a stepped chart change.
+			// Keep the runtime clock, scripts, and resize event parked during extraction.
 			const auto [Width, Height] = RuntimeRenderer->GetViewportSize();
 			const auto Camera = RuntimeEngine->Workspace->GetCurrentCamera();
+			const auto Selected = RuntimeEngine->Workspace->GetCurrentSpatialRegion();
+			const std::shared_ptr<WorldRoot> View = Selected ? *Selected : RuntimeEngine->WorldRoot;
 			auto &Publisher = RuntimeEngine->RenderPublishing;
 			PublishPausedGui(*RuntimeEngine, Width, Height);
+			Publisher.SetTerrainRenderState(View->GetTerrainRenderState());
 			Publisher.RequestFullResync();
-			auto Publication = Publisher.Publish(*RuntimeEngine->WorldRoot, MakeRenderCameraInput(*Camera), Width, Height);
+			auto Publication = Publisher.Publish(*View, MakeRenderCameraInput(*Camera), Width, Height);
 			RuntimeRenderer->Draw(Publication);
 			PendingRenderPublications.push_back(RuntimeRenderer->TakeLastPublication());
 			AwaitingRenderFullResync = false;
@@ -361,6 +617,11 @@ namespace gargantuan {
 	}
 
 	void PlaySession::RequestRenderFullResync() {
+		if (Application) {
+			Application->Displayed = {};
+			Application->Publisher.RequestFullResync();
+			if (Application->Child) Application->Child->RequestRenderFullResync();
+		}
 		PendingRenderPublications.clear();
 		AwaitingRenderFullResync = true;
 		if (RuntimeEngine) RuntimeEngine->RenderPublishing.RequestFullResync();

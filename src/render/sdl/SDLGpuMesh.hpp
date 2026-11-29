@@ -18,6 +18,8 @@ namespace gargantuan {
 		SDL_GPUBuffer *IndexBuffer = nullptr;
 		std::uint32_t IndexCount = 0;
 		std::uint32_t IndexBufferSize = 0;
+		SDL_GPUIndexElementSize IndexElementSize = SDL_GPU_INDEXELEMENTSIZE_32BIT;
+		std::shared_ptr<const std::vector<std::uint16_t>> CompactIndices;
 		SDL_GPUTransferBuffer *TransferBuffer = nullptr;
 		SDLRendererMetrics *Metrics = nullptr;
 		std::optional<RenderBounds> ImmutablePositionBounds;

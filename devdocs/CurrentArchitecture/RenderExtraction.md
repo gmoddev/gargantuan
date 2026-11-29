@@ -11,6 +11,8 @@ EditorViewport path. `RenderSnapshot` and `RenderExtractor` remain full-state
 compatibility/recovery helpers, not the normal per-frame renderer contract.
 Foundation 2C adds neutral texture lifecycle and selects SDL GPU after real
 deformable/GUI tests; see [Renderer Foundation 2C](RendererFoundation2C.md).
+The lossless optional16-bit mesh index candidate, byte accounting and unchanged
+index-unit range semantics are described in [Render index storage](RenderIndexStorage.md).
 Soft-body Physics Foundation 1 now supplies the first real cloth/rubber producer
 for the previously established deformable mesh contract; see
 [Soft-body Physics Foundation 1](SoftBodyPhysicsFoundation.md).

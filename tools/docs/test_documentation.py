@@ -47,6 +47,16 @@ class DocumentationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             Documentation.Fields('{[Expression()] = true}')
 
+    def test_plain_method_signatures_expand_bounded_constants(self):
+        Fields = Documentation.MethodFields("{asLuau = true, luauSignature = '(self: Service) -> ' .. Reply}", {},
+                                            {"Reply": "{Ok: boolean, Code: string?}"})
+        self.assertEqual(Documentation.Value(Fields["luauSignature"]),
+                         "(self: Service) -> {Ok: boolean, Code: string?}")
+        Long = Documentation.MethodFields('{luauSignature = [=[(self: Service) -> "Ready"]=]}', {}, {})
+        self.assertEqual(Documentation.Value(Long["luauSignature"]), '(self: Service) -> "Ready"')
+        with self.assertRaises(ValueError):
+            Documentation.MethodFields("{luauSignature = '(self: Service) -> ' .. Missing}", {}, {})
+
     def test_api_diagnostics_do_not_hide_invalid_method_calls(self):
         with tempfile.TemporaryDirectory() as Temporary:
             Folder = pathlib.Path(Temporary)

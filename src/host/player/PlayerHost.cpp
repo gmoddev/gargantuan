@@ -5,9 +5,18 @@
 #include "gargantuan/network/TerrainSession.hpp"
 #include "host/common/FarmLifecycleEvidence.hpp"
 #include "host/player/FarmRecoveryObservation.hpp"
+#include "host/player/StandalonePlayer.hpp"
+#include "host/player/PackagedClient.hpp"
 #include "network/ReliableServiceFeedback.hpp"
 #include "network/GameSessionTestAccess.hpp"
+#include "SessionSmokeProbe.hpp"
 #include "gargantuan/Engine.hpp"
+#include "gargantuan/runtime/ApplicationPresentation.hpp"
+#include "gargantuan/persistence/LocalPersistenceProvider.hpp"
+#include "gargantuan/runtime/WorldMigration.hpp"
+#include "packaging/ApplicationTemplate.hpp"
+#include "packaging/PrivateServerSnapshot.hpp"
+#include "packaging/RuntimeDistributionCode.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
@@ -18,6 +27,10 @@
 #include "gargantuan/services/AssetService.hpp"
 #include "platform/sdl/SDLHost.hpp"
 #include "runtime/RuntimeWorkTrace.hpp"
+#include "runtime/WorldWriter.hpp"
+#if defined(GARGANTUAN_WITH_STEAMWORKS)
+#include "gargantuan/platform/SteamCreatorPlatform.hpp"
+#endif
 
 #include <SDL3/SDL.h>
 #include <argparse/argparse.hpp>
@@ -26,6 +39,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -49,6 +63,16 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	Program.add_description("Gargantuan standalone game runtime");
 	Program.add_argument("--headless").flag().help("disable the graphical renderer");
 	Program.add_argument("--startup-smoke").flag().help("exit after a bounded runtime startup smoke");
+	Program.add_argument("--local-server-root").default_value(std::string()).help("installed private Server package directory");
+	Program.add_argument("--local-server-manifest-sha256").default_value(std::string()).help("trusted digest for the paired private Server");
+	Program.add_argument("--local-server-runtime-enrollment").default_value(std::string()).help("provisioned runtime enrollment for the paired Server");
+	Program.add_argument("--local-host-bind").default_value(std::string()).help("operator-selected interface and port for independently hosted sessions");
+	Program.add_argument("--local-host-invitations").default_value(std::string()).help("inherited private launcher channel for single-use guest invitations");
+	Program.add_argument("--profile-root").default_value(std::string()).help("parent directory for project-isolated local game data");
+	Program.add_argument("--steam-app-id").scan<'u', std::uint32_t>().default_value(std::uint32_t{0}).help("project-specific Steam application identity for an opted-in native platform provider");
+	Program.add_argument("--migrate-world-plan").default_value(std::string()).help("trusted bounded world migration plan; requires --headless");
+	Program.add_argument("--abort-world-migration").flag().help("abort the exact pending migration, retaining original and candidate files");
+	Program.add_argument("--inspect-world-contract").flag().help("report the admitted package's world compatibility contract without starting scripts");
 	Program.add_argument("--session-smoke").flag().help("require a bounded packaged game-session acceptance proof");
 	Program.add_argument("--max-frames").scan<'i', int>().default_value(0).help("bounded test-only frame count");
 	Program.add_argument("--connect").default_value(std::string()).help("host:port for a network game client");
@@ -64,6 +88,15 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	Program.add_argument("--farm-recovery-workload").flag().help("observe bounded post-reload overload and recovery cases");
 	Program.add_argument("--farm-publication-evidence").default_value(std::string())
 		.help("fixed new role-local Character publication evidence file for the scale run");
+	Program.add_argument("--join-listing-source").default_value(std::string()).help("native invitation source (Node or LAN)");
+	Program.add_argument("--session-directory-source").default_value(std::string()).help("source of the native session directory (Node or LAN)");
+	Program.add_argument("--session-directory-channel").default_value(std::string()).help("inherited launcher channel for session discovery and admission");
+	Program.add_argument("--join-listing-id").default_value(std::string()).help("opaque native session identity");
+	Program.add_argument("--join-refresh-channel").default_value(std::string()).help("inherited native channel for fresh grants to the same session");
+	Program.add_argument("--join-expires-ms").scan<'i', std::int64_t>().default_value(std::int64_t{0}).help("invitation expiry in Unix milliseconds");
+	Program.add_argument("--sample-presented-pixel").flag().help("report changes to the installed window qualification pixel");
+	Program.add_argument("--join-proof-env").default_value(std::string()).help("environment variable containing the short-lived native join proof");
+	Program.add_argument("--server-key-env").default_value(std::string()).help("environment variable containing the pinned GNS server key");
 	Program.add_argument("--allow-insecure-development-network")
 		.flag()
 		.help("allow DevelopmentLocal networking beyond loopback; authentication is not provided");
@@ -106,11 +139,79 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		std::cerr << "GargantuanPlayer client farm arguments are invalid.\n";
 		return 2;
 	}
+	std::optional<PrivateServerPackage> PrivateServer;
+	if (Program.is_used("--local-server-root") || Program.is_used("--local-server-manifest-sha256") || Program.is_used("--local-server-runtime-enrollment")) {
+		const auto Directory = std::filesystem::u8path(Program.get<std::string>("--local-server-root"));
+		const auto Manifest = Program.get<std::string>("--local-server-manifest-sha256");
+		const auto Enrollment = std::filesystem::u8path(Program.get<std::string>("--local-server-runtime-enrollment"));
+		if (!Directory.is_absolute() || !AssetContentId::Parse(Manifest) || (!Enrollment.empty() && !Enrollment.is_absolute())) {
+			std::cerr << "[Lifecycle:Player] Private server requires an absolute package root and manifest digest.\n";
+			return 2;
+		}
+		PrivateServer = PrivateServerPackage{Directory.lexically_normal(), Manifest, Enrollment};
+	}
 	const bool AllowInsecureDevelopmentNetwork = Program.is_used("--allow-insecure-development-network");
+	if (Program.is_used("--local-host-bind") || Program.is_used("--local-host-invitations")) {
+		const auto Bind = host::ParseEndpoint(Program.get<std::string>("--local-host-bind"));
+		const auto Channel = host::HostInvitationChannel::Open(Program.get<std::string>("--local-host-invitations"));
+		const bool Concrete =
+#if defined(GARGANTUAN_WITH_GNS)
+			Bind && network::IsConcreteGnsEndpoint(*Bind);
+#else
+			false;
+#endif
+		if (!PrivateServer || !Concrete || !Channel) {
+			std::cerr << "[Lifecycle:Hosting] A paired Server, concrete local endpoint and private invitation channel are required.\n";
+			return 2;
+		}
+		PrivateServer->Listener = Bind;
+		PrivateServer->Invitations = Channel;
+	}
 	const auto ClientEndpoint = ClientText.empty() ? std::nullopt : host::ParseEndpoint(ClientText);
+	std::optional<host::PlayerAdmission> Admission;
+	if (Program.is_used("--join-proof-env") || Program.is_used("--server-key-env")) {
+		const auto Proof = host::detail::ReadPlayerJoinProof(Program.get<std::string>("--join-proof-env"));
+		const auto ServerKey = host::detail::ReadPlayerServerPublicKey(Program.get<std::string>("--server-key-env"));
+		if (!ClientEndpoint || !Proof || !ServerKey || AllowInsecureDevelopmentNetwork) {
+			std::cerr << "[Network:Admission] A pinned endpoint and native join proof are required.\n";
+			return 2;
+		}
+		Admission = host::PlayerAdmission{*ClientEndpoint, *Proof, ServerKey};
+	}
+	std::optional<SessionInvitation> Invitation;
+	if (Program.is_used("--join-listing-id") || Program.is_used("--join-listing-source") || Program.is_used("--join-expires-ms")) {
+		const auto Source = Program.get<std::string>("--join-listing-source");
+		const auto Id = Program.get<std::string>("--join-listing-id");
+		const auto Expiry = Program.get<std::int64_t>("--join-expires-ms");
+		const auto Now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+		if (!Admission || !Admission->ServerKey || !ProjectId::Parse(Id) || (Source != "Node" && Source != "LAN") ||
+			Expiry <= Now || Expiry > Now + 60'000) {
+			std::cerr << "[Network:Admission] Invalid or expired native session invitation.\n";
+			return 2;
+		}
+		Invitation = SessionInvitation{Source, Id, {}, ClientText, std::chrono::steady_clock::now() + std::chrono::milliseconds(Expiry - Now)};
+	}
+	if (Program.is_used("--join-refresh-channel")) {
+		const auto Channel = host::HostInvitationChannel::Open(Program.get<std::string>("--join-refresh-channel"));
+		if (!Invitation || !Admission || !Channel) {
+			std::cerr << "[Network:Admission] Session refresh requires a pinned invitation and private channel.\n";
+			return 2;
+		}
+		Admission->Refresh = Channel;
+	}
+	std::optional<host::LauncherDirectory> Directory;
+	if (Program.is_used("--session-directory-channel") || Program.is_used("--session-directory-source")) {
+		const auto Source = Program.get<std::string>("--session-directory-source");
+		const auto Channel = host::HostInvitationChannel::Open(Program.get<std::string>("--session-directory-channel"));
+		if (!ClientText.empty() || AllowInsecureDevelopmentNetwork || !Channel || (Source != "LAN" && Source != "Node" && Source != "Steam")) {
+			std::cerr << "[Network:Discovery] Invalid native session directory configuration.\n";
+			return 2;
+		}
+		Directory = host::LauncherDirectory{Source, *Channel};
+	}
 	if ((!ClientText.empty() && !ClientEndpoint) ||
 		(ClientEndpoint && !network::IsLoopbackTransportEndpoint(*ClientEndpoint) &&
-		 !AllowInsecureDevelopmentNetwork) ||
+		 !AllowInsecureDevelopmentNetwork && !Admission) ||
 		(Program.is_used("--session-smoke") && ClientText.empty())) {
 		std::cerr << "GargantuanPlayer network endpoint arguments are invalid.\n";
 		return 2;
@@ -118,7 +219,7 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	if (AllowInsecureDevelopmentNetwork && ClientEndpoint)
 		std::cerr << "[Network:Security] DevelopmentLocal networking is exposed without peer authentication.\n";
 #if !defined(GARGANTUAN_WITH_GNS)
-	if (!ClientText.empty()) {
+	if (!ClientText.empty() || Directory || (PrivateServer && PrivateServer->Invitations)) {
 		std::cerr << "GargantuanPlayer was built without production game transport support.\n";
 		return 2;
 	}
@@ -178,22 +279,58 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		return ExitCode;
 	}
 	const bool Distributed = Payload->Inspection.Audience == PackageAudience::DistributedPlayer;
-	if (Payload->Inspection.Target && !Distributed && !ClientText.empty()) {
-		std::cerr << "[Package:Audience] A managed offline Player cannot join a network session.\n";
-		return 3;
+	if (Program.is_used("--inspect-world-contract")) {
+		if (!Program.is_used("--headless") || Distributed || Program.is_used("--migrate-world-plan") || Program.is_used("--abort-world-migration")) return 2;
+		try {
+			std::cout << "[WorldSave:Compatibility] ProjectId=" << Payload->Inspection.Identity.ToString()
+				<< " Baseline=" << application_template::WorldBaseline(*Payload) << '\n';
+			return 0;
+		} catch (const std::exception &) { std::cerr << "[WorldSave:Compatibility] Invalid target world contract.\n"; return 32; }
 	}
-	if (Distributed && ClientText.empty()) {
+	if (Program.is_used("--migrate-world-plan") || Program.is_used("--abort-world-migration")) {
+		// Package admission has completed; this trusted maintenance path starts no
+		// application/gameplay scripts, renderer, network session or SDL window.
+		if (!Program.is_used("--headless") || !Program.is_used("--migrate-world-plan") || Distributed ||
+			!Payload->ApplicationTemplate || ClientEndpoint || FarmEnabled || PrivateServer || Directory ||
+			Program.is_used("--startup-smoke") || Program.is_used("--session-smoke") || Program.is_used("--max-frames")) return 2;
+		try {
+			const auto Baseline = application_template::DeclaredWorldBaseline(Payload->Inspection.Identity,
+				Payload->ProjectJson, Payload->PreRunSource.value_or(""));
+			if (!Baseline) throw std::invalid_argument("Migration target requires explicit world format declarations");
+			const auto PlanPath = std::filesystem::u8path(Program.get<std::string>("--migrate-world-plan"));
+			if (!PlanPath.is_absolute()) throw std::invalid_argument("Migration requires an absolute plan path");
+			std::ifstream Input(Paths::GetNativePath(PlanPath), std::ios::binary | std::ios::ate);
+			const auto Length = Input.tellg();
+			if (!Input || Length <= 0 || Length > 1024 * 1024) throw std::invalid_argument("Migration plan exceeds bounds");
+			std::string Text(static_cast<std::size_t>(Length), '\0'); Input.seekg(0);
+			if (!Input.read(Text.data(), static_cast<std::streamsize>(Length))) throw std::invalid_argument("Migration plan read failed");
+			const auto Plan = ReadWorldMigrationPlan(Text);
+			if (Plan.TargetBaseline != *Baseline) throw std::invalid_argument("Migration target package differs");
+			const auto Parent = std::filesystem::u8path(Program.get<std::string>("--profile-root"));
+			if (!Parent.empty() && (!Parent.is_absolute() || !std::filesystem::is_directory(Paths::GetNativePath(Parent))))
+				throw std::invalid_argument("Migration profile root is unavailable");
+			const auto Profile = Parent.empty() ? GetPackageUserDataRoot(Payload->Inspection.Identity) : Parent / Payload->Inspection.Identity.ToString();
+			const auto Result = RunWorldMigration({Profile, Payload->Inspection.Identity.ToString(), *Baseline}, Plan,
+				Program.is_used("--abort-world-migration"));
+			std::cout << "[WorldSave:Migration] Status=" << (Result.Code.empty() ? "Ok" : Result.Code)
+				<< " MigrationId=" << Plan.MigrationId << " SaveId=" << Plan.SaveId;
+			if (!Result.RecoveryId.empty()) std::cout << " RecoveryId=" << Result.RecoveryId;
+			if (Result.Slot) std::cout << " StorageId=" << GetWorldStorageId(*Result.Slot) << " Baseline=" << Result.Slot->Baseline;
+			std::cout << '\n';
+			return Result.Code.empty() ? 0 : 32;
+		} catch (const std::exception &) {
+			std::cerr << "[WorldSave:Migration] Invalid or unavailable target, profile or migration plan.\n";
+			return 32;
+		}
+	}
+	if (Directory && (!Distributed || !Payload->ApplicationTemplate)) return 3;
+	if (Distributed && ClientText.empty() && !Payload->ApplicationTemplate) {
 		std::cerr << "[Package:Audience] A distributed Player package requires a multiplayer connection.\n";
 		ReportFarmResult(3, "connection_required");
 		return 3;
 	}
-	const bool NetworkTerrain = ClientEndpoint && !Payload->TerrainArtifacts.empty();
-	if (NetworkTerrain && (Payload->Inspection.Configuration != PackageConfiguration::Development ||
-		!network::IsLoopbackTransportEndpoint(*ClientEndpoint))) {
-		std::cerr << "[Terrain:Network] Terrain delivery currently requires a loopback Development package.\n";
-		ReportFarmResult(7, "terrain_policy");
-		return 7;
-	}
+	const bool NetworkTerrain = ClientEndpoint && (!Payload->TerrainArtifacts.empty() || !Payload->WorkspaceTerrainManifest.empty());
+	const bool SpatialContent = Payload->SpatialContent;
 
 	const bool Headless = Program.is_used("--headless");
 	if (!SDL_Init(Headless ? SDL_INIT_EVENTS : SDL_INIT_VIDEO)) {
@@ -216,17 +353,113 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	std::unique_ptr<Engine> Runtime;
 	std::unique_ptr<network::GameSession> Session;
 	std::unique_ptr<host::detail::FarmPublicationEvidence> PublicationEvidence;
+	const bool SessionSmoke = Program.is_used("--session-smoke");
+	if (SessionSmoke || FarmRecoveryWorkload) {
+		SDL_SetLogOutputFunction([](void *, int, SDL_LogPriority, const char *Message) {
+			std::cerr << Message << '\n';
+		}, nullptr);
+		SDL_SetLogPriority(LogCategory::App, SDL_LOG_PRIORITY_INFO);
+		SDL_SetLogPriority(LogCategory::Lua, SDL_LOG_PRIORITY_INFO);
+	}
 	try {
 		std::shared_ptr<DataModel> PackagedWorld;
-		if (!Distributed) {
-			PackagedWorld = Payload->LoadMode == PackageRuntimeLoadMode::LoopbackDevelopmentClient
+		const auto UserData = [&] {
+			const auto Parent = std::filesystem::u8path(Program.get<std::string>("--profile-root"));
+			if (Parent.empty()) return GetPackageUserDataRoot(Payload->Inspection.Identity);
+			if (!Parent.is_absolute() || !std::filesystem::is_directory(Paths::GetNativePath(Parent)))
+				throw std::invalid_argument("[Lifecycle:Storage] Profile root requires an existing absolute directory");
+			const auto Profile = Parent / Payload->Inspection.Identity.ToString();
+			std::filesystem::create_directories(Paths::GetNativePath(Profile));
+			return Profile;
+		};
+		const auto LoadPackageWorld = [&] {
+			return Payload->LoadMode == PackageRuntimeLoadMode::LoopbackDevelopmentClient
 				? PackageBuilder::LoadClientCodeWorld(*Payload, PackageRoot) : PackageBuilder::LoadWorld(*Payload, PackageRoot);
-		}
+		};
+		if (!Distributed && !Payload->ApplicationTemplate) PackagedWorld = LoadPackageWorld();
 		const Vector2 ViewportSize(720, 540);
 		if (Headless)
 			Renderer = std::make_unique<HeadlessRenderer>(ViewportSize);
-		else
-			Renderer = std::make_unique<SDLRenderer>(ViewportSize);
+		else {
+			SDLRendererOptions Options;
+			if (Program.is_used("--sample-presented-pixel"))
+				Options.PresentedPixel = [Last = std::optional<std::array<std::uint8_t, 3>>{}](auto Color) mutable {
+					if (Last == Color) return;
+					Last = Color;
+					std::cout << "[Lifecycle:PresentedPixel] " << unsigned(Color[0]) << " " << unsigned(Color[1]) << " "
+						<< unsigned(Color[2]) << std::endl;
+				};
+			Renderer = std::make_unique<SDLRenderer>(ViewportSize, std::move(Options));
+		}
+		if (Payload->ApplicationTemplate) {
+			auto Graph = application_template::Load(*Payload->ApplicationTemplate);
+			Graph.World->Root = PackageRoot / "content";
+			Graph.World->Filesystem = nullptr;
+			if (Payload->ApplicationCode) (void)runtime_distribution::BindCatalog(*Payload->ApplicationCode, Graph.World, false);
+			auto Assets = std::dynamic_pointer_cast<AssetService>(Graph.World->GetService("AssetService"));
+			Assets->LoadRuntimeAssetSnapshot(application_template::SelectAssets(*Payload->ApplicationTemplate, Payload->Assets));
+			if (Invitation) Invitation->Name = Payload->Inspection.DisplayName;
+			const auto CatalogServer = Distributed ? PrivateServer : std::nullopt;
+			const auto ConfigureWorlds = [&](ApplicationSession &Sessions) {
+				const auto Profile = UserData();
+				const auto Identity = Payload->Inspection.Identity.ToString();
+				WorldCatalog::SlotProvider OpenWorld;
+				if (!Distributed || CatalogServer) OpenWorld = [Profile, Identity](const WorldSlot &Slot, bool Create) {
+					return MakeDurableLocalPersistenceProvider({.Path = Profile / (GetWorldStorageId(Slot) + ".sqlite"),
+						.ProfileId = Identity + "/" + Slot.WorldId, .CreateIfMissing = Create, .RecordWorldWrites = true});
+				};
+				Sessions.ConfigureCatalog(MakeDurableLocalPersistenceProvider({
+					.Path = Profile / "world-catalog.sqlite", .ProfileId = Identity}), Graph.World,
+					CatalogServer ? PrivateServerSnapshot::ReadWorldBaseline(CatalogServer->Root, CatalogServer->Manifest,
+						Payload->Inspection) : Distributed ? std::string{} : application_template::WorldBaseline(*Payload),
+					std::move(OpenWorld), CatalogServer ? PrivateServerSnapshot::ReadCompatibleWorldBaselines(
+						CatalogServer->Root, CatalogServer->Manifest, Payload->Inspection) : Distributed ? std::vector<std::string>{} :
+						application_template::CompatibleWorldBaselines(Payload->ProjectJson), [Profile](const WorldSlot &Slot) -> std::shared_ptr<void> {
+						return std::make_shared<WorldWriter>(Profile, *ProjectId::Parse(Slot.SaveId));
+					});
+			};
+			PlayerSettingsRuntime PlayerSettings(dynamic_cast<PlayerDisplayProvider *>(Renderer.get()));
+			auto Platform = MakeNoneCreatorPlatform();
+			if (const auto ApplicationId = Program.get<std::uint32_t>("--steam-app-id")) {
+#if defined(GARGANTUAN_WITH_STEAMWORKS)
+				Platform = MakeSteamCreatorPlatform({ApplicationId, Payload->Inspection.Identity.ToString(), Directory && Directory->Source == "Steam"});
+#else
+				Platform = MakeNoneCreatorPlatform("SteamNotBuilt");
+#endif
+			}
+			ApplicationPresentation App(Graph.World, Graph.Entry, Paths::GetExecutableDirectory() / "runtime" / "GargantuanSans.ttf",
+				[](std::string Level, std::string Message) {
+					std::clog << "[Lifecycle:Application] " << Level << " " << Message << '\n';
+				}, !Headless, ConfigureWorlds, std::move(Invitation),
+				Distributed && PrivateServer && PrivateServer->Invitations && (SpatialContent ||
+					(Payload->TerrainArtifacts.empty() && Payload->WorkspaceTerrainManifest.empty())), Directory ? Directory->Source : std::string{}, &PlayerSettings, std::move(Platform));
+			if (App.HasMainMenu()) {
+				const int Requested = Program.get<int>("--max-frames");
+				const int Limit = Requested > 0 ? Requested : Program.is_used("--startup-smoke") ? 12 : 0;
+				return RunStandalonePlayer(App, *Renderer, *Payload, PackageRoot, UserData, Limit, std::move(Admission), std::move(PrivateServer), Program.is_used("--sample-presented-pixel"), SessionSmoke, std::move(Directory));
+			}
+			if (Directory) return 3;
+		}
+		if (Payload->Inspection.Target && !Distributed && !ClientText.empty()) {
+			std::cerr << "[Package:Audience] A managed offline Player cannot join a network session.\n";
+			return 3;
+		}
+		const bool AuthenticatedSpatial = SpatialContent && Admission && Admission->ServerKey && !AllowInsecureDevelopmentNetwork;
+		if (SpatialContent && (!Distributed || !ClientEndpoint || (!network::IsLoopbackTransportEndpoint(*ClientEndpoint) && !AuthenticatedSpatial))) {
+			std::cerr << "[Spatial:Package] Spatial sessions require a distributed Player and either loopback or authenticated pinned-server admission.\n";
+			return 7;
+		}
+		if (NetworkTerrain && !AuthenticatedSpatial && (Payload->Inspection.Configuration != PackageConfiguration::Development ||
+			!network::IsLoopbackTransportEndpoint(*ClientEndpoint))) {
+			std::cerr << "[Terrain:Network] Terrain delivery currently requires a loopback Development package.\n";
+			ReportFarmResult(7, "terrain_policy");
+			return 7;
+		}
+		if (Distributed && !ClientEndpoint) {
+			std::cerr << "[Package:Audience] Direct startup needs a multiplayer connection.\n";
+			return 3;
+		}
+		if (!Distributed && !PackagedWorld) PackagedWorld = LoadPackageWorld();
 		std::shared_ptr<DataModel> World;
 #if defined(GARGANTUAN_WITH_GNS)
 		if (!ClientText.empty()) {
@@ -238,21 +471,8 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 			}
 			Session = std::make_unique<network::GameSession>(
 				ClientTransport,
-				network::GameSessionConfiguration{
-					.Role = network::GameSessionRole::Client,
-					.Endpoint = *ClientEndpoint,
-					.Limits = network::GameSessionConfiguration::DefaultLimits(),
-					.ClientNonce = FarmEnabled ? FarmClientNonce : 0,
-					.AllowInsecureDevelopmentNetwork = AllowInsecureDevelopmentNetwork,
-					.DeclareNormalOrdinaryService = true,
-					.HydratePlayerGuiCode = Payload->RuntimeCode ?
-						PackageBuilder::MakeDistributedPlayerGuiCodeHydrator(*Payload) :
-						PackageBuilder::MakePlayerGuiCodeHydrator(PackagedWorld),
-					.TerrainBootstrap = NetworkTerrain ? network::MakeTerrainSessionData(Payload->Inspection.Identity,
-						Payload->Inspection.Revision, Payload->TerrainArtifacts, false) : nullptr,
-					.RuntimeDistributionIdentity = Payload->ClientCodeIdentity,
-					.HydratePackagedCode = PackageBuilder::MakeDistributedCodeHydrator(*Payload),
-				}
+				ConfigurePackagedClient(*Payload, PackagedWorld, *ClientEndpoint, NetworkTerrain,
+					FarmEnabled ? FarmClientNonce : 0, AllowInsecureDevelopmentNetwork, Admission)
 			);
 			if (FarmScaleWorkload && !network::detail::GameSessionTestAccess::SetOrdinarySourceNormal(*Session, false))
 				throw std::runtime_error("[Network:OrdinaryService] Client bootstrap source scope failed");
@@ -291,7 +511,7 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		}
 		const auto Mode = !ClientText.empty() ? RuntimeMode::NetworkClient : RuntimeMode::Offline;
 		auto ProviderConfiguration = EngineProviderConfiguration{
-			.AudioEnabled = !Headless, .Mode = Mode, .AdmitNetworkTerrain = NetworkTerrain};
+			.AudioEnabled = !Headless, .Mode = Mode, .AdmitNetworkTerrain = NetworkTerrain, .AdmitSpatialContent = SpatialContent};
 		if (Mode == RuntimeMode::Offline)
 			ProviderConfiguration.Content = PackageBuilder::GetLocalContentConfiguration(
 				*Payload, PackageRoot, ContentResidencyMode::FullyResident
@@ -299,10 +519,7 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		Runtime = std::make_unique<Engine>(
 			World,
 			Renderer.get(),
-			[](std::string Code, std::string Message) {
-				if (Code == "Information") return;
-				std::cerr << "[Runtime:Diagnostic] [" << Code << "] " << Message << '\n';
-			},
+			host::ReportPackagedRuntimeDiagnostic,
 			std::move(ProviderConfiguration)
 		);
 #if defined(GARGANTUAN_WITH_GNS)
@@ -328,7 +545,7 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		}
 #endif
 		Runtime->ProcessService->Alive = true;
-		const auto UserDataRoot = GetPackageUserDataRoot(Payload->Inspection.Identity);
+		const auto UserDataRoot = UserData();
 		LOG_INFO(
 			App,
 			"[Package:Runtime] Started %s (%s); user data is isolated by ProjectId",
@@ -346,16 +563,8 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		const auto RequestedFrames = Program.get<int>("--max-frames");
 		const auto MaximumFrames = RequestedFrames > 0 ? RequestedFrames
 													   : (Program.is_used("--startup-smoke") ? 12 : 0);
-		const bool SessionSmoke = Program.is_used("--session-smoke");
 		if (SessionSmoke) Runtime->RenderPublishing.SetProfilingEnabled(true);
-		if (SessionSmoke || FarmRecoveryWorkload) {
-			SDL_SetLogOutputFunction([](void *, int, SDL_LogPriority, const char *Message) {
-				std::cerr << Message << '\n';
-			}, nullptr);
-			SDL_SetLogPriority(LogCategory::App, SDL_LOG_PRIORITY_INFO);
-			SDL_SetLogPriority(LogCategory::Lua, SDL_LOG_PRIORITY_INFO);
-		}
-		bool SessionMovementInjected = false;
+		SessionSmokeProbe SmokeProbe;
 		int Frames = 0;
 		auto NetworkFrameDeadline = std::chrono::steady_clock::now();
 		auto PreviousFrameStarted = NetworkFrameDeadline;
@@ -432,20 +641,7 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 				if (!Runtime->ProcessService->Alive) break;
 			}
 			if (!Runtime->ProcessService->Alive) break;
-			if (SessionSmoke && !ClientText.empty() && !SessionMovementInjected) {
-				if (auto LocalPlayer = Runtime->Players->GetLocalPlayer();
-					LocalPlayer && (*LocalPlayer)->GetCharacter()) {
-					(void)Runtime->ProcessEvent(
-						KeyEvent{
-							.Device = {1},
-							.Physical = PhysicalKey::W,
-							.Logical = LogicalKey::W,
-							.State = ButtonState::Pressed,
-						}
-					);
-					SessionMovementInjected = true;
-				}
-			}
+			if (SessionSmoke && !ClientText.empty()) SmokeProbe.SubmitMovement(*Runtime);
 			const auto EngineStarted = std::chrono::steady_clock::now();
 			Runtime->Step();
 			const auto SessionStarted = std::chrono::steady_clock::now();
@@ -690,15 +886,8 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 						}
 					}
 				}
-				if (SessionSmoke) {
-					const auto Metrics = Session->GetMetrics();
-					const bool CameraReady = Headless || Runtime->Workspace->GetCurrentCamera()->GetCameraType() ==
-															 Enums::CameraType::Scriptable;
-					const bool Satisfied =
-						Runtime->CharacterControl->GetAttributeValue("SessionSmokeComplete").has_value() &&
-						Metrics.ActionsPresented >= 1 && Metrics.ActionPresentationStops >= 1 && CameraReady;
-					if (Satisfied) Runtime->ProcessService->MarkExit(0);
-				}
+				if (SessionSmoke && SmokeProbe.Completed(*Runtime, *Session, Headless))
+					Runtime->ProcessService->MarkExit(0);
 			}
 			const auto FrameCompleted = std::chrono::steady_clock::now();
 			// Bounded, test-only trace. No world/property/credential values are logged.

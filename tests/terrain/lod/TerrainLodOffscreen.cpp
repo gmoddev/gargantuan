@@ -141,7 +141,7 @@ namespace {
 		std::size_t Count = 0;
 		for (const auto &[Key, Chunk] : State->Chunks) {
 			static_cast<void>(Key);
-			Count += Chunk.Resource.Indices->size() / 3;
+			Count += Chunk.Resource.GetIndexCount() / 3;
 		}
 		return Count;
 	}

@@ -1,0 +1,271 @@
+{
+  "PolicySHA256": "694960d90a7bbbbe27a8d7708f08ae9e24185b11f485a57b1ea68c60f17e9194",
+  "Scope": "Candidate Luau policy injected into pinned b054 runtime; actual Terrain, Part stairs and named-domain BlockGrid traversal. Not a compiled candidate Engine or multiplayer qualification.",
+  "Passed": true,
+  "Engine": "b054ecfbf377796e03556078b82a2aadab9717ee",
+  "Directory": "C:\\Groundwork\\Validation\\Walking-Review-fa80c46d",
+  "Diagnostics": [
+    {
+      "Sequence": 1,
+      "TimestampMilliseconds": 1795917472988,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session is running"
+    },
+    {
+      "Sequence": 2,
+      "TimestampMilliseconds": 1795917472989,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork slope regression.InteractionService.DefaultInteractionRuntime] completed"
+    },
+    {
+      "Sequence": 3,
+      "TimestampMilliseconds": 1795917473584,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Before jump\tfalse\t1.995\ttrue\tVector3(16, 0, 0)"
+    },
+    {
+      "Sequence": 4,
+      "TimestampMilliseconds": 1795917473584,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] After jump\t2.82833\tfalse\tVector3(0, 50, 0)"
+    },
+    {
+      "Sequence": 5,
+      "TimestampMilliseconds": 1795917473586,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Before jump\ttrue\t1.995\ttrue\tVector3(23.999996, 3.2424927e-05, 1.769911e-05)"
+    },
+    {
+      "Sequence": 6,
+      "TimestampMilliseconds": 1795917473586,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] After jump\t2.82833\tfalse\tVector3(0, 50, 0)"
+    },
+    {
+      "Sequence": 7,
+      "TimestampMilliseconds": 1795917473596,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tTerrain downhill\t30\tVector3(-16.429688, -4.919898, 0.0051817587)\t16.5317\tsupported ticks\t30"
+    },
+    {
+      "Sequence": 8,
+      "TimestampMilliseconds": 1795917473600,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tTerrain downhill\t60\tVector3(-16.050583, -4.780162, 1.0057502e-05)\t17.258\tsupported ticks\t29"
+    },
+    {
+      "Sequence": 9,
+      "TimestampMilliseconds": 1795917473604,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tTerrain downhill\t120\tVector3(-16.019707, -4.796584, 0)\t16.463\tsupported ticks\t24"
+    },
+    {
+      "Sequence": 10,
+      "TimestampMilliseconds": 1795917473666,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs uphill\t30\tVector3(15.190361, 2.5844915, 0)\t16\tsupported ticks\t25"
+    },
+    {
+      "Sequence": 11,
+      "TimestampMilliseconds": 1795917473666,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs downhill\t30\tVector3(-16.172989, -2.5844915, 0)\t17.511\tsupported ticks\t25"
+    },
+    {
+      "Sequence": 12,
+      "TimestampMilliseconds": 1795917473669,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs uphill\t60\tVector3(15.422241, 2.8909996, 0)\t16\tsupported ticks\t47"
+    },
+    {
+      "Sequence": 13,
+      "TimestampMilliseconds": 1795917473669,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs downhill\t60\tVector3(-16.003403, -2.8909996, 0)\t16.0641\tsupported ticks\t43"
+    },
+    {
+      "Sequence": 14,
+      "TimestampMilliseconds": 1795917473672,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs uphill\t120\tVector3(15.653114, 2.937575, 0)\t16\tsupported ticks\t102"
+    },
+    {
+      "Sequence": 15,
+      "TimestampMilliseconds": 1795917473673,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs downhill\t120\tVector3(-15.999985, -2.937575, 0)\t16\tsupported ticks\t73"
+    },
+    {
+      "Sequence": 16,
+      "TimestampMilliseconds": 1795917473676,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tBlockGrid named-domain step\t30\tVector3(15.422522, 0.49999976, 0)\t16\tsupported ticks\t30"
+    },
+    {
+      "Sequence": 17,
+      "TimestampMilliseconds": 1795917473677,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tBlockGrid named-domain step\t60\tVector3(15.842014, 0.49999976, 0)\t16\tsupported ticks\t58"
+    },
+    {
+      "Sequence": 18,
+      "TimestampMilliseconds": 1795917473679,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tBlockGrid named-domain step\t120\tVector3(15.933323, 0.49999976, 0)\t16.0039\tsupported ticks\t117"
+    },
+    {
+      "Sequence": 19,
+      "TimestampMilliseconds": 1795917473679,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview] EXTRA_PASS"
+    },
+    {
+      "Sequence": 20,
+      "TimestampMilliseconds": 1795917473681,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Stock uphill m/s\t31.0162"
+    },
+    {
+      "Sequence": 21,
+      "TimestampMilliseconds": 1795917473681,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t30\t14.0512\t4.21462"
+    },
+    {
+      "Sequence": 22,
+      "TimestampMilliseconds": 1795917473681,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t60\t14.3311\t4.29882"
+    },
+    {
+      "Sequence": 23,
+      "TimestampMilliseconds": 1795917473681,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t120\t15.0372\t4.5112"
+    },
+    {
+      "Sequence": 24,
+      "TimestampMilliseconds": 1795917473681,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] SLOPE_PASS"
+    }
+  ],
+  "LowStepScope": "Part-only exact 1m riser, 4m wide, capsule radius1 height4; original32 ticks at60Hz. Other rates use matched32/60s duration. Pinned b054 Engine, no compiled candidate claim.",
+  "LowStepCases": [
+    {
+      "Name": "LowStep60",
+      "ExpectedTraversal": true,
+      "Rate": 60,
+      "PolicySHA256": "c9139d7b5a4721ae2d85d8a2cee62581fc37511b46c52b33683969f0206f0a71",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-8b37a723/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(8.4022255, 1.9950001, 0)\t2.99525\ttrue",
+      "PeakObservedHorizontalSpeed": 16.00233,
+      "FinalTick": "[Locomotion:LowStep] TICK\t32\tVector3(8.4022255, 1.9950001, 0)\tVector3(0.2666664, 0, 0)\ttrue\tVector3(16, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "103de5bc2ef44e76bf7bf1248926fe387eb8a19ab7cac86f36f5aa0d1031fb15",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.000014
+    },
+    {
+      "Name": "LowStep30",
+      "ExpectedTraversal": true,
+      "Rate": 30,
+      "PolicySHA256": "c9139d7b5a4721ae2d85d8a2cee62581fc37511b46c52b33683969f0206f0a71",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-c4a99811/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(8.375888, 1.9950001, 0)\t2.995\ttrue",
+      "PeakObservedHorizontalSpeed": 17.1815442,
+      "FinalTick": "[Locomotion:LowStep] TICK\t16\tVector3(8.375888, 1.9950001, 0)\tVector3(0.5333333, 0, 0)\ttrue\tVector3(16, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "ae946202c48153b81503cfd2f1b775d896f6cac1c2e17d2aba5f510c6bec99db",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.0000008
+    },
+    {
+      "Name": "LowStep120",
+      "ExpectedTraversal": true,
+      "Rate": 120,
+      "PolicySHA256": "c9139d7b5a4721ae2d85d8a2cee62581fc37511b46c52b33683969f0206f0a71",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-c80d15f3/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(8.426116, 1.9950001, 0)\t2.995\ttrue",
+      "PeakObservedHorizontalSpeed": 16.0305972,
+      "FinalTick": "[Locomotion:LowStep] TICK\t64\tVector3(8.426116, 1.9950001, 0)\tVector3(0.1333332, 0, 0)\ttrue\tVector3(16, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "054edb51e701dd8013fe2f6c4eb12f33b04569d7b3f2b042e09212104e23fc0c",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.0000416
+    },
+    {
+      "Name": "InsufficientHeadroom",
+      "ExpectedTraversal": false,
+      "Rate": 60,
+      "PolicySHA256": "c9139d7b5a4721ae2d85d8a2cee62581fc37511b46c52b33683969f0206f0a71",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-d2b9083a/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(1.0049998, 1.9950001, 0)\t1.995\tfalse",
+      "PeakObservedHorizontalSpeed": 16.000002,
+      "FinalTick": "[Locomotion:LowStep] TICK\t32\tVector3(1.0049998, 1.9950001, 0)\tVector3(0, 0, 0)\ttrue\tVector3(0, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "cd27f2c098a5649bb3f33b71acdb52a3999d93757e50927c64c5982bb0f3b610",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.000002
+    },
+    {
+      "Name": "TooTallWall",
+      "ExpectedTraversal": false,
+      "Rate": 60,
+      "PolicySHA256": "c9139d7b5a4721ae2d85d8a2cee62581fc37511b46c52b33683969f0206f0a71",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-965e719c/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(1.0049999, 1.9950001, 0)\t1.995\tfalse",
+      "PeakObservedHorizontalSpeed": 16.000002,
+      "FinalTick": "[Locomotion:LowStep] TICK\t32\tVector3(1.0049999, 1.9950001, 0)\tVector3(0, 0, 0)\ttrue\tVector3(0, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "ffde4fd51a1b22d90ea56bd9b57584008585675c3fa79006d643f6291b197258",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.000002
+    },
+    {
+      "Name": "QueryableFalseCollidableBlockGrid",
+      "ExpectedTraversal": true,
+      "Rate": 60,
+      "PolicySHA256": "c9139d7b5a4721ae2d85d8a2cee62581fc37511b46c52b33683969f0206f0a71",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-bb2cebb6/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(8.4022255, 1.9950001, 0)\t2.99525\ttrue",
+      "PeakObservedHorizontalSpeed": 16.00233,
+      "FinalTick": "[Locomotion:LowStep] TICK\t32\tVector3(8.4022255, 1.9950001, 0)\tVector3(0.2666664, 0, 0)\ttrue\tVector3(16, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "c570b022350a2188114d09707713adc1f4b5b069db964b4f48aaf4f61b605aa2",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.000014
+    },
+    {
+      "Name": "OriginalFailure",
+      "ExpectedTraversal": false,
+      "Rate": 60,
+      "PolicySHA256": "d309da4d2791a32276de6a25727cd6de8642e8cfc09ed5c7a9424b35581d1540",
+      "EngineSHA256": "ce67daa8b44017c490ac80b7a76191143f0b7a4b383638326b69a4fa9c647c0b",
+      "ReceiptPath": "C:/Groundwork/Validation/LowStep-45222966/Receipt.json",
+      "Result": "[Locomotion:LowStep] RESULT\tVector3(0, 1.9950001, 0)\tVector3(1.0049998, 1.9950001, 0)\t1.995\tfalse",
+      "PeakObservedHorizontalSpeed": 16.000002,
+      "FinalTick": "[Locomotion:LowStep] TICK\t32\tVector3(1.0049998, 1.9950001, 0)\tVector3(0, 0, 0)\ttrue\tVector3(0, 0, 0)\tVector3(0, 1, 0)",
+      "ReceiptSHA256": "dac0b6003f566de7fe0b263bf566d02ce8b806eca4949ccbea2d462e3c06d0e0",
+      "PeakFlatOrUpwardHorizontalSpeed": 16.000002
+    }
+  ]
+}

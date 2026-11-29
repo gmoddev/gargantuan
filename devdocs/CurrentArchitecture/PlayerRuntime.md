@@ -268,9 +268,25 @@ non-finite, non-positive, or too-short capsule descriptions fail closed.
 
 Floor acceptance, gravity integration, walk speed, jump eligibility, air-jump
 policy, slope threshold, and step attempts are not native controller policy.
-The shipped controller applies them in Luau. Its first step policy uses at most
-three additional capsule queries only after grounded horizontal motion loses
+The shipped controller applies them in Luau. Its initial step attempt uses at most
+three capsule previews only after grounded horizontal motion loses
 progress, and accepts the result only when it finds a higher walkable floor.
+If this attempt slides back off an actual unwalkable blocking face, a fallback
+uses at most four further neutral capsule previews for higher support, an exact
+lift and the budgeted forward path from the lift's actual position. A shortened
+lift rejects; its horizontal projection is charged to the same total tick budget.
+Walkable slope contacts do not use this
+fallback. Support lookahead is never committed as horizontal travel, and
+Grounded remains an observation of the actual final move rather than future support.
+The step attempt consumes only the first move's unspent horizontal request and
+rejects a total horizontal step displacement exceeding that request. This bounds
+extra travel introduced by step assist; it does not impose an exact horizontal
+speed cap on native contact projection or depenetration. Downhill gravity/contact
+projection can produce more horizontal travel than the configured walk speed.
+The policy does not clamp the final Character transform or add a predictive
+capsule query to every moving tick. See the scoped evidence and remaining
+qualification gaps in `devdocs/Validation/WorldScalability/LocomotionLowStep.md`
+and the preserved prior evidence in `LocomotionReview.md`.
 
 ## Engine-shipped Luau defaults
 

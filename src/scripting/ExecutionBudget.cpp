@@ -1,5 +1,6 @@
 #include "gargantuan/scripting/ExecutionBudget.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/runtime/ApplicationPresentation.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -7,6 +8,13 @@
 
 namespace gargantuan {
 	namespace {
+		thread_local lua_State *ActiveGameplayState = nullptr;
+
+		struct ActiveGameplayScope {
+			lua_State *Previous;
+			explicit ActiveGameplayScope(lua_State *State) : Previous(ActiveGameplayState) { ActiveGameplayState = State; }
+			~ActiveGameplayScope() { ActiveGameplayState = Previous; }
+		};
 		using Clock = std::chrono::steady_clock;
 		constexpr unsigned SafepointsPerClockCheck = 512;
 		struct BudgetScope {
@@ -47,8 +55,13 @@ namespace gargantuan {
 
 		template <typename Function>
 		int RunGameplay(lua_State *State, Function Call, GameplayResumeBudget *Retained = nullptr) {
-			if (lua_callbacks(State)->interrupt == BudgetScope::Interrupt) return Call();
+			const ActiveGameplayScope Active(State);
 			auto *Engine = ScriptEngine::Get(State);
+			if (auto *App = Engine->GetApplicationPresentation(); App && !App->IsCallerCurrent(*Engine->DataModel)) {
+				lua_pushliteral(State, "[Lifecycle:Application] Application execution retired");
+				return LUA_ERRRUN;
+			}
+			if (lua_callbacks(State)->interrupt == BudgetScope::Interrupt) return Call();
 			const auto Configured = std::min(Engine->GameplayExecutionBudget, std::chrono::milliseconds(86'400'000));
 			if (!Retained && Configured.count() <= 0) return Call();
 			const auto Duration = Retained ? Retained->Remaining : Clock::duration(Configured);
@@ -67,6 +80,8 @@ namespace gargantuan {
 			return Status;
 		}
 	}
+
+	lua_State *GetActiveGameplayState() noexcept { return ActiveGameplayState; }
 
 	int ResumeGameplay(lua_State *Thread, lua_State *From, int ArgumentCount, GameplayResumeBudget *Retained) {
 		return RunGameplay(Thread, [&] { return lua_resume(Thread, From, ArgumentCount); }, Retained);

@@ -11,12 +11,37 @@
 #include <bit>
 #include <glm/geometric.hpp>
 #include <limits>
+#include <optional>
 #include <stdexcept>
+#include <unordered_map>
 #include <unordered_set>
 #include <cmath>
 
 namespace gargantuan {
 	namespace {
+		enum class ResourceOperation { None, Create, Update, Remove };
+
+		template<class Identity, class Hash>
+		class ResourceOperations {
+		  public:
+			explicit ResourceOperations(std::size_t Count) {
+				if (Count) Operations.emplace().reserve(Count);
+			}
+
+			bool Record(Identity Id, ResourceOperation Operation) {
+				return Operations->emplace(Id, Operation).second;
+			}
+
+			[[nodiscard]] ResourceOperation Get(Identity Id) const {
+				if (!Operations) return ResourceOperation::None;
+				const auto Found = Operations->find(Id);
+				return Found == Operations->end() ? ResourceOperation::None : Found->second;
+			}
+
+		  private:
+			std::optional<std::unordered_map<Identity, ResourceOperation, Hash>> Operations;
+		};
+
 		bool IsFinite(const glm::vec2 &Value) { return std::isfinite(Value.x) && std::isfinite(Value.y); }
 		bool IsFinite(const glm::vec3 &Value) { return std::isfinite(Value.x) && std::isfinite(Value.y) && std::isfinite(Value.z); }
 		bool IsFinite(const glm::vec4 &Value) {
@@ -54,6 +79,7 @@ namespace gargantuan {
 				IsUnitColor(Material.EmissiveFactor) && std::isfinite(Material.OcclusionStrength) &&
 				Material.OcclusionStrength >= 0.0f && Material.OcclusionStrength <= 1.0f &&
 				std::isfinite(Material.NormalScale) && std::abs(Material.NormalScale) <= MaximumRenderNormalScale &&
+				std::isfinite(Material.WorldTextureScale) && Material.WorldTextureScale >= 0.0f && Material.WorldTextureScale <= 16.0f &&
 				std::ranges::all_of(Material.TextureSamplers, &RenderSamplerState::IsValid) &&
 				std::isfinite(Material.Metallic) && Material.Metallic >= 0.0f && Material.Metallic <= 1.0f &&
 				std::isfinite(Material.Roughness) && Material.Roughness >= 0.0f && Material.Roughness <= 1.0f &&
@@ -228,19 +254,20 @@ namespace gargantuan {
 		if (std::ranges::adjacent_find(TouchedObjectScratch) != TouchedObjectScratch.end())
 			throw std::invalid_argument("Render publication contains duplicate object operations");
 
-		std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> TouchedMeshes;
-		TouchedMeshes.reserve(Publication.MeshCreates.size() + Publication.MeshVertexUpdates.size() + Publication.MeshRemoves.size());
+		ResourceOperations<RenderMeshIdentity, RenderMeshIdentityHash> MeshChanges(
+			Publication.MeshCreates.size() + Publication.MeshVertexUpdates.size() + Publication.MeshRemoves.size());
 		for (const auto &Remove : Publication.MeshRemoves)
-			if (!Remove.Mesh.IsValid() || !TouchedMeshes.insert(Remove.Mesh).second)
+			if (!Remove.Mesh.IsValid() || !MeshChanges.Record(Remove.Mesh, ResourceOperation::Remove))
 				throw std::invalid_argument("Render publication contains an invalid or duplicate mesh operation");
 		for (const auto &Create : Publication.MeshCreates) {
 			if (!Create.Mesh.IsValid() || Create.TopologyRevision == 0 || Create.VertexRevision == 0 ||
-				!Create.Vertices || !Create.Indices || Create.Vertices->empty() || Create.Indices->empty() ||
-				!IsValid(Create.Bounds) || !TouchedMeshes.insert(Create.Mesh).second)
+				!Create.Vertices || !Create.HasIndexData() || Create.Vertices->empty() || !Create.GetIndexCount() ||
+				Create.GetIndexCount() % 3 ||
+				!IsValid(Create.Bounds) || !MeshChanges.Record(Create.Mesh, ResourceOperation::Create))
 				throw std::invalid_argument("Render publication mesh creation is invalid");
 			for (const auto &Vertex : *Create.Vertices) if (!IsValid(Vertex))
 				throw std::invalid_argument("Render publication rejects non-finite mesh vertices");
-			for (const auto Index : *Create.Indices) if (Index >= Create.Vertices->size())
+			if (!Create.AreIndicesInRange(Create.Vertices->size()))
 				throw std::invalid_argument("Render publication rejects out-of-range mesh indices");
 			if (Create.SkinInfluences) {
 				if (!Create.Skeleton.IsValid() || Create.SkeletonJointCount == 0 ||
@@ -265,23 +292,21 @@ namespace gargantuan {
 		}
 		for (const auto &Update : Publication.MeshVertexUpdates) {
 			if (!Update.Mesh.IsValid() || Update.VertexRevision == 0 || !Update.Vertices || Update.Vertices->empty() ||
-				!IsValid(Update.Bounds) || !TouchedMeshes.insert(Update.Mesh).second)
+				!IsValid(Update.Bounds) || !MeshChanges.Record(Update.Mesh, ResourceOperation::Update))
 				throw std::invalid_argument("Render publication mesh update is invalid");
 			for (const auto &Vertex : *Update.Vertices) if (!IsValid(Vertex))
 				throw std::invalid_argument("Render publication rejects non-finite deformable vertices");
 		}
 
-		std::unordered_set<RenderTextureIdentity, RenderTextureIdentityHash> TouchedTextures;
-		TouchedTextures.reserve(
-			Publication.TextureCreates.size() + Publication.TextureUpdates.size() + Publication.TextureRemoves.size()
-		);
+		ResourceOperations<RenderTextureIdentity, RenderTextureIdentityHash> TextureChanges(
+			Publication.TextureCreates.size() + Publication.TextureUpdates.size() + Publication.TextureRemoves.size());
 		for (const auto &Remove : Publication.TextureRemoves)
-			if (!Remove.Texture.IsValid() || !TouchedTextures.insert(Remove.Texture).second)
+			if (!Remove.Texture.IsValid() || !TextureChanges.Record(Remove.Texture, ResourceOperation::Remove))
 				throw std::invalid_argument("Render publication contains an invalid or duplicate texture operation");
 		for (const auto &Create : Publication.TextureCreates) {
 			if (!Create.Texture.IsValid() || Create.Revision == 0 ||
 				!HasExactTextureBytes(Create.Width, Create.Height, Create.Format, Create.Pixels) ||
-				!TouchedTextures.insert(Create.Texture).second)
+				!TextureChanges.Record(Create.Texture, ResourceOperation::Create))
 				throw std::invalid_argument("Render publication texture creation is invalid");
 		}
 		for (const auto &Update : Publication.TextureUpdates) {
@@ -292,25 +317,20 @@ namespace gargantuan {
 			}); Created != Publication.TextureCreates.end()) Format = Created->Format;
 			if (!Update.Texture.IsValid() || Update.Revision == 0 ||
 				!HasExactTextureBytes(Update.Width, Update.Height, Format, Update.Pixels) ||
-				!TouchedTextures.insert(Update.Texture).second)
+				!TextureChanges.Record(Update.Texture, ResourceOperation::Update))
 				throw std::invalid_argument("Render publication texture update is invalid");
 		}
 
-		std::unordered_set<RenderTextureIdentity, RenderTextureIdentityHash> CreatedTextures;
-		CreatedTextures.reserve(Publication.TextureCreates.size());
-		for (const auto &Create : Publication.TextureCreates) CreatedTextures.insert(Create.Texture);
-		std::unordered_set<RenderTextureIdentity, RenderTextureIdentityHash> RemovedTextures;
-		RemovedTextures.reserve(Publication.TextureRemoves.size());
-		for (const auto &Remove : Publication.TextureRemoves) RemovedTextures.insert(Remove.Texture);
 		const auto TextureExistsAfterPublication = [&](const RenderTextureIdentity &Texture) {
-			if (CreatedTextures.contains(Texture)) return true;
-			return !Publication.FullResync && Textures.contains(Texture) && !RemovedTextures.contains(Texture);
+			const auto Change = TextureChanges.Get(Texture);
+			return Change == ResourceOperation::Create ||
+				(!Publication.FullResync && Change != ResourceOperation::Remove && Textures.contains(Texture));
 		};
 		const auto TextureMatchesSkyFace = [&](const RenderSkyFaceState &Face, std::uint32_t Dimension) {
 			for (const auto &Create : Publication.TextureCreates)
 				if (Create.Texture == Face.Texture)
 					return Create.Revision == Face.ContentRevision && Create.Width == Dimension && Create.Height == Dimension;
-			if (Publication.FullResync || RemovedTextures.contains(Face.Texture)) return false;
+			if (Publication.FullResync || TextureChanges.Get(Face.Texture) == ResourceOperation::Remove) return false;
 			const auto Existing = Textures.find(Face.Texture);
 			if (Existing == Textures.end() || Existing->second.Width != Dimension || Existing->second.Height != Dimension)
 				return false;
@@ -344,6 +364,16 @@ namespace gargantuan {
 			throw std::invalid_argument("Render publication material references a texture without residency");
 		for (const auto &Update : Publication.Updates) if (!ObjectTexturesExist(Update))
 			throw std::invalid_argument("Render publication material references a texture without residency");
+		if (Publication.TerrainDraws) for (const auto &Draw : *Publication.TerrainDraws) if (!ObjectTexturesExist(Draw))
+			throw std::invalid_argument("Terrain draw references a texture without residency");
+		if (!Publication.FullResync && !Publication.TerrainDraws && !Publication.TextureRemoves.empty())
+			for (const auto &Draw : Terrain) if (!ObjectTexturesExist(Draw))
+				throw std::invalid_argument("Render publication removes a retained Terrain texture");
+		if (Publication.BlockGridDraws) for (const auto &Draw : *Publication.BlockGridDraws) if (!ObjectTexturesExist(Draw))
+			throw std::invalid_argument("BlockGrid page references a texture without residency");
+		if (!Publication.FullResync && !Publication.BlockGridDraws && !Publication.TextureRemoves.empty())
+			for (const auto &Draw : GridPages) if (!ObjectTexturesExist(Draw))
+				throw std::invalid_argument("Render publication removes a retained BlockGrid page texture");
 		if (!Publication.FullResync && !Publication.TextureRemoves.empty()) {
 			if (!HasUiUpdate && Ui) for (const auto &Batch : Ui->Batches)
 				if (Batch.Texture && !TextureExistsAfterPublication(*Batch.Texture))
@@ -396,16 +426,42 @@ namespace gargantuan {
 				std::size_t Primitives = 0;
 				std::size_t MeshIndices = 0;
 				std::size_t Rigs = 0;
+				if (Scene->Geometry) {
+					const auto &Geometry = *Scene->Geometry;
+					if (!Scene->World.IsValid() || Geometry.Meshes.size() > MaximumRenderViewportPrimitives ||
+						(Geometry.Terrain && Geometry.Terrain->size() > MaximumRenderViewportPrimitives) ||
+						(Geometry.BlockGridPages && Geometry.BlockGridPages->size() > MaximumRenderViewportPrimitives))
+						throw std::length_error("Render publication exceeds the domain viewport geometry bound");
+					Primitives = Geometry.Terrain ? Geometry.Terrain->size() : 0;
+					Primitives += Geometry.BlockGridPages ? Geometry.BlockGridPages->size() : 0;
+					if (Primitives > MaximumRenderViewportPrimitives) throw std::length_error("Viewport generated geometry exceeds the primitive bound");
+					std::size_t Bytes = 0;
+					RenderMeshIdentity PreviousMesh{};
+					for (const auto &Mesh : Geometry.Meshes) {
+						if (!Mesh.Mesh.IsValid() || Mesh.Mesh <= PreviousMesh || !Mesh.Vertices || !Mesh.HasIndexData() ||
+							!Mesh.GetIndexCount() || Mesh.GetIndexCount() % 3 || !Mesh.AreIndicesInRange(Mesh.Vertices->size()) ||
+							Mesh.GetIndexCount() > MaximumRenderViewportMeshIndices - MeshIndices ||
+							Mesh.Vertices->size() > (MaximumRenderViewportGeometryBytes - Bytes) / sizeof(RenderVertex))
+							throw std::invalid_argument("Render publication contains invalid domain mesh geometry");
+						PreviousMesh = Mesh.Mesh;
+						MeshIndices += Mesh.GetIndexCount(); Bytes += Mesh.Vertices->size() * sizeof(RenderVertex);
+						if (Mesh.GetIndexBytes() > MaximumRenderViewportGeometryBytes - Bytes)
+							throw std::length_error("Render publication exceeds the domain viewport mesh byte bound");
+						Bytes += Mesh.GetIndexBytes();
+					}
+				}
 				ObjectId Previous;
 				for (const auto &Object : Scene->Objects) {
 					const auto &Visual = Object.Visual;
+					const bool Generated = Visual.Mesh && Scene->Geometry &&
+						std::ranges::binary_search(Scene->Geometry->Meshes, *Visual.Mesh, {}, &RenderMeshCreate::Mesh);
 					Primitives += Visual.Primitives ? Visual.Primitives->size() : 1;
 					if (Primitives > MaximumRenderViewportPrimitives || !IsValid(Visual.Item) ||
 						Visual.Item.Object <= Previous || !IsValid(Visual.Material) || !AreValid(Visual.Primitives) ||
-						(bool(Visual.Primitives) != bool(Visual.Mesh)))
+						(!Generated && (bool(Visual.Primitives) != bool(Visual.Mesh))))
 						throw std::invalid_argument("Render publication contains invalid viewport geometry");
 					Previous = Visual.Item.Object;
-					if (Visual.Primitives) for (const auto &Range : *Visual.Primitives) {
+					if (Visual.Primitives && !Generated) for (const auto &Range : *Visual.Primitives) {
 						MeshIndices += Range.IndexCount;
 						if (MeshIndices > MaximumRenderViewportMeshIndices)
 							throw std::length_error("Render publication exceeds the viewport index bound");
@@ -426,20 +482,15 @@ namespace gargantuan {
 			}
 		}
 
-		std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> CreatedMeshes;
-		CreatedMeshes.reserve(Publication.MeshCreates.size());
-		for (const auto &Create : Publication.MeshCreates) CreatedMeshes.insert(Create.Mesh);
-		std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> RemovedMeshes;
-		RemovedMeshes.reserve(Publication.MeshRemoves.size());
-		for (const auto &Remove : Publication.MeshRemoves) RemovedMeshes.insert(Remove.Mesh);
 		const auto MeshExistsAfterPublication = [&](const RenderMeshIdentity &Mesh) {
-			if (CreatedMeshes.contains(Mesh)) return true;
-			return !Publication.FullResync && Meshes.contains(Mesh) && !RemovedMeshes.contains(Mesh);
+			const auto Change = MeshChanges.Get(Mesh);
+			return Change == ResourceOperation::Create ||
+				(!Publication.FullResync && Change != ResourceOperation::Remove && Meshes.contains(Mesh));
 		};
 		const auto MeshIndexCountAfterPublication = [&](const RenderMeshIdentity &Mesh) -> std::optional<std::size_t> {
-			for (const auto &Create : Publication.MeshCreates) if (Create.Mesh == Mesh) return Create.Indices->size();
+			for (const auto &Create : Publication.MeshCreates) if (Create.Mesh == Mesh) return Create.GetIndexCount();
 			if (!Publication.FullResync) if (const auto Existing = Meshes.find(Mesh); Existing != Meshes.end() &&
-				!RemovedMeshes.contains(Mesh)) return Existing->second.IndexCount;
+				MeshChanges.Get(Mesh) != ResourceOperation::Remove) return Existing->second.IndexCount;
 			return std::nullopt;
 		};
 		const auto PrimitiveRangesFit = [&](const auto &Object) {
@@ -476,6 +527,23 @@ namespace gargantuan {
 			for (const auto &Draw : Terrain)
 				if (!MeshExistsAfterPublication(*Draw.Mesh))
 					throw std::invalid_argument("Render publication removes a bound terrain mesh");
+		}
+		std::vector<RenderProjectedObject> PreparedGridPages;
+		if (Publication.BlockGridDraws) {
+			if (Publication.BlockGridDraws->size() > MaximumRenderBlockGridPages)
+				throw std::length_error("Render publication exceeds the BlockGrid page limit");
+			RenderMeshIdentity Previous{};
+			for (const auto &Draw : *Publication.BlockGridDraws) {
+				if (!Draw.Mesh || Draw.Mesh->Domain != RenderMeshDomain::BlockGrid || !Draw.Mesh->IsValid() ||
+					*Draw.Mesh <= Previous || !IsValid(Draw.Item) || !IsValid(Draw.Material) ||
+					!AreValid(Draw.Primitives) || !PrimitiveRangesFit(Draw) || !MeshExistsAfterPublication(*Draw.Mesh))
+					throw std::invalid_argument("Render publication contains an invalid BlockGrid page");
+				Previous = *Draw.Mesh;
+				PreparedGridPages.push_back({Draw.Item, Draw.Mesh, Draw.Material, Draw.Visible, Draw.Primitives});
+			}
+		} else if (!Publication.FullResync) {
+			for (const auto &Draw : GridPages) if (!MeshExistsAfterPublication(*Draw.Mesh))
+				throw std::invalid_argument("Render publication removes a bound BlockGrid page");
 		}
 		const auto ObjectMeshAfterPublication = [&](ObjectId Object) -> std::optional<RenderMeshIdentity> {
 			for (const auto &Create : Publication.Creates)
@@ -617,7 +685,7 @@ namespace gargantuan {
 			!Publication.Removes.empty() || !Publication.MeshCreates.empty() || !Publication.MeshRemoves.empty() ||
 			!Publication.AnimationPoseRemoves.empty() || std::ranges::any_of(Publication.AnimationPoseUpdates,
 				[&](const RenderAnimationPoseUpdate &Update) { return !AnimationPoses.contains(Update.Object); }));
-		const bool InvalidateSceneEnvelope = Publication.FullResync || Publication.TerrainDraws || !Publication.Creates.empty() ||
+		const bool InvalidateSceneEnvelope = Publication.FullResync || Publication.TerrainDraws || Publication.BlockGridDraws || !Publication.Creates.empty() ||
 			!Publication.Updates.empty() || !Publication.Removes.empty() || !Publication.MeshCreates.empty() ||
 			!Publication.MeshVertexUpdates.empty() || !Publication.MeshRemoves.empty() ||
 			!Publication.AnimationPoseUpdates.empty() || !Publication.AnimationPoseRemoves.empty();
@@ -666,10 +734,10 @@ namespace gargantuan {
 		Meshes.reserve(Meshes.size() + Publication.MeshCreates.size());
 		for (const auto &Create : Publication.MeshCreates) {
 			Meshes.emplace(Create.Mesh, MeshEntry{Create.TopologyRevision, Create.VertexRevision,
-				Create.Vertices->size(), Create.Indices->size(), Create.Bounds, Create.SkinInfluences,
+				Create.Vertices->size(), Create.GetIndexCount(), Create.Bounds, Create.SkinInfluences,
 				Create.Skeleton, Create.SkeletonJointCount});
 			++Changes.MeshesCreated;
-			Changes.VertexUploadBytes += Create.Vertices->size() * sizeof(RenderVertex) + Create.Indices->size() * sizeof(std::uint32_t);
+			Changes.VertexUploadBytes += Create.Vertices->size() * sizeof(RenderVertex) + Create.GetIndexBytes();
 		}
 		for (const auto &Update : Publication.MeshVertexUpdates) {
 			auto &Existing = Meshes.at(Update.Mesh);
@@ -715,6 +783,7 @@ namespace gargantuan {
 		}
 		if (Publication.FullResync || Publication.Viewports) Viewports = Publication.Viewports;
 		if (Publication.FullResync || Publication.TerrainDraws) Terrain = std::move(PreparedTerrain);
+		if (Publication.FullResync || Publication.BlockGridDraws) GridPages = std::move(PreparedGridPages);
 		if (Publication.FullResync || Publication.EnvironmentChanged) ++Changes.EnvironmentsUpdated;
 		Frame = Publication.Frame;
 		VisualAttachmentsComplete = Publication.VisualAttachmentsComplete;
@@ -727,6 +796,14 @@ namespace gargantuan {
 	void RenderProjection::ApplyViewportScene(const RenderViewportScene &Scene, const RenderProjection &Resources) {
 		Clear();
 		Frame = {Scene.Width, Scene.Height, 1.0f, Scene.Camera};
+		if (Scene.Geometry) {
+			RenderPublication Geometry;
+			Geometry.Id = 1; Geometry.FullResync = true; Geometry.Frame = Frame;
+			Geometry.MeshCreates = Scene.Geometry->Meshes;
+			Geometry.TerrainDraws = Scene.Geometry->Terrain;
+			Geometry.BlockGridDraws = Scene.Geometry->BlockGridPages;
+			(void)Apply(Geometry);
+		}
 		Frame.Environment.AmbientColor = glm::vec3(0.45f);
 		Frame.Environment.SunDirection = glm::normalize(glm::vec3(-0.5f, 1.0f, 0.75f));
 		const auto Available = [&](const RenderMaterialState &Material) {
@@ -739,13 +816,17 @@ namespace gargantuan {
 			const auto &Visual = Object.Visual;
 			if (!Available(Visual.Material)) continue;
 			if (Visual.Mesh) {
-				const auto Mesh = Resources.Meshes.find(*Visual.Mesh);
-				if (Mesh == Resources.Meshes.end()) continue;
+				auto Mesh = Meshes.find(*Visual.Mesh);
+				if (Mesh == Meshes.end()) {
+					const auto Shared = Resources.Meshes.find(*Visual.Mesh);
+					if (Shared == Resources.Meshes.end()) continue;
+					Mesh = Meshes.emplace(Shared->first, Shared->second).first;
+				}
 				if (Visual.Primitives && (!std::ranges::all_of(*Visual.Primitives, [&](const auto &Primitive) {
 					return static_cast<std::uint64_t>(Primitive.FirstIndex) + Primitive.IndexCount <= Mesh->second.IndexCount &&
 						Available(Primitive.Material);
 				}))) continue;
-				Meshes.try_emplace(Mesh->first, Mesh->second);
+
 				if (Object.Pose && Mesh->second.Skeleton == Object.Pose->Palette.Skeleton &&
 					Mesh->second.SkeletonJointCount == Object.Pose->Palette.Entries->size())
 					AnimationPoses.insert_or_assign(Visual.Item.Object, *Object.Pose);
@@ -819,6 +900,7 @@ namespace gargantuan {
 		SceneEnvelopeQuietFrames = 0;
 		Entries.clear();
 		Terrain.clear();
+		GridPages.clear();
 		Meshes.clear();
 		Textures.clear();
 		AnimationPoses.clear();
@@ -836,7 +918,7 @@ namespace gargantuan {
 	}
 
 	RenderSceneEnvelopeResult RenderProjection::GetSceneEnvelope() const {
-		if (!Terrain.empty()) return {};
+		if (!Terrain.empty() || !GridPages.empty()) return {};
 		if (SceneEnvelopeValid) return {SceneEnvelope ? &*SceneEnvelope : nullptr};
 		if (SceneEnvelopeQuietFrames < 2) return {};
 		const auto Start = std::chrono::steady_clock::now();

@@ -22,7 +22,7 @@ namespace gargantuan {
 	class SDLShadowResources final {
 	  public:
 		void PrepareFrame(SDL_GPUDevice *Gpu, SDLFrameContext &Frame, SDLSpotShadowAtlas &Atlas);
-		void OnFrameSubmitted() { FallbackNeedsInitialization = false; }
+		void OnFrameSubmitted() { FallbackNeedsInitialization = false; LegacyFallbackNeedsInitialization = false; }
 		[[nodiscard]] bool EnsureDirectional(SDL_GPUDevice *Gpu, std::uint32_t Resolution) {
 			if (Directional && DirectionalResolution == Resolution) return true;
 			if (Resolution < 256 || Resolution > 4096) return false;
@@ -68,10 +68,13 @@ namespace gargantuan {
 			if (Directional) SDL_ReleaseGPUTexture(Gpu, Directional);
 			if (Local) SDL_ReleaseGPUTexture(Gpu, Local);
 			if (Fallback) SDL_ReleaseGPUTexture(Gpu, Fallback);
+			if (LegacyFallback) SDL_ReleaseGPUTexture(Gpu, LegacyFallback);
 			Directional = nullptr;
 			Local = nullptr;
 			Fallback = nullptr;
+			LegacyFallback = nullptr;
 			FallbackNeedsInitialization = true;
+			LegacyFallbackNeedsInitialization = true;
 			DirectionalResolution = 0;
 		}
 
@@ -88,7 +91,9 @@ namespace gargantuan {
 		SDL_GPUTexture *Directional = nullptr;
 		SDL_GPUTexture *Local = nullptr;
 		SDL_GPUTexture *Fallback = nullptr;
+		SDL_GPUTexture *LegacyFallback = nullptr;
 		bool FallbackNeedsInitialization = true;
+		bool LegacyFallbackNeedsInitialization = true;
 		std::uint32_t DirectionalResolution = 0;
 	};
 }

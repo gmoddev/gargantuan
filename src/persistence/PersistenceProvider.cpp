@@ -98,6 +98,7 @@ namespace gargantuan {
 			case PersistenceStatus::Busy: return "Busy";
 			case PersistenceStatus::StaleCursor: return "StaleCursor";
 			case PersistenceStatus::Consumed: return "Consumed";
+			case PersistenceStatus::StorageFull: return "StorageFull";
 		}
 		return "Unavailable";
 	}
@@ -162,7 +163,8 @@ namespace gargantuan {
 	}
 
 	bool IsPersistenceResultValid(const PersistenceRequest& Request, const PersistenceResult& Result) noexcept {
-		if (Result.Status < PersistenceStatus::Ok || Result.Status > PersistenceStatus::StaleCursor) return false;
+		if ((Result.Status < PersistenceStatus::Ok || Result.Status > PersistenceStatus::StaleCursor) &&
+			Result.Status != PersistenceStatus::StorageFull) return false;
 		if (Result.Status != PersistenceStatus::Ok)
 			return Result.Revision == 0 && !Result.Record && Result.Records.empty() && Result.Cursor.empty();
 		if (Request.Operation == PersistenceOperation::Query) {

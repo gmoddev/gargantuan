@@ -249,6 +249,7 @@ namespace gargantuan {
 			glm::vec4 EmissiveOcclusion;
 			glm::vec4 MaterialControls;
 			glm::vec4 ColorSamplerModes;
+			glm::vec4 TextureProjection;
 		};
 
 		struct WorldDraw {
@@ -543,7 +544,7 @@ namespace gargantuan {
 				const auto &Material = Projected.Primitives ? Projected.Primitives->front().Material : Projected.Material;
 				if (Material.OpacityMode != RenderOpacityMode::Opaque || Material.BaseColorTexture ||
 					Material.NormalTexture || Material.MetallicRoughnessTexture || Material.EmissiveTexture ||
-					Material.OcclusionTexture) {
+					Material.OcclusionTexture || Material.WorldTextureScale > 0.f) {
 					Flush();
 					if (Sampled) {
 						++Context.Metrics->InstanceSampleEligibilityChecks;
@@ -704,7 +705,7 @@ namespace gargantuan {
 					const SDL_GPUBufferBinding VertexBinding{.buffer = Draw.Mesh->VertexBuffer, .offset = 0};
 					const SDL_GPUBufferBinding IndexBinding{.buffer = Draw.Mesh->IndexBuffer, .offset = 0};
 					SDL_BindGPUVertexBuffers(Pass, 0, &VertexBinding, 1);
-					SDL_BindGPUIndexBuffer(Pass, &IndexBinding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+					SDL_BindGPUIndexBuffer(Pass, &IndexBinding, Draw.Mesh->IndexElementSize);
 					BoundMesh = Draw.Mesh;
 					if (Context.Metrics) ++Context.Metrics->WorldGeometryBindings;
 				}
@@ -787,6 +788,7 @@ namespace gargantuan {
 						ResolvedNativeSrgb[0] ? 1.0f : 0.0f, ResolvedNativeSrgb[3] ? 1.0f : 0.0f},
 					.ColorSamplerModes = {WrapMode(Material.TextureSamplers[0]), WrapMode(Material.TextureSamplers[3]),
 						FilterMode(Material.TextureSamplers[0]), FilterMode(Material.TextureSamplers[3])},
+					.TextureProjection = {Material.WorldTextureScale, 0.f, 0.f, 0.f},
 				};
 				SDL_PushGPUVertexUniformData(Context.Commands, 1, &Part, sizeof(PartUniforms));
 				SDL_DrawGPUIndexedPrimitives(Pass, IndexCount, 1, FirstIndex, 0, 0);
@@ -817,7 +819,7 @@ namespace gargantuan {
 				const SDL_GPUBufferBinding VertexBinding{.buffer = Batch.Mesh->VertexBuffer};
 				const SDL_GPUBufferBinding IndexBinding{.buffer = Batch.Mesh->IndexBuffer};
 				SDL_BindGPUVertexBuffers(Pass, 0, &VertexBinding, 1);
-				SDL_BindGPUIndexBuffer(Pass, &IndexBinding, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+				SDL_BindGPUIndexBuffer(Pass, &IndexBinding, Batch.Mesh->IndexElementSize);
 				if (Context.Metrics) ++Context.Metrics->WorldGeometryBindings;
 				const auto IdentityPalette = Context.SkinPalettes.Find({}, nullptr);
 				const std::array<SDL_GPUBuffer *, 3> Storage{
@@ -999,6 +1001,9 @@ namespace gargantuan {
 					VisitObject(Position++, Object, Projected, nullptr, nullptr, false);
 			}
 			for (const auto &Projected : Context.Projection.GetTerrainDraws())
+				VisitObject(InstanceActions.size(), Projected.Item.Object, Projected, nullptr,
+					Context.Projection.GetMeshBounds(*Projected.Mesh), true);
+			for (const auto &Projected : Context.Projection.GetBlockGridDraws())
 				VisitObject(InstanceActions.size(), Projected.Item.Object, Projected, nullptr,
 					Context.Projection.GetMeshBounds(*Projected.Mesh), true);
 			FlushOpaque();

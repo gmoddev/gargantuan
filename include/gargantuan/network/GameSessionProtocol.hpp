@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gargantuan/assets/AssetTypes.hpp"
+#include "gargantuan/network/GameAdmission.hpp"
 #include "gargantuan/network/Limits.hpp"
 #include "gargantuan/network/Sequence.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
@@ -20,6 +21,18 @@ namespace gargantuan::network {
 	inline constexpr std::uint16_t GameSessionProtocolVersion = 2;
 	inline constexpr std::uint16_t GameSessionDistributionProtocolVersion = 3;
 	inline constexpr std::uint16_t GameSessionTerrainProtocolVersion = 4;
+	inline constexpr std::uint16_t GameSessionSpatialProtocolVersion = 17;
+	inline constexpr std::uint16_t GameSessionManagedSpatialProtocolVersion = 18;
+	// Hosted identity with the current replication format. Historical hosted v2
+	// overlaps development v2 and uses an incompatible replication format.
+	inline constexpr std::uint16_t AuthenticatedGameSessionProtocolVersion = 19;
+	inline constexpr std::uint16_t AuthenticatedDistributionProtocolVersion = 20;
+	inline constexpr std::uint16_t AuthenticatedSpatialProtocolVersion = 21;
+	inline constexpr std::uint16_t AuthenticatedManagedSpatialProtocolVersion = 22;
+	[[nodiscard]] constexpr bool IsAuthenticatedGameSessionVersion(std::uint16_t Version) {
+		return Version == AuthenticatedGameSessionProtocolVersion || Version == AuthenticatedDistributionProtocolVersion ||
+			Version == AuthenticatedSpatialProtocolVersion || Version == AuthenticatedManagedSpatialProtocolVersion;
+	}
 	inline constexpr std::size_t MaximumGameSessionFrameBytes = 256;
 
 	enum class GameSessionMessageKind : std::uint8_t {
@@ -30,6 +43,7 @@ namespace gargantuan::network {
 
 	enum class SessionIdentityKind : std::uint8_t {
 		DevelopmentLocal = 1,
+		Authenticated = 2,
 	};
 
 	struct GameSessionClientHello {
@@ -37,6 +51,16 @@ namespace gargantuan::network {
 		NetworkLimits AdvertisedLimits;
 		AssetContentId TerrainBinding;
 		std::string RuntimeDistributionIdentity;
+		bool SpatialContent{};
+	};
+
+	struct GameSessionAuthenticatedClientHello {
+		std::uint64_t Nonce = 0;
+		NetworkLimits AdvertisedLimits;
+		std::array<std::byte, GameAdmissionProofBytes> Proof{};
+		std::string RuntimeDistributionIdentity;
+		AssetContentId TerrainBinding;
+		bool SpatialContent{};
 	};
 
 	struct GameSessionServerAccepted {
@@ -49,6 +73,9 @@ namespace gargantuan::network {
 		NetworkLimits NegotiatedLimits;
 		AssetContentId TerrainBinding;
 		std::string RuntimeDistributionIdentity;
+		bool SpatialContent{};
+		ObjectId AuthorizedSpatialRegion;
+		std::uint16_t Version = GameSessionProtocolVersion;
 	};
 
 	struct GameSessionClientReady {
@@ -56,9 +83,12 @@ namespace gargantuan::network {
 		ReplicationEpoch Replication;
 		ObjectId Player;
 		AssetContentId TerrainBinding;
+		bool SpatialContent{};
+		std::uint16_t Version = GameSessionProtocolVersion;
 	};
 
-	using GameSessionMessage = std::variant<GameSessionClientHello, GameSessionServerAccepted, GameSessionClientReady>;
+	using GameSessionMessage = std::variant<GameSessionClientHello, GameSessionAuthenticatedClientHello,
+		GameSessionServerAccepted, GameSessionClientReady>;
 
 	[[nodiscard]] bool IsGameSessionFrame(std::span<const std::byte> Bytes);
 	[[nodiscard]] bool IsGameSessionDistributionIdentity(std::string_view Value);

@@ -17,6 +17,7 @@ namespace gargantuan {
         struct TerrainMaterialBinding {
             MaterialId Id{};
             AssetId Asset;
+            float TextureScale{};
         };
 
         // Private renderer snapshot. IDs are terrain sample values; assets
@@ -27,9 +28,12 @@ namespace gargantuan {
             static constexpr std::size_t MaximumChunkMaterials = 4;
 
             // Resolve a complete opt-in snapshot from the current project
-            // catalog. This profile uses factors from opaque PBR materials.
+            // catalog. Zero-scale entries use factors; positive scales retain
+            // opaque PBR texture identities for world-space projection.
             [[nodiscard]] static std::expected<std::shared_ptr<const TerrainMaterialPalette>, EditStatus>
-            Resolve(const AssetService &Assets, std::span<const TerrainMaterialBinding> Bindings);
+            Resolve(AssetService &Assets, std::span<const TerrainMaterialBinding> Bindings);
+
+            [[nodiscard]] bool HasTexturedBindings() const noexcept { return Textured; }
 
             [[nodiscard]] std::uint8_t Find(MaterialId Id) const noexcept {
                 const auto Found = std::ranges::lower_bound(Entries, Id, {}, &Entry::Id);
@@ -52,11 +56,12 @@ namespace gargantuan {
             };
 
             std::vector<Entry> Entries;
+            bool Textured{};
         };
 
         // Read the ordinary serialized Workspace attribute once during startup.
         // A null palette selects the built-in tint.
         [[nodiscard]] std::expected<std::shared_ptr<const TerrainMaterialPalette>, EditStatus>
-        ResolveTerrainMaterialBindings(const Workspace &World, const AssetService &Assets);
+        ResolveTerrainMaterialBindings(const Workspace &World, AssetService &Assets);
     }
 }

@@ -1,4 +1,6 @@
 #include "gargantuan/network/ReplicaApplier.hpp"
+#include "gargantuan/network/SpatialTransferProtection.hpp"
+#include "ReplicaNotifications.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 #include "../runtime/SnapshotValidation.hpp"
 
@@ -140,6 +142,13 @@ namespace gargantuan::network {
 					Referenced = Receiver.Resolve(Reference->Object);
 					if (!Referenced) throw std::invalid_argument("Replica reference is not materialized");
 				}
+				// A bilateral transfer may have already applied the exact durable assignment.
+				if (Update.PropertyName == "SpatialRegion" && Property->ReadObjectReference &&
+					Property->ReadObjectReference(InstanceValue.get()) == Referenced) {
+					const auto Realm = InstanceValue->GetDataModel();
+					const auto Protection = Realm ? Realm->GetSpatialTransferProtection() : nullptr;
+					if (Protection && Protection->Controls(*InstanceValue)) return;
+				}
 				if (!runtime_detail::ReplicaCharacterProjection::TryWrite(*InstanceValue, Update.PropertyName, Referenced))
 					Property->WriteObjectReference(InstanceValue.get(), Referenced);
 				return;
@@ -153,6 +162,12 @@ namespace gargantuan::network {
 				if (!Item) throw std::invalid_argument("Replica enum item is unknown");
 				Property->WriteEnumValue(InstanceValue.get(), Item->Value);
 				return;
+			}
+			if ((Update.PropertyName == "CFrame" || Update.PropertyName == "Position") && Property->Read) {
+				const auto Realm = InstanceValue->GetDataModel();
+				const auto Protection = Realm ? Realm->GetSpatialTransferProtection() : nullptr;
+				if (Protection && Protection->Controls(*InstanceValue) &&
+					EncodeNativeWireValue(Property->Read(InstanceValue.get())) == Update.Value) return;
 			}
 			auto Native = DecodeNativeWireValue(Update.Value);
 			if (!Native ||
@@ -245,7 +260,9 @@ namespace gargantuan::network {
 			})) {
 			auto Encoded = EncodeReplicationFrame(Frame);
 			if (!Encoded) return {ReplicaApplyStatus::MalformedFrame, 0, Encoded.error().Format()};
-			return ApplyBytes(*Encoded);
+			auto Decoded = DecodeReplicationFrame(*Encoded);
+			if (!Decoded) return {ReplicaApplyStatus::MalformedFrame, 0, Decoded.error().Format()};
+			return ApplyFrame(*Decoded, Prepare);
 		}
 		if (!Frame.IsValid()) return {ReplicaApplyStatus::MalformedFrame, 0, "Replication frame is invalid"};
 		if (Frame.Kind == ReplicationMessageKind::Baseline) {
@@ -592,6 +609,17 @@ namespace gargantuan::network {
 				++Metrics.RejectedInvalidReferences;
 			return {ReplicaApplyStatus::SemanticRejection, 0, Message};
 		}
+	}
+
+	ReplicaApplyResult ReplicaApplier::ApplyFrameWithDeferredSignals(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
+		ScopedSignalDeferral Signals;
+		auto Result = ApplyFrame(Frame, Prepare);
+		if (!Result.Succeeded()) return Result;
+
+		ScopedChangeJournalSuppression SuppressReplicaJournal(Receiver.Root ? Receiver.Root->GetObjectId() : ObjectId{});
+		if (!detail::DispatchReplicaNotifications(Signals, "structural publication"))
+			return {ReplicaApplyStatus::CommittedObserverFailure, Result.AppliedOperations, detail::CommittedObserverFailureMessage};
+		return Result;
 	}
 
 	void ReplicaApplier::Reset() {

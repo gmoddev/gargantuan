@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 
 namespace gargantuan::terrain::test {
@@ -109,7 +110,8 @@ namespace gargantuan::terrain::test {
 
         inline EditorViewportFrame Measure(SDLRenderer &Runtime, const std::filesystem::path &Output,
             bool Cave, const std::array<ChunkPublicationCandidate, 2> &Chunks,
-            const std::shared_ptr<const TerrainMaterialPalette> &Palette, TerrainMaterialRenderMode Mode) {
+            const std::shared_ptr<const TerrainMaterialPalette> &Palette, TerrainMaterialRenderMode Mode,
+            std::span<const RenderTextureCreate> Textures = {}) {
             const auto Configuration = Frame(Cave);
             constexpr std::size_t Repetitions = 15;
             std::array<std::int64_t, Repetitions> CpuTimes{};
@@ -119,6 +121,7 @@ namespace gargantuan::terrain::test {
                 RenderStage Stage({29, 4}, Palette, Mode);
                 RenderProjection Projection;
                 auto Publication = Publish(Configuration, 1);
+                Publication->TextureCreates.assign(Textures.begin(), Textures.end());
                 const auto Begin = Clock::now();
                 Stage.Stage({}, Chunks).value()->Install(1);
                 const auto State = Stage.Capture();
@@ -167,7 +170,7 @@ namespace gargantuan::terrain::test {
     }
 
     inline void RunTerrainMaterialProbe(const std::filesystem::path &Output,
-        const std::shared_ptr<const TerrainMaterialPalette> &Palette) {
+        const std::shared_ptr<const TerrainMaterialPalette> &Palette, std::span<const RenderTextureCreate> Textures = {}) {
         using namespace materialprobe;
         Require(std::filesystem::is_directory(Output), "material probe requires an existing output directory");
         Video Context;
@@ -181,11 +184,11 @@ namespace gargantuan::terrain::test {
             const std::array Chunks{ChunkPublicationCandidate{West, MakeTerrain(West, Cave), {}, true},
                 ChunkPublicationCandidate{East, MakeTerrain(East, Cave), {}, true}};
             const std::string Name = Cave ? "Cave" : "Rolling";
-            const auto Tint = Measure(Runtime, Output / (Name + "-Tint.ppm"), Cave, Chunks, {}, TerrainMaterialRenderMode::Tint);
+            const auto Tint = Measure(Runtime, Output / (Name + "-Tint.ppm"), Cave, Chunks, {}, TerrainMaterialRenderMode::Tint, Textures);
             const auto ProjectTint = Measure(Runtime, Output / (Name + "-ProjectTint.ppm"), Cave, Chunks, Palette,
-                TerrainMaterialRenderMode::Tint);
+                TerrainMaterialRenderMode::Tint, Textures);
             const auto Pbr = Measure(Runtime, Output / (Name + "-PrimitivePbr.ppm"), Cave, Chunks, Palette,
-                TerrainMaterialRenderMode::PrimitivePbr);
+                TerrainMaterialRenderMode::PrimitivePbr, Textures);
             Require(Tint.RgbPixels != ProjectTint.RgbPixels && ProjectTint.RgbPixels != Pbr.RgbPixels,
                 "material probe rendered tints and PBR factors visibly change output");
         }

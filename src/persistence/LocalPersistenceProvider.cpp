@@ -1,4 +1,5 @@
 #include "gargantuan/persistence/LocalPersistenceProvider.hpp"
+#include "gargantuan/filesystem/Paths.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -319,7 +320,8 @@ namespace gargantuan {
 
 #if defined(GARGANTUAN_WITH_LOCAL_SQLITE) && GARGANTUAN_WITH_LOCAL_SQLITE
 		constexpr int LocalApplicationId = 0x47445331; // GDS1
-		constexpr int LocalSchemaVersion = 1;
+		constexpr char CreateReceipts[] =
+			"CREATE TABLE receipts (slot INTEGER PRIMARY KEY CHECK (slot BETWEEN 0 AND 63), request TEXT NOT NULL) STRICT";
 		constexpr int FilePageSize = 4096;
 		constexpr int FilePageCeiling = 32'768;
 		constexpr auto FileByteCeiling = static_cast<std::uintmax_t>(FilePageSize) * FilePageCeiling;
@@ -434,15 +436,15 @@ namespace gargantuan {
 			if (const auto Interrupted = Context.Interruption()) return *Interrupted;
 			switch (Code & 0xff) {
 			case SQLITE_BUSY:
-			case SQLITE_LOCKED:
-			case SQLITE_FULL: return PersistenceStatus::Busy;
+			case SQLITE_LOCKED: return PersistenceStatus::Busy;
+			case SQLITE_FULL: return PersistenceStatus::StorageFull;
 			default: return PersistenceStatus::Unavailable;
 			}
 		}
 
 		bool SafePath(const std::filesystem::path& Path, bool Directory, bool& Exists) {
 			std::error_code Error;
-			const auto File = std::filesystem::symlink_status(Path, Error);
+			const auto File = std::filesystem::symlink_status(Paths::GetNativePath(Path), Error);
 			Exists = std::filesystem::exists(File);
 			if (!Exists) {
 				return !Directory && (File.type() == std::filesystem::file_type::not_found)
@@ -451,7 +453,7 @@ namespace gargantuan {
 			if (Error || (Directory ? !std::filesystem::is_directory(File) : !std::filesystem::is_regular_file(File)))
 				return false;
 #if defined(_WIN32)
-			const DWORD Attributes = GetFileAttributesW(Path.c_str());
+			const DWORD Attributes = GetFileAttributesW(Paths::GetNativePath(Path).c_str());
 			if (Attributes == INVALID_FILE_ATTRIBUTES) {
 				// A writer can remove its journal while a second handle opens.
 				const DWORD NativeError = GetLastError();
@@ -475,14 +477,14 @@ namespace gargantuan {
 			if (!SafePath(Path, false, Exists)) return false;
 			if (Exists) {
 				std::error_code Error;
-				if (std::filesystem::file_size(Path, Error) > FileByteCeiling || Error) return false;
+				if (std::filesystem::file_size(Paths::GetNativePath(Path), Error) > FileByteCeiling || Error) return false;
 			}
 			auto Journal = Path;
 			Journal += "-journal";
 			if (!SafePath(Journal, false, EntryExists)) return false;
 			if (EntryExists) {
 				std::error_code Error;
-				const auto Bytes = std::filesystem::file_size(Journal, Error);
+				const auto Bytes = std::filesystem::file_size(Paths::GetNativePath(Journal), Error);
 				if (Error != std::errc::no_such_file_or_directory && (Error || Bytes > 2 * FileByteCeiling)) return false;
 			}
 			// This format uses the rollback journal exclusively.
@@ -527,9 +529,11 @@ namespace gargantuan {
 		}
 
 		bool VerifyDatabase(sqlite3* Database, const DurableLocalPersistenceConfiguration& Configuration) {
-			if (SqlInteger(Database, "PRAGMA user_version") != LocalSchemaVersion) return false;
+			const auto Version = SqlInteger(Database, "PRAGMA user_version");
+			if (Version != 1 && Version != 2) return false;
 			const SqlStatement Schema(Database, "SELECT sql FROM sqlite_schema ORDER BY name");
 			if (Schema.Step() != SQLITE_ROW || Schema.Text(0) != CreateProfile
+				|| (Version == 2 && (Schema.Step() != SQLITE_ROW || Schema.Text(0) != CreateReceipts))
 				|| Schema.Step() != SQLITE_ROW || Schema.Text(0) != CreateRecords || Schema.Step() != SQLITE_DONE)
 				return false;
 			const SqlStatement Profile(Database, "SELECT identity, maximum_records, maximum_payload_bytes FROM profile WHERE id=1");
@@ -557,11 +561,16 @@ namespace gargantuan {
 		PersistenceStatus OpenCheckedDatabase(SqlDatabase& Opened, const DurableLocalPersistenceConfiguration& Configuration,
 			const std::filesystem::path& Location, bool MayInitialize, const Execution& Context) {
 			if (const auto Interrupted = Context.Interruption()) return *Interrupted;
-			const auto Path = Location.u8string();
+			const auto Path = Paths::GetNativePath(Location).u8string();
 			sqlite3* RawDatabase = nullptr;
 			const int Flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW
 				| (MayInitialize ? SQLITE_OPEN_CREATE : 0);
-			const int OpenCode = sqlite3_open_v2(reinterpret_cast<const char*>(Path.c_str()), &RawDatabase, Flags, nullptr);
+			const char *Vfs = nullptr;
+#if defined(_WIN32)
+			// Same locking/durability as win32; only its pathname bound differs.
+			if (sqlite3_vfs_find("win32-longpath")) Vfs = "win32-longpath";
+#endif
+			const int OpenCode = sqlite3_open_v2(reinterpret_cast<const char*>(Path.c_str()), &RawDatabase, Flags, Vfs);
 			SqlDatabase Candidate(RawDatabase);
 			if (OpenCode != SQLITE_OK) return SqlFailure(OpenCode, Context);
 			const SqlCancellation Cancellation(RawDatabase, Context);
@@ -590,8 +599,13 @@ namespace gargantuan {
 			} else if (AppId != LocalApplicationId) {
 				return SqlFailure(sqlite3_errcode(RawDatabase), Context);
 			}
-			if (!VerifyDatabase(RawDatabase, Configuration))
-				return SqlFailure(sqlite3_errcode(RawDatabase), Context);
+			if (!VerifyDatabase(RawDatabase, Configuration)) return PersistenceStatus::Unavailable;
+			if (Configuration.RecordWorldWrites && SqlInteger(RawDatabase, "PRAGMA user_version") == 1) {
+				// Upgrade a verified v1 slot and its receipt schema in this opening transaction.
+				if (SqlExec(RawDatabase, CreateReceipts) != SQLITE_OK ||
+					SqlExec(RawDatabase, "PRAGMA user_version=2") != SQLITE_OK)
+					return SqlFailure(sqlite3_errcode(RawDatabase), Context);
+			}
 			if (const auto Interrupted = Context.Interruption()) return *Interrupted;
 			const int Commit = Initialize.Commit();
 			if (Commit != SQLITE_OK) return SqlFailure(Commit, Context);
@@ -603,7 +617,7 @@ namespace gargantuan {
 
 		DatabasePublication PublishDatabase(const std::filesystem::path& Staging, const std::filesystem::path& Destination) {
 #if defined(_WIN32)
-			if (MoveFileExW(Staging.c_str(), Destination.c_str(), MOVEFILE_WRITE_THROUGH) != 0)
+			if (MoveFileExW(Paths::GetNativePath(Staging).c_str(), Paths::GetNativePath(Destination).c_str(), MOVEFILE_WRITE_THROUGH) != 0)
 				return DatabasePublication::Published;
 			const auto Error = GetLastError();
 			if (Error == ERROR_SHARING_VIOLATION || Error == ERROR_LOCK_VIOLATION) return DatabasePublication::Locked;
@@ -671,7 +685,7 @@ namespace gargantuan {
 		}
 
 		PersistenceResult DurableMutation(sqlite3* Database, const PersistenceRequest& Request, const Execution& Context,
-			const LocalPersistenceLimits& Limits, const PersistenceBytes& Encoded) {
+			const LocalPersistenceLimits& Limits, const PersistenceBytes& Encoded, bool RecordReceipt) {
 			const SqlTransaction Transaction(Database);
 			if (Transaction.BeginCode() != SQLITE_OK) return Status(SqlFailure(Transaction.BeginCode(), Context));
 			std::optional<RecordMetadata> Existing;
@@ -713,14 +727,22 @@ namespace gargantuan {
 				if (Updated != SQLITE_DONE) return Status(SqlFailure(Updated, Context));
 			}
 			if (const auto Interrupted = Context.Interruption()) return Status(*Interrupted);
+			if (RecordReceipt && !Request.RequestId.empty()) {
+				SqlStatement Receipt(Database, "INSERT OR REPLACE INTO receipts VALUES (?1, ?2)");
+				Receipt.BindInteger(1, Usage->Revision % 64);
+				Receipt.BindText(2, Request.RequestId);
+				const int Written = Receipt.Step();
+				if (Written != SQLITE_DONE) return Status(SqlFailure(Written, Context));
+			}
 			const int Committed = Transaction.Commit();
 			if (Committed == SQLITE_OK) return MutationResult(Usage->Revision);
-			if (((Committed & 0xff) == SQLITE_BUSY || (Committed & 0xff) == SQLITE_LOCKED) && !sqlite3_get_autocommit(Database))
+			const int Primary = Committed & 0xff;
+			if ((Primary == SQLITE_BUSY || Primary == SQLITE_LOCKED || Primary == SQLITE_FULL) && !sqlite3_get_autocommit(Database))
 				return Status(SqlFailure(Committed, Context));
 			return Status(PersistenceStatus::UnknownOutcome);
 		}
 
-		class DurableLocalPersistenceProvider final : public IPersistenceProvider {
+		class DurableLocalPersistenceProvider final : public IPersistenceProvider, public ILocalMutationReceipts {
 		public:
 			explicit DurableLocalPersistenceProvider(DurableLocalPersistenceConfiguration Configuration)
 				: Configuration(std::move(Configuration)) {}
@@ -741,7 +763,18 @@ namespace gargantuan {
 				if (const auto Interrupted = Context.Interruption()) return Status(*Interrupted);
 				const SqlCancellation Cancellation(Database.get(), Context);
 				if (Request.Operation == PersistenceOperation::Get) return DurableGet(Database.get(), Request, Context);
-				return DurableMutation(Database.get(), Request, Context, Configuration.Limits, Encoded);
+				return DurableMutation(Database.get(), Request, Context, Configuration.Limits, Encoded, Configuration.RecordWorldWrites);
+			}
+
+			PersistenceStatus ReadCommitReceipt(const std::string& RequestId, PersistenceClock::time_point Deadline) override {
+				const Execution Context{{}, Deadline};
+				auto Guard = Context.Lock(Mutex);
+				if (Context.Interruption() || !Configuration.RecordWorldWrites || !Database || RequestId.empty())
+					return PersistenceStatus::UnknownOutcome;
+				const SqlCancellation Cancellation(Database.get(), Context);
+				SqlStatement Read(Database.get(), "SELECT 1 FROM receipts WHERE request=?1 LIMIT 1");
+				Read.BindText(1, RequestId);
+				return Read.Step() == SQLITE_ROW ? PersistenceStatus::Ok : PersistenceStatus::UnknownOutcome;
 			}
 
 		private:
@@ -762,6 +795,58 @@ namespace gargantuan {
 		return true;
 #else
 		return false;
+#endif
+	}
+
+	PersistenceStatus CopyDurableLocalPersistence(const DurableLocalPersistenceConfiguration &Source,
+		const std::filesystem::path &Destination, PersistenceClock::time_point Deadline, std::stop_token Stop) {
+#if defined(GARGANTUAN_WITH_LOCAL_SQLITE) && GARGANTUAN_WITH_LOCAL_SQLITE
+		const Execution Context{Stop, Deadline};
+		if (!MakeDurableLocalPersistenceProvider(Source) || !Destination.is_absolute() ||
+			Destination.parent_path() != Source.Path.parent_path() || Destination == Source.Path) return PersistenceStatus::Invalid;
+		bool Exists = false;
+		if (!ValidatePath(Destination, Exists)) return PersistenceStatus::Denied;
+		if (Exists) return PersistenceStatus::Conflict;
+		auto Staging = Destination;
+		Staging += ".migration";
+		if (!ValidatePath(Staging, Exists)) return PersistenceStatus::Denied;
+		if (Exists) return PersistenceStatus::UnknownOutcome;
+		SqlDatabase Original;
+		auto ReadConfiguration = Source;
+		ReadConfiguration.CreateIfMissing = false;
+		ReadConfiguration.RecordWorldWrites = false;
+		const auto Opened = OpenDatabase(Original, ReadConfiguration, Context);
+		if (Opened != PersistenceStatus::Ok) return Opened;
+		const auto Encoded = Paths::GetNativePath(Staging).u8string();
+		sqlite3 *Raw = nullptr;
+		const char *Vfs = nullptr;
+#if defined(_WIN32)
+		if (sqlite3_vfs_find("win32-longpath")) Vfs = "win32-longpath";
+#endif
+		const int OpenCode = sqlite3_open_v2(reinterpret_cast<const char *>(Encoded.c_str()), &Raw,
+			SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_NOFOLLOW, Vfs);
+		SqlDatabase Candidate(Raw);
+		if (OpenCode != SQLITE_OK) return SqlFailure(OpenCode, Context);
+		{
+			const SqlCancellation Cancellation(Raw, Context);
+			if (SqlExec(Raw, "PRAGMA synchronous=EXTRA; PRAGMA journal_mode=DELETE") != SQLITE_OK)
+				return SqlFailure(sqlite3_errcode(Raw), Context);
+			auto *Backup = sqlite3_backup_init(Raw, "main", Original.get(), "main");
+			if (!Backup) return SqlFailure(sqlite3_errcode(Raw), Context);
+			int Result = SQLITE_OK;
+			while (Result == SQLITE_OK && !Context.Interruption()) Result = sqlite3_backup_step(Backup, 128);
+			const int Finished = sqlite3_backup_finish(Backup);
+			if (const auto Interrupted = Context.Interruption()) return *Interrupted;
+			if (Result != SQLITE_DONE || Finished != SQLITE_OK)
+				return SqlFailure(Result != SQLITE_DONE ? Result : Finished, Context);
+			if (!VerifyDatabase(Raw, ReadConfiguration)) return PersistenceStatus::Invalid;
+		}
+		Candidate.reset();
+		const auto Published = PublishDatabase(Staging, Destination);
+		return Published == DatabasePublication::Published ? PersistenceStatus::Ok : PersistenceStatus::UnknownOutcome;
+#else
+		(void)Source; (void)Destination; (void)Deadline; (void)Stop;
+		return PersistenceStatus::Unsupported;
 #endif
 	}
 

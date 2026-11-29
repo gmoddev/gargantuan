@@ -170,9 +170,15 @@ stereo 2D preserves channels. Linear interpolation resamples canonical PCM at
 Final accumulation clamps to `[-1, 1]`.
 
 Looping wraps the fractional frame position with `fmod` at the clip frame count.
-The backend target queue is 1,024 frames; one Engine step may submit at most
-four fixed 256-frame blocks, so neither loops nor slow runtime frames create an
-unbounded command or buffer queue.
+The normal backend target is 1,024 frames, in fixed 256-frame mix blocks. The
+runtime observes monotonic pump intervals and retains a decaying upper envelope
+with 25% headroom when slower presentation opportunities need more buffered
+audio. The queue stays below 8,192 frames (about 171 ms at 48 kHz), and a pump
+submits at most 32 blocks. Idle and held transitions reset the cadence estimate.
+This keeps low frame caps from starving a 21 ms queue without unbounded catch-up
+or moving DataModel reads onto the device callback. Already queued samples can
+delay audible gain changes by that bounded queue; physical output latency is
+not established by the rendered PCM tests.
 
 There are exactly 256 simultaneous admitted voices per AudioRuntime. Admission
 is deterministic by Sound `ObjectId` reconciliation order. At the limit the
@@ -189,6 +195,15 @@ to set master and category gain and mute. Main-only native access requires an
 attached runtime and the relevant read or mutate capability. Trusted Core and
 Client domains can use the controls. A dedicated server or authoring world has
 no attached mixer and ordinary service discovery cannot create one.
+
+The standalone application's separate AudioRuntime is attached to its concrete
+AudioMixService before entry bootstrap, so menu code can discover the service
+before playing authored Sounds. Application profile music gains distinguish
+menu and gameplay at the PCM boundary; see
+[native player settings](NativePlayerSettings.md). The
+[installed audio fixture](../../tests/StandalonePackageAudio.md) measures those
+public controls with actual SDL disk output and preserves pause/resume/retire
+source-isolation checks. Its source does not establish executed qualification.
 
 Master and category gains accept finite numbers in `[0, 1]`. Gains start at
 `1` and mute flags start at `false`. A mute flag suppresses the effective gain

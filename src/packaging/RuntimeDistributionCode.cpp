@@ -113,24 +113,61 @@ namespace gargantuan::runtime_distribution {
 	}
 
 	Json EncodeMetadata(const Metadata &Value) {
-		return {
+		Json Result = {
 			{"Version", 1u}, {"Target", GetRuntimeDistributionName(Value.Target)},
 			{"PublisherId", Value.PublisherId}, {"SigningKeyId", Value.SigningKeyId},
 			{"ReleaseId", Value.ReleaseId}, {"KeyAccess", GetRuntimeDistributionName(Value.KeyAccess)},
 			{"ContentKeyId", Value.ContentKeyId}, {"Compiler", Value.Compiler}, {"ScriptCatalog", CodeCatalogPath},
 			{"ClientCodeIdentity", Value.ClientCodeIdentity},
 		};
+		if (Value.SpatialContent) {
+			Result["Version"] = 2u;
+			Result["SpatialContent"] = "BlockGrid1";
+			if (!Value.SharedGridAssets.empty()) Result["SharedGridAssets"] = Value.SharedGridAssets;
+			if (!Value.WorkspaceTerrainManifest.empty())
+				Result["WorkspaceTerrain"] = {{"Manifest",Value.WorkspaceTerrainManifest},{"SpacingShift",Value.WorkspaceTerrainSpacingShift}};
+		}
+		return Result;
 	}
 
 	Metadata DecodeMetadata(const Json &Value) {
-		if (!Value.is_object() || Value.size() != 10 || Value.value("Version", 0u) != 1 ||
+		const bool Spatial = Value.is_object() && Value.value("Version", 0u) == 2;
+		const bool Terrain = Spatial && Value.contains("WorkspaceTerrain");
+		const bool Shared = Spatial && Value.contains("SharedGridAssets");
+		if (!Value.is_object() || Value.size() != (Spatial ? (11u + unsigned(Terrain) + unsigned(Shared)) : 10u) ||
+			(!Spatial && Value.value("Version", 0u) != 1) || (Spatial && String(Value,"SpatialContent") != "BlockGrid1") ||
 			String(Value, "ScriptCatalog") != CodeCatalogPath)
 			Reject("InvalidPolicy", "Runtime distribution manifest metadata is unsupported.");
 		Metadata Result;
+		Result.SpatialContent = Spatial;
+		if (Shared) {
+			const auto &Pins = Value.at("SharedGridAssets");
+			if (!Pins.is_object() || Pins.empty() || Pins.size() > AssetLimits::MaximumCatalogRecords)
+				Reject("InvalidPolicy","Shared grid asset pins exceed the package bound.");
+			for (const auto &[Key, Digest] : Pins.items()) {
+				const auto Id = AssetId::Parse(Key);
+				const auto Hash = Digest.is_string() ? AssetContentId::Parse(Digest.get_ref<const std::string &>()) : std::nullopt;
+				if (!Id || !Id->IsValid() || Id->ToString()!=Key || !Hash || !Hash->IsValid() || Hash->ToString()!=Digest.get<std::string>())
+					Reject("InvalidPolicy","Shared grid asset pins are invalid.");
+				Result.SharedGridAssets.emplace(Key, Hash->ToString());
+			}
+		}
+		if (Terrain) {
+			const auto &Pin = Value.at("WorkspaceTerrain");
+			if (!Pin.is_object() || Pin.size()!=2 || !Pin.contains("SpacingShift") || !Pin["SpacingShift"].is_number_integer())
+				Reject("InvalidPolicy","The spatial terrain binding is malformed.");
+			Result.WorkspaceTerrainManifest = String(Pin,"Manifest");
+			const auto Spacing=Pin["SpacingShift"].get<double>();
+			if (!AssetContentId::Parse(Result.WorkspaceTerrainManifest) || Spacing < -1 || Spacing > 1)
+				Reject("InvalidPolicy","The spatial terrain binding is outside the supported grid profile.");
+			Result.WorkspaceTerrainSpacingShift=static_cast<int>(Spacing);
+		}
 		const auto Target = String(Value, "Target");
 		if (Target == "DistributedPlayer") Result.Target = RuntimeDistributionTarget::DistributedPlayer;
 		else if (Target == "DedicatedServer") Result.Target = RuntimeDistributionTarget::DedicatedServer;
 		else if (Target != "OfflinePlayer") Reject("InvalidPolicy", "Runtime distribution target is unsupported.");
+		if (Spatial && Result.Target == RuntimeDistributionTarget::OfflinePlayer)
+			Reject("InvalidPolicy", "Spatial delivery requires a multiplayer target.");
 		const auto KeyAccess = String(Value, "KeyAccess");
 		if (KeyAccess == "LocalProvisioned") Result.KeyAccess = RuntimeDistributionKeyAccess::LocalProvisioned;
 		else if (KeyAccess == "HostProvisioned") Result.KeyAccess = RuntimeDistributionKeyAccess::HostProvisioned;

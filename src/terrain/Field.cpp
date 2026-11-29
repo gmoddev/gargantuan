@@ -243,6 +243,9 @@ namespace gargantuan::terrain {
             case FieldError::UncapturedDependency: return "Terrain snapshot does not include the required chunk";
             case FieldError::DuplicateSample: return "Terrain batch writes one sample more than once";
             case FieldError::LimitExceeded: return "Terrain operation exceeds its configured budget";
+            case FieldError::OwnedBytesExceeded: return "Terrain owned field byte capacity exceeded";
+            case FieldError::DirectoryEntriesExceeded: return "Terrain field directory entry capacity exceeded";
+            case FieldError::PreparedBytesExceeded: return "Terrain prepared field byte capacity exceeded";
             case FieldError::OutOfMemory: return "Terrain operation could not reserve memory";
             case FieldError::StaleDependency: return "Terrain dependencies changed before commit";
             case FieldError::WrongField: return "Terrain candidate belongs to a different field lifetime";
@@ -535,7 +538,7 @@ namespace gargantuan::terrain {
                 if (BrickBytes == 0) Modified.reset();
                 const auto Bytes = DirectoryRecordBytes + (Modified ? Modified->Bytes : 0);
                 if (Bytes > MaximumPreparedBytes - Result.ReservedBytes)
-                    return std::unexpected(FieldError::LimitExceeded);
+                    return std::unexpected(FieldError::PreparedBytesExceeded);
                 Result.ReservedBytes += Bytes;
                 Target->second.Data = std::move(Modified);
                 Result.Changes.push_back(Change);
@@ -620,20 +623,21 @@ namespace gargantuan::terrain {
             for (const auto &Change : Candidate.Changes) {
                 const auto &Next = *Preview.Find(Change.Key);
                 if (!Directory.contains(Change.Key)) {
-                    if (NextStats.Entries == Limits.DirectoryEntries ||
-                        DirectoryRecordBytes > Limits.OwnedBytes - NextStats.OwnedBytes)
-                        return std::unexpected(FieldError::LimitExceeded);
+                    if (NextStats.Entries == Limits.DirectoryEntries)
+                        return std::unexpected(FieldError::DirectoryEntriesExceeded);
+                    if (DirectoryRecordBytes > Limits.OwnedBytes - NextStats.OwnedBytes)
+                        return std::unexpected(FieldError::OwnedBytesExceeded);
                     ++NextStats.Entries;
                     NextStats.OwnedBytes += DirectoryRecordBytes;
                     NewNodes.emplace(Change.Key, Next);
                 }
                 if (GetBytes(Next) > Limits.OwnedBytes - NextStats.OwnedBytes)
-                    return std::unexpected(FieldError::LimitExceeded);
+                    return std::unexpected(FieldError::OwnedBytesExceeded);
                 NextStats.OwnedBytes += GetBytes(Next);
                 NextStats.MaterializedPages += Next.Data != nullptr;
                 if (!Next.Data) {
                     if (EmptyIndexBytes > Limits.OwnedBytes - NextStats.OwnedBytes)
-                        return std::unexpected(FieldError::LimitExceeded);
+                        return std::unexpected(FieldError::OwnedBytesExceeded);
                     NextStats.OwnedBytes += EmptyIndexBytes;
                     if (!EmptyEntries.contains(Change.Key)) NewEmptyEntries.insert(Change.Key);
                 }

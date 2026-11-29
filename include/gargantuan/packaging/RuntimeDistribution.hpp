@@ -1,4 +1,5 @@
 #pragma once
+#include "gargantuan/blockgrid/AssetAudience.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -50,6 +51,10 @@ namespace gargantuan {
 		std::string PolicySha256;
 		std::string ClientCodeIdentity;
 		std::string SessionIdentity;
+		bool SpatialContent{};
+		blockgrid::SharedAssetPins SharedGridAssets;
+		std::string WorkspaceTerrainManifest;
+		int WorkspaceTerrainSpacingShift{};
 	};
 
 	[[nodiscard]] RuntimeDistributionRequest ParseRuntimeDistributionRequest(std::string_view Json);

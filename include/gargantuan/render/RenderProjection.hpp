@@ -97,6 +97,7 @@ namespace gargantuan {
 		}
 		[[nodiscard]] const std::unordered_map<ObjectId, RenderProjectedObject> &GetObjects() const { return Entries; }
 		[[nodiscard]] const std::vector<RenderProjectedObject> &GetTerrainDraws() const { return Terrain; }
+		[[nodiscard]] const std::vector<RenderProjectedObject> &GetBlockGridDraws() const { return GridPages; }
 		// Mirrors GetObjects() iteration exactly until a structural publication changes it.
 		[[nodiscard]] const std::vector<RenderProjectedTraversal> &GetCompactTraversal() const;
 		[[nodiscard]] RenderSceneEnvelopeResult GetSceneEnvelope() const;
@@ -105,6 +106,7 @@ namespace gargantuan {
 	  private:
 		std::unordered_map<ObjectId, RenderProjectedObject> Entries;
 		std::vector<RenderProjectedObject> Terrain;
+		std::vector<RenderProjectedObject> GridPages;
 		bool VisualAttachmentsComplete = true;
 		struct MeshEntry {
 			std::uint64_t TopologyRevision = 0;

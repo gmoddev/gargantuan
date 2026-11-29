@@ -1,4 +1,7 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/runtime/ApplicationPresentation.hpp"
+#include "gargantuan/runtime/SpatialResidency.hpp"
+#include "gargantuan/blockgrid/RuntimeHandles.hpp"
 #include "DiagnosticText.hpp"
 #include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/Log.hpp"
@@ -80,6 +83,7 @@ namespace gargantuan {
 		{"Tween", nullptr, Tween::CreateUserdataMetatable},
 		{"TweenInfo", OpenLibTweenInfo, TweenInfo::CreateUserdataMetatable},
 		{"DataStore", nullptr, RegisterDataStoreUserdata},
+		{"SpatialCollisionLease", nullptr, RegisterSpatialCollisionUserdata},
 		{"Vector2", OpenLibVector2, Vector2::CreateUserdataMetatable},
 		{"Vector3", OpenLibVector3},
 
@@ -87,8 +91,6 @@ namespace gargantuan {
 		{"Require", OpenLibRequire},
 		{"Task", OpenLibTask},
 	};
-
-	static thread_local lua_State *CurrentState = nullptr;
 
 	ScriptEngine::ScriptEngine(
 		std::shared_ptr<gargantuan::DataModel> game,
@@ -101,14 +103,14 @@ namespace gargantuan {
 			throw std::runtime_error("Failed to instantiate Luau VM");
 		}
 
-		CurrentState = L;
-		Luau::assertHandler() = [](const char *expression, const char *file, int line, const char *function) -> int {
+		static const auto InstallAssertionHandler = Luau::assertHandler() = [](const char *expression, const char *file, int line, const char *function) -> int {
 			LOG_CRITICAL(Lua, "Internal assertion failed: %s", expression);
 			LOG_CRITICAL(Lua, "In: %s:%d in %s", file, line, function);
-			if (CurrentState) ScriptEngine::DumpStack(CurrentState);
+			if (auto *Active = GetActiveGameplayState()) ScriptEngine::DumpStack(Active);
 			assert(false);
 			return 1;
 		};
+		(void)InstallAssertionHandler;
 
 		lua_pushstring(L, "gargantuan::ScriptEngine");
 		lua_pushlightuserdata(L, this);
@@ -186,13 +188,13 @@ namespace gargantuan {
 			ShutdownRuntime();
 			lua_close(L);
 			L = nullptr;
-			CurrentState = nullptr;
 		}
 	}
 
 	void ScriptEngine::ShutdownRuntime() {
 		if (Stopping) return;
 		Stopping = true;
+		BlockGridHandles.reset();
 		RootDebug.reset();
 		if (Persistence) Persistence->Shutdown();
 		Persistence.reset();
@@ -206,7 +208,7 @@ namespace gargantuan {
 			if (auto Connection = WeakConnection.lock()) Connection->Disconnect();
 		SignalConnections.clear();
 		for (auto &[Id, WeakScript] : ManagedScripts)
-			if (auto ScriptValue = WeakScript.lock()) ScriptValue->Cleanup();
+			if (auto ScriptValue = WeakScript.lock()) {ScriptValue->RetireExecution(); ScriptValue->Cleanup();}
 		ManagedScripts.clear();
 		ManagedScriptIds.clear();
 		DetachedManagedScripts.clear();
@@ -354,6 +356,7 @@ namespace gargantuan {
 				return !Existing || !Existing->Connected;
 			});
 		SignalConnections.emplace_back(Connection);
+		if (Application) Application->TrackConnection(Connection);
 	}
 
 	void ScriptEngine::TrackRemoteFunction(const std::shared_ptr<RemoteFunction> &Function) {
@@ -471,6 +474,10 @@ namespace gargantuan {
 		// Engine::Destroy may release its owner from a Lua callback. Keep the
 		// VM and this queue alive through the current step.
 		[[maybe_unused]] auto KeepAlive = weak_from_this().lock();
+		if (BlockGridHandles) {
+			BlockGridHandles->Prune();
+			if (BlockGridHandles->Handles.empty()) BlockGridHandles.reset();
+		}
 		if (Stopping || GetPausedRootLine()) return;
 		if (Persistence) Persistence->Pump();
 		Threads.Step();

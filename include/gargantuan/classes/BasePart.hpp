@@ -2,6 +2,7 @@
 
 #include "gargantuan/classes/generated/BasePart.hpp"
 #include "gargantuan/physics/PhysicsTypes.hpp"
+#include "gargantuan/runtime/SpatialDomainMember.hpp"
 
 #include <glm/glm.hpp>
 #include <optional>
@@ -12,7 +13,7 @@ namespace gargantuan {
 	class Character;
 	namespace network { class GameSession; }
 
-	class BasePart : public Instance {
+	class BasePart : public Instance, public SpatialDomainMember {
 		I_BasePart;
 
 		glm::vec3 AccumulatedImpulse = {0.0f, 0.0f, 0.0f};
@@ -30,7 +31,12 @@ namespace gargantuan {
 		friend class Character;
 		friend class WorldRoot;
 		friend class network::GameSession;
-		void SetSimulationCFrame(const gargantuan::CFrame &Value);
+
+	  private:
+		[[nodiscard]] bool ResolveLocalSpatialWorld(std::shared_ptr<WorldRoot> &World) const override {
+			return ResolveExplicitSpatialWorld(*this, World);
+		}
+		void SetSimulationCFrame(const gargantuan::CFrame &Value, bool Exact = false);
 		void SetCharacterPresentationOffset(std::optional<gargantuan::CFrame> Value);
 
 	  public:

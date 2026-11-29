@@ -22,6 +22,7 @@ layout(set = 1, binding = 1) uniform PartUniforms {
     vec4 EmissiveOcclusion;
     vec4 MaterialControls;
     vec4 ColorSamplerModes;
+    vec4 TextureProjection;
 } part;
 
 layout(location = 0) out vec3 FragmentNormal;
@@ -35,6 +36,7 @@ layout(location = 7) flat out vec4 FragmentMaterialFlags;
 layout(location = 8) flat out vec4 FragmentEmissiveOcclusion;
 layout(location = 9) flat out vec4 FragmentMaterialControls;
 layout(location = 10) flat out vec4 FragmentColorSamplerModes;
+layout(location = 11) flat out vec4 FragmentTextureProjection;
 
 void main() {
 	SkinnedVertex Vertex = ApplySkinning(
@@ -57,4 +59,5 @@ void main() {
     FragmentEmissiveOcclusion = part.EmissiveOcclusion;
     FragmentMaterialControls = part.MaterialControls;
     FragmentColorSamplerModes = part.ColorSamplerModes;
+    FragmentTextureProjection = part.TextureProjection;
 }

@@ -1,12 +1,14 @@
 #pragma once
 
 #include "gargantuan/datatypes/CFrame.hpp"
+#include "gargantuan/physics/PhysicsTriangleMesh.hpp"
 
 #include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -60,21 +62,25 @@ namespace gargantuan {
 		Wedge,
 		CornerWedge,
 		StaticTriangleMesh,
+		ConvexAssembly,
 	};
-
-	// Immutable, validated collision geometry. AssetService owns canonical content;
-	// a physics body retains these buffers while its backend shape is live.
-	struct PhysicsTriangleMesh {
-		std::string ResourceId;
-		std::uint64_t ContentRevision = 0;
-		std::shared_ptr<const std::vector<glm::vec3>> Positions;
-		std::shared_ptr<const std::vector<std::uint32_t>> Indices;
+	inline constexpr std::size_t MaximumPhysicsAssemblyHulls=128;
+	struct PhysicsConvexChild {
+		PhysicsShapeKind Kind{PhysicsShapeKind::Box};
+		CFrame Local;
+		glm::vec3 Size{1.f};
+	};
+	struct PhysicsMassProperties {
+		float Mass{};
+		glm::vec3 LocalCenter{};
+		glm::mat3 LocalInertia{0.f};
 	};
 
 	struct PhysicsShapeDesc {
 		PhysicsShapeKind Kind = PhysicsShapeKind::Box;
 		glm::vec3 Size{1.0f};
 		std::shared_ptr<const PhysicsTriangleMesh> Mesh;
+		std::shared_ptr<const std::vector<PhysicsConvexChild>> Hulls;
 	};
 
 	struct PhysicsBodyDesc {
@@ -96,6 +102,12 @@ namespace gargantuan {
 		bool MovingBodyCCD = false;
 		float Friction = 0.6f;
 		float Restitution = 0.0f;
+		// An omitted query override follows the existing rigid-body collision policy.
+		std::optional<bool> CanQuery;
+		bool RequiresBlockGridQuery = false;
+		bool RequiresTerrainQuery = false;
+		// Opaque, generation-bearing semantic provider identity; never a native pointer.
+		std::uint64_t QueryProvider = 0;
 	};
 
 	enum class PhysicsConstraintKind : std::uint8_t {
@@ -202,6 +214,12 @@ namespace gargantuan {
 		std::vector<PhysicsBodyId> Bodies;
 		std::uint16_t CollisionGroup = 0;
 		std::uint16_t CollisionMask = MaximumPhysicsCollisionMask;
+		bool IncludeBlockGrids = false;
+		bool RequireCollidable = false;
+		bool ControllerGroups = false;
+		bool IncludeTerrain = true;
+		bool TerrainListed = false;
+		std::vector<std::uint64_t> Providers;
 	};
 
 	struct PhysicsRaycastRequest {

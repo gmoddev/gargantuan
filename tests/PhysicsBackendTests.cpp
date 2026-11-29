@@ -14,6 +14,7 @@
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
+#include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 
@@ -41,6 +42,8 @@ namespace gargantuan {
 		static std::size_t BodyCount(const WorldRoot &World) { return World.PartBodies.size(); }
 		static std::size_t PartCount(const WorldRoot &World) { return World.Parts.size(); }
 		static std::size_t PartMembershipCount(const WorldRoot &World) { return World.PartMembership.size(); }
+		static std::size_t MeshPartCount(const WorldRoot &World) { return World.TrackedMeshPartCount; }
+		static std::uint64_t CollisionAssetCursor(const WorldRoot &World) { return World.CollisionAssetChangeSequence; }
 		static std::size_t DirtyPartCount(const WorldRoot &World) { return World.DirtyBodies.size(); }
 		static bool FullPartScanNeeded(const WorldRoot &World) { return World.FullPartScanNeeded; }
 		static void ForceFullPartScan(WorldRoot &World) { World.FullPartScanNeeded = true; }
@@ -964,6 +967,44 @@ namespace {
 		Check(WorldRootTestAccess::PartCount(*Workspace) == 1 &&
 			WorldRootTestAccess::PartMembershipCount(*Workspace) == 1,
 			"destruction retires Part membership before slot reuse");
+	}
+
+	void TestCollisionAssetObservationLifecycle() {
+		const auto Game = std::make_shared<DataModel>();
+		const auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->StepPhysics(0., std::nullopt);
+		const auto Original = Game->FindService("AssetService").value();
+		Original->SetParent(nullptr);
+		World->StepPhysics(0., std::nullopt);
+		const auto Replacement = Game->FindService("AssetService").value();
+		Check(Replacement != Original && WorldRootTestAccess::MeshPartCount(*World) == 0,
+			"world of primitives still materializes and replaces the canonical asset service");
+		const auto Assets = std::dynamic_pointer_cast<AssetService>(Replacement);
+		const auto PublishPixel = [&](const char *Name) {
+			(void)Assets->RegisterMemoryImage(Name, 1, 1, std::array<std::uint8_t, 4>{1, 2, 3, 255});
+			return Assets->ReadChanges(0).NextSequence;
+		};
+		const auto BeforeAdmission = PublishPixel("Before first mesh");
+		const auto Mesh = std::make_shared<MeshPart>();
+		Mesh->SetAnchored(true);
+		Mesh->SetCollisionMode(Enums::MeshCollisionMode::StaticMesh);
+		Mesh->SetParent(World);
+		Check(WorldRootTestAccess::MeshPartCount(*World) == 1 && !WorldRootTestAccess::Body(*World, *Mesh).IsValid(),
+			"a mesh awaiting its first collision body still observes asset changes");
+		Check(WorldRootTestAccess::CollisionAssetCursor(*World) == BeforeAdmission,
+			"first mesh resumes at its initial asset snapshot without replaying unrelated older changes");
+		const auto AfterAdmission = PublishPixel("After first mesh");
+		World->StepPhysics(0., std::nullopt);
+		Check(AfterAdmission > BeforeAdmission && WorldRootTestAccess::CollisionAssetCursor(*World) == AfterAdmission,
+			"safe point observes subsequent changes while a mesh waits for collision");
+		Mesh->SetParent(nullptr);
+		Check(WorldRootTestAccess::MeshPartCount(*World) == 0, "detach retires the last mesh observer");
+		Mesh->SetParent(World);
+		World->StepPhysics(0., std::nullopt);
+		Check(WorldRootTestAccess::MeshPartCount(*World) == 1, "readmission restores a single observer");
+		Mesh->Destroy();
+		Check(WorldRootTestAccess::MeshPartCount(*World) == 0, "destroy retires the mesh observer");
+		Game->Destroy();
 	}
 
 	void TestMeshPartCollisionFallback() {
@@ -2680,12 +2721,83 @@ namespace {
 		}
 	}
 
+	void TestSpatialProviderQueryFilters() {
+		using namespace gargantuan;
+		PhysicsWorld World(PhysicsWorldConfig{.Gravity = {}});
+		PhysicsBodyDesc Desc;
+		Desc.Anchored = true; Desc.Shape.Size = {2,2,2}; Desc.Transform.Position = {5,0,0};
+		Desc.RequiresBlockGridQuery = true; Desc.QueryProvider = (std::uint64_t{7} << 32) | 42;
+		const auto Grid = World.CreateBody(Desc);
+		Desc.Transform.Position = {9,0,0}; Desc.RequiresBlockGridQuery = false; Desc.QueryProvider = 0;
+		Desc.RequiresTerrainQuery = true;
+		const auto Terrain = World.CreateBody(Desc);
+		PhysicsQueryFilter Filter; Filter.Type = PhysicsQueryFilterType::Include; Filter.IncludeBlockGrids = true;
+		Filter.Providers = {(std::uint64_t{7} << 32) | 42};
+		PhysicsRaycastRequest Ray{.Origin={},.Direction={12,0,0},.Filter=Filter};
+		const auto Included = World.Raycast(Ray);
+		Check(Included.HasHit() && Included.Candidates.front().Body == Grid,"provider filter selects all bodies of an exact generation-bearing owner");
+		Ray.Filter.Providers = {(std::uint64_t{8} << 32) | 42};
+		Check(!World.Raycast(Ray).HasHit(),"a reused provider slot does not match a stale generation");
+		Ray.Filter = {};
+		const auto DefaultTerrain = World.Raycast(Ray);
+		Check(DefaultTerrain.HasHit() && DefaultTerrain.Candidates.front().Body == Terrain,
+			"direct native query defaults preserve terrain participation");
+		Ray.Filter = {}; Ray.Filter.IncludeTerrain = false;
+		Check(!World.Raycast(Ray).HasHit(),"terrain and grids are excluded by category without enumerating bodies");
+		Ray.Filter.IncludeTerrain = true; Ray.Filter.Type = PhysicsQueryFilterType::Include; Ray.Filter.TerrainListed = true;
+		const auto TerrainHit = World.Raycast(Ray);
+		Check(TerrainHit.HasHit() && TerrainHit.Candidates.front().Body == Terrain,"terrain inclusion selects its broadphase candidates without a body list");
+		PhysicsQueryShape Shape; Shape.Transform.Position = {5,0,0}; Shape.Size = {.5f,.5f,.5f};
+		auto Overlap = World.Overlap({Shape,Filter});
+		Check(Overlap.Succeeded() && Overlap.Bodies == std::vector<PhysicsBodyId>{Grid},"overlap preserves provider inclusion");
+		Shape.Transform.Position = {};
+		const auto Cast = World.ShapeCast({Shape,{12,0,0},Filter});
+		Check(Cast.HasHit() && Cast.Candidates.front().Body == Grid,"shape cast preserves provider inclusion");
+		Shape.Kind=PhysicsQueryShapeKind::Capsule; Shape.Radius=.25f; Shape.Height=1;
+		Shape.Transform.Position={9,0,0};
+		PhysicsQueryFilter Controller; Controller.IncludeBlockGrids=true; Controller.RequireCollidable=true; Controller.ControllerGroups=true;
+		const auto Occupancy=World.Overlap({Shape,Controller});
+		Check(Occupancy.Succeeded() && Occupancy.Bodies==std::vector<PhysicsBodyId>{Terrain},
+			"controller occupancy filter defaults retain collidable terrain");
+		const auto Ground=World.MoveKinematicCapsule({.Position={9,2.25f,0},.Radius=.5f,.Height=2,
+			.Translation={0,-1,0},.Velocity={0,-10,0}});
+		Check(Ground.Succeeded() && Ground.Collided && Ground.HasFloor,
+			"physical capsule motion still collides with terrain-tagged geometry independently of query opt-in");
+		Filter.Providers = {2,1};
+		Check(!World.Overlap({Shape,Filter}).Succeeded(),"unsorted provider filters reject before broadphase");
+	}
+
 	void TestGameplayLuauRaycastStress() {
 		using namespace gargantuan;
 		auto Game = std::make_shared<DataModel>();
 		auto WorkspaceValue = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
 		auto Target = MakeRayPart(WorkspaceValue, "RayTarget", {5.0f, 0.0f, 0.0f});
 		ScriptEngine Engine(Game);
+		// Creation/configuration and authoritative edits are server operations.
+		// The following client VM turn exercises only queries and denial checks.
+		const auto Setup = Luau::compile(R"(
+			local Folder = Instance.new("Folder")
+			Folder.Name = "SpatialQueryStress" Folder.Parent = game:GetService("Workspace")
+			for N = 1, 2 do
+				local Grid = Instance.new("BlockGrid") Grid.Name = "Grid" .. N
+				Grid.CFrame = CFrame.new(0,0,800+N*200) Grid.Parent = Folder
+				local Edit = Grid:BeginEdit()
+				local Count = 0
+				for X = 0, 49 do for Z = 0, 43 do
+					Edit:SetBlock(Vector3.new(X*2,0,Z*2),"Stone") Count += 1
+					if Count%512==0 then Edit:Commit() Edit=Grid:BeginEdit() end
+				end end
+				Edit:Commit()
+			end
+		)");
+		{
+			ScriptSecurityScope Security(ScriptSecurityContext::ServerRuntime());
+			const int Loaded = luau_load(Engine.L, "physics-query-stress-setup", Setup.data(), Setup.size(), 0);
+			const int Status = Loaded == LUA_OK ? lua_pcall(Engine.L, 0, 0, 0) : Loaded;
+			if (Status != LUA_OK)
+				std::cerr << "[Physics:QuerySetup] " << (lua_tostring(Engine.L, -1) ? lua_tostring(Engine.L, -1) : "unknown") << '\n';
+			Check(Status == LUA_OK, "trusted server prepares gameplay query stress grids");
+		}
 		const std::string Source = R"(
 			local Workspace = game:GetService("Workspace")
 			local Params = RaycastParams.new()
@@ -2715,6 +2827,18 @@ namespace {
 			assert(Workspace:Raycast(Vector3.zero, Vector3.new(10, 0, 0), Params).Instance == Workspace.RayTarget)
 			Params.FilterType = Enum.RaycastFilterType.Exclude
 			Params.FilterDescendantsInstances = {}
+			-- A semantic filter names two constructions, not all 4,400 native proxies.
+			local Folder = Workspace.SpatialQueryStress
+			local Grids = {Folder.Grid1, Folder.Grid2}
+			local Revision = Grids[1]:GetRevision()
+			assert(not pcall(function() Grids[1]:SetBlock(Vector3.new(1,0,0),"Brick") end))
+			assert(not pcall(function() Grids[1].CFrame = CFrame.new() end))
+			assert(Grids[1]:GetRevision() == Revision and Grids[1]:GetBlock(Vector3.zero).Definition == "Stone")
+			local Spatial = RaycastParams.new() Spatial.IncludeBlockGrids = true
+			Spatial.FilterType = Enum.RaycastFilterType.Include Spatial.FilterDescendantsInstances = {Folder}
+			assert(Workspace:Raycast(Vector3.new(0.5,8,1000.5),Vector3.new(0,-12,0),Spatial).Instance == Grids[1])
+			Spatial.FilterType = Enum.RaycastFilterType.Exclude
+			assert(Workspace:Raycast(Vector3.new(0.5,8,1000.5),Vector3.new(0,-12,0),Spatial) == nil)
 			for Index = 1, 2000 do
 				local Result = Workspace:Raycast(Vector3.zero, Vector3.new(10, 0, 0), Params)
 				assert(Result and Result.Instance == Workspace.RayTarget)
@@ -2726,13 +2850,16 @@ namespace {
 			assert(Workspace:Raycast(Vector3.new(0, 10, 0), Vector3.new(10, 0, 0), Params) == nil)
 		)";
 		auto Bytecode = Luau::compile(Source);
-		const int Loaded = luau_load(Engine.L, "physics-query-stress", Bytecode.data(), Bytecode.size(), 0);
-		ScriptSecurityScope Security(ScriptSecurityContext::ClientRuntime());
-		const int Status = Loaded == LUA_OK ? lua_pcall(Engine.L, 0, 0, 0) : Loaded;
-		if (Status != LUA_OK)
-			std::cerr << "LUAU ERROR: " << (lua_tostring(Engine.L, -1) ? lua_tostring(Engine.L, -1) : "unknown")
-					  << '\n';
-		Check(Status == LUA_OK, "normal gameplay Luau can issue repeated bounded immutable semantic raycasts");
+		{
+			ScriptSecurityScope Security(ScriptSecurityContext::ClientRuntime());
+			const int Loaded = luau_load(Engine.L, "physics-query-stress", Bytecode.data(), Bytecode.size(), 0);
+			const int Status = Loaded == LUA_OK ? lua_pcall(Engine.L, 0, 0, 0) : Loaded;
+			if (Status != LUA_OK)
+				std::cerr << "LUAU ERROR: " << (lua_tostring(Engine.L, -1) ? lua_tostring(Engine.L, -1) : "unknown")
+						  << '\n';
+			Check(Status == LUA_OK, "normal gameplay Luau can issue repeated bounded immutable semantic raycasts");
+		}
+		WorkspaceValue->FindFirstChild("SpatialQueryStress", false)->Destroy();
 	}
 }
 
@@ -2848,6 +2975,7 @@ int main() {
 	TestKinematicWorldQueries();
 	TestCommittedBodyUpdates();
 	TestPartAdmissionMembership();
+	TestCollisionAssetObservationLifecycle();
 	TestMeshPartCollisionFallback();
 	TestConstraintAndPendingDestroy();
 	TestAuthoredJointLifecycle();
@@ -2880,6 +3008,7 @@ int main() {
 	TestSemanticRaycastContract();
 	TestPrimitiveRaycastsAndDeterministicTie();
 	TestGameplayLuauRaycastStress();
+	TestSpatialProviderQueryFilters();
 	if (Failures == 0) std::cout << "All physics backend tests passed\n";
 	return Failures == 0 ? 0 : 1;
 }
