@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/KinematicCharacter.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
@@ -13,6 +14,7 @@
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
+#include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
@@ -21,7 +23,16 @@
 #include <fstream>
 #include <format>
 #include <iostream>
+#include <set>
 #include <stdexcept>
+
+namespace gargantuan {
+	struct WorldRootTestAccess {
+		static void Backend(WorldRoot &World, std::unique_ptr<IPhysicsBackend> Value) { World.Physics = PhysicsWorld(std::move(Value)); }
+		static bool Sync(WorldRoot &World) { return World.SyncBlockGridCollision(); }
+		static auto Info(const WorldRoot &World, const BlockGrid &Grid) { return World.GetGridCollisionInfo(Grid); }
+	};
+}
 
 namespace {
 	using namespace gargantuan;
@@ -45,6 +56,181 @@ namespace {
 			Status=lua_pcall(Engine.L,0,0,lua_gettop(Engine.L)-1);
 		}
 		if (Status) throw std::runtime_error(lua_tostring(Engine.L,-1));
+	}
+	class RetirementBackend final : public IPhysicsBackend {
+		std::unique_ptr<IPhysicsBackend> Native;
+	public:
+		bool FailDestroy{};
+		std::size_t Creates{};
+		std::set<PhysicsBodyId> Live;
+		explicit RetirementBackend(PhysicsWorldConfig Config = {}) : Native(CreatePhysicsBackend(Config)) {}
+		bool IsValid() const override { return Native->IsValid(); }
+		bool IsBodyValid(PhysicsBodyId Id) const override { return Native->IsBodyValid(Id); }
+		bool IsConstraintValid(PhysicsConstraintId Id) const override { return Native->IsConstraintValid(Id); }
+		PhysicsBodyId CreateBody(const PhysicsBodyDesc &Desc) override {
+			++Creates;
+			const auto Id = Native->CreateBody(Desc);
+			if (Id.IsValid()) Live.insert(Id);
+			return Id;
+		}
+		PhysicsOperationResult UpdateBody(PhysicsBodyId Id, const PhysicsBodyDesc &Desc) override { return Native->UpdateBody(Id, Desc); }
+		PhysicsOperationResult DestroyBody(PhysicsBodyId Id) override {
+			if (FailDestroy) return {PhysicsOperationStatus::BackendFailure, "[BlockGrid:Test] injected retirement failure"};
+			const auto Result = Native->DestroyBody(Id);
+			if (Result.Succeeded()) Live.erase(Id);
+			return Result;
+		}
+		PhysicsConstraintId CreateConstraint(const PhysicsConstraintDesc &Desc) override { return Native->CreateConstraint(Desc); }
+		PhysicsOperationResult DestroyConstraint(PhysicsConstraintId Id) override { return Native->DestroyConstraint(Id); }
+		PhysicsOperationResult ApplyLinearImpulse(PhysicsBodyId Id, glm::vec3 Value) override { return Native->ApplyLinearImpulse(Id, Value); }
+		PhysicsOperationResult SetGravity(glm::vec3 Value) override { return Native->SetGravity(Value); }
+		std::optional<PhysicsBodyState> GetBodyState(PhysicsBodyId Id) const override { return Native->GetBodyState(Id); }
+		PhysicsCollisionResidency GetCollisionResidency() const override { return Native->GetCollisionResidency(); }
+		PhysicsKinematicMotionResult MoveKinematicCapsule(const PhysicsKinematicMotionRequest &Request) const override { return Native->MoveKinematicCapsule(Request); }
+		PhysicsRaycastResult Raycast(const PhysicsRaycastRequest &Request) const override { return Native->Raycast(Request); }
+		PhysicsRaycastResult ShapeCast(const PhysicsShapeCastRequest &Request) const override { return Native->ShapeCast(Request); }
+		PhysicsOverlapResult Overlap(const PhysicsOverlapRequest &Request) const override { return Native->Overlap(Request); }
+		PhysicsStepResult Step(const PhysicsStepConfig &Config) override { return Native->Step(Config); }
+	};
+
+	void TestProviderRetirementFailure() {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Backend = std::make_unique<RetirementBackend>();
+		auto *Fault = Backend.get();
+		WorldRootTestAccess::Backend(*World, std::move(Backend));
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetParent(World);
+		MutationGateway Gateway;
+		const auto Write = [&](int X) {
+			auto Edit = std::make_shared<blockgrid::EditRequest>();
+			Edit->Writes.push_back({blockgrid::SingleCell({X, 0, 0}), {blockgrid::Stone, 0}});
+			Check(Gateway.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), Game->GetObjectId(), Edit},
+				ScriptSecurityContext::CoreTrusted()).Succeeded(), "retirement fixture accepts bounded cell edit");
+		};
+		Write(0); Write(2);
+		Check(WorldRootTestAccess::Sync(*World) && Fault->Creates == 1 && Fault->Live.size() == 1,
+			"actual native backend installs one packed leaf generation");
+		Fault->FailDestroy = true;
+		for (int X : {4, 6}) {
+			Write(X);
+			Check(!WorldRootTestAccess::Sync(*World) && Fault->Creates == 1 && Fault->Live.size() == 1 &&
+				!WorldRootTestAccess::Info(*World, *Grid).Ready,
+				"failed live-member retirement creates no replacement or accumulated generation");
+		}
+		RaycastParams Params; Params.IncludeBlockGrids = true;
+		PhysicsQueryShape Shape; Shape.Transform = CFrame(.5f, .5f, .5f); Shape.Radius = .1f;
+		auto Actor = std::make_shared<KinematicCharacter>();
+		Actor->SetPosition({.5f, 4, .5f}); Actor->SetParent(World);
+		const auto Before = Actor->GetPosition();
+		const auto Denied = [&] {
+			Check(!World->ResolveRaycast({.5f, 4, .5f}, {0, -8, 0}, Params).Succeeded() &&
+				!World->ResolveOverlap(Shape, Params).Succeeded() &&
+				!Actor->AdmitMotion(*World, {.Translation = {0, -1, 0}}).Succeeded() && Actor->GetPosition() == Before,
+				"retirement failure closes ray, exact overlap and actual Character motion without moving the actor");
+		};
+		Denied();
+		Check(Fault->Creates == 1 && Fault->Live.size() == 1, "failed query retries do not allocate collider generations");
+		Fault->FailDestroy = false;
+		Check(WorldRootTestAccess::Sync(*World) && Fault->Creates == 2 && Fault->Live.size() == 1 &&
+			WorldRootTestAccess::Info(*World, *Grid).Ready, "retirement recovery replaces exactly once");
+		const auto OldOwner = Grid->GetObjectId();
+		Fault->FailDestroy = true;
+		Grid->Destroy();
+		Grid = std::make_shared<BlockGrid>(); Grid->SetParent(World); Write(0);
+		Check(Grid->GetObjectId() != OldOwner && !WorldRootTestAccess::Sync(*World) &&
+			Fault->Creates == 2 && Fault->Live.size() == 1 && !WorldRootTestAccess::Info(*World, *Grid).Ready,
+			"removed-owner retirement blocks new-owner allocation under persistent failure");
+		Denied();
+		Fault->FailDestroy = false;
+		Check(WorldRootTestAccess::Sync(*World) && Fault->Creates == 3 && Fault->Live.size() == 1,
+			"removed-owner recovery retires before creating its successor");
+		const auto Hit = World->ResolveRaycast({.5f, 4, .5f}, {0, -8, 0}, Params);
+		Check(Hit.Succeeded() && Hit.GridInstance == Grid && Hit.Cell == glm::ivec3(0),
+			"recovered native provider reports only the new generation-bearing semantic owner");
+		Grid->Destroy();
+		Check(Fault->Live.empty(), "normal teardown retires recovered native resources");
+		Game->Destroy();
+	}
+
+	void TestLargeImportedProviders() {
+		const auto Root = std::filesystem::path(GARGANTUAN_BLOCKGRID_EXAMPLE).parent_path().parent_path() / "fixtures";
+		DiskFilesystem Files(Root); SourceMount Mount(Files);
+		auto Game = std::make_shared<DataModel>();
+		const auto Assets = std::dynamic_pointer_cast<AssetService>(Game->GetService("AssetService"));
+		const auto Tile = Assets->ImportProjectAsset(Mount, "SlopedTile.gltf", AssetKind::Mesh);
+		Check(Tile.Ok && Tile.Record, "large provider fixture imports the real authored sloped tile");
+		const auto Mesh = Assets->ResolveMesh(Tile.Record->Reference.Value);
+		Check(Mesh && Mesh->CollisionAsset, "large provider fixture has its actual collision companion");
+		Run(Game, RuntimeMode::Offline, ScriptSecurityContext::ServerRuntime(), std::format(
+			"local Mesh='{}'\nlocal Collision='{}'\n", Tile.Record->Id.ToString(), Mesh->CollisionAsset->ToString()) + R"(
+			local Room=Instance.new("SpatialRegion") Room.Parent=game.Workspace
+			local Folder=Instance.new("Folder") Folder.Parent=Room
+			local G=Instance.new("BlockGrid") G.Parent=Folder
+			G:DefineBlock("project:many_imported",{Shape="Mesh",Mesh=Mesh,Collision="Asset",CollisionAsset=Collision})
+			local Edit=G:BeginEdit() local Count=0
+			for Z=0,63 do for X=0,79 do
+				Edit:SetBlock(Vector3.new(X*2,0,Z*2),"project:many_imported") Count+=1
+				if Count%512==0 then Edit:Commit() Edit=G:BeginEdit() end
+			end end
+			Edit:SetBlock(Vector3.new(1,0,1),"Stone") Edit:Commit()
+			local Info=G:GetCollisionInfo()
+			assert(Info.ReservedPieces==5121 and Info.PreparedProviders==5121)
+			assert(Info.PreparedProviders>4096 and Info.PreparedProviders<=Info.ReservedPieces)
+			assert(Info.MaximumProviders==Info.MaximumWorldPieces and Info.WorldReservedPieces==5121)
+			local P=G:CellToWorld(Vector3.zero)+Vector3.new(-.25,-.125,-.25)
+			local Params=RaycastParams.new() Params.IncludeBlockGrids=true
+			Params.FilterType=Enum.RaycastFilterType.Include Params.FilterDescendantsInstances={Folder,G,Folder}
+			local Hit=Room:Raycast(P+Vector3.new(0,2,0),Vector3.new(0,-4,0),Params)
+			assert(Hit and Hit.Instance==G and Hit.GridHit.Cell==Vector3.zero and (Hit.Position-P).Magnitude<.001)
+			Info=G:GetCollisionInfo() assert(Info.Ready and Info.InstalledProviders==5121)
+			local Overlap=Room:GetPartsInSphere(P,.05,Params)
+			assert(not Overlap.Truncated and #Overlap.GridCells==1 and Overlap.GridCells[1].Cell==Vector3.zero)
+			local Gap=G:CellToWorld(Vector3.new(1,0,3))
+			assert(Room:Raycast(Gap+Vector3.new(0,2,0),Vector3.new(0,-4,0),Params)==nil)
+			Params.FilterType=Enum.RaycastFilterType.Exclude
+			assert(Room:Raycast(P+Vector3.new(0,2,0),Vector3.new(0,-4,0),Params)==nil)
+			Params.FilterType=Enum.RaycastFilterType.Include
+			G:RemoveBlock(Vector3.zero)
+			assert(Room:Raycast(P+Vector3.new(0,2,0),Vector3.new(0,-4,0),Params)==nil)
+			Info=G:GetCollisionInfo() assert(Info.Ready and Info.ReservedPieces==5120 and Info.InstalledProviders==5120)
+			Room:Destroy()
+		)");
+		auto Limited = std::make_shared<DataModel>();
+		auto LimitedWorld = std::dynamic_pointer_cast<Workspace>(Limited->GetService("Workspace"));
+		auto LimitedAssets = std::dynamic_pointer_cast<AssetService>(Limited->GetService("AssetService"));
+		LimitedAssets->LoadProjectAssetSnapshot(Assets->CaptureProjectAssets());
+		auto Backend = std::make_unique<RetirementBackend>(PhysicsWorldConfig{.CollisionConsumerLimit = 4});
+		auto *Native = Backend.get();
+		WorldRootTestAccess::Backend(*LimitedWorld, std::move(Backend));
+		auto Grid = std::make_shared<BlockGrid>(); Grid->SetParent(LimitedWorld);
+		auto Binding = std::make_shared<blockgrid::AssetBinding>();
+		Binding->Mesh = Tile.Record->Id.ToString(); Binding->Collision = Mesh->CollisionAsset->ToString();
+		blockgrid::Definition Spec; Spec.Key = "project:native_consumer_limit";
+		Spec.Geometry = blockgrid::Shape::Mesh; Spec.Assets = Binding;
+		MutationGateway Gateway;
+		auto Definition = std::make_shared<blockgrid::EditRequest>(); Definition->Binding = blockgrid::BindingEdit{Spec};
+		Check(Gateway.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), Limited->GetObjectId(), Definition},
+			ScriptSecurityContext::CoreTrusted()).Succeeded(), "native consumer fixture binds the actual imported geometry");
+		auto Edit = std::make_shared<blockgrid::EditRequest>();
+		for (int X = 0; X < 5; ++X)
+			Edit->Writes.push_back({blockgrid::SingleCell({X * 2, 0, 0}), {Grid->GetField().GetDefinitionId(Spec.Key), 0}});
+		Check(Gateway.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), Limited->GetObjectId(), Edit},
+			ScriptSecurityContext::CoreTrusted()).Succeeded() && !WorldRootTestAccess::Sync(*LimitedWorld),
+			"semantic admission does not bypass the backend's actual native consumer capacity");
+		const auto Stats = Native->GetCollisionResidency();
+		Check(Stats.ActiveConsumers == 4 && Stats.FailedAdmissions > 0 && Native->Live.size() == 4 &&
+			Stats.LastAdmissionFailure == "Mesh collision consumer limit reached" &&
+			!WorldRootTestAccess::Info(*LimitedWorld, *Grid).Ready,
+			"actual consumer failure remains bounded and the partially installed grid is unavailable");
+		RaycastParams Params; Params.IncludeBlockGrids = true;
+		Check(!LimitedWorld->ResolveRaycast({.25f, 2, .25f}, {0, -4, 0}, Params).Succeeded() && Native->Live.size() == 4,
+			"native budget failure never exposes a successful partial query or grows residency on retry");
+		Grid->Destroy();
+		Check(Native->Live.empty() && Native->GetCollisionResidency().ActiveConsumers == 0,
+			"partial native consumer installation retires cleanly");
+		Limited->Destroy();
+		Game->Destroy();
 	}
 	void TestAssetDefinitions() {
 		const auto Root=std::filesystem::path(GARGANTUAN_BLOCKGRID_EXAMPLE).parent_path().parent_path()/"fixtures";
@@ -148,8 +334,9 @@ namespace {
 		Publisher.SetUiTextureChanges(std::move(Textures.Creates),std::move(Textures.Updates),std::move(Textures.Removes));
 		const auto Camera=MakeLookAtRenderCameraInput({4,3,6},{1,0,0},{0,1,0},65);
 		const auto Packet=Publisher.Publish(*Space,Camera,256,144);
-		const auto Object=std::ranges::find_if(Packet->Creates,[&](const auto &Created){return Created.Item.Object==Grid->GetObjectId();});
-		Check(Object!=Packet->Creates.end() && Object->Mesh && Object->Primitives && Object->Primitives->size()==4,
+		Check(Packet->BlockGridDraws!=nullptr,"asset grid page draw bindings missing");
+		const auto Object=std::ranges::find_if(*Packet->BlockGridDraws,[&](const auto &Created){return Created.Item.Object==Grid->GetObjectId();});
+		Check(Object!=Packet->BlockGridDraws->end() && Object->Mesh && Object->Primitives && Object->Primitives->size()==4,
 			"both placed tiles publish two contiguous material slots each");
 		const auto Surface=std::ranges::find_if(Packet->MeshCreates,[&](const auto &Mesh){return Mesh.Mesh==*Object->Mesh;});
 		Check(Surface!=Packet->MeshCreates.end() && D.VisualMesh && Surface->Vertices->size()==2*D.VisualMesh->Vertices->size() &&
@@ -171,6 +358,223 @@ namespace {
 			"whole dependency closure and immutable material slots");
 		Check(D.Primitives->front().Material.BaseColorTexture.has_value() && D.Primitives->back().Material.OpacityMode==RenderOpacityMode::Transparent &&
 			D.Primitives->back().Material.EmissiveFactor.x>.7f,"material textures, transparency and emissive inputs");
+		// One logical textured construction spans native leaves and private render pages.
+		RenderProjection Projection;
+		(void)Projection.Apply(*Packet);
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),std::format(R"(
+			local G=Instance.new("BlockGrid") G.Name="PagedTiles" G.CanCollide=false G.Parent=game.Workspace
+			G:DefineBlock("project:cube",{{Shape="Cube",Material="{}"}})
+			for X=0,32,32 do for Y=0,32,32 do for Z=0,32,32 do
+				G:SetBlock(Vector3.new(X+4,Y+4,Z+4),"project:cube")
+			end end end
+			G:SetBlock(Vector3.new(31,4,4),"project:cube") G:SetBlock(Vector3.new(32,4,4),"project:cube")
+		)",Material.ToString()));
+		const auto Paged=std::dynamic_pointer_cast<BlockGrid>(Space->FindFirstChild("PagedTiles",false));
+		const auto Pages=Publisher.Publish(*Space,Camera,256,144);
+		(void)Projection.Apply(*Pages);
+		Check(Pages->BlockGridDraws && Pages->MeshCreates.size()==8,"textured grid did not aggregate into eight private pages");
+		for (const auto &Mesh : Pages->MeshCreates) for (const auto &Vertex : *Mesh.Vertices)
+			Check(!(Vertex.Position.x==32 && std::abs(Vertex.Normal.x)==1 &&
+				Vertex.Position.y>=4 && Vertex.Position.y<=5 && Vertex.Position.z>=4 && Vertex.Position.z<=5),
+				"internal page boundary emitted an occluded face");
+		const auto Change=[&](std::string_view Script,std::size_t Expected) {
+			Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),Script);
+			const auto Delta=Publisher.Publish(*Space,Camera,256,144);
+			(void)Projection.Apply(*Delta);
+			Check(Delta->MeshCreates.size()==Expected && Delta->MeshRemoves.size()==Expected,
+				"local textured edit rebuilt unrelated page geometry");
+			return Delta;
+		};
+		(void)Change("game.Workspace.PagedTiles:SetBlock(Vector3.new(5,4,4),'project:cube')",1);
+		(void)Change("game.Workspace.PagedTiles:RemoveBlock(Vector3.new(31,4,4))",2);
+		(void)Change("game.Workspace.PagedTiles:SetBlock(Vector3.new(31,31,31),'project:cube')",4);
+		const auto Quiet=Publisher.Publish(*Space,Camera,256,144);
+		Check(!Quiet->BlockGridDraws && Quiet->MeshCreates.empty(),"unchanged pages generated publication work");
+		(void)Projection.Apply(*Quiet);
+		Publisher.RequestFullResync();
+		const auto Resync=Publisher.Publish(*Space,Camera,256,144);
+		(void)Projection.Apply(*Resync);
+		Check(Resync->BlockGridDraws && Projection.GetBlockGridDraws().size()==Resync->BlockGridDraws->size(),
+			"full resync lost retained page resources");
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),R"(
+			local G=game.Workspace.PagedTiles
+			G:ReplaceDefinition("project:cube",{Shape="Cube"},G:GetRevision())
+		)");
+		const auto Ordinary=Publisher.Publish(*Space,Camera,256,144);
+		(void)Projection.Apply(*Ordinary);
+		Check(Ordinary->MeshRemoves.size()==8 && Ordinary->MeshCreates.size()==1 &&
+			std::ranges::none_of(Projection.GetBlockGridDraws(),[&](const auto &Draw) { return Draw.Item.Object==Paged->GetObjectId(); }),
+			"asset-to-ordinary transition retained duplicate page draws");
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),std::format(R"(
+			local G=game.Workspace.PagedTiles
+			G:ReplaceDefinition("project:cube",{{Shape="Cube",Material="{}"}},G:GetRevision())
+		)",Material.ToString()));
+		const auto Textured=Publisher.Publish(*Space,Camera,256,144);
+		(void)Projection.Apply(*Textured);
+		Check(Textured->MeshRemoves.size()==1 && Textured->MeshCreates.size()==8,
+			"ordinary-to-asset transition retained the obsolete whole-grid mesh");
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),"game.Workspace.PagedTiles.Visible=false");
+		const auto Hidden=Publisher.Publish(*Space,Camera,256,144);
+		(void)Projection.Apply(*Hidden);
+		Check(Hidden->MeshRemoves.size()==8 && std::ranges::none_of(Projection.GetBlockGridDraws(),[&](const auto &Draw) {
+			return Draw.Item.Object==Paged->GetObjectId(); }),"hidden grid retained private mesh resources");
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),
+			std::format("local Mat='{}'\nlocal Accent='{}'\nlocal NativeMesh='{}'\n",Material.ToString(),Visual->Primitives->back().Material->ToString(),Tile.Record->Id.ToString())+R"(
+			local G=Instance.new("BlockGrid") G.Name="FaceTiles" G.CanCollide=false G.Parent=game.Workspace
+			G:DefineBlock("project:faces",{Shape="Cube",Material=Mat,TopMaterial=Accent,SideMaterial=Mat,
+				FaceMaterials={Front=Accent},FaceUV={Right={QuarterTurns=1,Scale=2}}})
+			G:SetBlock(Vector3.zero,"project:faces")
+			local Revision=G:GetRevision()
+			for _,Bad in {{Material=Mat,FaceUV={Top={QuarterTurns=4}}},
+				{Material=Mat,FaceUV={Top={Scale=0}}},{Material=Mat,FaceMaterials={Unknown=Mat}},
+				{Shape="Mesh",Mesh=NativeMesh,Collision="None",Material=Mat,FaceMaterials={Top=Accent}},
+				{Shape="Mesh",Mesh=NativeMesh,Collision="None",Material=Mat,FaceUV={Top={QuarterTurns=1}}}} do
+				assert(not pcall(function() G:DefineBlock("project:bad",Bad) end) and G:GetRevision()==Revision)
+			end
+		)");
+		const auto FaceGrid=std::dynamic_pointer_cast<BlockGrid>(Space->FindFirstChild("FaceTiles",false));
+		const auto &FaceField=FaceGrid->GetField();
+		const auto FaceBytes=blockgrid::Encode(FaceField);
+		Check(FaceBytes[4]==5,"per-face descriptors require canonical version five");
+		const auto FaceRestored=blockgrid::Decode(FaceBytes);
+		const auto &FaceDefinition=FaceField.GetDefinition(3);
+		Check(FaceRestored.GetDefinition(3)==FaceDefinition && blockgrid::Encode(FaceRestored)==FaceBytes &&
+			blockgrid::DefinitionDigest(FaceRestored.GetDefinition(3))==blockgrid::DefinitionDigest(FaceDefinition),
+			"per-face descriptor round trip or digest changed");
+		Check(FaceDefinition.Assets->FaceUV[0].QuarterTurns==1 && FaceDefinition.Assets->FaceUV[0].Scale==2 &&
+			FaceDefinition.Assets->FaceMaterials[2]==Visual->Primitives->back().Material->ToString(),"face overrides or UV settings lost");
+		const auto FacePacket=Publisher.Publish(*Space,Camera,256,144);
+		(void)Projection.Apply(*FacePacket);
+		Check(FacePacket->BlockGridDraws!=nullptr,"native face materials have no page draw");
+		const auto FaceDraw=std::ranges::find_if(*FacePacket->BlockGridDraws,[&](const auto &Draw) { return Draw.Item.Object==FaceGrid->GetObjectId(); });
+		Check(FaceDraw!=FacePacket->BlockGridDraws->end() && FaceDraw->Primitives,"native face material ranges missing");
+		const auto FaceMesh=std::ranges::find_if(FacePacket->MeshCreates,[&](const auto &Mesh) { return Mesh.Mesh==*FaceDraw->Mesh; });
+		Check(FaceMesh!=FacePacket->MeshCreates.end() && FaceMesh->Vertices->size()==24,"native face cube topology changed");
+		for (const auto &Range : *FaceDraw->Primitives) {
+			const auto &Vertex=FaceMesh->Vertices->at(FaceMesh->Indices->at(Range.FirstIndex));
+			const bool Accent=Vertex.Normal.y>0 || Vertex.Normal.z<0;
+			const auto &View=*FaceDefinition.Assets->Resolved;
+			Check(Range.Material==(Accent?*View.FaceMaterials[2]:*View.Material),"native face material selected the wrong plane");
+		}
+		for (const auto &Vertex : *FaceMesh->Vertices) if (Vertex.Normal.x>0) {
+			Check(Vertex.TextureCoordinate.x>=0 && Vertex.TextureCoordinate.x<=2 && Vertex.TextureCoordinate.y>=0 && Vertex.TextureCoordinate.y<=2,
+				"bounded UV repeat scale was not preserved");
+		}
+		for (std::uint8_t Orientation=1;Orientation<24;++Orientation) {
+			auto Edit=std::make_shared<blockgrid::EditRequest>();
+			Edit->Writes.push_back({blockgrid::SingleCell({0,0,0}),{3,Orientation}});
+			MutationGateway Gateway;
+			Check(Gateway.Apply(SubmitBlockGridEditCommand{FaceGrid->GetObjectId(),World->GetObjectId(),Edit},
+				ScriptSecurityContext::ServerRuntime()).Succeeded(),"rotated face edit failed");
+			const auto Rotated=Publisher.Publish(*Space,Camera,256,144);
+			(void)Projection.Apply(*Rotated);
+			Check(Rotated->MeshCreates.size()==1 && Rotated->BlockGridDraws,"rotated primitive did not retain page locality");
+			const auto &Mesh=Rotated->MeshCreates.front();
+			const auto Draw=std::ranges::find_if(*Rotated->BlockGridDraws,[&](const auto &Value) { return Value.Item.Object==FaceGrid->GetObjectId(); });
+			Check(Draw!=Rotated->BlockGridDraws->end() && Draw->Primitives,"rotated face draw missing");
+			const auto &Basis=blockgrid::Basis(Orientation);
+			const glm::mat3 Rotation(glm::vec3(Basis[0][0],Basis[0][1],Basis[0][2]),
+				glm::vec3(Basis[1][0],Basis[1][1],Basis[1][2]),glm::vec3(Basis[2][0],Basis[2][1],Basis[2][2]));
+			for (const auto &Range : *Draw->Primitives) {
+				const auto &Vertex=Mesh.Vertices->at(Mesh.Indices->at(Range.FirstIndex));
+				const auto Local=glm::transpose(Rotation)*Vertex.Normal;
+				const bool Accent=Local.y>.5f || Local.z<-.5f;
+				const auto &View=*FaceGrid->GetField().GetDefinition(3).Assets->Resolved;
+				Check(Range.Material==(Accent?*View.FaceMaterials[2]:*View.Material),"rotated face material lost local orientation");
+			}
+		}
+		// GW017: rendering coverage follows the visual material, independently of collision.
+		// Keep this phase separate from the page aggregation counts above.
+		const auto Cutout=Service->ImportProjectAsset(Mount,"CutoutTile.gltf",AssetKind::Mesh);
+		Check(Cutout.Ok && Cutout.Record,"cutout visibility fixture did not import");
+		const auto CutoutMesh=Service->ResolveMesh(Cutout.Record->Reference.Value);
+		Check(CutoutMesh && CutoutMesh->Primitives && CutoutMesh->Primitives->front().Material,
+			"cutout fixture has no material");
+		const auto CutoutMaterial=*CutoutMesh->Primitives->front().Material;
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),std::format(R"(
+			local G=Instance.new("BlockGrid") G.Name="FoliageVisibility" G.Parent=game.Workspace
+			G:DefineBlock("project:opaque",{{Material="{}",Collision="None"}})
+			G:DefineBlock("project:cutout",{{Material="{}",Collision="None"}})
+			G:DefineBlock("project:transparent",{{Material="{}",Collision="None"}})
+			G:SetBlock(Vector3.new(31,0,0),"Stone")
+		)",Material.ToString(),CutoutMaterial.ToString(),Visual->Primitives->back().Material->ToString()));
+		const auto FoliageGrid=std::dynamic_pointer_cast<BlockGrid>(Space->FindFirstChild("FoliageVisibility",false));
+		Check(FoliageGrid && FoliageGrid->EnsureAssetBindings(),"foliage visibility bindings unavailable");
+		Check(FoliageGrid->GetField().GetDefinition(4).Assets->Resolved->Material->OpacityMode==RenderOpacityMode::Masked,
+			"cutout fixture lost its alpha policy");
+		auto FoliageTextures=Service->DrainTextureChanges();
+		Publisher.SetUiTextureChanges(std::move(FoliageTextures.Creates),std::move(FoliageTextures.Updates),std::move(FoliageTextures.Removes));
+		(void)Projection.Apply(*Publisher.Publish(*Space,Camera,256,144));
+		const auto CheckFoliageFace=[&](const RenderPublication &Delta,bool Retained,std::size_t ExpectedIndices) {
+			std::size_t FaceVertices=0,IndexCount=0;
+			Check(Delta.BlockGridDraws!=nullptr,"foliage edit did not publish page bindings");
+			for (const auto &Draw : *Delta.BlockGridDraws) if (Draw.Item.Object==FoliageGrid->GetObjectId()) {
+				const auto Mesh=std::ranges::find_if(Delta.MeshCreates,[&](const auto &Value) { return Value.Mesh==*Draw.Mesh; });
+				Check(Mesh!=Delta.MeshCreates.end(),"foliage add/remove retained stale neighboring page geometry");
+				IndexCount+=Mesh->Indices->size();
+				for (const auto &Vertex : *Mesh->Vertices)
+					if (Vertex.Position.x==32 && Vertex.Normal.x==1) ++FaceVertices;
+			}
+			Check(FaceVertices==(Retained?4u:0u) && IndexCount==ExpectedIndices,
+				"foliage material or collision policy incorrectly culled an exposed solid face");
+		};
+		for (const auto Key : {"project:opaque","project:cutout","project:transparent"}) {
+			Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),std::format(
+				"game.Workspace.FoliageVisibility:SetBlock(Vector3.new(32,0,0),'{}')",Key));
+			const auto Added=Publisher.Publish(*Space,Camera,256,144);
+			(void)Projection.Apply(*Added);
+			const bool Alpha=std::string_view(Key)!="project:opaque";
+			CheckFoliageFace(*Added,Alpha,Alpha?66:60);
+			Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),
+				"game.Workspace.FoliageVisibility:RemoveBlock(Vector3.new(32,0,0))");
+			const auto Removed=Publisher.Publish(*Space,Camera,256,144);
+			(void)Projection.Apply(*Removed);
+			CheckFoliageFace(*Removed,true,36);
+		}
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),"game.Workspace.FoliageVisibility.Visible=false");
+		(void)Projection.Apply(*Publisher.Publish(*Space,Camera,256,144));
+		// A denied full snapshot must not silently drop a previously published grid.
+		{
+			auto BudgetWorld=std::make_shared<DataModel>();
+			const auto BudgetService=std::dynamic_pointer_cast<AssetService>(BudgetWorld->GetService("AssetService"));
+			BudgetService->LoadProjectAssetSnapshot(Service->CaptureProjectAssets());
+			Run(BudgetWorld,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),std::format(R"(
+				local G=Instance.new("BlockGrid") G.Name="BudgetGrid" G.CanCollide=false G.Parent=game.Workspace
+				G:DefineBlock("project:cube",{{Material="{}"}}) G:SetBlock(Vector3.zero,"project:cube")
+			)",Material.ToString()));
+			RenderDirtyLimits Limits;
+			Limits.MaximumPublicationBytes=32*1024;
+			RenderDirtyAccumulator Accumulator(Limits);
+			RenderPublisher BudgetPublisher(&Accumulator);
+			auto BudgetTextures=BudgetService->DrainTextureChanges();
+			BudgetPublisher.SetUiTextureChanges(std::move(BudgetTextures.Creates),std::move(BudgetTextures.Updates),std::move(BudgetTextures.Removes));
+			RenderProjection BudgetProjection;
+			const auto BudgetSpace=std::dynamic_pointer_cast<Workspace>(BudgetWorld->GetService("Workspace"));
+			const auto Initial=BudgetPublisher.Publish(*BudgetSpace,Camera,256,144);
+			(void)BudgetProjection.Apply(*Initial);
+			Check(Initial->BlockGridDraws && Initial->BlockGridDraws->size()==1,"small page failed initial admission");
+			const auto RetainedMesh=Initial->BlockGridDraws->front().Mesh;
+			Run(BudgetWorld,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),
+				"game.Workspace.BudgetGrid:Fill(Vector3.zero,Vector3.new(8,8,8),'project:cube')");
+			const auto Denied=BudgetPublisher.Publish(*BudgetSpace,Camera,256,144);
+			(void)BudgetProjection.Apply(*Denied);
+			Check(!Denied->FullResync && Denied->MeshCreates.empty() && Denied->MeshRemoves.empty() &&
+				Denied->BlockGridDraws && Denied->BlockGridDraws->size()==1 &&
+				Denied->BlockGridDraws->front().Mesh==RetainedMesh && !Denied->Diagnostics.empty(),
+				"incremental page denial did not retain the complete prior grid revision");
+			BudgetPublisher.RequestFullResync();
+			bool Rejected=false;
+			try { (void)BudgetPublisher.Publish(*BudgetSpace,Camera,256,144); }
+			catch (const std::length_error &) { Rejected=true; }
+			Check(Rejected,"oversized full resync silently omitted the grid");
+			Run(BudgetWorld,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),
+				"local G=game.Workspace.BudgetGrid G:Clear(Vector3.zero,Vector3.new(8,8,8)) G:SetBlock(Vector3.zero,'project:cube')");
+			const auto Recovered=BudgetPublisher.Publish(*BudgetSpace,Camera,256,144);
+			(void)BudgetProjection.Apply(*Recovered);
+			Check(Recovered->FullResync && Recovered->Id==Denied->Id+1 && Recovered->BlockGridDraws &&
+				Recovered->BlockGridDraws->size()==1 && Recovered->MeshCreates.size()==1,
+				"failed full resync committed publication state or prevented bounded recovery");
+		}
 		auto Authored=std::make_shared<BlockGrid>();
 		Authored->SetParent(World->GetService("Workspace"));
 		const auto Key="material:"+Material.ToString();
@@ -559,6 +963,8 @@ int main() try {
 	using namespace gargantuan;
 	BootstrapNativeRuntimeSchema();
 	TestAssetDefinitions();
+	TestLargeImportedProviders();
+	TestProviderRetirementFailure();
 	TestMovingGrid();
 	TestMovingGridBudgets();
 	TestRetirementObservers();
@@ -571,6 +977,78 @@ int main() try {
 	Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),R"(
 		local G=Instance.new("BlockGrid")
 		assert(G.CellSize==1 and G.Visible and G.CanQuery and G.CanCollide)
+		do
+			local Room=Instance.new("SpatialRegion") Room.Parent=game.Workspace
+			local F=Instance.new("BlockGrid") F.CFrame=CFrame.new(500,0,500)*CFrame.Angles(0,.6,0)
+			F.Parent=game.Workspace F.SpatialRegion=Room
+			local Edit=F:BeginEdit()
+			local Count=0
+			for X=0,79 do for Z=0,63 do
+				Edit:SetBlock(Vector3.new(X*2,0,Z*2),"Stone") Count+=1
+				if Count%512==0 then Edit:Commit() Edit=F:BeginEdit() end
+			end end
+			Edit:Commit()
+			local Info=F:GetCollisionInfo()
+			assert(Info.Available and Info.ReservedPieces==5120 and Info.PreparedProviders<Info.ReservedPieces)
+			assert(Info.PreparedProviders<=Info.MaximumProviders and Info.WorldReservedPieces<=Info.MaximumWorldPieces)
+			assert(not pcall(function() Info.ReservedPieces=0 end))
+			local Params=RaycastParams.new() Params.IncludeBlockGrids=true
+			local Center=F:CellToWorld(Vector3.zero)
+			local Hit=Room:Raycast(Center+Vector3.new(0,8,0),Vector3.new(0,-12,0),Params)
+			assert(Hit and Hit.Instance==F and Hit.GridHit.Cell==Vector3.zero)
+			Params.FilterType=Enum.RaycastFilterType.Include Params.FilterDescendantsInstances={Room,F,Room,F}
+			local Included=Room:Raycast(Center+Vector3.new(0,8,0),Vector3.new(0,-12,0),Params)
+			assert(Included and Included.Instance==F and Included.GridHit.Cell==Vector3.zero)
+			local Foreign=RaycastParams.new() Foreign.IncludeBlockGrids=true Foreign.FilterDescendantsInstances={game.Workspace,F}
+			assert(not pcall(function() Room:Raycast(Center+Vector3.new(0,8,0),Vector3.new(0,-12,0),Foreign) end))
+			Params.FilterType=Enum.RaycastFilterType.Exclude Params.FilterDescendantsInstances={}
+			local Gap=F:CellToWorld(Vector3.new(1,0,0))
+			assert(Room:Raycast(Gap+Vector3.new(0,8,0),Vector3.new(0,-12,0),Params)==nil)
+			assert(#Room:GetPartsInSphere(Gap,.1,Params).GridCells==0)
+			local Cells=Room:GetPartsInSphere(Center,.1,Params).GridCells
+			assert(#Cells==1 and Cells[1].Cell==Vector3.zero)
+			local Complete=Room:GetPartsInSphere(Center,3,Params)
+			assert(not Complete.Truncated and #Complete.GridCells==4)
+			for Index,Expected in {Vector3.new(0,0,0),Vector3.new(2,0,0),Vector3.new(0,0,2),Vector3.new(2,0,2)} do
+				assert(Complete.GridCells[Index].Cell==Expected)
+			end
+			local First=Room:GetPartsInSphere(Center,10,Params,8)
+			local Again=Room:GetPartsInSphere(Center,10,Params,8)
+			assert(First.Truncated and Again.Truncated and #First.GridCells==8 and #Again.GridCells==8)
+			for Index,Entry in First.GridCells do
+				assert(Entry.Cell==Again.GridCells[Index].Cell and F:GetBlock(Entry.Cell)~=nil)
+				assert(Entry.Grid==F and Entry.Revision==F:GetRevision())
+			end
+			Info=F:GetCollisionInfo() assert(Info.Ready and Info.InstalledProviders==Info.PreparedProviders)
+			F:RemoveBlock(Vector3.zero)
+			assert(Room:Raycast(Center+Vector3.new(0,8,0),Vector3.new(0,-12,0),Params)==nil)
+			assert(F:GetCollisionInfo().ReservedPieces==5119)
+			F:Destroy() Room:Destroy()
+		end
+		for _,Unit in {3,4} do
+			local Room=Instance.new("SpatialRegion") Room.Parent=game.Workspace
+			local S=Instance.new("BlockGrid") S.CellSize=Unit S.CFrame=CFrame.new(700,200,0)*CFrame.Angles(0,.7,0)
+			S.Parent=game.Workspace S.SpatialRegion=Room
+			local Cell=Vector3.new(-2,0,-3)
+			S:SetBlock(Cell,"Stone")
+			local Center=S:CellToWorld(Cell)
+			assert(S:WorldToCell(Center)==Cell and S:WorldToCell(Center-Vector3.new(0,Unit*.51,0)).Y==-1)
+			local Params=RaycastParams.new() Params.IncludeBlockGrids=true
+			local Hit=Room:Raycast(Center+Vector3.new(0,Unit,0),Vector3.new(0,-Unit*2,0),Params)
+			assert(Hit and Hit.Instance==S and Hit.GridHit.Cell==Cell and math.abs(Hit.Distance-Unit*.5)<.001)
+			assert(not S.Archivable and not pcall(function() S:Clone() end))
+			S.Archivable=true
+			local Copy=S:Clone() Copy.Parent=game.Workspace
+			assert(Copy.CellSize==Unit and Copy:GetBlock(Cell).Definition=="Stone") Copy:Destroy()
+			S:SetMotionMode("Dynamic",S:GetRevision())
+			assert(math.abs(S:GetAssemblyState().Mass-Unit^3)<.01)
+			S:SetMotionMode("Static",S:GetRevision())
+			assert(not pcall(function() S.CellSize=1 end))
+			S:Destroy() Room:Destroy()
+		end
+		for _,Bad in {0,2.5,3.5,5,math.huge,0/0} do
+			assert(not pcall(function() G.CellSize=Bad end) and G.CellSize==1)
+		end
 		G.Name="Construction"
 		G.Parent=game.Workspace
 		local P=Vector3.new(-1,0,-1)

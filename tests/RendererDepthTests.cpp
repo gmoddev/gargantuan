@@ -48,6 +48,13 @@ void CheckPrimitivePositionBounds() {
 	SDLGpuMesh Empty(Mesh{});
 	if (Empty.ImmutablePositionBounds)
 		throw std::runtime_error("Empty mesh must not expose immutable instancing bounds");
+	RenderMeshCreate Compact;
+	Compact.Vertices=std::make_shared<const std::vector<RenderVertex>>(3);
+	Compact.Indices16=std::make_shared<const std::vector<std::uint16_t>>(std::initializer_list<std::uint16_t>{0,1,2});
+	SDLGpuMesh CompactGpu(Compact);
+	if (CompactGpu.IndexElementSize!=SDL_GPU_INDEXELEMENTSIZE_16BIT || CompactGpu.IndexCount!=3 ||
+		CompactGpu.IndexBufferSize!=8 || !CompactGpu.Indices.empty() || CompactGpu.CompactIndices!=Compact.Indices16)
+		throw std::runtime_error("Compact SDL mesh must retain and upload exactly the 16-bit payload");
 	auto Invalid = PrimitiveMeshes::Block();
 	Invalid.Vertices.front().Position.x = std::numeric_limits<float>::infinity();
 	if (SDLGpuMesh(std::move(Invalid)).ImmutablePositionBounds)
@@ -97,6 +104,36 @@ void CheckPrimitivePartInstancing() {
 			.DebugDevice = false, .EnableInstancing = true, .UseContiguousInstancing = true});
 		if (Renderer.GetDriverName() != "vulkan")
 			throw std::runtime_error("Primitive Part instancing physical gate requires Vulkan");
+		SDLRenderer Capped({800, 600}, {.Offscreen = true, .WaitForGpuCompletion = true,
+			.DebugDevice = false, .EnableInstancing = true, .UseContiguousInstancing = true});
+		Capped.Draw(Publication, false);
+		if (Capped.GetSubmittedFrames() != 0)
+			throw std::runtime_error("A suppressed presentation submitted a GPU frame");
+		auto Retained = std::make_shared<RenderPublication>();
+		Retained->Id = Publication->Id + 1;
+		Retained->BaseId = Publication->Id;
+		Retained->Frame = Publication->Frame;
+		Capped.Draw(Retained, true);
+		Capped.WaitForIdle();
+		if (Capped.GetSubmittedFrames() != 1 || Capped.GetMetrics().InstancedObjects < Parts.size())
+			throw std::runtime_error("A capped presentation discarded the preceding structural publication");
+		if (ShapeIndex == 0) {
+			const auto Before = Capped.GetMetrics().ShadowMapPasses;
+			Capped.SetPlayerGraphicsSettings({.ShadowQuality = "Off"});
+			auto Off = std::make_shared<RenderPublication>(*Retained);
+			Off->BaseId = Retained->Id; Off->Id = Retained->Id + 1;
+			Off->Frame.Environment.DirectionalShadows.CascadeCount = 4;
+			auto Lights = std::make_shared<std::vector<RenderLocalLightState>>(1);
+			Lights->front().Object = Parts[0]->GetObjectId(); Lights->front().Kind = RenderLocalLightKind::Spot;
+			Lights->front().ShadowEnabled = true; Off->Frame.Environment.LocalLights = Lights;
+			Capped.Draw(Off); Capped.WaitForIdle();
+			if (Capped.GetMetrics().ShadowMapPasses != Before) throw std::runtime_error("Shadows Off recorded a legacy/cascade/spot caster pass");
+			Capped.SetPlayerGraphicsSettings({});
+			auto Enabled = std::make_shared<RenderPublication>(*Retained);
+			Enabled->BaseId = Off->Id; Enabled->Id = Off->Id + 1;
+			Capped.Draw(Enabled); Capped.WaitForIdle();
+			if (Capped.GetMetrics().ShadowMapPasses <= Before) throw std::runtime_error("Shadows did not resume after the native Off override");
+		}
 		Renderer.Draw(Publication);
 		Renderer.WaitForIdle();
 		const auto Metrics = Renderer.GetMetrics();
@@ -318,6 +355,14 @@ void CheckOpaqueOrdering(const std::filesystem::path &Output) {
 	const auto Resync = MakeOrderingScene(Next, First, First, false, false, false);
 	if (Draw(Restarted, Resync).RgbPixels != Draw(Reference, WithoutSharedMesh(Resync)).RgbPixels)
 		throw std::runtime_error("Opaque ordering changed visible pixels after renderer recreation");
+	for (const bool Mask : {false,true}) for (const bool Shadow : {false,true}) {
+		auto Control=MakeOrderingScene(++Next,Large,Translate(.1f,-.1f)*Large,false,Mask,Shadow);
+		auto Compact=Control;
+		auto &Mesh=Compact.MeshCreates.front();
+		Mesh.Indices16=std::make_shared<const std::vector<std::uint16_t>>(Mesh.Indices->begin(),Mesh.Indices->end());
+		Mesh.Indices.reset();
+		CheckPixels("compact-index-ranges",Compact,Control);
+	}
 }
 
 RenderPublication MakeInstanceScene(RenderPublicationId Id, const glm::mat4 &First,
@@ -446,6 +491,14 @@ void CheckInstancingOrdering(const std::filesystem::path &Output) {
 	const auto Restart = std::make_shared<const RenderPublication>(MakeInstanceScene(Next, First, Second));
 	if (Restarted.Capture(Restart).RgbPixels != RestartReference.Capture(Restart).RgbPixels)
 		throw std::runtime_error("Instancing changed visible pixels after renderer recreation");
+	auto Control=MakeInstanceScene(++Next,First,Second,false,true);
+	auto Compact=Control;
+	auto &Mesh=Compact.MeshCreates.front();
+	Mesh.Indices16=std::make_shared<const std::vector<std::uint16_t>>(Mesh.Indices->begin(),Mesh.Indices->end());
+	Mesh.Indices.reset();
+	if (Candidate.Capture(std::make_shared<const RenderPublication>(Compact)).RgbPixels !=
+		Reference.Capture(std::make_shared<const RenderPublication>(Control)).RgbPixels)
+		throw std::runtime_error("Compact instanced/shadow index binding changed visible pixels");
 }
 
 void CheckSceneEnvelopePixels(const std::filesystem::path &Output) {

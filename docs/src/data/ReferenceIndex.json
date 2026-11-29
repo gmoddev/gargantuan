@@ -1,5 +1,5 @@
 {
-  "SourceRevision": "830f5f26ea5642c9a6d7e281db8df0fb3982e5df",
+  "SourceRevision": "WORKTREE",
   "Classes": [
     {
       "Name": "ActionMap",
@@ -8,6 +8,10 @@
     {
       "Name": "Animator",
       "Kind": "Class"
+    },
+    {
+      "Name": "ApplicationService",
+      "Kind": "Service"
     },
     {
       "Name": "AssetService",
@@ -246,6 +250,10 @@
       "Kind": "Class"
     },
     {
+      "Name": "SessionService",
+      "Kind": "Service"
+    },
+    {
       "Name": "Sky",
       "Kind": "Class"
     },
@@ -328,6 +336,10 @@
     {
       "Name": "WorldRoot",
       "Kind": "Class"
+    },
+    {
+      "Name": "WorldSaveService",
+      "Kind": "Service"
     }
   ]
 }

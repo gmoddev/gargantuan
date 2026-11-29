@@ -105,6 +105,9 @@ namespace gargantuan {
 		// An omitted query override follows the existing rigid-body collision policy.
 		std::optional<bool> CanQuery;
 		bool RequiresBlockGridQuery = false;
+		bool RequiresTerrainQuery = false;
+		// Opaque, generation-bearing semantic provider identity; never a native pointer.
+		std::uint64_t QueryProvider = 0;
 	};
 
 	enum class PhysicsConstraintKind : std::uint8_t {
@@ -214,6 +217,9 @@ namespace gargantuan {
 		bool IncludeBlockGrids = false;
 		bool RequireCollidable = false;
 		bool ControllerGroups = false;
+		bool IncludeTerrain = true;
+		bool TerrainListed = false;
+		std::vector<std::uint64_t> Providers;
 	};
 
 	struct PhysicsRaycastRequest {

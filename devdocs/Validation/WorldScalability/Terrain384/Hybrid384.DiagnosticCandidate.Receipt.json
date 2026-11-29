@@ -1,0 +1,210 @@
+{
+  "Engine": "/task/release/gargantuan",
+  "EngineSHA256": "d37a555a3ed2a4c1899fd4aeea5c55098221e6b7fdc512482dcafc99e47fb261",
+  "Fixture": "/task/Hybrid384Fixture",
+  "SourceSceneSHA256": "e7ffce91496f7cde7a79aab04a118f2923ff14a1199d553819a5bef531f3a5b8",
+  "Seconds": 47.69604677055031,
+  "Diagnostics": [
+    {
+      "Sequence": 1,
+      "TimestampMilliseconds": 1795918430332,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Project Groundwork.Players.PlayerRuntimeModules.DefaultPlayerRuntime] completed"
+    },
+    {
+      "Sequence": 2,
+      "TimestampMilliseconds": 1795918430332,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session is running"
+    },
+    {
+      "Sequence": 3,
+      "TimestampMilliseconds": 1795918430333,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Project Groundwork.InteractionService.DefaultInteractionRuntime] completed"
+    },
+    {
+      "Sequence": 4,
+      "TimestampMilliseconds": 1795918430338,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Project Groundwork.Client.Bootstrap] completed"
+    },
+    {
+      "Sequence": 5,
+      "TimestampMilliseconds": 1795918431780,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-192\tpackets\t72\tseconds\t1.40825"
+    },
+    {
+      "Sequence": 6,
+      "TimestampMilliseconds": 1795918433368,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-176\tpackets\t144\tseconds\t2.99598"
+    },
+    {
+      "Sequence": 7,
+      "TimestampMilliseconds": 1795918435205,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-160\tpackets\t216\tseconds\t4.83338"
+    },
+    {
+      "Sequence": 8,
+      "TimestampMilliseconds": 1795918436772,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-144\tpackets\t288\tseconds\t6.40077"
+    },
+    {
+      "Sequence": 9,
+      "TimestampMilliseconds": 1795918438731,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-128\tpackets\t360\tseconds\t8.3593"
+    },
+    {
+      "Sequence": 10,
+      "TimestampMilliseconds": 1795918440377,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-112\tpackets\t432\tseconds\t10.0048"
+    },
+    {
+      "Sequence": 11,
+      "TimestampMilliseconds": 1795918442695,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-96\tpackets\t504\tseconds\t12.3232"
+    },
+    {
+      "Sequence": 12,
+      "TimestampMilliseconds": 1795918444467,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-80\tpackets\t576\tseconds\t14.0957"
+    },
+    {
+      "Sequence": 13,
+      "TimestampMilliseconds": 1795918446338,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-64\tpackets\t648\tseconds\t15.9663"
+    },
+    {
+      "Sequence": 14,
+      "TimestampMilliseconds": 1795918448014,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-48\tpackets\t721\tseconds\t17.6427"
+    },
+    {
+      "Sequence": 15,
+      "TimestampMilliseconds": 1795918449883,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-32\tpackets\t793\tseconds\t19.5109"
+    },
+    {
+      "Sequence": 16,
+      "TimestampMilliseconds": 1795918451762,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t-16\tpackets\t865\tseconds\t21.3907"
+    },
+    {
+      "Sequence": 17,
+      "TimestampMilliseconds": 1795918454005,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t0\tpackets\t945\tseconds\t23.6333"
+    },
+    {
+      "Sequence": 18,
+      "TimestampMilliseconds": 1795918456328,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t16\tpackets\t1033\tseconds\t25.9561"
+    },
+    {
+      "Sequence": 19,
+      "TimestampMilliseconds": 1795918459005,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t32\tpackets\t1122\tseconds\t28.6337"
+    },
+    {
+      "Sequence": 20,
+      "TimestampMilliseconds": 1795918461105,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t48\tpackets\t1211\tseconds\t30.7332"
+    },
+    {
+      "Sequence": 21,
+      "TimestampMilliseconds": 1795918463608,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t64\tpackets\t1306\tseconds\t33.236"
+    },
+    {
+      "Sequence": 22,
+      "TimestampMilliseconds": 1795918466106,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t80\tpackets\t1397\tseconds\t35.7344"
+    },
+    {
+      "Sequence": 23,
+      "TimestampMilliseconds": 1795918468761,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t96\tpackets\t1488\tseconds\t38.3896"
+    },
+    {
+      "Sequence": 24,
+      "TimestampMilliseconds": 1795918471016,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t112\tpackets\t1584\tseconds\t40.6442"
+    },
+    {
+      "Sequence": 25,
+      "TimestampMilliseconds": 1795918473575,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t128\tpackets\t1679\tseconds\t43.2034"
+    },
+    {
+      "Sequence": 26,
+      "TimestampMilliseconds": 1795918475651,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t144\tpackets\t1769\tseconds\t45.2795"
+    },
+    {
+      "Sequence": 27,
+      "TimestampMilliseconds": 1795918477868,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Terrain] row\t160\tpackets\t1849\tseconds\t47.496"
+    },
+    {
+      "Sequence": 28,
+      "TimestampMilliseconds": 1795918477886,
+      "Severity": "Warning",
+      "Category": "Luau",
+      "Message": "[Groundwork:Bootstrap] [Groundwork:Terrain] Edit ended: LimitExceeded Resource=RenderBytes Diagnostic=Terrain render resources exceed the render-state byte budget."
+    }
+  ],
+  "Resources": [
+    "RenderBytes"
+  ],
+  "Outcome": "ResourceDenialObserved",
+  "Scope": "Actual preserved generator; application entry disabled through public authoring as in retained creator-Play acquisition, and cloned terrain diagnostic text enriched. No capacity increases or density changes."
+}

@@ -13,6 +13,28 @@ published package. Signing and content keys are native provider inputs.
 
 ## Implemented boundary
 
+### Native BlockGrid face authoring
+
+`DefineBlockGridBlock` retains its scoped `Object`, current grid `Revision`,
+definition key, shape and RGB color fields. It additionally accepts optional
+`TopMaterial`, `BottomMaterial`, `SideMaterial`, `FaceMaterials` and `FaceUV`.
+Face dictionaries admit only `Right`, `Left`, `Top`, `Bottom`, `Back` and `Front`
+(local +X, -X, +Y, -Y, +Z and -Z). Individual face material entries override the
+three convenience defaults; the existing whole `Material` is the fallback.
+Material roles accept canonical project asset IDs or `asset://` project refs,
+never built-in refs or `material:` placement aliases.
+
+Each face UV entry is an object containing only optional `QuarterTurns`
+(integer 0..3) and `Scale` (finite 1/16..16). Unknown keys, arrays, wrong scalar
+types and values outside those bounds reject before a mutation command is
+submitted. Asset resolution then verifies roles and the bounded transitive
+content closure through the same canonical native descriptor as Luau authoring.
+Imported Mesh definitions reject primitive face overrides. Successful definitions
+retain the ordinary Studio capability, generation/scope, project/grid revision,
+transaction, mutation gateway and undo/redo paths. Rejected requests preserve
+the prior palette and authoritative revision. The existing command name and
+envelope remain unchanged; no Studio UI or application settings are added here.
+
 Gargantuan Studio is a separately authored private application. The public
 Gargantuan repository owns the engine, protocol specification, wire schemas,
 validation, and authoritative DataModel state. The private application must not

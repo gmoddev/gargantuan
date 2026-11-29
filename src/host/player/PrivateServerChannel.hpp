@@ -25,6 +25,16 @@ namespace gargantuan::host {
 		PrivateServerChannel &operator=(const PrivateServerChannel &) = delete;
 #if defined(_WIN32)
 		void Start(const std::filesystem::path &Executable, const std::vector<const char *> &Arguments, const std::filesystem::path &RuntimeEnrollment) {
+			// CreateProcessW rejects a current directory longer than MAX_PATH even
+			// when the admitted executable uses an extended native path. Use this
+			// trusted parent's image directory; child package roots come from its
+			// own executable, not cwd. Never substitute an inherited arbitrary cwd.
+			const auto *Base = SDL_GetBasePath();
+			if (!Base) throw SessionAdmissionFailure::Unavailable;
+			auto WorkingDirectory = std::filesystem::u8path(Base).lexically_normal();
+			WorkingDirectory.make_preferred();
+			if (!WorkingDirectory.is_absolute() || WorkingDirectory.native().size() >= MAX_PATH)
+				throw SessionAdmissionFailure::Unavailable;
 			SECURITY_ATTRIBUTES Security{sizeof(Security), nullptr, TRUE};
 			Handle Input, Output, Errors;
 			if (!CreatePipe(&Input.Value, &WritePipe.Value, &Security, 4096) ||
@@ -88,7 +98,7 @@ namespace gargantuan::host {
 			PROCESS_INFORMATION Child{};
 			if (!CreateProcessW(Executable.c_str(), Command.data(), nullptr, nullptr, TRUE,
 				CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, Environment.data(),
-				Executable.parent_path().c_str(), &Startup.StartupInfo, &Child)) throw SessionAdmissionFailure::Unavailable;
+				WorkingDirectory.c_str(), &Startup.StartupInfo, &Child)) throw SessionAdmissionFailure::Unavailable;
 			Process.Value = Child.hProcess;
 			CloseHandle(Child.hThread);
 		}

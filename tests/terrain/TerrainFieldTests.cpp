@@ -81,7 +81,9 @@ namespace {
         Field World({}, {1, 3000});
         const std::array Writes{SampleWrite{{1, 1, 1}, {-3, 1}}, SampleWrite{{33, 1, 1}, {-6, 2}}};
         auto Candidate = PrepareWrites(World, Writes);
-        Require(World.Commit(std::move(Candidate)).error() == FieldError::LimitExceeded, "over budget");
+        const auto Denied = World.Commit(std::move(Candidate));
+        Require(!Denied && (Denied.error() == FieldError::DirectoryEntriesExceeded ||
+            Denied.error() == FieldError::OwnedBytesExceeded), "specific field admission reason");
         Require(World.GetRevision() == 0 && World.GetStats().Entries == 0 && World.Read({1, 1, 1}) == AirSample,
             "denied batch installs no page");
         const std::array Invalid{SampleWrite{{1, 1, 1}, {-1, 0}}};

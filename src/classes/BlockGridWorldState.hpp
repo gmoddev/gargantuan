@@ -16,6 +16,8 @@ namespace gargantuan {
 		blockgrid::Shape Geometry{blockgrid::Shape::Cube};
 		std::uint8_t Orientation{}, Piece{};
 		std::shared_ptr<const PhysicsTriangleMesh> Mesh;
+		std::shared_ptr<const std::vector<BlockGridBox>> Cuboids;
+		std::shared_ptr<const std::vector<PhysicsConvexChild>> Hulls;
 		auto operator<=>(const BlockGridBox&) const = default;
 	};
 	using BlockGridLeafBoxes = std::map<blockgrid::Cell, std::vector<BlockGridBox>, blockgrid::CellOrder>;

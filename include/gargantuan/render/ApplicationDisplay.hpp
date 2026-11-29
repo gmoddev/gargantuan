@@ -2,13 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 #include "gargantuan/render/RenderPublication.hpp"
+#include "gargantuan/render/PlayerGraphicsOverlay.hpp"
 #include <limits>
 #include <stdexcept>
 
 namespace gargantuan {
 	class ApplicationDisplay final {
 	  public:
-		RenderPublicationPtr Compose(const RenderPublicationPtr &Gameplay, const RenderPublication &App, bool HasWorld) {
+		RenderPublicationPtr Compose(const RenderPublicationPtr &Gameplay, const RenderPublication &App, bool HasWorld, const PlayerGraphicsSettings &Graphics = {}) {
 			auto Frame = Gameplay ? std::make_shared<RenderPublication>(*Gameplay) : std::make_shared<RenderPublication>();
 			Frame->FullResync = Gameplay ? Gameplay->FullResync : !HasWorld && App.FullResync;
 			if (LastId == std::numeric_limits<RenderPublicationId>::max())
@@ -22,6 +23,7 @@ namespace gargantuan {
 				Frame->Frame.ViewportHeight = App.Frame.ViewportHeight;
 				Frame->EnvironmentChanged = Frame->FullResync;
 			}
+			if (GraphicsOverlay.Apply(Frame->Frame, Graphics)) Frame->EnvironmentChanged = true;
 			if (!HasWorld) { WorldUi.reset(); WorldViews.reset(); }
 			if (Gameplay && (Gameplay->UiChanged || Gameplay->FullResync)) WorldUi = Gameplay->SharedUi;
 			if (Gameplay && (Gameplay->Viewports || Gameplay->FullResync)) WorldViews = Gameplay->Viewports;
@@ -74,6 +76,7 @@ namespace gargantuan {
 		static constexpr std::uint32_t ApplicationTextureGeneration = 1u << 31;
 		RenderPublicationId LastId{};
 		RenderFrameState LastWorldFrame;
+		PlayerGraphicsOverlay GraphicsOverlay;
 		std::vector<ObjectId> AdmittedViews;
 		std::shared_ptr<const RenderUiFrame> WorldUi, AppUi;
 		std::shared_ptr<const RenderViewportScenes> WorldViews, AppViews;

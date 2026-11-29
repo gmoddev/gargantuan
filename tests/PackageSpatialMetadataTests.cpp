@@ -1,4 +1,5 @@
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/Folder.hpp"
 #include "gargantuan/classes/MeshPart.hpp"
 #include "gargantuan/classes/Part.hpp"
@@ -136,6 +137,37 @@ namespace {
 				Message);
 		}
 	};
+
+	void CheckSpatialAudienceOrigin(Fixture &Test) {
+		const auto Assets = std::dynamic_pointer_cast<AssetService>(Test.World->GetService("AssetService"));
+		const auto Records = Assets->GetCatalog(false);
+		Require(!Records.empty(), "spatial audience regression needs an imported project asset");
+		const auto &Shared = Records.front();
+		WriteText(Test.ProjectRoot / ".gargantuan/package-audience.json",
+			Json{{"Version", 1}, {"SharedAssets", Json::array({Shared.Id.ToString()})}}.dump());
+		const auto ProjectValue = Project::fromExisting(Test.Filesystem.get());
+		WriteText(Test.ProjectRoot / ".gargantuan/runtime-distribution.json",
+			Json{{"Version", 1}, {"SessionIdentity", ProjectValue.Identity.ToString()}}.dump());
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetName("AudienceGrid");
+		Grid->SetParent(Test.World->GetService("Workspace"));
+		struct WorkingDirectory final {
+			std::filesystem::path Previous = std::filesystem::current_path();
+			~WorkingDirectory() { std::filesystem::current_path(Previous); }
+		} Restore;
+		std::filesystem::current_path(Test.Root);
+		Require(!std::filesystem::exists(".gargantuan/package-audience.json"), "regression cwd unexpectedly contains project policy");
+		const auto Revision = Test.World->GetAuthoritativeRevision();
+		for (const auto Target : {RuntimeDistributionTarget::DedicatedServer, RuntimeDistributionTarget::DistributedPlayer}) {
+			const auto Payload = PackageBuilder::Capture(ProjectValue, Test.World, Revision, Revision,
+				Target == RuntimeDistributionTarget::DedicatedServer ? PackageAudience::Trusted : PackageAudience::DistributedPlayer,
+				RuntimeDistributionRequest{.Target = Target});
+			Require(Payload.DistributionPlan && Payload.DistributionPlan->SpatialContent &&
+				Payload.DistributionPlan->SharedGridAssets.contains(Shared.Id.ToString()) &&
+				Payload.DistributionPlan->SharedGridAssets.at(Shared.Id.ToString()) == Shared.ContentId.ToString(),
+				"spatial metadata lost the project's shared asset pins when cwd differs from project root");
+		}
+	}
 
 	void CheckProducerDenials(Fixture &Test) {
 		Test.CheckSnapshot(Test.Baseline, true, "qualified captured snapshot failed before runtime validation");
@@ -328,6 +360,7 @@ int main() {
 		CheckProducerDenials(Test);
 		CheckNonspatialDependency(Test);
 		CheckReferencePartition(Test);
+		CheckSpatialAudienceOrigin(Test);
 		std::cout << "[Package:SpatialMetadata] mixed geometry, exact proof, reference retention and safe snapshot denials passed\n";
 		return 0;
 	} catch (const std::exception &Error) {

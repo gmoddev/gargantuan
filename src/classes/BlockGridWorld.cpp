@@ -9,13 +9,15 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
+#include <format>
 #include <limits>
 #include <type_traits>
 
 namespace gargantuan {
 	namespace {
 		constexpr unsigned Side = blockgrid::LeafSide;
-		constexpr std::size_t MaximumGridBoxes = MaximumRaycastFilterBodies;
+		constexpr std::size_t MaximumMovingGridProviders = 4096;
 		constexpr std::size_t MaximumWorldBoxes = MaximumPhysicsCollisionConsumers;
 		std::atomic_size_t LiveAssemblies{}; // Optional hierarchy fast path across independently owned Main runtimes.
 
@@ -119,6 +121,36 @@ namespace gargantuan {
 				CFrame((Min + Vector(Piece.Center)) * CellSize, Rotation(Piece.Orientation)), Vector(Piece.Size) * CellSize};
 		}
 
+		std::size_t PieceCount(const BlockGridBox& Box) { return Box.Cuboids ? Box.Cuboids->size() : 1; }
+		std::size_t BodyCount(const BlockGridLeafBoxes& Leaves) {
+			std::size_t Count=0; for (const auto& [Origin,Boxes]:Leaves) Count+=Boxes.size(); return Count;
+		}
+		std::vector<BlockGridBox> PackStaticCuboids(blockgrid::Cell Origin,std::vector<BlockGridBox> Boxes,const BlockGrid& Grid) {
+			if (Grid.IsDynamicAssembly()) return Boxes;
+			std::vector<BlockGridBox> Result;
+			for (const auto& Box:Boxes) if (Box.Geometry!=blockgrid::Shape::Cube) Result.push_back(Box);
+			for (std::uint8_t Mask=1;Mask<=3;++Mask) {
+				std::vector<BlockGridBox> Cubes;
+				for (const auto& Box:Boxes) if (Box.Geometry==blockgrid::Shape::Cube && Box.Participation==Mask) Cubes.push_back(Box);
+				std::ranges::sort(Cubes);
+				for (std::size_t Start=0;Start<Cubes.size();Start+=MaximumPhysicsAssemblyHulls) {
+					const auto End=std::min(Start+MaximumPhysicsAssemblyHulls,Cubes.size());
+					if (End-Start==1) { Result.push_back(Cubes[Start]); continue; }
+					auto Children=std::make_shared<std::vector<BlockGridBox>>(Cubes.begin()+Start,Cubes.begin()+End);
+					auto Hulls=std::make_shared<std::vector<PhysicsConvexChild>>(); Hulls->reserve(Children->size());
+					const glm::vec3 Offset(Origin.X,Origin.Y,Origin.Z);
+					for (const auto& Child:*Children) {
+						auto Hull=LocalConvex(Child,Grid.GetCellSize()); Hull.Local.Position-=Offset*Grid.GetCellSize();
+						Hulls->push_back(std::move(Hull));
+					}
+					BlockGridBox Packed{{Origin.X,Origin.Y,Origin.Z,Origin.X+int(Side),Origin.Y+int(Side),Origin.Z+int(Side)},Mask};
+					Packed.Piece=static_cast<std::uint8_t>(Start/MaximumPhysicsAssemblyHulls);
+					Packed.Cuboids=std::move(Children); Packed.Hulls=std::move(Hulls); Result.push_back(std::move(Packed));
+				}
+			}
+			return Result;
+		}
+
 		template<class Snapshot>
 		std::shared_ptr<const std::vector<PhysicsConvexChild>> AssemblyHulls(const BlockGrid& Grid, const Snapshot& Source) {
 			if (!Grid.GetCanCollide() || !Source.GetOccupiedCount() || Source.GetOccupiedCount() > blockgrid::MaximumAssemblyCells)
@@ -161,17 +193,20 @@ namespace gargantuan {
 				std::is_same_v<Snapshot, blockgrid::Field::Candidate>;
 			BlockGridLeafBoxes Changed;
 			std::vector<blockgrid::Cell> Replaced;
-			std::size_t OldCount = 0, NewCount = 0;
+			std::size_t OldCount = 0, NewCount = 0, OldBodies=0;
 			bool Available=true;
 			const auto Visit = [&](blockgrid::Cell Origin, const blockgrid::Leaf *Page) {
-				if (!Available || NewCount > MaximumGridBoxes) return;
+				if (!Available || NewCount > MaximumWorldBoxes) return;
 				if (Patch) {
 					Replaced.push_back(Origin);
-					if (auto It = Member.Desired.find(Origin); It != Member.Desired.end()) OldCount += It->second.size();
+					if (auto It = Member.Desired.find(Origin); It != Member.Desired.end()) {
+						OldBodies+=It->second.size(); for (const auto& Box:It->second) OldCount+=PieceCount(Box);
+					}
 				}
 				if (!Page) return;
 				auto Boxes = LeafBoxes(Origin,*Page,Cells,Mask,*Member.Grid,Available);
 				NewCount += Boxes.size();
+				Boxes=PackStaticCuboids(Origin,std::move(Boxes),*Member.Grid);
 				if (!Boxes.empty()) Changed.emplace(Origin,std::move(Boxes));
 			};
 			if (Mask) {
@@ -181,9 +216,38 @@ namespace gargantuan {
 				} else Cells.ForEachLeaf([&](auto Origin, const auto &Page) { Visit(Origin, &Page); });
 			}
 			const auto Count = (Patch ? Member.DesiredCount - OldCount : 0) + NewCount;
-			if (!Available || Count > MaximumGridBoxes || Count > MaximumWorldBoxes - (State.ReservedBoxes - Member.DesiredCount))
+			const auto Providers=(Patch?BodyCount(Member.Desired)-OldBodies:0)+BodyCount(Changed);
+			const auto Deny = [&](std::string_view Reason) {
+				const auto *Diagnostic = std::getenv("GARGANTUAN_BLOCKGRID_ADMISSION_DIAGNOSTICS");
+				if (Diagnostic && std::string_view(Diagnostic) == "1") {
+					std::size_t Meshes = 0, Convex = 0;
+					const auto Sum = [&](const auto &Leaves, bool Prior) {
+						for (const auto &[Origin, Boxes] : Leaves) {
+							if (Prior && std::ranges::find(Replaced, Origin) != Replaced.end()) continue;
+							for (const auto &Box : Boxes) (Box.Geometry == blockgrid::Shape::Mesh ? Meshes : Convex)++;
+						}
+					};
+					if (Patch) Sum(Member.Desired, true);
+					Sum(Changed, false);
+					throw std::length_error(std::format(
+						"[BlockGrid:Admission] Reason={} CandidateProviders={} MeshProviders={} ConvexProviders={} "
+						"CandidatePiecesLowerBound={} PriorPieces={} WorldPriorPieces={} MaximumProviders={} "
+						"MaximumWorldPieces={} CandidateLeaves={} CandidateCells={} Dynamic={}",
+						Reason, Providers, Meshes, Convex, Count, Member.DesiredCount, State.ReservedBoxes,
+						Member.Grid->IsDynamicAssembly() ? MaximumMovingGridProviders : MaximumWorldBoxes,
+						MaximumWorldBoxes, Cells.GetLeafCount(), Cells.GetOccupiedCount(),
+						Member.Grid->IsDynamicAssembly()));
+				}
 				return false;
-			if (AdmitMotion && !AdmitMotion()) return false;
+			};
+			if (!Available) return Deny("GeometryUnavailable");
+			// Static queries filter the semantic owner, never a list of this
+			// grid's bodies. Each provider charges at least one original piece,
+			// so the unchanged world piece budget already bounds their count.
+			if (Providers > Count) return Deny("ProviderAccounting");
+			if (Member.Grid->IsDynamicAssembly() && Providers > MaximumMovingGridProviders) return Deny("MovingProviders");
+			if (Count > MaximumWorldBoxes - (State.ReservedBoxes - Member.DesiredCount)) return Deny("WorldPieces");
+			if (AdmitMotion && !AdmitMotion()) return Deny("NativeMotionUpdate");
 			if (Patch) for (auto Origin : Replaced) Member.Desired.erase(Origin);
 			else Member.Desired.clear();
 			Member.Desired.merge(Changed);
@@ -198,7 +262,10 @@ namespace gargantuan {
 			const auto Pose = Grid.GetCFrame();
 			const float Size = Grid.GetCellSize();
 			PhysicsBodyDesc Result;
-			if (Box.Geometry==blockgrid::Shape::Mesh) {
+			if (Box.Hulls) {
+				Result.Transform=CFrame(Pose.PointToWorldSpace(glm::vec3(Box.Cells[0],Box.Cells[1],Box.Cells[2])*Size),Pose.Rotation);
+				Result.Shape={PhysicsShapeKind::ConvexAssembly,glm::vec3(1),{},Box.Hulls};
+			} else if (Box.Geometry==blockgrid::Shape::Mesh) {
 				const auto& B = Box.Cells;
 				const glm::vec3 Min(B[0], B[1], B[2]);
 				Result.Transform = CFrame(Pose.PointToWorldSpace((Min + .5f) * Size), Pose.Rotation * Rotation(Box.Orientation));
@@ -214,6 +281,8 @@ namespace gargantuan {
 			Result.CanTouch = false;
 			Result.CanQuery = (Box.Participation&2)!=0;
 			Result.RequiresBlockGridQuery = true;
+			const auto Owner = Grid.GetObjectId();
+			Result.QueryProvider = (std::uint64_t{Owner.Generation} << 32) | Owner.Slot;
 			return Result;
 		}
 	}
@@ -310,6 +379,9 @@ namespace gargantuan {
 			const auto Mask=Participation(Original.Grid->GetCanCollide() && !Dynamic,Original.Grid->GetCanQuery());
 			if (!After.AdmitTransferFrom(Original.Grid->GetField(),[&](const auto& Next,auto){return PrepareTopology(Scratch,Staged,Next,{},Mask);}))
 				throw std::length_error("[BlockGrid:Admission] Transfer exceeds available collision coverage");
+			// A split destination is still static until the staged motion swap.
+			if (Dynamic && BodyCount(Staged.Desired) > MaximumMovingGridProviders)
+				throw std::length_error("[BlockGrid:Admission] Moving transfer exceeds auxiliary provider coverage");
 		};
 		Reserve(A,Reserved->A,SourceAfter,Split); Reserve(B,Reserved->B,DestinationAfter,Moving);
 		Reserved->WorldCount=Scratch.ReservedBoxes;
@@ -433,6 +505,24 @@ namespace gargantuan {
 	std::size_t WorldRoot::GetRegisteredBlockGridCount() const {
 		return BlockGridState ? BlockGridState->Members.size() : 0;
 	}
+	WorldRoot::GridCollisionInfo WorldRoot::GetGridCollisionInfo(const BlockGrid& Grid) const {
+		GridCollisionInfo Info;
+		Info.MaximumProviders=Grid.IsDynamicAssembly()?MaximumMovingGridProviders:MaximumWorldBoxes;
+		Info.MaximumWorldPieces=MaximumWorldBoxes;
+		if (!BlockGridState) return Info;
+		Info.WorldReservedPieces=BlockGridState->ReservedBoxes;
+		const auto Found=BlockGridState->Members.find(Grid.GetObjectId());
+		if (Found==BlockGridState->Members.end()) return Info;
+		const auto& Member=Found->second;
+		Info.Available=true; Info.ReservedPieces=Member.DesiredCount;
+		Info.PreparedProviders=BodyCount(Member.Desired); Info.InstalledProviders=Member.Bodies.size();
+		Info.Ready=(!Grid.IsReplicaMaterialization() || Grid.HasReplicaField()) && BlockGridState->Retiring.empty() &&
+			Member.Ready && Member.TopologyCurrent && Member.Revision==Grid.GetField().GetGeometryRevision() &&
+			Member.AssetRevision==Grid.GetAssetPublicationRevision() && Member.Pose.Position==Grid.GetCFrame().Position &&
+			Member.Pose.Rotation==Grid.GetCFrame().Rotation && Member.CellSize==Grid.GetCellSize() &&
+			Member.Collidable==Grid.GetCanCollide() && Member.Queryable==Grid.GetCanQuery();
+		return Info;
+	}
 
 	void WorldRoot::ForEachBlockGrid(const std::function<void(const BlockGrid &)> &Visit) const {
 		if (BlockGridState)
@@ -544,7 +634,8 @@ namespace gargantuan {
 		std::erase_if(State.Retiring, [&](PhysicsBodyId Body) {
 			return !Physics.IsBodyValid(Body) || Physics.DestroyBody(Body).Succeeded();
 		});
-		bool Ready = State.Retiring.empty();
+		if (!State.Retiring.empty()) return false;
+		bool Ready = true;
 		for (auto &[Id, Member] : State.Members) {
 			const auto &Grid = *Member.Grid;
 			if (!Grid.EnsureAssetBindings()) { Member.Ready=false; Member.TopologyCurrent=false; Ready=false; continue; }
@@ -579,6 +670,9 @@ namespace gargantuan {
 				State.Owners.erase(Body);
 				It = Member.Bodies.erase(It);
 			}
+			// Do not accumulate another collider generation behind a failed
+			// retirement. Queries and actor motion stay closed until it retires.
+			if (!Member.Ready) return false;
 			for (const auto &Box : Boxes) {
 				const auto Existing = Member.Bodies.find(Box);
 				if (Existing != Member.Bodies.end()) {
@@ -611,21 +705,12 @@ namespace gargantuan {
 		const auto &Member = It->second;
 		if (!Member.Ready || !Member.TopologyCurrent || Member.Assembly || Member.Grid.get() != &Grid ||
 			Member.Revision != Grid.GetField().GetGeometryRevision() || Member.AssetRevision != Grid.GetAssetPublicationRevision() ||
-			Member.DesiredCount != Member.Bodies.size()) return false;
+			BodyCount(Member.Desired) != Member.Bodies.size()) return false;
 		for (const auto &[Piece, Body] : Member.Bodies) {
 			const auto Found = BlockGridState->Owners.find(Body);
 			if (!Physics.IsBodyValid(Body) || Found == BlockGridState->Owners.end() ||
 				Found->second.Grid != Grid.GetObjectId() || Found->second.Bounds != Piece) return false;
 		}
-		return true;
-	}
-
-	bool WorldRoot::AppendBlockGridFilter(ObjectId Object, std::vector<PhysicsBodyId> &Bodies) const {
-		if (!BlockGridState) return true;
-		const auto Member = BlockGridState->Members.find(Object);
-		if (Member == BlockGridState->Members.end()) return true;
-		if (Member->second.Bodies.size() > MaximumRaycastFilterBodies - Bodies.size()) return false;
-		for (const auto &[Box, Body] : Member->second.Bodies) Bodies.push_back(Body);
 		return true;
 	}
 
@@ -636,14 +721,36 @@ namespace gargantuan {
 		return BlockGridState->Members.at(Owner->second.Grid).Grid;
 	}
 
-	std::optional<glm::ivec3> WorldRoot::ResolveBlockCell(PhysicsBodyId Body, glm::vec3 Position) const {
+	std::optional<glm::ivec3> WorldRoot::ResolveBlockCell(PhysicsBodyId Body, glm::vec3 Position, glm::vec3 Normal) const {
 		const auto Grid = ResolveBlockGrid(Body);
 		if (!Grid) return std::nullopt;
-		const auto &Box = BlockGridState->Owners.at(Body).Bounds.Cells;
-		if (Box[3]==Box[0]+1 && Box[4]==Box[1]+1 && Box[5]==Box[2]+1)
-			return glm::ivec3(Box[0],Box[1],Box[2]);
+		const auto &Owner = BlockGridState->Owners.at(Body).Bounds;
 		const auto Local = Grid->GetCFrame().PointToObjectSpace(Position) / Grid->GetCellSize();
 		if (!std::isfinite(Local.x) || !std::isfinite(Local.y) || !std::isfinite(Local.z)) return std::nullopt;
+		const auto* Bounds=&Owner.Cells;
+		if (Owner.Cuboids) {
+			Bounds=nullptr;
+			// Select the actual contacted cuboid, not the page's broad bounds. The
+			// inward normal disambiguates shared faces; sorted closed-bound fallback
+			// keeps exact tangent-edge contacts deterministic under roundoff.
+			const auto Inside=Local-glm::transpose(Grid->GetCFrame().Rotation)*Normal*.0001f;
+			for (const auto& Child:*Owner.Cuboids) {
+				const auto& B=Child.Cells;
+				if (Inside.x>=B[0] && Inside.x<B[3] && Inside.y>=B[1] && Inside.y<B[4] && Inside.z>=B[2] && Inside.z<B[5]) {
+					Bounds=&B; break;
+				}
+			}
+			for (const auto& Child:*Owner.Cuboids) {
+				if (Bounds) break;
+				const auto& B=Child.Cells;
+				if (Local.x>=B[0]-.0001f && Local.x<=B[3]+.0001f && Local.y>=B[1]-.0001f && Local.y<=B[4]+.0001f &&
+					Local.z>=B[2]-.0001f && Local.z<=B[5]+.0001f) { Bounds=&B; break; }
+			}
+			if (!Bounds) return std::nullopt;
+		}
+		const auto& Box=*Bounds;
+		if (Box[3]==Box[0]+1 && Box[4]==Box[1]+1 && Box[5]==Box[2]+1)
+			return glm::ivec3(Box[0],Box[1],Box[2]);
 		const glm::vec3 Min(Box[0], Box[1], Box[2]), MaxCell(Box[3]-1, Box[4]-1, Box[5]-1);
 		auto Cell=glm::floor(Local);
 		for (unsigned Axis=0;Axis<3;++Axis) if (Local[Axis]==Cell[Axis] && Cell[Axis]>Min[Axis]) --Cell[Axis];
@@ -653,7 +760,8 @@ namespace gargantuan {
 		const std::function<bool(glm::ivec3)>& Emit) const {
 		const auto Grid=ResolveBlockGrid(Body);
 		if (!Grid) return PhysicsOperationStatus::BackendFailure;
-		const auto& Box=BlockGridState->Owners.at(Body).Bounds.Cells;
+		const auto& Owner=BlockGridState->Owners.at(Body).Bounds;
+		const auto& Box=Owner.Cells;
 		const glm::ivec3 Min(Box[0],Box[1],Box[2]), Max(Box[3],Box[4],Box[5]);
 		// A detailed piece has one semantic owner. The backend already intersected its actual convex shape.
 		if (Max-Min==glm::ivec3(1)) { (void)Emit(Min); return PhysicsOperationStatus::Success; }
@@ -682,7 +790,12 @@ namespace gargantuan {
 			Left[Axis]=Right[Axis]=Lo[Axis]+Range[Axis]/2;
 			return Self(Self,Lo,Left,false) && Self(Self,Right,Hi,false);
 		};
-		(void)Visit(Visit,Min,Max,true);
+		if (Owner.Cuboids) {
+			for (const auto& Child:*Owner.Cuboids) {
+				const auto& B=Child.Cells;
+				if (!Visit(Visit,glm::ivec3(B[0],B[1],B[2]),glm::ivec3(B[3],B[4],B[5]),false)) break;
+			}
+		} else (void)Visit(Visit,Min,Max,true);
 		return Status;
 	}
 }

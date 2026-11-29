@@ -18,6 +18,13 @@ related_adrs: []
 
 # Physics query foundation 1
 
+The world-scalability candidate adds [provider/category filtering](SpatialQueryProviderFiltering.md)
+for native spatial constructions and Terrain. Ordinary Part body filtering,
+semantic root validation, domain isolation and candidate/result bounds remain.
+This removes pre-broadphase proxy expansion for a selected BlockGrid and the
+blanket enumeration of unrequested Terrain bodies; it does not lift collision
+residency or dynamic-assembly limits.
+
 ## Public API and ownership
 
 `Workspace` is the public query owner because it already exposes the live

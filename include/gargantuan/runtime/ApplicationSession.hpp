@@ -67,8 +67,10 @@ namespace gargantuan {
 		[[nodiscard]] bool IsPaused() const { return Active && Paused; }
 		[[nodiscard]] bool StartingPrivateServer() const;
 		[[nodiscard]] unsigned HostCapacity() const;
+		[[nodiscard]] std::string_view GetHostDiscoverySource() const;
 		[[nodiscard]] bool IsLeaving() const;
 		[[nodiscard]] const WorldSlot *GetStartingSlot() const;
+		[[nodiscard]] std::unique_ptr<WorldCatalog> GetCatalogReader() const { return Catalog ? Catalog->GetReader() : nullptr; }
 		[[nodiscard]] std::string_view GetJoinAddress() const;
 		void RetireDisconnected(ApplicationPresentation &App);
 		void ReportRetiredWriteStatus(ApplicationPresentation &App, PersistenceStatus Status);
@@ -82,7 +84,7 @@ namespace gargantuan {
 		[[nodiscard]] SessionSnapshot GetSnapshot() const;
 		static int RequestCatalog(lua_State *L, Instance *Receiver, WorldCatalogAction Action);
 		void ConfigureCatalog(std::shared_ptr<IPersistenceProvider> Provider, std::shared_ptr<DataModel> Graph,
-			std::string Baseline, WorldCatalog::SlotProvider Open);
+			std::string Baseline, WorldCatalog::SlotProvider Open, std::vector<std::string> CompatibleBaselines = {}, WorldCatalog::SlotGuard Guard = {});
 		void PumpCatalog(ApplicationPresentation &App);
 	  private:
 		bool OpenCatalog();
@@ -94,6 +96,7 @@ namespace gargantuan {
 		std::shared_ptr<Operation> Pending;
 		std::shared_ptr<WorldCatalog> Catalog;
 		std::shared_ptr<Operation> CatalogOperation;
+		bool CatalogMaintenance = false;
 		std::optional<WorldSlot> ActiveSlot;
 		std::uint64_t Generation = 0;
 		bool Active = false;

@@ -10,7 +10,6 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 	local JumpRequested = false
 	local WalkableFloorY = 0.55
 	local StepHeight = 1.25
-	local StepForwardInset = 1
 	local GroundProbeDistance = 0.2
 
 	local ActionConnection = ActionMap.ActionBegan:Connect(function(ActionName)
@@ -62,6 +61,7 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 		if JumpRequested and Character.Grounded then
 			Velocity = Vector3.new(Velocity.X, ReadSpeed(Character, "JumpSpeed", 50), Velocity.Z)
 			Character.Grounded = false
+			WasGrounded = false
 		end
 		JumpRequested = false
 
@@ -88,7 +88,10 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 				Velocity
 			)
 			if StepUp.AppliedTranslation.Y >= StepHeight * 0.8 then
-				local StepTranslation = DesiredHorizontal + DesiredHorizontal.Unit * StepForwardInset
+				-- The first Move has already spent part of this tick's budget.
+				-- A fixed forward inset turns recurring slope contacts into acceleration.
+				local StepTranslation = DesiredHorizontal - AppliedHorizontal
+				local AcceptedStep = false
 				local StepForward = StepWorld:MoveKinematicCapsule(
 					StepUp.Position,
 					Character.CapsuleRadius,
@@ -108,21 +111,60 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 					0,
 					StepDown.Position.Z - StepOrigin.Z
 				)
+				local TotalHorizontal = AppliedHorizontal + SteppedHorizontal
 				if StepDown.HasFloor
 					and StepDown.FloorNormal.Y >= WalkableFloorY
-					and StepDown.Position.Y > StepOrigin.Y + 0.1
-					and SteppedHorizontal.Magnitude > 0.01
+					and StepDown.Position.Y > StepOrigin.Y + 0.001
+					and TotalHorizontal.Magnitude <= DesiredHorizontal.Magnitude + 0.001
+					and TotalHorizontal:Dot(DesiredHorizontal) > AppliedHorizontal:Dot(DesiredHorizontal)
 				then
 					Character:Move(StepUp.AppliedTranslation, Velocity)
 					Character:Move(StepForward.AppliedTranslation, StepForward.Velocity)
 					Motion = Character:Move(StepDown.AppliedTranslation, StepDown.Velocity)
+					AcceptedStep = true
+				end
+				-- A short downward mover can slide entirely back off a rounded ledge.
+				-- Search for support only after that path fails against an unwalkable
+				-- blocking face. Walkable slope contacts keep the original path.
+				if not AcceptedStep and Motion.ContactNormal.Y < WalkableFloorY
+					and Motion.ContactNormal:Dot(DesiredHorizontal) < 0 then
+					local SearchTranslation = DesiredHorizontal.Unit
+						* math.max(StepTranslation.Magnitude, Character.CapsuleRadius)
+					local SupportForward = StepWorld:MoveKinematicCapsule(
+						StepUp.Position, Character.CapsuleRadius, Character.CapsuleHeight, SearchTranslation, Velocity)
+					local SupportDown = StepWorld:MoveKinematicCapsule(
+						SupportForward.Position, Character.CapsuleRadius, Character.CapsuleHeight,
+						Vector3.new(0, -StepHeight - GroundProbeDistance, 0), SupportForward.Velocity)
+					local Rise = SupportDown.Position.Y - StepOrigin.Y
+					if SupportDown.HasFloor and SupportDown.FloorNormal.Y >= WalkableFloorY
+						and Rise > 0.001 and Rise <= StepUp.AppliedTranslation.Y + 0.001 then
+						local Lift = Vector3.new(0, Rise, 0)
+						local LiftPreview = StepWorld:MoveKinematicCapsule(
+							StepOrigin, Character.CapsuleRadius, Character.CapsuleHeight, Lift, Velocity)
+						if math.abs(LiftPreview.AppliedTranslation.Y - Rise) <= 0.001 then
+							local BudgetedForward = StepWorld:MoveKinematicCapsule(
+								LiftPreview.Position, Character.CapsuleRadius, Character.CapsuleHeight, StepTranslation, Velocity)
+							local BudgetHorizontal = AppliedHorizontal + Vector3.new(
+								LiftPreview.AppliedTranslation.X + BudgetedForward.AppliedTranslation.X, 0,
+								LiftPreview.AppliedTranslation.Z + BudgetedForward.AppliedTranslation.Z)
+							if BudgetHorizontal.Magnitude <= DesiredHorizontal.Magnitude + 0.001
+								and BudgetHorizontal:Dot(DesiredHorizontal) > AppliedHorizontal:Dot(DesiredHorizontal) then
+								-- The radius-sized support search is never committed as travel.
+								-- Actual movement supplies its own floor facts, including any
+								-- brief unsupported interval before the center reaches the ledge.
+								Character:Move(LiftPreview.AppliedTranslation, LiftPreview.Velocity)
+								Motion = Character:Move(BudgetedForward.AppliedTranslation, BudgetedForward.Velocity)
+							end
+						end
+					end
 				end
 			end
 		end
 
 		Character.Velocity = Motion.Velocity
 		Character.FloorNormal = Motion.FloorNormal
-		Character.Grounded = Motion.HasFloor and Motion.FloorNormal.Y >= WalkableFloorY and Character.Velocity.Y <= 0
+		-- Floor solves can return tiny positive roundoff on a horizontal surface.
+		Character.Grounded = Motion.HasFloor and Motion.FloorNormal.Y >= WalkableFloorY and Character.Velocity.Y <= 0.001
 		if Character.Grounded and Character.Velocity.Y < 0 then
 			Character.Velocity = Vector3.new(Character.Velocity.X, 0, Character.Velocity.Z)
 		end

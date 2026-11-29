@@ -33,6 +33,7 @@
 #include <memory>
 #include <span>
 #include <sstream>
+#include <thread>
 #include <string>
 #include <utility>
 #include <vector>
@@ -370,6 +371,14 @@ namespace {
 		Check(Backend->LastSubmission.front() == 0.375f && Backend->LastSubmission[1] == 0.125f &&
 			OtherMixer->GetMasterGain() == 1.0 && OtherMixer->GetCategoryGain(Category::UI) == 1.0,
 			"master and category multiply per voice and preserve the separate client session");
+		Runtime.SetProfileGains(0.5, 1.0, 0.5);
+		Runtime.Step(CFrame()); Runtime.Step(CFrame());
+		Check(Backend->LastSubmission.front() == 0.125f && Backend->LastSubmission[1] == 0.0625f &&
+			Mixer->GetMasterGain() == 0.5 && Mixer->GetCategoryGain(Category::UI) == 0.5,
+			"application profile gain changes mixed PCM without replacing the graph-local mix");
+		CheckThrows<std::invalid_argument>([&] { Runtime.SetProfileGains(1.0, -0.01, 1.0); }, "invalid profile gain rejects");
+		Runtime.SetProfileGains(1.0, 1.0, 1.0);
+		Runtime.Step(CFrame()); Runtime.Step(CFrame());
 		CheckThrows<std::invalid_argument>([&] { Mixer->SetMasterGain(std::numeric_limits<double>::infinity()); },
 			"nonfinite native gains reject");
 		CheckThrows<std::invalid_argument>([&] { Mixer->SetCategoryMuted(static_cast<Category>(-1), true); },
@@ -402,6 +411,15 @@ namespace {
 		Check(Backend->LastSubmission.front() == 0.375f && Backend->LastSubmission[1] == 0.125f,
 			"unmute restores existing gains and active voices");
 		EndConnection->Disconnect();
+		// Actual elapsed pump time models a supported 15FPS menu opportunity.
+		// The output must cover that gap without an unbounded catch-up allocation.
+		Backend->QueuedFrames = 0;
+		std::this_thread::sleep_for(std::chrono::milliseconds(70));
+		const auto BeforeSlowPump = Runtime.GetMetrics().MixedFrames;
+		Runtime.Step(CFrame());
+		const auto Buffered = Runtime.GetMetrics().MixedFrames - BeforeSlowPump;
+		Check(Buffered >= 3360 && Buffered <= 8192,
+			"slow host cadence receives bounded audio coverage beyond a single 21ms queue");
 		Runtime.Shutdown();
 		AudioRuntime Restarted(Assets, nullptr);
 		Restarted.AttachMixService(Mixer, RuntimeMode::Offline);

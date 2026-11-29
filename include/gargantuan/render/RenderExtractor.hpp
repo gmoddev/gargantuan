@@ -32,6 +32,7 @@ namespace gargantuan {
 	class ViewportFrame;
 	class WorldRoot;
 	namespace terrain { struct RenderState; }
+	namespace blockgrid { class Field; class Leaf; }
 
 	struct RenderCameraInput {
 		glm::vec3 Position{0.0f};
@@ -156,6 +157,10 @@ namespace gargantuan {
 			std::uint64_t VertexRevision = 0;
 		};
 		struct PublishedGrid {
+			struct Page {
+				RenderMeshCreate Resource;
+				std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+			};
 			RenderMeshCreate Resource;
 			RenderItem Item;
 			std::uint64_t Revision;
@@ -163,6 +168,9 @@ namespace gargantuan {
 			std::size_t VacantSlots{};
 			bool Patched{};
 			std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+			std::shared_ptr<const blockgrid::Field> FieldSnapshot;
+			std::shared_ptr<const std::map<std::array<std::int32_t,3>,const blockgrid::Leaf *>> SourceLeaves;
+			std::shared_ptr<const std::map<std::array<std::int32_t,3>, Page>> Pages;
 		};
 		using GridMeshes = std::unordered_map<ObjectId, PublishedGrid>;
 		GridMeshes PublishedGrids;
@@ -183,6 +191,7 @@ namespace gargantuan {
 			std::shared_ptr<const std::vector<RenderSkinInfluence>> SkinInfluences;
 			RenderSkeletonIdentity Skeleton;
 			std::uint32_t SkeletonJointCount = 0;
+			std::shared_ptr<const std::vector<std::uint16_t>> Indices16;
 		};
 		struct PublishedSky {
 			ObjectId Source;

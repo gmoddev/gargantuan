@@ -1,13 +1,13 @@
 {
   "SchemaVersion": 1,
-  "SourceHashFormat": "Hashes below identify normalized extracted declarations; original source identity is the pinned Git revision",
+  "SourceHashFormat": "Hashes identify normalized extracted declarations. WORKTREE selects the checked-out source; explicit Git pins select historical declarations.",
   "Coverage": "All tracked native class/service Luau declarations; native headers indexed separately. Not proof of implementation or capability grants.",
   "Classes": [
     {
       "Name": "ApplicationService",
       "Kind": "Service",
       "Source": "assets/services/ApplicationService.luau",
-      "SourceSha256": "b8478a9a84a00aa6997e893524d97b98ba14d2d4104467b05f0afc7a2ad74e26",
+      "SourceSha256": "27de0684591edbe79f71232fd3b433935ce801208e5f16bc9d50d0061ffe774b",
       "Description": "Controls the enclosing standalone application.",
       "Extends": "Instance",
       "Abstract": false,
@@ -18,16 +18,105 @@
       "Properties": [],
       "Methods": [
         {
+          "Name": "CreatePlatformLobby",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Creates a bounded public project lobby. A lobby advertises a session identity, but does not create or authenticate an authoritative game server.",
+          "LuauSignature": "(self: ApplicationService, Options: {Name: string, SessionId: string, Capacity: number?}) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "DownloadPlatformContent",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Requests a validated current-application content download and waits for the native provider completion callback. Cancellation does not roll back a Steam-owned download.",
+          "LuauSignature": "(self: ApplicationService, Id: string) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "FindPlatformLobbies",
+          "AsLuau": true,
+          "Description": "Queries up to 32 actual provider lobbies matching the project and discovery protocol. Metadata is untrusted and is never an admission grant.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "GetPlatformCapabilities",
+          "AsLuau": true,
+          "Description": "Returns actual optional platform availability and individually supported capabilities. Discovery does not establish authenticated game admission.",
+          "LuauSignature": "(self: ApplicationService) -> {Provider: string, ApplicationId: string, Available: boolean, Error: string, Lobbies: boolean, Content: boolean, StructureData: boolean, TrustedSessionBroker: boolean, IdentityTickets: boolean, Entitlements: boolean, Achievements: boolean, Statistics: boolean, CloudSaves: boolean, WorkshopPublishing: boolean, Invitations: boolean, Overlay: boolean}"
+        },
+        {
+          "Name": "GetPlayerSettings",
+          "AsLuau": true,
+          "Description": "Returns effective native window settings, profile audio controls, frame cap and previous host opportunity timings. GPU work is not inferred from CPU clocks.",
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}, Timing: {FrameIntervalNanoseconds: number, CpuWorkNanoseconds: number, SimulationNanoseconds: number, PresentationWaitNanoseconds: number, PacingWaitNanoseconds: number, SimulationSteps: number, GpuMeasurementAvailable: boolean}} | {Ok: false, Code: string, Message: string}"
+        },
+        {
+          "Name": "GetPlayerSettingsCapabilities",
+          "AsLuau": true,
+          "Description": "Returns native display and presentation capabilities and bounded display information for the local application.",
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {Available: boolean, Windowed: boolean, Borderless: boolean, Exclusive: boolean, VSync: boolean, Immediate: boolean, Mailbox: boolean, ShadowQuality: boolean, RenderDistance: boolean, RenderQuality: boolean, Displays: {{Id: number, Name: string, Width: number, Height: number, RefreshRate: number}}}} | {Ok: false, Code: string, Message: string}"
+        },
+        {
+          "Name": "GetPreferences",
+          "AsLuau": true,
+          "Description": "Reads bounded project/profile preferences from the local application, independently of world saves. Missing data returns schema zero, revision zero and empty values.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> {Ok: boolean, Value: {SchemaVersion: number, Revision: string, Values: {[string]: boolean | number | string}}?, Code: string?, Message: string?}}"
+        },
+        {
           "Name": "GetState",
           "AsLuau": true,
           "Description": "Returns the state of the local presentation, when available.",
           "LuauSignature": "(self: ApplicationService) -> (\"Starting\" | \"Running\" | \"Closing\")?"
         },
         {
+          "Name": "GetSubscribedPlatformContent",
+          "AsLuau": true,
+          "Description": "Returns metadata and installed/download state for up to 64 current-application subscriptions.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "JoinPlatformLobby",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Requests lobby membership. Gameplay joining still uses SessionService and its trusted one-use grant handoff.",
+          "LuauSignature": "(self: ApplicationService, Id: string) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "LeavePlatformLobby",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Leaves the current platform lobby without changing gameplay authority.",
+          "LuauSignature": "(self: ApplicationService) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "QueryPlatformContent",
+          "AsLuau": true,
+          "Description": "Queries a bounded page of provider content for this platform application. Provider results are metadata, not executable assets.",
+          "LuauSignature": "(self: ApplicationService, Page: number?) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
           "Name": "Quit",
           "AsLuau": true,
           "Description": "Requests application shutdown after the current callback.",
           "LuauSignature": "(self: ApplicationService) -> { Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }"
+        },
+        {
+          "Name": "ReadPlatformStructure",
+          "AsLuau": true,
+          "Description": "Returns an immutable validated version-1 data-only structure from installed, current, subscribed provider content. No paths, executable code or arbitrary assets are exposed.",
+          "LuauSignature": "(self: ApplicationService, Id: string) -> {Await: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string}), GetResult: (self: any) -> ({Ok: true, Value: {LobbyId: string?, Lobbies: {{Id: string, Name: string, SessionId: string, OwnerId: string, Members: number, Capacity: number}}, Items: {{Id: string, Name: string, Subscribed: boolean, Installed: boolean, NeedsUpdate: boolean, Downloading: boolean, DownloadedBytes: number, TotalBytes: number}}, NextPage: number?, Structure: {ContentId: string, ProjectId: string, Version: number, SchemaVersion: number, Cells: {{X: number, Y: number, Z: number, Block: string, Rotation: number}}}?}} | {Ok: false, Code: string, Message: string})?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, Cancel: (self: any) -> boolean, Completed: Signal, ProgressChanged: Signal}"
+        },
+        {
+          "Name": "SetPlayerSettings",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "Description": "Applies bounded local player options. Unknown or unsupported options fail explicitly. Effective state is returned even after a partial native platform failure; Pending reports asynchronous window transitions. Persist accepted preferences through the application preference store.",
+          "LuauSignature": "(self: ApplicationService, Options: {WindowMode: (\"Windowed\" | \"Borderless\" | \"Exclusive\")?, Width: number?, Height: number?, DisplayId: number?, PresentationMode: (\"VSync\" | \"Immediate\" | \"Mailbox\")?, FrameRateLimit: number?, MasterVolume: number?, MenuMusicVolume: number?, GameplayMusicVolume: number?, EffectsVolume: number?, RenderQuality: (\"Low\" | \"Medium\" | \"High\")?, ShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\")?, RenderDistance: number?}) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}} | {Ok: false, Code: string, Message: string, Effective: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}?}"
+        },
+        {
+          "Name": "SetPreferences",
+          "AsLuau": true,
+          "Description": "Atomically replaces up to 64 scalar settings using the exact read revision. Schema downgrades fail. Unknown outcomes require read-back before retry.",
+          "LuauSignature": "(self: ApplicationService, Options: {SchemaVersion: number, ExpectedRevision: string, Values: {[string]: boolean | number | string}}) -> {Await: (self: any) -> {Ok: boolean, Value: {SchemaVersion: number, Revision: string, Values: {[string]: boolean | number | string}}?, Code: string?, Message: string?}}"
         }
       ],
       "Signals": [
@@ -42,7 +131,7 @@
       "Name": "Character",
       "Kind": "Class",
       "Source": "assets/classes/Character.luau",
-      "SourceSha256": "10ab138ee837187498915ed13dd69d9b6cebe75feae5a700ea3fc135d68a5e7f",
+      "SourceSha256": "92e600db580cbbf1d35c685b4f692faba91c05c956cf9057edaefe2f69ff2260",
       "Description": "A movable character semantic root with one authoritative motion-admission boundary.",
       "Extends": "Folder",
       "Abstract": false,
@@ -87,6 +176,13 @@
       ],
       "Methods": [
         {
+          "Name": "GetMotionWorld",
+          "Description": "Returns the live collision world of this Character's spatial root for read-only motion previews, or nil when unavailable.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: Character) -> WorldRoot?"
+        },
+        {
           "Name": "Move",
           "Description": "Requests bounded collision-authoritative world movement and returns the accepted result.",
           "AsLuau": true,
@@ -99,7 +195,7 @@
       "Name": "DataModel",
       "Kind": "Class",
       "Source": "assets/classes/DataModel.luau",
-      "SourceSha256": "ae5d1a50ac87a92371eacaffbb6a726fc6326c71e7c5c306e0ccc8b5e264be05",
+      "SourceSha256": "34aa9cc6abbbe9a29b2bf03d268af9da5b1b66a40035d4cc8e58a1ac0ba7b34a",
       "Description": "Class that provides the root hierachy and services",
       "Extends": "ServiceProvider",
       "Abstract": false,
@@ -111,6 +207,36 @@
         {
           "Name": "ApplicationEntry",
           "Description": "Project-local durable SourceId of the standalone client entry. Empty uses direct startup.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        },
+        {
+          "Name": "WorldCompatibleBaselines",
+          "Description": "JSON array of at most 16 exact predecessor world fingerprints explicitly declared compatible by the creator. This declares data compatibility; it does not transform world records.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        },
+        {
+          "Name": "WorldDataVersion",
+          "Description": "Creator-owned persistent world data format. Set with WorldGeneratorVersion to declare compatibility across package updates; empty retains strict legacy fingerprint matching.",
+          "Type": "t.String",
+          "Unmodified": "std::string()",
+          "Serializable": true,
+          "Replicated": false,
+          "AuthoringOnly": true,
+          "Category": "Application"
+        },
+        {
+          "Name": "WorldGeneratorVersion",
+          "Description": "Creator-owned persistent baseline and generator contract. Change when existing world records cannot safely replay over a new generator or baseline.",
           "Type": "t.String",
           "Unmodified": "std::string()",
           "Serializable": true,
@@ -207,7 +333,7 @@
       "Name": "SessionService",
       "Kind": "Service",
       "Source": "assets/services/SessionService.luau",
-      "SourceSha256": "e89eab935bd79c4e2504cd6c7d6b53c1cc8a09b206488d45c561ef213864c74b",
+      "SourceSha256": "a6ba1bfc3500675377cc1a4030a8e67d1eed90d5bc9d0c7f9e48419db700a5e8",
       "Description": "Controls the gameplay session owned by a standalone application.",
       "Extends": "Instance",
       "Abstract": false,
@@ -221,7 +347,7 @@
           "Name": "FindServers",
           "AsLuau": true,
           "Description": "Lists current sessions supplied by the native launcher for the selected source.",
-          "LuauSignature": "(self: SessionService, Source: \"LAN\" | \"Node\", Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: {Items: {{Id: string, Name: string}}, NextCursor: string?} } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: {Items: {{Id: string, Name: string}}, NextCursor: string?} } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+          "LuauSignature": "(self: SessionService, Source: \"LAN\" | \"Node\" | \"Steam\", Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: {Items: {{Id: string, Name: string}}, NextCursor: string?} } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: {Items: {{Id: string, Name: string}}, NextCursor: string?} } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
         },
         {
           "Name": "GetSession",
@@ -233,7 +359,7 @@
           "Name": "Host",
           "AsLuau": true,
           "Description": "Opens an enrolled multiplayer Server and joins it as a player.",
-          "LuauSignature": "(self: SessionService, Options: {SaveId: string?, MaxPlayers: number?, Discovery: (\"LAN\" | \"Node\")?}?) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+          "LuauSignature": "(self: SessionService, Options: {SaveId: string?, MaxPlayers: number?, Discovery: (\"LAN\" | \"Node\" | \"Steam\")?}?) -> { Await: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: { Generation: string, State: \"Idle\" | \"Starting\" | \"Connecting\" | \"Active\" | \"Leaving\", World: \"Absent\" | \"Preparing\" | \"Ready\" | \"Retiring\", Mode: (\"Offline\" | \"PrivateHost\" | \"MultiplayerHost\" | \"Remote\")?, SaveId: string?, WorldId: string?, LastError: {Ok: false, Code: string, Message: string, RecoveryId: string?}? } } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
         },
         {
           "Name": "Join",
@@ -272,7 +398,7 @@
       "Name": "WorldSaveService",
       "Kind": "Service",
       "Source": "assets/services/WorldSaveService.luau",
-      "SourceSha256": "08815026ab8f6d018e460644989afddccd465caa449b861d5db00edbb2f8fd9c",
+      "SourceSha256": "efef8846b78a372c0073976ed5dbfae6335349fb971f1643786de85a4fe0f95a",
       "Description": "Manages world slots in the local project profile.",
       "Extends": "Instance",
       "Abstract": false,
@@ -283,33 +409,69 @@
       "Properties": [],
       "Methods": [
         {
+          "Name": "AdoptCompatibility",
+          "AsLuau": true,
+          "Description": "Adopts the current baseline only when the trusted package explicitly accepts the exact previous baseline. Does not transform saved data.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string, ExpectedBaseline: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
           "Name": "Create",
           "AsLuau": true,
           "Description": "Commits a world slot with an optional seed.",
-          "LuauSignature": "(self: WorldSaveService, Options: {Name: string, Seed: string?}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+          "LuauSignature": "(self: WorldSaveService, Options: {Name: string, Seed: string?}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Delete",
+          "AsLuau": true,
+          "Description": "Marks an inactive world deleted while retaining its recoverable data. Does not reclaim disk space.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
         },
         {
           "Name": "GetCurrentWorld",
           "AsLuau": true,
           "Description": "Reads the selected save in authoritative gameplay.",
-          "LuauSignature": "(self: WorldSaveService) -> { Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string } } | { Ok: false, Code: string, Message: string }"
+          "LuauSignature": "(self: WorldSaveService) -> { Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string }"
         },
         {
           "Name": "List",
           "AsLuau": true,
-          "Description": "Lists a page of saved worlds.",
-          "LuauSignature": "(self: WorldSaveService, Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+          "Description": "Lists saved worlds, compatibility and recovery state. Migrating slots expose an opaque RecoveryId and cannot start until native maintenance resolves them.",
+          "LuauSignature": "(self: WorldSaveService, Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "ListDeleted",
+          "AsLuau": true,
+          "Description": "Lists recoverable deleted worlds by their original identities.",
+          "LuauSignature": "(self: WorldSaveService, Cursor: string?) -> { Await: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { Items: {{ SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? }}, NextCursor: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Rename",
+          "AsLuau": true,
+          "Description": "Atomically renames a stable world slot.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string, Name: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
         },
         {
           "Name": "ResolveCreate",
           "AsLuau": true,
           "Description": "Reads a world slot after an uncertain create outcome.",
-          "LuauSignature": "(self: WorldSaveService, RecoveryId: string) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+          "LuauSignature": "(self: WorldSaveService, RecoveryId: string) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "Restore",
+          "AsLuau": true,
+          "Description": "Restores a deleted slot by its original identity.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
+        },
+        {
+          "Name": "UpdateMetadata",
+          "AsLuau": true,
+          "Description": "Atomically replaces up to 16 scalar metadata fields and an optional preview asset reference.",
+          "LuauSignature": "(self: WorldSaveService, Options: {SaveId: string, Metadata: {[string]: boolean | number | string}, Preview: string?}) -> { Await: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? }), GetResult: (self: any) -> ({ Ok: true, Value: { SaveId: string, WorldId: string, Name: string, Seed: string?, Revision: string, Compatibility: string, CompatibilityFingerprint: string, PreviousCompatibilityFingerprint: string?, RecoveryState: string, RecoveryId: string?, LastPlayed: number, Metadata: {[string]: boolean | number | string}, Preview: string? } } | { Ok: false, Code: string, Message: string, RecoveryId: string? })?, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }"
         }
       ],
       "Signals": []
     }
   ],
-  "SourceRevision": "61f8520d782ea2810f168fa38d3b28027aff7a89",
-  "Availability": "Separately qualified unreleased lifecycle candidate; not integrated with spatial source"
+  "SourceRevision": "WORKTREE",
+  "Availability": "Source declarations; runtime qualification is scope-specific, not established by API presence"
 }

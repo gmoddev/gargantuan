@@ -1,0 +1,14 @@
+[
+  {
+    "Path": "tests/blockgrid/BlockGridBindingTests.cpp",
+    "SHA256": "b0612be015124fd4f105c3cb273b11d4bba9de9e7b8ce1e088a6d51c9ecf335d",
+    "DiffSHA256": "61d2bbddb89c1be816c6fcafa942ac9433c8bd65b48657db9235100ab32a631e",
+    "Scope": "Parent-approved test-only fixture correction atop runtime811cf"
+  },
+  {
+    "Path": "tests/PhysicsBackendTests.cpp",
+    "SHA256": "856b89d904dfab548d7ed565b3b8933feb345529bcd82a4617e7aa36882873de",
+    "DiffSHA256": "9761c91391462d79c4cfcd731a84f17c43d56cd5d1c58be076de3575de02f38b",
+    "Scope": "Parent-approved test-only fixture correction atop runtime811cf"
+  }
+]

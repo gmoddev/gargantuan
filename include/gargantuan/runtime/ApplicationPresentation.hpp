@@ -4,6 +4,8 @@
 
 #include "gargantuan/gui/GuiRuntime.hpp"
 #include "gargantuan/runtime/ApplicationSession.hpp"
+#include "gargantuan/runtime/PlayerSettings.hpp"
+#include "gargantuan/runtime/CreatorPlatformRuntime.hpp"
 
 #include <functional>
 #include <map>
@@ -27,7 +29,8 @@ namespace gargantuan {
 		[[nodiscard]] static bool SupportsClass(std::string_view Name);
 		ApplicationPresentation(std::shared_ptr<DataModel> Graph, const std::shared_ptr<Script> &Entry,
 			std::filesystem::path Font, std::function<void(std::string, std::string)> Diagnostic = {}, bool AudioEnabled = false,
-			ApplicationSession::CatalogSetup Setup = {}, std::optional<SessionInvitation> Invitation = {}, bool CanHost = false, std::string DirectorySource = {});
+			ApplicationSession::CatalogSetup Setup = {}, std::optional<SessionInvitation> Invitation = {}, bool CanHost = false, std::string DirectorySource = {}, PlayerSettingsRuntime *Settings = nullptr,
+			std::shared_ptr<ICreatorPlatformProvider> PlatformProvider = {});
 		~ApplicationPresentation();
 		ApplicationPresentation(const ApplicationPresentation &) = delete;
 		ApplicationPresentation &operator=(const ApplicationPresentation &) = delete;
@@ -42,6 +45,8 @@ namespace gargantuan {
 		[[nodiscard]] const char *GetState() const { return Closing ? "Closing" : Starting ? "Starting" : "Running"; }
 		[[nodiscard]] bool IsClosing() const { return Closing || QuitRequested; }
 		ApplicationSession Sessions;
+		PlayerSettingsRuntime *Settings = nullptr;
+		CreatorPlatformRuntime Platform;
 		[[nodiscard]] std::shared_ptr<IAudioOutput> GetAudioOutput() const { return Output; }
 		bool QuitRequested = false;
 		bool GameplayInputEnabled = true;

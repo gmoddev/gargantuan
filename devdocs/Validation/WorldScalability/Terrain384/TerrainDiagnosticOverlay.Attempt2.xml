@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-clang++-19"
+	tests="4"
+	failures="0"
+	disabled="0"
+	skipped="0"
+	hostname="fa0fdfcf36e2"
+	time="1"
+	timestamp="2026-11-29T02:13:02"
+	>
+	<testcase name="gargantuan_terrainrendertests" classname="gargantuan_terrainrendertests" time="0.00734419" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;terrain"/>
+		</properties>
+		<system-out>[Terrain:RenderTests] Passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_terrainvisualdensityrender" classname="gargantuan_terrainvisualdensityrender" time="0.110776" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;terrain"/>
+		</properties>
+		<system-out>Scene,Repetitions,FineColdP50Us,ReducedColdP50Us,FinePublishP50Us,ReducedPublishP50Us,FineUploadBytes,ReducedUploadBytes
+Flat,9,337.467,1368.4,11.962,9.919,81204,63496
+Rolling,9,353.156,2159.58,13.526,10.329,108072,89224
+ThinCave,9,327.147,1394.51,10.259,7.735,91140,71380
+Checks,PaintGeometryHaloIdentityAndFineCollision,Pass
+Checks,BoundedPrioritizedPrefetchCancellationAndRetirement,Pass
+Checks,OverlapDenialPublishesFine,Pass
+ViewSweep,32,14,5,128.639,24.125,49.602,1308864,1025536,63496,0,0
+Checks,ProjectedBandFrameSlicingRetargetAndFineRestoration,Pass
+Checks,ProviderDenialPreservesCommittedSource,Pass
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_terrainphysicsstagetests" classname="gargantuan_terrainphysicsstagetests" time="0.00943137" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;terrain"/>
+		</properties>
+		<system-out>[Terrain:PhysicsStage] Native staging and conditioned cook checks passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_foundation" classname="gargantuan_foundation" time="1.30976" status="run">
+		<properties>
+			<property name="cmake_labels" value="editorhost;foundation;protocol;renderer;runtime;serialization"/>
+		</properties>
+		<system-out>ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Created Project.Workspace.AuthoringScript] runtime failure
+ERROR: [Runtime:Luau] [Instance.Instance] retirement probe
+ERROR: [Runtime:Task] resumed retirement probe
+ERROR: [Runtime:...
+[This part of the test output was removed since it exceeds the threshold of 1024 bytes.]
+</system-out>
+	</testcase>
+</testsuite>

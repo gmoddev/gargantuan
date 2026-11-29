@@ -35,7 +35,7 @@ namespace gargantuan::host {
 			if (Capacity) Arguments.push_back(Count.c_str());
 			const auto Directory = Paths::ToUtf8(Profile);
 			if (Slot) Arguments.insert(Arguments.end(), {"--owned-world", Directory.c_str(), Slot->SaveId.c_str(),
-				Slot->WorldId.c_str(), Slot->Name.c_str(), Slot->Seed.c_str(), Slot->Baseline.c_str()});
+				Slot->WorldId.c_str(), Slot->Name.c_str(), Slot->Seed.c_str(), Slot->Baseline.c_str(), GetWorldStorageId(*Slot).c_str()});
 			Arguments.insert(Arguments.end(), {"--bind", Address.c_str(), "--expected-manifest-sha256", Server.Manifest.c_str(), nullptr});
 			Channel.Start(Executable, Arguments, Server.RuntimeEnrollment);
 			Deadline = Clock::now() + std::chrono::seconds(10);
@@ -86,7 +86,10 @@ namespace gargantuan::host {
 			return Result;
 		}
 	  public:
-		void PublishGuests(const HostInvitationChannel &Launcher, const std::string &Project, const std::string &Manifest) {
+		[[nodiscard]] const std::string &GetListingId() const { return ListingId; }
+		void PublishGuests(const HostInvitationChannel &Launcher, const std::string &Project, const std::string &Manifest, std::string Source = "LAN") {
+			if (Source != "LAN" && Source != "Steam") throw SessionAdmissionFailure::InvalidOptions;
+			ListingSource = std::move(Source);
 			const auto Milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(Expires - Clock::now()).count();
 			if (Milliseconds <= 0) throw SessionAdmissionFailure::TimedOut;
 			const auto Expiry = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count() + Milliseconds;
@@ -94,8 +97,8 @@ namespace gargantuan::host {
 			for (unsigned Seat = 1; Seat < Seats; ++Seat)
 				Guests.push_back(Hex(std::span(Greeting).subspan(38 + Seat * 32, 32)));
 			ListingId = ProjectId::New().ToString();
-			Withdrawal = JsonCodec::Json{{"Version", 1}, {"Action", "Withdraw"}, {"Source", "LAN"}, {"SessionID", ListingId}}.dump();
-			const auto Frame = JsonCodec::Json{{"Version", 1}, {"Action", "Publish"}, {"Source", "LAN"}, {"SessionID", ListingId},
+			Withdrawal = JsonCodec::Json{{"Version", 1}, {"Action", "Withdraw"}, {"Source", ListingSource}, {"SessionID", ListingId}}.dump();
+			const auto Frame = JsonCodec::Json{{"Version", 1}, {"Action", "Publish"}, {"Source", ListingSource}, {"SessionID", ListingId},
 				{"ProjectID", Project}, {"PackageSHA256", Manifest}, {"Endpoint", AddressText()}, {"ExpiresUnixMillis", Expiry},
 				{"ServerPublicKeyHex", Hex(std::span(Greeting).subspan(6, 32))}, {"GuestProofs", std::move(Guests)}}.dump();
 			Greeting.fill({});
@@ -116,7 +119,7 @@ namespace gargantuan::host {
 				std::uint64_t Expiry = 0;
 				for (unsigned K = 0; K < 8; ++K) Expiry |= std::uint64_t(Frame[2 + K]) << (8 * K);
 				if (Expiry <= Now) continue;
-				auto Update = JsonCodec::Json{{"Version", 1}, {"Action", "Refresh"}, {"Source", "LAN"},
+				auto Update = JsonCodec::Json{{"Version", 1}, {"Action", "Refresh"}, {"Source", ListingSource},
 					{"SessionID", ListingId}, {"Seat", Frame[1]}, {"ExpiresUnixMillis", Expiry},
 					{"GuestProof", Hex(std::as_bytes(std::span(Frame)).subspan(10))}}.dump();
 				auto &Pending = Undelivered[Frame[1]];
@@ -221,7 +224,7 @@ namespace gargantuan::host {
 		std::optional<HostInvitationChannel> ListingChannel;
 		struct GuestUpdate { std::uint64_t Expiry{}; std::string Frame; };
 		std::array<GuestUpdate, 8> Undelivered{};
-		std::string ListingId, Withdrawal;
+		std::string ListingId, Withdrawal, ListingSource = "LAN";
 		PrivateServerChannel Channel;
 		network::TransportEndpoint Endpoint;
 		const unsigned Seats;

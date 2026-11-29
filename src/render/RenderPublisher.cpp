@@ -548,6 +548,11 @@ namespace gargantuan {
 				for (const auto &Draw : *Publication.TerrainDraws) if (Draw.Primitives)
 					Result = AddBounded(Result, MultiplyBounded(Draw.Primitives->size(), sizeof(RenderPrimitiveMaterialState)));
 			}
+			if (Publication.BlockGridDraws) {
+				Result = AddBounded(Result, MultiplyBounded(Publication.BlockGridDraws->size(), sizeof(RenderObjectCreate)));
+				for (const auto &Draw : *Publication.BlockGridDraws) if (Draw.Primitives)
+					Result = AddBounded(Result, MultiplyBounded(Draw.Primitives->size(), sizeof(RenderPrimitiveMaterialState)));
+			}
 			Result = AddBounded(Result, MultiplyBounded(Publication.Updates.size(), sizeof(RenderObjectUpdate)));
 			Result = AddBounded(Result, MultiplyBounded(Publication.Removes.size(), sizeof(RenderObjectRemove)));
 			Result = AddBounded(Result, MultiplyBounded(Publication.MeshCreates.size(), sizeof(RenderMeshCreate)));
@@ -560,12 +565,12 @@ namespace gargantuan {
 			Result = AddBounded(Result, MultiplyBounded(Publication.TextureUpdates.size(), sizeof(RenderTextureUpdate)));
 			Result = AddBounded(Result, MultiplyBounded(Publication.TextureRemoves.size(), sizeof(RenderTextureRemove)));
 			for (const auto &Create : Publication.MeshCreates)
-				if (Create.Vertices && Create.Indices)
+				if (Create.Vertices && Create.HasIndexData())
 					Result = AddBounded(
 						Result,
 						AddBounded(
 							MultiplyBounded(Create.Vertices->size(), sizeof(RenderVertex)),
-							MultiplyBounded(Create.Indices->size(), sizeof(std::uint32_t))
+							Create.GetIndexBytes()
 						)
 					);
 			for (const auto &Update : Publication.MeshVertexUpdates)
@@ -600,10 +605,12 @@ namespace gargantuan {
 					for (const auto &Mesh : Scene->Geometry->Meshes) {
 						Result = AddBounded(Result, sizeof(RenderMeshCreate));
 						if (Mesh.Vertices) Result = AddBounded(Result, MultiplyBounded(Mesh.Vertices->size(), sizeof(RenderVertex)));
-						if (Mesh.Indices) Result = AddBounded(Result, MultiplyBounded(Mesh.Indices->size(), sizeof(std::uint32_t)));
+						if (Mesh.HasIndexData()) Result = AddBounded(Result, Mesh.GetIndexBytes());
 					}
 					if (Scene->Geometry->Terrain) Result = AddBounded(Result,
 						MultiplyBounded(Scene->Geometry->Terrain->size(), sizeof(RenderObjectCreate)));
+					if (Scene->Geometry->BlockGridPages) Result = AddBounded(Result,
+						MultiplyBounded(Scene->Geometry->BlockGridPages->size(), sizeof(RenderObjectCreate)));
 				}
 				for (const auto &Object : Scene->Objects) {
 					Result = AddBounded(Result, sizeof(RenderViewportObject));
@@ -1218,10 +1225,10 @@ namespace gargantuan {
 		}
 		for (const auto &Create : Creates) {
 			if (!Create.Mesh.IsValid() || Create.TopologyRevision == 0 || Create.VertexRevision == 0 ||
-				!Create.Vertices || Create.Vertices->empty() || !Create.Indices || Create.Indices->empty() ||
+				!Create.Vertices || Create.Vertices->empty() || !Create.HasIndexData() || !Create.GetIndexCount() || Create.GetIndexCount() % 3 ||
 				PublishedAssetMeshes.contains(Create.Mesh))
 				throw std::invalid_argument("Render publisher rejects an invalid or duplicate asset mesh creation");
-			for (const auto Index : *Create.Indices) if (Index >= Create.Vertices->size())
+			if (!Create.AreIndicesInRange(Create.Vertices->size()))
 				throw std::invalid_argument("Render publisher rejects an out-of-range asset mesh index");
 			if (Create.SkinInfluences) {
 				if (!Create.Skeleton.IsValid() || Create.SkeletonJointCount == 0 ||
@@ -1233,7 +1240,7 @@ namespace gargantuan {
 			}
 			PublishedAssetMeshes.emplace(Create.Mesh, PublishedAssetMesh{
 				Create.TopologyRevision, Create.VertexRevision, Create.Vertices, Create.Indices, Create.Bounds,
-				Create.SkinInfluences, Create.Skeleton, Create.SkeletonJointCount
+				Create.SkinInfluences, Create.Skeleton, Create.SkeletonJointCount, Create.Indices16
 			});
 			PendingAssetMeshCreates.push_back(Create);
 		}
@@ -1542,7 +1549,7 @@ namespace gargantuan {
 			for (const auto &[Identity, Mesh] : OrderedAssetMeshes)
 				Result->MeshCreates.push_back({Identity, Mesh.TopologyRevision, Mesh.VertexRevision,
 					Mesh.Vertices, Mesh.Indices, Mesh.Bounds, Mesh.SkinInfluences, Mesh.Skeleton,
-					Mesh.SkeletonJointCount});
+					Mesh.SkeletonJointCount, Mesh.Indices16});
 			std::vector<std::pair<ObjectId, RenderAnimationPoseState>> OrderedAnimationPoses(
 				AnimationPoses.begin(), AnimationPoses.end());
 			std::ranges::sort(OrderedAnimationPoses, {},

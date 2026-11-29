@@ -7,7 +7,7 @@ import CheckDocumentation as Docs
 from PinnedApiSource import Snapshot
 
 Root = Docs.Root
-Source = "830f5f26ea5642c9a6d7e281db8df0fb3982e5df"
+Source = "WORKTREE"
 Content = Docs.Content / "reference"
 
 
@@ -30,7 +30,7 @@ def BuildFrom(SourceRoot):
     Outputs = {}
     Outputs[Root/"docs/src/data/ReferenceIndex.json"] = Encode({"SourceRevision": Source, "Classes": [{"Name": E["Name"], "Kind": E["Kind"]} for E in Api["Classes"]]})
     Counts = {Key: 0 for Key in ("Properties", "Methods", "Signals", "Descriptions")}
-    Status = f"Qualified development candidate `{Source}`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API."
+    Status = f"Declaration source `{Source}`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts."
     Index = [Status, "", "## Classes and services", ""]
     for Entry in Api["Classes"]:
         Name = Entry["Name"]
@@ -64,7 +64,7 @@ def BuildFrom(SourceRoot):
         Body += ["## Behavioral guides", "", "Use the [creator API guides](../../api/index.mdx) for lifecycle, authority and subsystem limits."]
         Outputs[Content / "classes" / (Name.lower()+".md")] = Page(Name, "\n".join(Body))
 
-    Native = {"SourceRevision": Source, "Status": "QualifiedDevelopmentCandidate", "Types": [], "Enums": []}
+    Native = {"SourceRevision": Source, "Status": "DeclarationSource", "Types": [], "Enums": []}
     Index += ["", "## Native datatypes and libraries", ""]
     Engine = Docs.RemoveComments(Docs.Read(SourceRoot / "src/scripting/ScriptEngine.cpp"))
     for Name, Open in re.findall(r'\{"(\w+)",\s*(OpenLib\w+)', Engine):
@@ -111,16 +111,18 @@ def BuildFrom(SourceRoot):
     Native["SourceHashes"] = {Path.relative_to(SourceRoot).as_posix(): Docs.SourceHash(Path) for Path in sorted((SourceRoot/"src/scripting").glob("Lib*.cpp"))}
     Outputs[Root/"docs/src/data/NativeApi.json"] = Encode(Native)
     Outputs[Content/"index.md"] = Page("Creator reference", "\n".join(Index))
-    Coverage = {"SourceRevision": Source, "Availability": "Qualified unreleased candidate", "Classes": sum(E["Kind"]=="Class" for E in Api["Classes"]), "Services": sum(E["Kind"]=="Service" for E in Api["Classes"]), **Counts, "NativeBindings": len(Native["Types"]), "Enums": len(Native["Enums"]), "EnumItems": sum(len(E["Items"]) for E in Native["Enums"]), "GeneratedPages": sum(P.suffix==".md" for P in Outputs), "StructuralDeclarationCoverage": "All declared members", "BehavioralCoverage": "Descriptions counted separately; native overloads and missing policy metadata remain backlog", "Examples": "See docs/examples/README.md for execution scope"}
+    Coverage = {"SourceRevision": Source, "Availability": "Development source; qualification recorded separately", "Classes": sum(E["Kind"]=="Class" for E in Api["Classes"]), "Services": sum(E["Kind"]=="Service" for E in Api["Classes"]), **Counts, "NativeBindings": len(Native["Types"]), "Enums": len(Native["Enums"]), "EnumItems": sum(len(E["Items"]) for E in Native["Enums"]), "GeneratedPages": sum(P.suffix==".md" for P in Outputs), "StructuralDeclarationCoverage": "All declared members", "BehavioralCoverage": "Descriptions counted separately; native overloads and missing policy metadata remain backlog", "Examples": "See docs/examples/README.md for execution scope"}
     Coverage["GlobalLibraries"] = sum(E.get("Kind")=="Globals" for E in Native["Types"])
     Coverage["StandaloneExampleFiles"] = len(list((Root/"docs/examples").glob("*.luau")))
     Coverage["ExampleTypeChecking"] = "Not performed against generated Engine definitions"
     Outputs[Root/"docs/src/data/ReferenceCoverage.json"] = Encode(Coverage)
-    Outputs[Root/"devdocs/DocumentationReconstruction/CreatorReference.md"] = "# Creator reference coverage\n\n```json\n"+Encode(Coverage)+"```\n\nRegenerate with `python -B tools/docs/GenerateReference.py`. Check drift with `--check`. PublicApi.json remains the declaration catalog. NativeApi.json supplies native registration evidence. Page URLs and qualified member headings are reusable by Studio hover and signature help. Unregistered internal headers are excluded. Native binding labels still need an overload and type audit. Source revision is the qualified candidate, not a released version.\n"
+    Outputs[Root/"devdocs/DocumentationReconstruction/CreatorReference.md"] = "# Creator reference coverage\n\n```json\n"+Encode(Coverage)+"```\n\nRegenerate current declarations with `python -B tools/docs/GenerateReference.py`; use `--source <revision>` for an explicit historical snapshot. Check drift with `--check`. PublicApi.json remains the declaration catalog. NativeApi.json supplies native registration evidence. Page URLs and member headings are reusable by Studio hover and signature help. Unregistered internal headers are excluded. Native binding labels still need an overload and type audit. SourceRevision identifies the generation input; execution and promotion identities require separate qualification receipts.\n"
     return Outputs
 
 
 def Build():
+    if Source == "WORKTREE":
+        return BuildFrom(Root)
     with Snapshot(Root, Source) as SourceRoot:
         return BuildFrom(SourceRoot)
 
@@ -128,7 +130,9 @@ def Build():
 if __name__ == "__main__":
     Parser = argparse.ArgumentParser()
     Parser.add_argument("--check", action="store_true")
+    Parser.add_argument("--source", default="WORKTREE", help="Current declarations by default, or an explicit local Git revision")
     Args = Parser.parse_args()
+    Source = Args.source
     Outputs = Build()
     Stale = [str(P.relative_to(Root)) for P, Text in Outputs.items() if not P.exists() or Docs.Read(P) != Text]
     if Args.check:

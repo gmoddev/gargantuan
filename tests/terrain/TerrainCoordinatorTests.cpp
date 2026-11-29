@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/runtime/JobSystem.hpp"
 #include "terrain/EditCoordinator.hpp"
+#include "terrain/TerrainMutation.hpp"
 
 #include <array>
 #include <iostream>
@@ -122,7 +123,7 @@ namespace {
         RecordingPublisher Publisher;
         Require(Coordinator.Submit(Brush(14.21)).has_value(), "tight field admits asynchronous preparation");
         Jobs.Drain();
-        Require(Coordinator.Poll(Publisher).front().Status == EditStatus::LimitExceeded, "owner byte cap checked at commit");
+        Require(Coordinator.Poll(Publisher).front().Status == EditStatus::FieldBytesExceeded, "owner byte cap checked at commit");
         Require(Publisher.Stages == 1 && Publisher.Installs == 0 && Publisher.Rollbacks == 1 &&
             World.GetRevision() == 0 && Coordinator.GetActiveCount() == 0, "stage is discarded after commit denial");
     }
@@ -156,7 +157,7 @@ namespace {
             Field World;
             EditCoordinator Coordinator(World, Jobs);
             for (int I = 0; I < 4; ++I) Require(Coordinator.Submit(Brush(14.21 + 128 * I)).has_value(), "four jobs admitted");
-            Require(Coordinator.Submit(Brush(526.21)).error() == EditStatus::LimitExceeded, "outstanding limit checked");
+            Require(Coordinator.Submit(Brush(526.21)).error() == EditStatus::OutstandingEditsExceeded, "outstanding limit checked");
         }
         Jobs.Drain();
     }
@@ -179,6 +180,15 @@ namespace {
 }
 
 int main() try {
+    for (const auto Status : {EditStatus::FieldBytesExceeded, EditStatus::FieldEntriesExceeded,
+        EditStatus::PreparedFieldBytesExceeded, EditStatus::OutstandingEditsExceeded,
+        EditStatus::AffectedChunksExceeded, EditStatus::ActiveChunksExceeded,
+        EditStatus::CohortGeometryBytesExceeded, EditStatus::ResidentGeometryBytesExceeded,
+        EditStatus::RenderBytesExceeded, EditStatus::RenderChunksExceeded}) {
+        Require(GetEditStatusName(Status) == "LimitExceeded", "public limit status stays compatible");
+        Require(!GetEditResourceName(Status).empty() && !GetEditStatusDiagnostic(Status).empty(),
+            "resource limit has actionable stable category and diagnostic");
+    }
     TestCompleteAndStale();
     TestDenialAndCancellation();
     TestFieldAdmissionRollback();

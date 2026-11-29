@@ -13,6 +13,7 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/RunService.hpp"
 #include "gargantuan/services/InputService.hpp"
+#include "gargantuan/services/AudioMixService.hpp"
 #include <algorithm>
 #include <array>
 
@@ -32,8 +33,9 @@ namespace gargantuan {
 	ApplicationPresentation::ApplicationPresentation(std::shared_ptr<DataModel> Graph,
 		const std::shared_ptr<Script> &Entry, std::filesystem::path Font,
 		std::function<void(std::string, std::string)> Diagnostic, bool AudioEnabled, ApplicationSession::CatalogSetup Setup,
-		std::optional<SessionInvitation> Invitation, bool CanHost, std::string DirectorySource)
-		: Sessions(std::move(Setup), CanHost), Gui(Graph, std::move(Font), GuiRuntimeMode::Application),
+		std::optional<SessionInvitation> Invitation, bool CanHost, std::string DirectorySource, PlayerSettingsRuntime *Settings,
+		std::shared_ptr<ICreatorPlatformProvider> PlatformProvider)
+		: Sessions(std::move(Setup), CanHost), Settings(Settings), Platform(std::move(PlatformProvider)), Gui(Graph, std::move(Font), GuiRuntimeMode::Application),
 		  VM(std::make_shared<ScriptEngine>(Graph, std::move(Diagnostic), RuntimeMode::NetworkClient)), EntryScript(Entry) {
 		if (!Graph->ApplicationGraph)
 			throw std::invalid_argument("[Lifecycle:Application] Expected a private presentation graph");
@@ -48,26 +50,33 @@ namespace gargantuan {
 		Sessions.ConfigureDirectory(std::move(DirectorySource));
 		VM->Application = this;
 		try {
+			// The entry script can configure the concrete local mixer during its
+			// startup turn, before a menu or gameplay graph exists.
+			auto Assets = std::dynamic_pointer_cast<AssetService>(Graph->GetService("AssetService"));
+			if (AudioEnabled) Output = CreateSdlAudioOutput();
+			Audio = std::make_unique<AudioRuntime>(Assets, Output ? Output->OpenStream() : nullptr,
+				[this](std::string Code, std::string Message) {
+					VM->EmitRuntimeDiagnostic("Warning", "[Audio:Application] " + Code + " " + Message);
+				});
+			auto Mixer = std::make_shared<AudioMixService>();
+			Mixer->SetName("AudioMixService");
+			Mixer->SetArchivable(false);
+			Mixer->SetParent(Graph);
+			Audio->AttachMixService(Mixer, RuntimeMode::NetworkClient);
+			UnbindAudio = Graph->BindDescendants([this](const std::shared_ptr<Instance> &Object) {
+				if (auto Voice = std::dynamic_pointer_cast<Sound>(Object)) Audio->RegisterSound(Voice);
+				if (auto ScriptValue = std::dynamic_pointer_cast<Script>(Object); ScriptValue && ScriptValue != EntryScript)
+					MenuScripts[ScriptValue->GetObjectId()] = ScriptValue;
+				});
 			(void)Entry->GetObjectId();
 			VM->RunBootstrapScript(Entry);
 			if (Entry->Status != ScriptStatus::Finished)
 				throw std::runtime_error("[Lifecycle:Application] Entry failed to complete its startup turn");
 			CommitMenu();
 			Starting = false;
-			if (HasMainMenu()) {
-				auto Assets = std::dynamic_pointer_cast<AssetService>(Graph->GetService("AssetService"));
-				if (AudioEnabled) Output = CreateSdlAudioOutput();
-				Audio = std::make_unique<AudioRuntime>(Assets, Output ? Output->OpenStream() : nullptr,
-					[this](std::string Code, std::string Message) {
-						VM->EmitRuntimeDiagnostic("Warning", "[Audio:Application] " + Code + " " + Message);
-					});
-				UnbindAudio = Graph->BindDescendants([this](const std::shared_ptr<Instance> &Object) {
-					if (auto Voice = std::dynamic_pointer_cast<Sound>(Object)) Audio->RegisterSound(Voice);
-					if (auto ScriptValue = std::dynamic_pointer_cast<Script>(Object); ScriptValue && ScriptValue != EntryScript)
-						MenuScripts[ScriptValue->GetObjectId()] = ScriptValue;
-				});
-			}
 		} catch (...) {
+			if (UnbindAudio) UnbindAudio();
+			if (Audio) Audio->Shutdown();
 			VM->Application = nullptr;
 			VM->ShutdownRuntime();
 			throw;
@@ -75,6 +84,7 @@ namespace gargantuan {
 	}
 
 	ApplicationPresentation::~ApplicationPresentation() {
+		Platform.Stop();
 		if (UnbindAudio) UnbindAudio();
 		if (Audio) Audio->Shutdown();
 		VM->Application = nullptr;
@@ -206,10 +216,17 @@ namespace gargantuan {
 
 	void ApplicationPresentation::Step(float DeltaTime) {
 		ReconcileOwners();
+		Platform.Pump(*this);
 		VM->Step();
 		VM->StepTweens(DeltaTime);
 		Run->PreRender->Fire(DeltaTime);
-		if (Audio) Audio->Step(CFrame{});
+		if (Audio) {
+			if (Settings) {
+				const auto Profile = Settings->GetSettings();
+				Audio->SetProfileGains(Profile.MasterVolume, Profile.MenuMusicVolume, Profile.EffectsVolume);
+			}
+			Audio->Step(CFrame{});
+		}
 		Input->EndFrame();
 		FlushPresentation();
 	}

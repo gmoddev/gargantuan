@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "terrain/PhysicsStage.hpp"
+#include "terrain/TerrainMutation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -159,6 +160,56 @@ namespace {
 		Require(Adapter.FindOwner(Hit.Body).has_value() && Hit.Position.y > 1.0f, "query conditioned closed shell");
 	}
 
+	void TestBudgetDiagnostics() {
+		PhysicsStageLimits Footprint, PreparedBytes, LiveChunks;
+		Footprint.MaxCohortChunks = 1;
+		PreparedBytes.MaxCandidateBytes = 4 * sizeof(glm::vec3) + 6 * sizeof(std::uint32_t);
+		LiveChunks.MaxLiveChunks = 1;
+		struct Case {
+			PhysicsStageLimits Limits;
+			EditStatus Status;
+			std::string_view Resource;
+		};
+		const std::array Cases{
+			Case{Footprint, EditStatus::CollisionFootprintExceeded, "CollisionFootprint"},
+			Case{PreparedBytes, EditStatus::CollisionPreparedBytesExceeded, "PreparedCollision"},
+			Case{LiveChunks, EditStatus::CollisionChunksExceeded, "CollisionChunks"},
+		};
+		for (const auto &Test : Cases) {
+			Require(GetEditStatusName(Test.Status) == "LimitExceeded" && GetEditResourceName(Test.Status) == Test.Resource &&
+				!GetEditStatusDiagnostic(Test.Status).empty() &&
+				GetEditStatusDiagnostic(Test.Status) != GetEditStatusDiagnostic(EditStatus::LimitExceeded),
+				"collision budget keeps public status and supplies precise resource diagnostic");
+			PhysicsWorld World(PhysicsWorldConfig{});
+			PhysicsStage Adapter(World, Test.Limits);
+			const auto Initial = MakePlane({0,0,0}, 1);
+			auto First = Adapter.Stage({}, std::span{&Initial, 1});
+			Require(First.has_value(), "single plane fits collision budget");
+			(*First)->Install(3);
+			const auto Prior = Ground(World, .25f);
+			const auto Before = World.GetCollisionResidency();
+			const std::array Excess{MakePlane({0,0,0}, 2), MakePlane({1,0,0}, 2)};
+			const auto Denied = Adapter.Stage({}, Excess);
+			const auto After = World.GetCollisionResidency();
+			const auto Owner = Adapter.FindOwner(Prior.Body);
+			Require(!Denied && Denied.error() == Test.Status && Adapter.IsHealthy() && !Adapter.IsStaging() &&
+				Adapter.GetBodyCount() == 1 && Owner && Owner->SurfaceRevision == 3 &&
+				Ground(World, .25f).Body == Prior.Body && Ground(World, .25f).Position.y == 1,
+				"collision budget denial preserves the installed body and owner revision");
+			Require(After.ActiveResources == Before.ActiveResources && After.ActiveConsumers == Before.ActiveConsumers &&
+				After.CreatedResources == Before.CreatedResources && After.RetiredResources == Before.RetiredResources &&
+				After.FailedAdmissions == Before.FailedAdmissions,
+				"collision budget denial precedes provider allocation and publication");
+			auto Retry = Adapter.Stage({}, std::span{Excess}.first(1));
+			Require(Retry.has_value(), "smaller collision cohort remains admissible after denial");
+			(*Retry)->Install(4);
+			Require(Adapter.GetBodyCount() == 1 && Ground(World, .25f).Position.y == 2 && !World.IsBodyValid(Prior.Body),
+				"bounded retry atomically replaces original collision");
+		}
+		Require(GetEditResourceName(EditStatus::LimitExceeded).empty(),
+			"unclassified allocation or resource revision exhaustion has no collision category");
+	}
+
 	ChunkPublicationCandidate MakeTunnelChunk(int ChunkX, bool Open) {
 		constexpr int Width = ChunkSide + 3;
 		std::vector<Sample> Samples;
@@ -215,6 +266,7 @@ int main() {
 	try {
 		TestNativeCohort();
 		TestConditionedCook();
+		TestBudgetDiagnostics();
 		TestTunnelFill();
 		std::cout << "[Terrain:PhysicsStage] Native staging and conditioned cook checks passed\n";
 		return 0;

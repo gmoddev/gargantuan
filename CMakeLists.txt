@@ -454,9 +454,11 @@ if(NOT GARGANTUAN_WITH_FILAMENT)
 	list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/render/FilamentRenderer.cpp")
 endif()
 list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/network/GameNetworkingSocketsTransport.cpp")
+list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/SteamCreatorPlatform.cpp")
 
 include(cmake/Manifold.cmake)
 add_library(gargantuan_core OBJECT ${GARGANTUAN_SOURCES})
+include(cmake/Steamworks.cmake)
 target_link_libraries(gargantuan_core PUBLIC GargantuanManifold)
 find_package(OpenSSL 3.0...<4.0 QUIET COMPONENTS Crypto)
 set(GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION "${OpenSSL_VERSION}")
@@ -464,6 +466,9 @@ if(NOT GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION)
 	set(GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION "${OPENSSL_VERSION}")
 endif()
 set(GARGANTUAN_RUNTIME_PACKAGE_STAGE_ARGUMENTS)
+if(GARGANTUAN_WITH_STEAMWORKS)
+	set(GARGANTUAN_PLAYER_PLATFORM_STAGE_ARGUMENTS "-DGARGANTUAN_STEAMWORKS_RUNTIME=${GARGANTUAN_STEAMWORKS_RUNTIME}")
+endif()
 if(OpenSSL_FOUND AND TARGET OpenSSL::Crypto AND
 	GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION VERSION_GREATER_EQUAL 3.0 AND
 	GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION VERSION_LESS 4.0)
@@ -498,6 +503,10 @@ target_link_libraries(gargantuan_runtime_host PUBLIC gargantuan_core)
 target_include_directories(gargantuan_runtime_host PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 add_library(gargantuan_player_host STATIC "src/host/player/PlayerHost.cpp" "src/host/player/StandalonePlayer.cpp")
 target_link_libraries(gargantuan_player_host PUBLIC gargantuan_runtime_host PRIVATE nlohmann_json)
+if(GARGANTUAN_WITH_STEAMWORKS)
+	target_link_libraries(gargantuan_player_host PRIVATE gargantuan_steamworks)
+	target_compile_definitions(gargantuan_player_host PRIVATE GARGANTUAN_WITH_STEAMWORKS=1)
+endif()
 add_executable(gargantuan_player "src/player/PlayerMain.cpp")
 set_target_properties(gargantuan_player PROPERTIES OUTPUT_NAME "GargantuanPlayer")
 if(APPLE)
@@ -700,6 +709,7 @@ add_custom_target(gargantuan_runtime_distribution ALL
 		${GARGANTUAN_SYSTEM_RUNTIME_ARGUMENTS}
 		${GARGANTUAN_NETWORK_RUNTIME_ARGUMENTS}
 		${GARGANTUAN_RUNTIME_PACKAGE_STAGE_ARGUMENTS}
+		${GARGANTUAN_PLAYER_PLATFORM_STAGE_ARGUMENTS}
 		-DGARGANTUAN_BINARY_DIR=${CMAKE_CURRENT_BINARY_DIR}
 		-DGARGANTUAN_SOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}
 		-DGARGANTUAN_PLATFORM=${CMAKE_SYSTEM_NAME}-${CMAKE_SYSTEM_PROCESSOR}
@@ -1222,6 +1232,36 @@ if(BUILD_TESTING)
 	add_executable(gargantuan_animation_foundation_benchmark "tests/AnimationFoundationBenchmark.cpp")
 	target_link_libraries(gargantuan_animation_foundation_benchmark PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_audio_foundation_tests "tests/AudioFoundationTests.cpp")
+	add_executable(gargantuan_player_settings_tests "tests/PlayerSettingsTests.cpp")
+	target_include_directories(gargantuan_player_settings_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_compile_features(gargantuan_player_settings_tests PRIVATE cxx_std_20)
+	add_test(NAME gargantuan_player_settings COMMAND gargantuan_player_settings_tests)
+	add_executable(gargantuan_player_graphics_overlay_tests "tests/PlayerGraphicsOverlayTests.cpp")
+	target_include_directories(gargantuan_player_graphics_overlay_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_link_libraries(gargantuan_player_graphics_overlay_tests PRIVATE glm::glm)
+	add_test(NAME gargantuan_player_graphics_overlay COMMAND gargantuan_player_graphics_overlay_tests)
+	add_executable(gargantuan_creator_platform_tests "tests/CreatorPlatformTests.cpp")
+	target_link_libraries(gargantuan_creator_platform_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_creator_platform_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	add_test(NAME gargantuan_creator_platform COMMAND gargantuan_creator_platform_tests)
+	# Compile production ownership logic against a test-owned SDK stand-in.
+	# This is neither SDK ABI nor live-provider qualification.
+	add_executable(gargantuan_creator_platform_lifecycle_tests
+		"tests/SteamCreatorPlatformLifecycleTests.cpp" "src/platform/SteamCreatorPlatform.cpp")
+	target_link_libraries(gargantuan_creator_platform_lifecycle_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_creator_platform_lifecycle_tests BEFORE PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/steam-stand-in" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_compile_definitions(gargantuan_creator_platform_lifecycle_tests PRIVATE GARGANTUAN_WITH_STEAMWORKS=1)
+	add_test(NAME gargantuan_creator_platform_lifecycle COMMAND gargantuan_creator_platform_lifecycle_tests)
+	add_test(NAME gargantuan_creator_platform_deadline COMMAND gargantuan_creator_platform_lifecycle_tests --deadline)
+	set_tests_properties(gargantuan_creator_platform_lifecycle PROPERTIES TIMEOUT 15)
+	set_tests_properties(gargantuan_creator_platform_deadline PROPERTIES TIMEOUT 45)
+	add_executable(gargantuan_creator_platform_probe "tests/SteamCreatorPlatformProbe.cpp")
+	target_link_libraries(gargantuan_creator_platform_probe PRIVATE gargantuan_core)
+	if(GARGANTUAN_WITH_STEAMWORKS)
+		target_link_libraries(gargantuan_creator_platform_probe PRIVATE gargantuan_steamworks)
+		target_compile_definitions(gargantuan_creator_platform_probe PRIVATE GARGANTUAN_WITH_STEAMWORKS=1)
+	endif()
 	target_link_libraries(gargantuan_audio_foundation_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_lifecycle_audio_output tests/StandaloneAudioOutput.cpp)
 	target_link_libraries(gargantuan_lifecycle_audio_output PRIVATE gargantuan_core SDL3::SDL3)
@@ -1344,6 +1384,14 @@ if(BUILD_TESTING)
 		GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 	add_executable(gargantuan_local_persistence_provider_tests "tests/LocalPersistenceProviderTests.cpp")
 	target_link_libraries(gargantuan_local_persistence_provider_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_world_catalog_tests "tests/WorldCatalogTests.cpp")
+	target_link_libraries(gargantuan_world_catalog_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_world_catalog COMMAND gargantuan_world_catalog_tests)
+	set_tests_properties(gargantuan_world_catalog PROPERTIES LABELS "lifecycle;persistence;headless" TIMEOUT 30)
+	add_executable(gargantuan_world_migration_tests "tests/WorldMigrationTests.cpp")
+	target_link_libraries(gargantuan_world_migration_tests PRIVATE gargantuan_core nlohmann_json)
+	add_test(NAME gargantuan_world_migration COMMAND gargantuan_world_migration_tests)
+	set_tests_properties(gargantuan_world_migration PROPERTIES LABELS "lifecycle;persistence;headless" TIMEOUT 30)
 	if(GARGANTUAN_WITH_NODE_PERSISTENCE)
 		target_compile_definitions(gargantuan_persistence_runtime_tests PRIVATE GARGANTUAN_WITH_NODE_PERSISTENCE=1)
 		target_include_directories(gargantuan_persistence_runtime_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -1381,7 +1429,7 @@ if(BUILD_TESTING)
 		target_compile_definitions(gargantuan_packaging_tests PRIVATE
 			GARGANTUAN_PACKAGE_GNS_ROOT="${gamenetworkingsockets_SOURCE_DIR}")
 	endif()
-	add_dependencies(gargantuan_packaging_tests gargantuan_packager gargantuan_runtime_distribution)
+	add_dependencies(gargantuan_packaging_tests gargantuan_packager gargantuan_runtime_distribution gargantuan_server_runtime_distribution)
 	add_executable(gargantuan_blockgrid_persistence_tests "tests/blockgrid/BlockGridPersistenceTests.cpp")
 	target_link_libraries(gargantuan_blockgrid_persistence_tests PRIVATE gargantuan_core)
 	add_dependencies(gargantuan_blockgrid_persistence_tests gargantuan_runtime_distribution)
@@ -1572,6 +1620,11 @@ if(BUILD_TESTING)
 	target_compile_definitions(gargantuan_package_spatial_metadata_tests PRIVATE
 		GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
 	add_test(NAME gargantuan_package_spatial_metadata COMMAND gargantuan_package_spatial_metadata_tests)
+	if(WIN32)
+		add_executable(gargantuan_private_server_snapshot_tests "tests/PrivateServerSnapshotTests.cpp")
+		target_link_libraries(gargantuan_private_server_snapshot_tests PRIVATE gargantuan_core)
+		target_include_directories(gargantuan_private_server_snapshot_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	endif()
 	add_executable(gargantuan_cross_foundation_streaming_tests "tests/CrossFoundationStreamingTests.cpp")
 	target_link_libraries(gargantuan_cross_foundation_streaming_tests PRIVATE gargantuan_core nlohmann_json)
 	target_compile_definitions(gargantuan_cross_foundation_streaming_tests PRIVATE
@@ -1644,6 +1697,12 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_character_networking_tests PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_game_session_tests "tests/GameSessionTests.cpp")
 	target_link_libraries(gargantuan_game_session_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_authenticated_spatial_tests "tests/AuthenticatedSpatialSessionTests.cpp")
+	target_link_libraries(gargantuan_authenticated_spatial_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_authenticated_spatial COMMAND gargantuan_authenticated_spatial_tests)
+	set_tests_properties(gargantuan_authenticated_spatial PROPERTIES LABELS "spatial;network;security;headless" TIMEOUT 45)
+	add_test(NAME gargantuan_authenticated_spatial_protocol COMMAND gargantuan_game_session_tests --authenticated-spatial-protocol)
+	set_tests_properties(gargantuan_authenticated_spatial_protocol PROPERTIES LABELS "spatial;network;security;protocol" TIMEOUT 45)
 	add_executable(gargantuan_blockgrid_session_tests "tests/blockgrid/BlockGridSessionTests.cpp")
 	target_link_libraries(gargantuan_blockgrid_session_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_blockgrid_session COMMAND gargantuan_blockgrid_session_tests)
@@ -1683,6 +1742,10 @@ if(BUILD_TESTING)
 		LABELS "persistence;packaging;networking;sample" RUN_SERIAL TRUE TIMEOUT 360)
 	if(GARGANTUAN_WITH_GNS)
 		target_link_libraries(gargantuan_game_session_tests PRIVATE gargantuan_gns_transport)
+		target_link_libraries(gargantuan_authenticated_spatial_tests PRIVATE gargantuan_gns_transport)
+		target_compile_definitions(gargantuan_authenticated_spatial_tests PRIVATE GARGANTUAN_WITH_GNS=1)
+		# Native GNS is process-exclusive. Its authenticated spatial gate is
+		# registered below through separately installed Player/Server processes.
 		target_link_libraries(gargantuan_spatial_session_transfer_tests PRIVATE gargantuan_gns_transport)
 		target_compile_definitions(gargantuan_spatial_session_transfer_tests PRIVATE GARGANTUAN_WITH_GNS=1)
 		add_test(NAME gargantuan_spatial_session_transfer_gns COMMAND gargantuan_spatial_session_transfer_tests --gns)
@@ -2217,6 +2280,18 @@ if(BUILD_TESTING)
 			--packager $<TARGET_FILE:gargantuan_packager> --runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution
 			--project "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
 		add_test(NAME gargantuan_lifecycle_offline_package COMMAND ${LifecyclePlayerTest})
+		add_test(NAME gargantuan_application_profile_package COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+			"${CMAKE_CURRENT_SOURCE_DIR}/tests/StandaloneApplicationProfile.py" --packager $<TARGET_FILE:gargantuan_packager>
+			--runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution --project "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
+		set_tests_properties(gargantuan_application_profile_package PROPERTIES LABELS "lifecycle;persistence;packaging" TIMEOUT 120)
+		add_test(NAME gargantuan_compatible_update_package COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+			"${CMAKE_CURRENT_SOURCE_DIR}/tests/StandaloneCompatibleUpdate.py" --packager $<TARGET_FILE:gargantuan_packager>
+			--runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution --project "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
+		set_tests_properties(gargantuan_compatible_update_package PROPERTIES LABELS "lifecycle;persistence;packaging" TIMEOUT 120)
+		add_test(NAME gargantuan_world_migration_package COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+			"${CMAKE_CURRENT_SOURCE_DIR}/tests/StandaloneWorldMigration.py" --packager $<TARGET_FILE:gargantuan_packager>
+			--runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution --project "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
+		set_tests_properties(gargantuan_world_migration_package PROPERTIES LABELS "lifecycle;persistence;packaging" TIMEOUT 180)
 		add_test(NAME gargantuan_lifecycle_studio COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
 			"${CMAKE_CURRENT_SOURCE_DIR}/tests/StandaloneLifecycleStudio.py" --engine $<TARGET_FILE:gargantuan>
 			--project "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
@@ -2239,6 +2314,36 @@ if(BUILD_TESTING)
 					--packager $<TARGET_FILE:gargantuan_packager> --player-runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution
 					--server-runtime $<TARGET_FILE_DIR:gargantuan_server>/ServerRuntimeDistribution)
 				set_tests_properties(gargantuan_lifecycle_spatial_session PROPERTIES LABELS "lifecycle;network;spatial;packaging" TIMEOUT 120)
+				if(WIN32 AND GARGANTUAN_WITH_LOCAL_SQLITE)
+					add_custom_target(gargantuan_authenticated_spatial_gns_fixture
+						DEPENDS gargantuan_spatial_construction_integration_tests gargantuan_packager
+							gargantuan_runtime_distribution gargantuan_server_runtime_distribution)
+					add_test(NAME gargantuan_authenticated_spatial_gns COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+						"${CMAKE_CURRENT_SOURCE_DIR}/tests/StandaloneAuthenticatedSpatial.py" loopback
+						--fixture $<TARGET_FILE:gargantuan_spatial_construction_integration_tests>
+						--packager $<TARGET_FILE:gargantuan_packager>
+						--player-runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution
+						--server-runtime $<TARGET_FILE_DIR:gargantuan_server>/ServerRuntimeDistribution)
+					set_tests_properties(gargantuan_authenticated_spatial_gns PROPERTIES
+						LABELS "spatial;network;security;gns;packaging;installed" TIMEOUT 360 RUN_SERIAL TRUE)
+					add_custom_target(gargantuan_private_server_snapshot_fixture
+						DEPENDS gargantuan_authenticated_spatial_gns_fixture gargantuan_private_server_snapshot_tests)
+					add_test(NAME gargantuan_private_server_snapshot_long_profile COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+						"${CMAKE_CURRENT_SOURCE_DIR}/tests/StandalonePrivateServerSnapshot.py"
+						--fixture $<TARGET_FILE:gargantuan_spatial_construction_integration_tests>
+						--packager $<TARGET_FILE:gargantuan_packager>
+						--player-runtime $<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution
+						--server-runtime $<TARGET_FILE_DIR:gargantuan_server>/ServerRuntimeDistribution
+						--probe $<TARGET_FILE:gargantuan_private_server_snapshot_tests>)
+					set_tests_properties(gargantuan_private_server_snapshot_long_profile PROPERTIES
+						LABELS "lifecycle;packaging;installed;longpath" TIMEOUT 180 RUN_SERIAL TRUE)
+					add_test(NAME gargantuan_authenticated_spatial_controller COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+						-m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_authenticated_spatial_controller.py")
+					set_tests_properties(gargantuan_authenticated_spatial_controller PROPERTIES LABELS "spatial;qualification;tooling" TIMEOUT 30)
+					add_test(NAME gargantuan_installed_spatial_physical_controller COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
+						-m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_installed_spatial_physical.py")
+					set_tests_properties(gargantuan_installed_spatial_physical_controller PROPERTIES LABELS "spatial;qualification;tooling" TIMEOUT 30)
+				endif()
 			endif()
 		endif()
 		if(GARGANTUAN_WITH_LOCAL_SQLITE)

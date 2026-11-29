@@ -117,6 +117,12 @@ namespace gargantuan {
 			if (Key.size()>56) throw std::invalid_argument("[BlockGrid:Definition] Oversized definition key");
 			Definition D{std::string(Key)};
 			AssetBinding A;
+			std::optional<std::string> TopMaterial,BottomMaterial,SideMaterial;
+			const auto MaterialId=[&](int Index) {
+				auto Value=StringAt(L,Index); if (Value.starts_with("asset://")) Value.remove_prefix(8);
+				if (!AssetId::Parse(Value)) throw std::invalid_argument("[BlockGrid:Asset] Expected a project material ID");
+				return std::string(Value);
+			};
 			std::string_view Collision;
 			lua_pushnil(L);
 			while (lua_next(L,3)) {
@@ -134,6 +140,37 @@ namespace gargantuan {
 					if (Value.starts_with("asset://")) Value.remove_prefix(8);
 					if (!AssetId::Parse(Value)) throw std::invalid_argument("[BlockGrid:Asset] Expected a project asset ID");
 					(Name=="Material"?A.Material:Name=="Mesh"?A.Mesh:A.Collision).assign(Value);
+				} else if (Name=="TopMaterial" || Name=="BottomMaterial" || Name=="SideMaterial") {
+					(Name=="TopMaterial"?TopMaterial:Name=="BottomMaterial"?BottomMaterial:SideMaterial)=MaterialId(-1);
+				} else if (Name=="FaceMaterials" || Name=="FaceUV") {
+					if (!lua_istable(L,-1)) throw std::invalid_argument("[BlockGrid:Definition] Expected a face-keyed table");
+					const int Table=lua_gettop(L); unsigned Count=0,SeenFaces=0;
+					constexpr std::array<std::string_view,6> MaterialFaces{"Right","Left","Top","Bottom","Back","Front"};
+					lua_pushnil(L);
+					while (lua_next(L,Table)) {
+						const auto Face=std::ranges::find(MaterialFaces,StringAt(L,-2));
+						if (Face==MaterialFaces.end() || ++Count>6) throw std::invalid_argument("[BlockGrid:Definition] Invalid face key");
+						const auto Index=static_cast<unsigned>(Face-MaterialFaces.begin());
+						if (SeenFaces&(1u<<Index)) throw std::invalid_argument("[BlockGrid:Definition] Duplicate face key");
+						SeenFaces|=1u<<Index;
+						if (Name=="FaceMaterials") A.FaceMaterials[Index]=MaterialId(-1);
+						else {
+							if (!lua_istable(L,-1)) throw std::invalid_argument("[BlockGrid:Definition] Expected face UV settings");
+							const int Settings=lua_gettop(L); unsigned Keys=0;
+							lua_pushnil(L);
+							while (lua_next(L,Settings)) {
+								const auto Setting=StringAt(L,-2);
+								if (++Keys>2 || lua_type(L,-1)!=LUA_TNUMBER) throw std::invalid_argument("[BlockGrid:Definition] Invalid face UV setting");
+								const double Number=lua_tonumber(L,-1);
+								if (!std::isfinite(Number)) throw std::invalid_argument("[BlockGrid:Definition] Nonfinite face UV setting");
+								if (Setting=="QuarterTurns" && Number>=0 && Number<=3 && std::trunc(Number)==Number) A.FaceUV[Index].QuarterTurns=static_cast<std::uint8_t>(Number);
+								else if (Setting=="Scale" && Number>=1.0/16 && Number<=16) A.FaceUV[Index].Scale=static_cast<float>(Number);
+								else throw std::invalid_argument("[BlockGrid:Definition] Face UV requires QuarterTurns 0..3 or Scale 1/16..16");
+								lua_pop(L,1);
+							}
+						}
+						lua_pop(L,1);
+					}
 				} else if (Name=="Collision") {
 					Collision=StringAt(L,-1);
 					if (Collision!="Shape" && Collision!="None" && Collision!="Asset")
@@ -166,7 +203,11 @@ namespace gargantuan {
 			if ((D.Geometry==Shape::Mesh && Collision!="Asset" && Collision!="None") ||
 				(Collision=="Asset")!=!A.Collision.empty())
 				throw std::invalid_argument("[BlockGrid:Definition] Mesh collision must explicitly use None or a companion Asset");
-			if (!A.Material.empty() || !A.Mesh.empty() || !A.Collision.empty()) {
+			for (unsigned Face=0;Face<6;++Face) {
+				const auto &Fallback=Face==2?TopMaterial:Face==3?BottomMaterial:SideMaterial;
+				if (A.FaceMaterials[Face].empty() && Fallback) A.FaceMaterials[Face]=*Fallback;
+			}
+			if (!A.Material.empty() || !A.Mesh.empty() || !A.Collision.empty() || A.HasFaceOverrides()) {
 				D.Assets=std::make_shared<const AssetBinding>(std::move(A));
 			}
 			return D;
@@ -366,8 +407,9 @@ namespace gargantuan {
 	void BlockGrid::SetCellSize(float Value) {
 		CheckConfigurationWrite(); ValidatePropertyMutation("CellSize",Value);
 		if (Size==Value) return;
-		if ((!IsReplicaMaterialization() && Cells.GetOccupiedCount()) || (Value!=0.5f && Value!=1.f && Value!=2.f))
-			throw std::invalid_argument("[BlockGrid:CellSize] Choose 0.5, 1, or 2 while the grid is empty");
+		if ((!IsReplicaMaterialization() && Cells.GetOccupiedCount()) ||
+			(Value!=0.5f && Value!=1.f && Value!=2.f && Value!=3.f && Value!=4.f))
+			throw std::invalid_argument("[BlockGrid:CellSize] Choose 0.5, 1, 2, 3, or 4 while the grid is empty");
 		ScopedSignalDeferral Signals;
 		if (ReplicaFieldAvailable) RetireReplicaContent();
 		Size=Value; NotifyConfiguration("CellSize");
@@ -463,6 +505,20 @@ namespace gargantuan {
 		const auto P=ReadCell(L,2);
 		const auto Center=(glm::vec3(P.X,P.Y,P.Z)+glm::vec3(0.5f))*Grid.Size;
 		return StackValue<glm::vec3>::Push(L,Grid.Transform.PointToWorldSpace(Center));
+	}
+	int BlockGrid::GetCollisionInfo(lua_State* L,Instance* Object) {
+		const auto& Grid=ReadTarget(L,Object,false,true);
+		const auto World=WorldRoot::GetEffectiveWorld(Grid);
+		const auto Info=World?World->GetGridCollisionInfo(Grid):WorldRoot::GridCollisionInfo{};
+		lua_createtable(L,0,8);
+		lua_pushboolean(L,Info.Available); lua_setfield(L,-2,"Available");
+		lua_pushboolean(L,Info.Ready); lua_setfield(L,-2,"Ready");
+		const auto Number=[&](const char* Name,std::size_t Value) { lua_pushnumber(L,static_cast<double>(Value)); lua_setfield(L,-2,Name); };
+		Number("ReservedPieces",Info.ReservedPieces); Number("PreparedProviders",Info.PreparedProviders);
+		Number("InstalledProviders",Info.InstalledProviders); Number("WorldReservedPieces",Info.WorldReservedPieces);
+		Number("MaximumProviders",Info.MaximumProviders); Number("MaximumWorldPieces",Info.MaximumWorldPieces);
+		lua_setreadonly(L,-1,true);
+		return 1;
 	}
 	int BlockGrid::WorldToCell(lua_State* L,Instance* Object) {
 		const auto& Grid=ReadTarget(L,Object);

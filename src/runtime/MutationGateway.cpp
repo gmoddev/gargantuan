@@ -424,13 +424,18 @@ namespace gargantuan {
 							auto Ticket = World->SubmitTerrainEdit(*Target, *CommandValue.Edit);
 							if (Ticket) return {MutationStatus::Success, CommandValue.Object, {}, *Ticket};
 							const auto Error = Ticket.error();
+							const auto PublicStatus = terrain::GetEditStatusName(Error);
+							const auto Resource = terrain::GetEditResourceName(Error);
 							const auto Status = Error == terrain::EditStatus::Stale ? MutationStatus::Conflict :
-								(Error == terrain::EditStatus::LimitExceeded ||
+								(PublicStatus == "LimitExceeded" ||
 									Error == terrain::EditStatus::ReopenCapacityExceeded) ? MutationStatus::ResourceLimit :
 								Error == terrain::EditStatus::InvalidInput ? MutationStatus::ValidationFailed :
 								MutationStatus::Rejected;
-							return {Status, {}, std::format("[Terrain:Edit] {}. {}", terrain::GetEditStatusName(Error),
-								terrain::GetEditStatusDiagnostic(Error))};
+							const auto Message = Resource.empty()
+								? std::format("[Terrain:Edit] {}. {}", PublicStatus, terrain::GetEditStatusDiagnostic(Error))
+								: std::format("[Terrain:Edit] {} (Resource={}). {}", PublicStatus, Resource,
+									terrain::GetEditStatusDiagnostic(Error));
+							return {Status, {}, Message};
 						}
 					} else if constexpr (std::is_same_v<Command, ImportGasModelCommand>) {
 						if (Authority.GetOrigin() != MutationCommandOrigin::Studio ||

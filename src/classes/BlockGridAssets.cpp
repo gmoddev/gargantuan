@@ -100,14 +100,22 @@ namespace gargantuan::blockgrid {
 		const auto* Mesh=Role(Requested.Mesh,AssetKind::Mesh);
 		const auto* Material=Role(Requested.Material,AssetKind::Material);
 		const auto* Collision=Role(Requested.Collision,AssetKind::Collision);
-		if ((!Mesh && !Material) || (Collision && !Mesh)) Invalid("Missing primary resource");
+		std::array<const AssetRecord *,6> Faces{};
+		bool HasFaceMaterial=false;
+		for (unsigned I=0;I<6;++I) { Faces[I]=Role(Requested.FaceMaterials[I],AssetKind::Material); HasFaceMaterial|=Faces[I]!=nullptr; }
+		if ((!Mesh && !Material && !HasFaceMaterial) || (Collision && !Mesh)) Invalid("Missing primary resource");
 		auto Result=std::make_shared<AssetBinding>();
 		Result->Mesh=Requested.Mesh; Result->Material=Requested.Material; Result->Collision=Requested.Collision;
+		Result->FaceMaterials=Requested.FaceMaterials; Result->FaceUV=Requested.FaceUV;
 		for (const auto& [Id,R]:Graph) Result->Pins.push_back({Id.ToString(),R.ContentId.ToString(),static_cast<std::uint8_t>(R.Kind)});
 		if (!Requested.Pins.empty() && Requested.Pins!=Result->Pins) Invalid("Project content differs from the pinned dependency closure");
 		auto View=std::make_shared<ResolvedBlockAssets>();
 		const auto Opaque=[](const RenderMaterialState& M){return M.OpacityMode==RenderOpacityMode::Opaque && M.BaseColorFactor.a>=1.f;};
 		if (Material) { View->Material=MaterialView(Service,Graph,Material->Id); View->FullyOpaque=Opaque(*View->Material); }
+		for (unsigned I=0;I<6;++I) if (Faces[I]) {
+			View->FaceMaterials[I]=MaterialView(Service,Graph,Faces[I]->Id);
+			View->FullyOpaque=View->FullyOpaque && Opaque(*View->FaceMaterials[I]);
+		}
 		if (Mesh) {
 			const auto* V=std::get_if<ImportedMesh>(Mesh->Asset.get());
 			if (!V || V->Skeleton || V->SkinInfluences || !V->Vertices || V->Vertices->size()>MaximumMeshVertices ||

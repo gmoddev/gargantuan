@@ -33,6 +33,7 @@ namespace gargantuan {
 		bool EnableSceneEnvelope = false;
 		bool UseContiguousInstancing = false;
 		bool UseSolidShadowDepth = true;
+		bool PlayerShadowsEnabled = true;
 		bool SolidShadowDepthAttempted = false;
 		bool SolidShadowDepthActive = false;
 		bool ClearPresentationColor = false;

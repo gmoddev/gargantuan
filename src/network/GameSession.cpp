@@ -189,20 +189,19 @@ namespace gargantuan::network {
 			   HandshakeTimeoutTicks <= DefaultGameSessionHandshakeTimeoutTicks * 10 && Relevance.IsValid() &&
 			   StructuralReplication.IsValid() &&
 			   (!ResolveInitialSpatialAudience || (SpatialContent && Role == GameSessionRole::Server)) &&
-			   (!SpatialContent || (IsLoopbackTransportEndpoint(Endpoint) && !ReliableService &&
+			   (!SpatialContent || ((IsLoopbackTransportEndpoint(Endpoint) || AdmissionMode == GameSessionAdmissionMode::Authenticated) && !ReliableService &&
 				Limits.MaximumReliableMessageBytes >= MaximumGridStreamFragment + 128)) &&
 			   (!ReliableService || (Role == GameSessionRole::Server && ReliableService->IsValid() &&
 				ReliableService->MaximumConnections <= MaximumGameSessionPeers)) &&
 			   (!DeclareNormalOrdinaryService || Role == GameSessionRole::Client) &&
-			   (!TerrainBootstrap || (IsLoopbackTransportEndpoint(Endpoint) && !ReliableService && (RuntimeDistributionIdentity.empty() || SpatialContent) &&
+			   (!TerrainBootstrap || ((IsLoopbackTransportEndpoint(Endpoint) || (SpatialContent && AdmissionMode == GameSessionAdmissionMode::Authenticated)) && !ReliableService && (RuntimeDistributionIdentity.empty() || SpatialContent) &&
 				TerrainBootstrap->Binding.IsValid() && TerrainBootstrap->Directory.Project.IsValid() &&
 				TerrainBootstrap->Directory.Grid.IsValid() &&
 				Limits.MaximumReliableMessageBytes >= TerrainFragmentHeaderBytes + MaximumTerrainFragmentBytes &&
 				(Role == GameSessionRole::Server ? TerrainBootstrap->Source.size() == TerrainBootstrap->Directory.Chunks.size()
 												 : TerrainBootstrap->Source.empty()))) &&
 			   (RuntimeDistributionIdentity.empty() || IsGameSessionDistributionIdentity(RuntimeDistributionIdentity)) &&
-			   AdmissionValid && (AdmissionMode != GameSessionAdmissionMode::Authenticated ||
-				(!SpatialContent && !TerrainBootstrap));
+			   AdmissionValid && (AdmissionMode != GameSessionAdmissionMode::Authenticated || !TerrainBootstrap || SpatialContent);
 	}
 
 	NetworkLimits GameSessionConfiguration::DefaultLimits() {
@@ -324,6 +323,8 @@ namespace gargantuan::network {
 			std::uint16_t ProtocolVersion = GameSessionProtocolVersion;
 			std::uint64_t AdmissionRequestId = 0;
 			std::shared_ptr<AdmissionSlot> Admission;
+			bool SpatialAdmissionReserved = false;
+			bool TerrainAdmissionReserved = false;
 			ReplicationEpoch Replication;
 			NetworkLimits Limits;
 			ObjectId PlayerObject;
@@ -1557,7 +1558,8 @@ namespace gargantuan::network {
 								  : (static_cast<std::uint64_t>(Connection.Generation) << 32) | Connection.Slot;
 			const GameSessionMessage Hello = Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated
 				? GameSessionMessage(GameSessionAuthenticatedClientHello{
-					PeerValue.Nonce, Configuration.Limits, *Configuration.AdmissionProof, Configuration.RuntimeDistributionIdentity})
+					PeerValue.Nonce, Configuration.Limits, *Configuration.AdmissionProof, Configuration.RuntimeDistributionIdentity,
+					GetTerrainBinding(), Configuration.SpatialContent})
 				: GameSessionMessage(GameSessionClientHello{PeerValue.Nonce, Configuration.Limits, GetTerrainBinding(),
 					Configuration.RuntimeDistributionIdentity, Configuration.SpatialContent});
 			if (!QueueSession(Connection, Hello, Configuration.Limits))
@@ -1579,6 +1581,7 @@ namespace gargantuan::network {
 						PeerValue.AuthorizedSpatialRegion = Configuration.ResolveInitialSpatialAudience(*PeerValue.PlayerValue);
 
 					PeerValue.Grids = std::make_shared<BlockGridPeer>(true,PeerValue.SessionEpoch,PeerValue.AuthorizedSpatialRegion,Configuration.SharedGridAssets);
+					PeerValue.SpatialAdmissionReserved = false;
 				}
 			} catch (const std::exception &) {
 				++Metrics.RejectedHandshakes;
@@ -1626,6 +1629,7 @@ namespace gargantuan::network {
 				return;
 			}
 			PeerValue.Phase = PeerPhase::BootstrapPending;
+			PeerValue.TerrainAdmissionReserved = false;
 			Metrics.SessionAcceptanceCpuNanoseconds += static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(
 					std::chrono::steady_clock::now() - AcceptanceStarted
@@ -1642,7 +1646,7 @@ namespace gargantuan::network {
 				return;
 			}
 			const bool Authenticated = Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated;
-			if (Authenticated != (ProtocolVersion == AuthenticatedGameSessionProtocolVersion) ||
+			if (Authenticated != IsAuthenticatedGameSessionVersion(ProtocolVersion) ||
 				Authenticated != (Proof != nullptr)) {
 				++Metrics.RejectedHandshakes;
 				Reject(Connection, DisconnectReason::IncompatibleVersion, "Game session admission mode does not match");
@@ -1660,13 +1664,13 @@ namespace gargantuan::network {
 			}
 			auto Limits = NegotiateNetworkLimits(Configuration.Limits, Hello.AdvertisedLimits);
 			if (Configuration.SpatialContent && (!Limits || Limits->MaximumReliableMessageBytes < MaximumGridStreamFragment + 128 ||
-				std::ranges::count_if(Peers, [](const auto &Entry) { return bool(Entry.second.Grids); }) >= 8)) {
+				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.SpatialAdmissionReserved || bool(Entry.second.Grids); }) >= 8)) {
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Spatial delivery capacity is unavailable");
 				return;
 			}
 			if (Configuration.TerrainBootstrap && (!Limits ||
 				Limits->MaximumReliableMessageBytes < TerrainFragmentHeaderBytes + MaximumTerrainFragmentBytes ||
-				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.TerrainPending.has_value(); })
+				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.TerrainAdmissionReserved || Entry.second.TerrainPending.has_value(); })
 					>= MaximumTerrainBootstrapPeers)) {
 				++Metrics.RejectedHandshakes;
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Terrain bootstrap capacity is unavailable");
@@ -1684,6 +1688,8 @@ namespace gargantuan::network {
 			PeerValue.Replication = ReplicationEpoch(NextReplicationEpoch++);
 			PeerValue.Limits = *Limits;
 			PeerValue.ProtocolVersion = ProtocolVersion;
+			PeerValue.SpatialAdmissionReserved = Configuration.SpatialContent;
+			PeerValue.TerrainAdmissionReserved = Configuration.TerrainBootstrap != nullptr;
 			if (!Authenticated) {
 				FinishServerPeer(Connection, {"session-development", "peer-" + std::to_string(PeerValue.SessionEpoch)});
 				return;
@@ -1757,7 +1763,7 @@ namespace gargantuan::network {
 				Accepted.Nonce != Iterator->second.Nonce || Accepted.TerrainBinding != GetTerrainBinding() ||
 				Accepted.SpatialContent != Configuration.SpatialContent ||
 				Accepted.Version != (Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated ?
-					AuthenticatedGameSessionProtocolVersion : GameSessionProtocolVersion)) {
+					(Configuration.SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion) : GameSessionProtocolVersion)) {
 				++Metrics.RejectedHandshakes;
 				Reject(
 					Connection, DisconnectReason::ProtocolViolation, "Server acceptance does not match the client hello"
@@ -2171,8 +2177,8 @@ namespace gargantuan::network {
 				if (const auto *Hello = std::get_if<GameSessionClientHello>(&*Decoded))
 					AcceptServerPeer(Connection, *Hello, GameSessionProtocolVersion);
 				else if (const auto *Hello = std::get_if<GameSessionAuthenticatedClientHello>(&*Decoded))
-					AcceptServerPeer(Connection, {Hello->Nonce, Hello->AdvertisedLimits, {}, Hello->RuntimeDistributionIdentity},
-						AuthenticatedGameSessionProtocolVersion, &Hello->Proof);
+					AcceptServerPeer(Connection, {Hello->Nonce, Hello->AdvertisedLimits, Hello->TerrainBinding, Hello->RuntimeDistributionIdentity, Hello->SpatialContent},
+						Hello->SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion, &Hello->Proof);
 				else if (const auto *Ready = std::get_if<GameSessionClientReady>(&*Decoded))
 					ReadyServerPeer(Connection, *Ready);
 				else
@@ -3630,7 +3636,7 @@ namespace gargantuan::network {
 											.Replication = Peer->second.Replication,
 											.Player = Peer->second.PlayerObject,
 											.PlayerId = Peer->second.PlayerId,
-											.Identity = Peer->second.ProtocolVersion == AuthenticatedGameSessionProtocolVersion
+											.Identity = IsAuthenticatedGameSessionVersion(Peer->second.ProtocolVersion)
 												? SessionIdentityKind::Authenticated : SessionIdentityKind::DevelopmentLocal,
 											.NegotiatedLimits = Peer->second.Limits,
 											.TerrainBinding = GetTerrainBinding(),

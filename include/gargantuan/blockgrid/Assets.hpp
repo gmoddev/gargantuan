@@ -16,6 +16,7 @@ namespace gargantuan {
 		struct ResolvedBlockAssets {
 			std::optional<ImportedMesh> VisualMesh;
 			std::optional<RenderMaterialState> Material;
+			std::array<std::optional<RenderMaterialState>,6> FaceMaterials;
 			std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
 			std::shared_ptr<const PhysicsTriangleMesh> QueryMesh;
 			bool FullyOpaque{true};

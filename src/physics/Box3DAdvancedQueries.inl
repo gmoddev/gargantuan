@@ -8,9 +8,12 @@
                 if (!Record || !(Filter.RequireCollidable ? Record->Description.CanCollide :
                     Record->Description.CanQuery.value_or(Record->Description.CanCollide))) return false;
                 if (Record->Description.RequiresBlockGridQuery && !Filter.IncludeBlockGrids) return false;
+                if (Record->Description.RequiresTerrainQuery && !Filter.IncludeTerrain) return false;
                 if (!Filter.ControllerGroups && !PhysicsCanCollide(Filter.CollisionGroup, Filter.CollisionMask,
                     Record->Description.CollisionGroup, Record->Description.CollisionMask)) return false;
-                const bool Listed = std::binary_search(Filter.Bodies.begin(), Filter.Bodies.end(), Body);
+                const bool Listed = std::binary_search(Filter.Bodies.begin(), Filter.Bodies.end(), Body) ||
+                    (Record->Description.QueryProvider && std::binary_search(Filter.Providers.begin(), Filter.Providers.end(), Record->Description.QueryProvider)) ||
+                    (Record->Description.RequiresTerrainQuery && Filter.TerrainListed);
                 return Filter.Type == PhysicsQueryFilterType::Include ? Listed : !Listed;
             }
             [[nodiscard]] PhysicsRaycastResult ShapeCast(const PhysicsShapeCastRequest &Request) const override {
@@ -21,7 +24,8 @@
                 if (!BuildShapeQueryProxy(Request.Shape, Proxy) || !IsFinite(Request.Direction) ||
                     !std::isfinite(Distance) || Distance < MinimumRaycastDistance || Distance > MaximumRaycastDistance ||
                     Request.Filter.CollisionGroup >= 16 || Request.Filter.Bodies.size() > MaximumRaycastFilterBodies ||
-                    !std::ranges::is_sorted(Request.Filter.Bodies))
+                    !std::ranges::is_sorted(Request.Filter.Bodies) || Request.Filter.Providers.size() > MaximumRaycastFilterBodies ||
+                    !std::ranges::is_sorted(Request.Filter.Providers))
                     return {.Status=PhysicsOperationStatus::InvalidDescription, .Message="Invalid or oversized shape cast"};
                 struct ContextType {
                     const Box3DPhysicsBackend *Self;
@@ -69,7 +73,8 @@
                 PhysicsOverlapResult Result;ShapeQueryProxy Proxy;
                 if (!b3World_IsValid(World)) return {.Status=PhysicsOperationStatus::BackendFailure,.Message="Physics world unavailable"};
                 if (!BuildShapeQueryProxy(Request.Shape,Proxy) || Request.Filter.CollisionGroup>=16 ||
-                    Request.Filter.Bodies.size()>MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Bodies))
+                    Request.Filter.Bodies.size()>MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Bodies) ||
+                    Request.Filter.Providers.size()>MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Providers))
                     return {.Status=PhysicsOperationStatus::InvalidDescription,.Message="Invalid or oversized overlap query"};
                 struct ContextType {const Box3DPhysicsBackend *Self;const PhysicsQueryFilter *Filter;PhysicsOverlapResult *Result;} Context{this,&Request.Filter,&Result};
                 Result.Bodies.reserve(16);

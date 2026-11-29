@@ -88,12 +88,13 @@ namespace gargantuan::network {
 		if (Terrain && !Spatial && !RuntimeDistribution.empty())
 			return SerializationFailure(SerializationErrorCode::InvalidValue, "Terrain cannot use a managed game session");
 		const bool Authenticated = std::visit([](const auto &Value) {
-			if constexpr (requires { Value.Version; }) return Value.Version == AuthenticatedGameSessionProtocolVersion;
+			if constexpr (requires { Value.Version; }) return IsAuthenticatedGameSessionVersion(Value.Version);
 			else return std::is_same_v<std::decay_t<decltype(Value)>, GameSessionAuthenticatedClientHello>;
 		}, Message);
-		if (Authenticated && (Terrain || Spatial))
-			return SerializationFailure(SerializationErrorCode::InvalidValue, "Unsupported authenticated content profile");
-		const auto HostedVersion = RuntimeDistribution.empty() ? AuthenticatedGameSessionProtocolVersion : AuthenticatedDistributionProtocolVersion;
+		if (Authenticated && Terrain && !Spatial)
+			return SerializationFailure(SerializationErrorCode::InvalidValue, "Authenticated terrain requires the spatial content profile");
+		const auto HostedVersion = Spatial ? (RuntimeDistribution.empty() ? AuthenticatedSpatialProtocolVersion : AuthenticatedManagedSpatialProtocolVersion) :
+			RuntimeDistribution.empty() ? AuthenticatedGameSessionProtocolVersion : AuthenticatedDistributionProtocolVersion;
 		Output.Integer(Authenticated ? HostedVersion : Spatial && !RuntimeDistribution.empty() ? GameSessionManagedSpatialProtocolVersion :
 			Spatial ? GameSessionSpatialProtocolVersion : Terrain ? GameSessionTerrainProtocolVersion : RuntimeDistribution.empty()
 			? GameSessionProtocolVersion : GameSessionDistributionProtocolVersion);
@@ -124,6 +125,7 @@ namespace gargantuan::network {
 					Output.Integer(Value.Nonce);
 					const bool LimitsValid = WriteLimits(Output, Value.AdvertisedLimits);
 					Output.Append(std::span<const std::byte>(Value.Proof));
+					if (Spatial) Output.Append(std::as_bytes(std::span(Value.TerrainBinding.Bytes)));
 					return Value.Nonce != 0 && LimitsValid;
 				} else if constexpr (std::is_same_v<ValueType, GameSessionServerAccepted>) {
 					Output.Integer(Value.Nonce);
@@ -174,11 +176,11 @@ namespace gargantuan::network {
 		if (Magic != GameSessionMagic)
 			return SerializationFailure(SerializationErrorCode::InvalidSyntax, "Game session magic is invalid");
 		const bool HostedDistribution = Version == AuthenticatedDistributionProtocolVersion;
-		const bool Authenticated = HostedDistribution || Version == AuthenticatedGameSessionProtocolVersion;
+		const bool Authenticated = IsAuthenticatedGameSessionVersion(Version);
 		const bool Distribution = HostedDistribution || Version == GameSessionDistributionProtocolVersion;
 		const bool Terrain = Version == GameSessionTerrainProtocolVersion;
-		const bool ManagedSpatial = Version == GameSessionManagedSpatialProtocolVersion;
-		const bool Spatial = Version == GameSessionSpatialProtocolVersion || ManagedSpatial;
+		const bool ManagedSpatial = Version == GameSessionManagedSpatialProtocolVersion || Version == AuthenticatedManagedSpatialProtocolVersion;
+		const bool Spatial = Version == GameSessionSpatialProtocolVersion || Version == AuthenticatedSpatialProtocolVersion || ManagedSpatial;
 		if (Version != GameSessionProtocolVersion && !Authenticated && !Distribution && !Terrain && !Spatial)
 			return SerializationFailure(
 				SerializationErrorCode::UnsupportedVersion, "Game session version is unsupported"
@@ -225,7 +227,7 @@ namespace gargantuan::network {
 				return SerializationFailure(ErrorCode(Input), Input.Error);
 			Value.Replication = ReplicationEpoch(Replication);
 			Value.Identity = static_cast<SessionIdentityKind>(Identity);
-			Value.Version = Authenticated ? AuthenticatedGameSessionProtocolVersion : GameSessionProtocolVersion;
+			Value.Version = Authenticated ? (Spatial ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion) : GameSessionProtocolVersion;
 			if (Value.Nonce == 0 || Value.SessionEpoch == 0 || !Value.Replication.IsValid() ||
 				!Value.Player.IsValid() || Value.PlayerId == 0 ||
 				!((!Authenticated && Value.Identity == SessionIdentityKind::DevelopmentLocal) ||
@@ -245,7 +247,7 @@ namespace gargantuan::network {
 				!ReadBinaryObjectId(Input, Value.Player))
 				return SerializationFailure(ErrorCode(Input), Input.Error);
 			Value.Replication = ReplicationEpoch(Replication);
-			Value.Version = Authenticated ? AuthenticatedGameSessionProtocolVersion : GameSessionProtocolVersion;
+			Value.Version = Authenticated ? (Spatial ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion) : GameSessionProtocolVersion;
 			if (Value.SessionEpoch == 0 || !Value.Replication.IsValid() || !Value.Player.IsValid())
 				return SerializationFailure(SerializationErrorCode::InvalidValue, "Game session readiness is invalid");
 			Result = Value;

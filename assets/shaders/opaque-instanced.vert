@@ -24,6 +24,7 @@ layout(location = 7) flat out vec4 FragmentMaterialFlags;
 layout(location = 8) flat out vec4 FragmentEmissiveOcclusion;
 layout(location = 9) flat out vec4 FragmentMaterialControls;
 layout(location = 10) flat out vec4 FragmentColorSamplerModes;
+layout(location = 11) flat out vec4 FragmentTextureProjection;
 
 void main() {
     InstanceRecord Part = InstanceData.Records[VisibleInstances.Slots[gl_InstanceIndex]];
@@ -44,4 +45,5 @@ void main() {
     FragmentEmissiveOcclusion = Part.EmissiveOcclusion;
     FragmentMaterialControls = Part.MaterialControls;
     FragmentColorSamplerModes = Part.ColorSamplerModes;
+    FragmentTextureProjection = vec4(0.0);
 }

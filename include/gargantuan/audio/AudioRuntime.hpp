@@ -52,6 +52,9 @@ namespace gargantuan {
 		void RegisterSound(const std::shared_ptr<Sound> &SoundValue);
 		void Step(const CFrame &Listener);
 		void SetPlaybackHeld(bool Held);
+		// Application-profile gain multiplies the graph-local mix without
+		// replacing creator-authored local category controls.
+		void SetProfileGains(double Master, double Music, double Effects);
 		void RetireOwner(ObjectId Owner, std::uint64_t Generation);
 		void Shutdown();
 		[[nodiscard]] bool IsAvailable() const;

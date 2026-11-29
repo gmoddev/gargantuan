@@ -1,4 +1,5 @@
 #include "gargantuan/persistence/LocalPersistenceProvider.hpp"
+#include "gargantuan/filesystem/Paths.hpp"
 
 #include <array>
 #include <barrier>
@@ -212,7 +213,7 @@ namespace {
 		~TemporaryDirectory() {
 			if (Path.empty()) return;
 			std::error_code Ignored;
-			std::filesystem::remove_all(Path, Ignored);
+			std::filesystem::remove_all(Paths::GetNativePath(Path), Ignored);
 		}
 		TemporaryDirectory(const TemporaryDirectory&) = delete;
 		TemporaryDirectory& operator=(const TemporaryDirectory&) = delete;
@@ -316,10 +317,32 @@ namespace {
 		auto SecondInitializer = MakeDurableLocalPersistenceProvider(Initial);
 		CheckConcurrentCas(*FirstInitializer, *SecondInitializer);
 		Check(std::filesystem::exists(Initial.Path), "interrupted empty initialization can be resumed on next use");
+#if defined(_WIN32)
+		auto LongDirectory = Directory.Path;
+		while (LongDirectory.native().size() < 300) LongDirectory /= "profile-path-segment";
+		std::filesystem::create_directories(Paths::GetNativePath(LongDirectory));
+		const auto LongProfile = DurableLocalPersistenceConfiguration{LongDirectory / "profile.sqlite", "long-profile"};
+		auto LongStorage = MakeDurableLocalPersistenceProvider(LongProfile);
+		Expect(*LongStorage, RequestFor(PersistenceOperation::Put, "retained"), PersistenceStatus::Ok,
+			"long Windows profile supports atomic creation and durable write");
+		auto LongCompetitor = MakeDurableLocalPersistenceProvider(LongProfile);
+		CheckConcurrentCas(*LongStorage, *LongCompetitor);
+		LongCompetitor.reset();
+		LongStorage.reset();
+		Expect(*MakeDurableLocalPersistenceProvider(LongProfile), RequestFor(PersistenceOperation::Get, "retained"), PersistenceStatus::Ok,
+			"long Windows profile reopens with original data");
+#endif
 	}
 }
 
-int main() {
+int main() try {
+	const auto ValidationRequest = RequestFor(PersistenceOperation::Put, "validation");
+	Check(IsPersistenceResultValid(ValidationRequest, {.Status = PersistenceStatus::StorageFull}),
+		"confirmed storage exhaustion is a valid provider result");
+	for (const auto Status : {PersistenceStatus::Pending, PersistenceStatus::Consumed, static_cast<PersistenceStatus>(255)})
+		Check(!IsPersistenceResultValid(ValidationRequest, {.Status = Status}), "nonterminal and unknown provider statuses are rejected");
+	Check(!IsPersistenceResultValid(ValidationRequest, {.Status = PersistenceStatus::StorageFull, .Revision = 1}),
+		"failed writes cannot claim a committed revision");
 	auto Memory = MakeMemoryPersistenceProvider();
 	auto Isolated = MakeMemoryPersistenceProvider();
 	CheckConformance(*Memory);
@@ -331,4 +354,7 @@ int main() {
 	Check(!MakeDurableLocalPersistenceProvider({"relative.sqlite", "project"}), "reject a relative durable path");
 	if (SupportsDurableLocalPersistence()) CheckDurable();
 	return Failures == 0 ? 0 : 1;
+} catch (const std::exception& Error) {
+	std::cerr << "[Persistence:LocalTests] unexpected exception: " << Error.what() << '\n';
+	return 1;
 }

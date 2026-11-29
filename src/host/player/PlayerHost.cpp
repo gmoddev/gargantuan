@@ -13,6 +13,7 @@
 #include "gargantuan/Engine.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 #include "gargantuan/persistence/LocalPersistenceProvider.hpp"
+#include "gargantuan/runtime/WorldMigration.hpp"
 #include "packaging/ApplicationTemplate.hpp"
 #include "packaging/PrivateServerSnapshot.hpp"
 #include "packaging/RuntimeDistributionCode.hpp"
@@ -26,6 +27,10 @@
 #include "gargantuan/services/AssetService.hpp"
 #include "platform/sdl/SDLHost.hpp"
 #include "runtime/RuntimeWorkTrace.hpp"
+#include "runtime/WorldWriter.hpp"
+#if defined(GARGANTUAN_WITH_STEAMWORKS)
+#include "gargantuan/platform/SteamCreatorPlatform.hpp"
+#endif
 
 #include <SDL3/SDL.h>
 #include <argparse/argparse.hpp>
@@ -34,6 +39,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -63,6 +69,10 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	Program.add_argument("--local-host-bind").default_value(std::string()).help("operator-selected interface and port for independently hosted sessions");
 	Program.add_argument("--local-host-invitations").default_value(std::string()).help("inherited private launcher channel for single-use guest invitations");
 	Program.add_argument("--profile-root").default_value(std::string()).help("parent directory for project-isolated local game data");
+	Program.add_argument("--steam-app-id").scan<'u', std::uint32_t>().default_value(std::uint32_t{0}).help("project-specific Steam application identity for an opted-in native platform provider");
+	Program.add_argument("--migrate-world-plan").default_value(std::string()).help("trusted bounded world migration plan; requires --headless");
+	Program.add_argument("--abort-world-migration").flag().help("abort the exact pending migration, retaining original and candidate files");
+	Program.add_argument("--inspect-world-contract").flag().help("report the admitted package's world compatibility contract without starting scripts");
 	Program.add_argument("--session-smoke").flag().help("require a bounded packaged game-session acceptance proof");
 	Program.add_argument("--max-frames").scan<'i', int>().default_value(0).help("bounded test-only frame count");
 	Program.add_argument("--connect").default_value(std::string()).help("host:port for a network game client");
@@ -193,7 +203,7 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	if (Program.is_used("--session-directory-channel") || Program.is_used("--session-directory-source")) {
 		const auto Source = Program.get<std::string>("--session-directory-source");
 		const auto Channel = host::HostInvitationChannel::Open(Program.get<std::string>("--session-directory-channel"));
-		if (!ClientText.empty() || AllowInsecureDevelopmentNetwork || !Channel || (Source != "LAN" && Source != "Node")) {
+		if (!ClientText.empty() || AllowInsecureDevelopmentNetwork || !Channel || (Source != "LAN" && Source != "Node" && Source != "Steam")) {
 			std::cerr << "[Network:Discovery] Invalid native session directory configuration.\n";
 			return 2;
 		}
@@ -269,6 +279,50 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 		return ExitCode;
 	}
 	const bool Distributed = Payload->Inspection.Audience == PackageAudience::DistributedPlayer;
+	if (Program.is_used("--inspect-world-contract")) {
+		if (!Program.is_used("--headless") || Distributed || Program.is_used("--migrate-world-plan") || Program.is_used("--abort-world-migration")) return 2;
+		try {
+			std::cout << "[WorldSave:Compatibility] ProjectId=" << Payload->Inspection.Identity.ToString()
+				<< " Baseline=" << application_template::WorldBaseline(*Payload) << '\n';
+			return 0;
+		} catch (const std::exception &) { std::cerr << "[WorldSave:Compatibility] Invalid target world contract.\n"; return 32; }
+	}
+	if (Program.is_used("--migrate-world-plan") || Program.is_used("--abort-world-migration")) {
+		// Package admission has completed; this trusted maintenance path starts no
+		// application/gameplay scripts, renderer, network session or SDL window.
+		if (!Program.is_used("--headless") || !Program.is_used("--migrate-world-plan") || Distributed ||
+			!Payload->ApplicationTemplate || ClientEndpoint || FarmEnabled || PrivateServer || Directory ||
+			Program.is_used("--startup-smoke") || Program.is_used("--session-smoke") || Program.is_used("--max-frames")) return 2;
+		try {
+			const auto Baseline = application_template::DeclaredWorldBaseline(Payload->Inspection.Identity,
+				Payload->ProjectJson, Payload->PreRunSource.value_or(""));
+			if (!Baseline) throw std::invalid_argument("Migration target requires explicit world format declarations");
+			const auto PlanPath = std::filesystem::u8path(Program.get<std::string>("--migrate-world-plan"));
+			if (!PlanPath.is_absolute()) throw std::invalid_argument("Migration requires an absolute plan path");
+			std::ifstream Input(Paths::GetNativePath(PlanPath), std::ios::binary | std::ios::ate);
+			const auto Length = Input.tellg();
+			if (!Input || Length <= 0 || Length > 1024 * 1024) throw std::invalid_argument("Migration plan exceeds bounds");
+			std::string Text(static_cast<std::size_t>(Length), '\0'); Input.seekg(0);
+			if (!Input.read(Text.data(), static_cast<std::streamsize>(Length))) throw std::invalid_argument("Migration plan read failed");
+			const auto Plan = ReadWorldMigrationPlan(Text);
+			if (Plan.TargetBaseline != *Baseline) throw std::invalid_argument("Migration target package differs");
+			const auto Parent = std::filesystem::u8path(Program.get<std::string>("--profile-root"));
+			if (!Parent.empty() && (!Parent.is_absolute() || !std::filesystem::is_directory(Paths::GetNativePath(Parent))))
+				throw std::invalid_argument("Migration profile root is unavailable");
+			const auto Profile = Parent.empty() ? GetPackageUserDataRoot(Payload->Inspection.Identity) : Parent / Payload->Inspection.Identity.ToString();
+			const auto Result = RunWorldMigration({Profile, Payload->Inspection.Identity.ToString(), *Baseline}, Plan,
+				Program.is_used("--abort-world-migration"));
+			std::cout << "[WorldSave:Migration] Status=" << (Result.Code.empty() ? "Ok" : Result.Code)
+				<< " MigrationId=" << Plan.MigrationId << " SaveId=" << Plan.SaveId;
+			if (!Result.RecoveryId.empty()) std::cout << " RecoveryId=" << Result.RecoveryId;
+			if (Result.Slot) std::cout << " StorageId=" << GetWorldStorageId(*Result.Slot) << " Baseline=" << Result.Slot->Baseline;
+			std::cout << '\n';
+			return Result.Code.empty() ? 0 : 32;
+		} catch (const std::exception &) {
+			std::cerr << "[WorldSave:Migration] Invalid or unavailable target, profile or migration plan.\n";
+			return 32;
+		}
+	}
 	if (Directory && (!Distributed || !Payload->ApplicationTemplate)) return 3;
 	if (Distributed && ClientText.empty() && !Payload->ApplicationTemplate) {
 		std::cerr << "[Package:Audience] A distributed Player package requires a multiplayer connection.\n";
@@ -310,12 +364,12 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 	try {
 		std::shared_ptr<DataModel> PackagedWorld;
 		const auto UserData = [&] {
-			const std::filesystem::path Parent = Program.get<std::string>("--profile-root");
+			const auto Parent = std::filesystem::u8path(Program.get<std::string>("--profile-root"));
 			if (Parent.empty()) return GetPackageUserDataRoot(Payload->Inspection.Identity);
-			if (!Parent.is_absolute() || !std::filesystem::is_directory(Parent))
+			if (!Parent.is_absolute() || !std::filesystem::is_directory(Paths::GetNativePath(Parent)))
 				throw std::invalid_argument("[Lifecycle:Storage] Profile root requires an existing absolute directory");
 			const auto Profile = Parent / Payload->Inspection.Identity.ToString();
-			std::filesystem::create_directories(Profile);
+			std::filesystem::create_directories(Paths::GetNativePath(Profile));
 			return Profile;
 		};
 		const auto LoadPackageWorld = [&] {
@@ -347,24 +401,38 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 			if (Invitation) Invitation->Name = Payload->Inspection.DisplayName;
 			const auto CatalogServer = Distributed ? PrivateServer : std::nullopt;
 			const auto ConfigureWorlds = [&](ApplicationSession &Sessions) {
-				if (Distributed && !CatalogServer) return;
 				const auto Profile = UserData();
 				const auto Identity = Payload->Inspection.Identity.ToString();
+				WorldCatalog::SlotProvider OpenWorld;
+				if (!Distributed || CatalogServer) OpenWorld = [Profile, Identity](const WorldSlot &Slot, bool Create) {
+					return MakeDurableLocalPersistenceProvider({.Path = Profile / (GetWorldStorageId(Slot) + ".sqlite"),
+						.ProfileId = Identity + "/" + Slot.WorldId, .CreateIfMissing = Create, .RecordWorldWrites = true});
+				};
 				Sessions.ConfigureCatalog(MakeDurableLocalPersistenceProvider({
 					.Path = Profile / "world-catalog.sqlite", .ProfileId = Identity}), Graph.World,
 					CatalogServer ? PrivateServerSnapshot::ReadWorldBaseline(CatalogServer->Root, CatalogServer->Manifest,
-						Payload->Inspection) : application_template::WorldBaseline(*Payload),
-					[Profile, Identity](const WorldSlot &Slot, bool Create) {
-						return MakeDurableLocalPersistenceProvider({.Path = Profile / (Slot.SaveId + ".sqlite"),
-							.ProfileId = Identity + "/" + Slot.WorldId, .CreateIfMissing = Create, .RecordWorldWrites = true});
+						Payload->Inspection) : Distributed ? std::string{} : application_template::WorldBaseline(*Payload),
+					std::move(OpenWorld), CatalogServer ? PrivateServerSnapshot::ReadCompatibleWorldBaselines(
+						CatalogServer->Root, CatalogServer->Manifest, Payload->Inspection) : Distributed ? std::vector<std::string>{} :
+						application_template::CompatibleWorldBaselines(Payload->ProjectJson), [Profile](const WorldSlot &Slot) -> std::shared_ptr<void> {
+						return std::make_shared<WorldWriter>(Profile, *ProjectId::Parse(Slot.SaveId));
 					});
 			};
+			PlayerSettingsRuntime PlayerSettings(dynamic_cast<PlayerDisplayProvider *>(Renderer.get()));
+			auto Platform = MakeNoneCreatorPlatform();
+			if (const auto ApplicationId = Program.get<std::uint32_t>("--steam-app-id")) {
+#if defined(GARGANTUAN_WITH_STEAMWORKS)
+				Platform = MakeSteamCreatorPlatform({ApplicationId, Payload->Inspection.Identity.ToString(), Directory && Directory->Source == "Steam"});
+#else
+				Platform = MakeNoneCreatorPlatform("SteamNotBuilt");
+#endif
+			}
 			ApplicationPresentation App(Graph.World, Graph.Entry, Paths::GetExecutableDirectory() / "runtime" / "GargantuanSans.ttf",
 				[](std::string Level, std::string Message) {
 					std::clog << "[Lifecycle:Application] " << Level << " " << Message << '\n';
 				}, !Headless, ConfigureWorlds, std::move(Invitation),
-				Distributed && PrivateServer && PrivateServer->Invitations && !SpatialContent && Payload->TerrainArtifacts.empty() &&
-				Payload->WorkspaceTerrainManifest.empty(), Directory ? Directory->Source : std::string{});
+				Distributed && PrivateServer && PrivateServer->Invitations && (SpatialContent ||
+					(Payload->TerrainArtifacts.empty() && Payload->WorkspaceTerrainManifest.empty())), Directory ? Directory->Source : std::string{}, &PlayerSettings, std::move(Platform));
 			if (App.HasMainMenu()) {
 				const int Requested = Program.get<int>("--max-frames");
 				const int Limit = Requested > 0 ? Requested : Program.is_used("--startup-smoke") ? 12 : 0;
@@ -376,11 +444,12 @@ int gargantuan::host::RunPackagedPlayer(int argc, char *argv[]) {
 			std::cerr << "[Package:Audience] A managed offline Player cannot join a network session.\n";
 			return 3;
 		}
-		if (SpatialContent && (!Distributed || !ClientEndpoint || !network::IsLoopbackTransportEndpoint(*ClientEndpoint))) {
-			std::cerr << "[Spatial:Package] Packaged spatial sessions require a distributed Player and a loopback endpoint.\n";
+		const bool AuthenticatedSpatial = SpatialContent && Admission && Admission->ServerKey && !AllowInsecureDevelopmentNetwork;
+		if (SpatialContent && (!Distributed || !ClientEndpoint || (!network::IsLoopbackTransportEndpoint(*ClientEndpoint) && !AuthenticatedSpatial))) {
+			std::cerr << "[Spatial:Package] Spatial sessions require a distributed Player and either loopback or authenticated pinned-server admission.\n";
 			return 7;
 		}
-		if (NetworkTerrain && (Payload->Inspection.Configuration != PackageConfiguration::Development ||
+		if (NetworkTerrain && !AuthenticatedSpatial && (Payload->Inspection.Configuration != PackageConfiguration::Development ||
 			!network::IsLoopbackTransportEndpoint(*ClientEndpoint))) {
 			std::cerr << "[Terrain:Network] Terrain delivery currently requires a loopback Development package.\n";
 			ReportFarmResult(7, "terrain_policy");

@@ -3,7 +3,7 @@ title: PlayerGui
 description: Public creator reference for PlayerGui.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 The runtime-owned screen interface container for one player.
 

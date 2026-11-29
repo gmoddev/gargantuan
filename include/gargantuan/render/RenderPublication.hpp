@@ -136,6 +136,8 @@ namespace gargantuan {
 		std::optional<RenderTextureIdentity> OcclusionTexture;
 		float OcclusionStrength = 1.0f;
 		float NormalScale = 1.0f;
+		// Zero uses authored UVs. Positive values select world-space triplanar repeats per unit.
+		float WorldTextureScale = 0.0f;
 		RenderMaterialSamplers TextureSamplers{};
 		bool operator==(const RenderMaterialState &) const = default;
 	};
@@ -227,6 +229,25 @@ namespace gargantuan {
 		std::shared_ptr<const std::vector<RenderSkinInfluence>> SkinInfluences;
 		RenderSkeletonIdentity Skeleton;
 		std::uint32_t SkeletonJointCount = 0;
+		// Exactly one index payload is present. Offsets/counts remain index units.
+		std::shared_ptr<const std::vector<std::uint16_t>> Indices16;
+		[[nodiscard]] bool HasIndexData() const noexcept { return bool(Indices) != bool(Indices16); }
+		[[nodiscard]] std::size_t GetIndexCount() const noexcept {
+			return Indices ? Indices->size() : Indices16 ? Indices16->size() : 0;
+		}
+		[[nodiscard]] std::size_t GetIndexElementBytes() const noexcept { return Indices16 ? 2 : 4; }
+		[[nodiscard]] std::size_t GetIndexBytes() const noexcept { return GetIndexCount() * GetIndexElementBytes(); }
+		[[nodiscard]] std::size_t GetIndexCapacityBytes() const noexcept {
+			return Indices ? Indices->capacity() * sizeof(std::uint32_t) :
+				Indices16 ? Indices16->capacity() * sizeof(std::uint16_t) : 0;
+		}
+		[[nodiscard]] std::uint32_t GetIndex(std::size_t Offset) const {
+			return Indices ? Indices->at(Offset) : Indices16->at(Offset);
+		}
+		[[nodiscard]] bool AreIndicesInRange(std::size_t VertexCount) const noexcept {
+			const auto Valid = [VertexCount](auto Index) { return Index < VertexCount; };
+			return HasIndexData() && (Indices ? std::ranges::all_of(*Indices, Valid) : std::ranges::all_of(*Indices16, Valid));
+		}
 	};
 
 	struct RenderAnimationPoseUpdate {
@@ -310,6 +331,7 @@ namespace gargantuan {
 	struct RenderViewportGeometry {
 		std::vector<RenderMeshCreate> Meshes;
 		std::shared_ptr<const std::vector<RenderObjectCreate>> Terrain;
+		std::shared_ptr<const std::vector<RenderObjectCreate>> BlockGridPages;
 	};
 
 	struct RenderViewportScene {
@@ -327,6 +349,7 @@ namespace gargantuan {
 	// Item.Object is the common Terrain shell. Each draw has its own terrain
 	// mesh identity and remains outside the ordinary Instance projection.
 	using RenderTerrainDraws = std::vector<RenderObjectCreate>;
+	inline constexpr std::size_t MaximumRenderBlockGridPages = 4096;
 
 	struct RenderPublication {
 		RenderPublicationId Id = InvalidRenderPublicationId;
@@ -361,6 +384,8 @@ namespace gargantuan {
 		// Optional complete terrain draw binding state. GPU resources use the
 		// ordinary mesh create/remove feed in the same immutable publication.
 		std::shared_ptr<const RenderTerrainDraws> TerrainDraws;
+		// Private page draws share their canonical grid owner; no synthetic Instances.
+		std::shared_ptr<const std::vector<RenderObjectCreate>> BlockGridDraws;
 		std::vector<RenderExtractionDiagnostic> Diagnostics;
 	};
 

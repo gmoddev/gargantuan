@@ -177,6 +177,12 @@ namespace gargantuan {
 		void ForEachBlockGrid(const std::function<void(const BlockGrid &)> &Visit) const;
 		[[nodiscard]] bool HasBlockGrids() const { return BlockGridState != nullptr; }
 		[[nodiscard]] std::size_t GetRegisteredBlockGridCount() const;
+		struct GridCollisionInfo {
+			bool Available{}, Ready{};
+			std::size_t ReservedPieces{}, PreparedProviders{}, InstalledProviders{}, WorldReservedPieces{};
+			std::size_t MaximumProviders{}, MaximumWorldPieces{};
+		};
+		[[nodiscard]] GridCollisionInfo GetGridCollisionInfo(const BlockGrid &Grid) const;
 		[[nodiscard]] bool VerifyReplicaGridInstallation(const BlockGrid &Grid);
 
 		void StepPhysics(double DeltaTime, std::optional<std::vector<std::shared_ptr<Instance>>> Instances);
@@ -228,9 +234,8 @@ namespace gargantuan {
 		void ReadGridMotion();
 		void RefreshGridAssembly(BlockGrid& Grid);
 		void SetGridPose(BlockGrid& Grid,const CFrame& Pose);
-		bool AppendBlockGridFilter(ObjectId Object, std::vector<PhysicsBodyId> &Bodies) const;
 		std::shared_ptr<BlockGrid> ResolveBlockGrid(PhysicsBodyId Body) const;
-		std::optional<glm::ivec3> ResolveBlockCell(PhysicsBodyId Body, glm::vec3 Position) const;
+		std::optional<glm::ivec3> ResolveBlockCell(PhysicsBodyId Body, glm::vec3 Position, glm::vec3 Normal) const;
 		PhysicsOperationStatus VisitBlockOverlap(PhysicsBodyId Body,const PhysicsQueryShape& Query,std::size_t& Work,
 			const std::function<bool(glm::ivec3)>& Emit) const;
 		friend class EditorHost;
@@ -319,6 +324,7 @@ namespace gargantuan {
 			std::string_view Status;
 			std::optional<std::uint64_t> Revision;
 			std::string_view Diagnostic;
+			std::string_view Resource;
 		};
 		[[nodiscard]] std::optional<TerrainTicketInfo> GetTerrainTicket(std::uint64_t Ticket) const noexcept;
 		[[nodiscard]] bool HasTerrainRuntime() const noexcept;

@@ -7,6 +7,7 @@
 #include <vector>
 #include <string>
 #include <string_view>
+#include <optional>
 
 namespace gargantuan {
 	class DataModel;
@@ -14,8 +15,14 @@ namespace gargantuan {
 	class Script;
 	struct AssetRuntimeSnapshot;
 	struct RuntimePackagePayload;
+	struct ProjectId;
 	namespace application_template {
 		[[nodiscard]] std::string WorldBaseline(const RuntimePackagePayload &Package);
+		// An absent declaration deliberately keeps the exact legacy package fingerprint.
+		[[nodiscard]] std::optional<std::string> DeclaredWorldBaseline(const ProjectId &Identity,
+			std::string_view Project, std::string_view PreRunSource);
+		[[nodiscard]] std::vector<std::string> CompatibleWorldBaselines(std::string_view Project);
+		[[nodiscard]] bool MatchesWorldBaseline(const RuntimePackagePayload &Package, std::string_view Baseline);
 		inline constexpr std::string_view Path = "content/application.json";
 		inline constexpr std::size_t MaximumBytes = 2 * 1024 * 1024;
 		struct Graph {

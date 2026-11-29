@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/assets/GasInstanceSerialization.hpp"
 #include "gargantuan/blockgrid/Edit.hpp"
+#include "gargantuan/blockgrid/Assets.hpp"
+#include "gargantuan/blockgrid/Field.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Folder.hpp"
@@ -14,18 +16,22 @@
 #include "gargantuan/editor/EditorViewport.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/Project.hpp"
+#include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/terrain/Field.hpp"
 
 #include <SDL3/SDL.h>
 #include <array>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <set>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 #include <string_view>
@@ -529,8 +535,76 @@ namespace {
 			"changed PreRun registration or saved grid was absent after reopen");
 	}
 
+	void AddPackageFaceProof(const std::shared_ptr<DataModel> &Game, const std::shared_ptr<BlockGrid> &Outside,
+		const std::shared_ptr<BlockGrid> &Inside, const std::filesystem::path &Root) {
+		using Json = nlohmann::json;
+		std::ifstream Source(std::filesystem::path(__FILE__).parent_path() / "blockgrid/fixtures/SlopedTile.gltf");
+		Require(Source.good(), "per-face package source fixture is unavailable");
+		Json Tile;
+		Source >> Tile;
+		std::filesystem::create_directory(Root / "Assets");
+		DiskFilesystem Files(Root);
+		SourceMount Mount(Files);
+		const auto Assets = std::dynamic_pointer_cast<AssetService>(Game->GetService("AssetService"));
+		std::set<std::string> Shared, Private;
+		const auto Add = [&](const std::shared_ptr<BlockGrid> &Grid, bool Public) {
+			auto Input = Tile;
+			for (auto &Material : Input["materials"])
+				Material["name"] = std::string(Public ? "PublicFace_" : "PrivateFace_") + Material["name"].get<std::string>();
+			const auto SourceName = Public ? "Assets/PublicFace.gltf" : "Assets/PrivateFace.gltf";
+			{
+				std::ofstream Output(Root / SourceName, std::ios::binary);
+				Output << Input.dump();
+				Require(Output.good(), "write copied per-face glTF input");
+			}
+			const auto Imported = Assets->ImportProjectAsset(Mount, SourceName, AssetKind::Mesh);
+			Require(Imported.Ok && Imported.Record, "import copied per-face glTF through SourceMount");
+			const auto Mesh = Assets->ResolveMesh(Imported.Record->Reference.Value);
+			Require(Mesh && Mesh->Primitives && Mesh->Primitives->size() == 2 &&
+				Mesh->Primitives->front().Material && Mesh->Primitives->back().Material, "two authored per-face materials");
+			const auto First = Mesh->Primitives->front().Material->ToString();
+			const auto Accent = Mesh->Primitives->back().Material->ToString();
+			auto Binding = std::make_shared<blockgrid::AssetBinding>();
+			Binding->Material = First;
+			Binding->FaceMaterials.fill(First); // Right/Left/Back are SideMaterial; Top is the authored first material.
+			Binding->FaceMaterials[3] = Accent; // BottomMaterial.
+			Binding->FaceMaterials[5] = Accent; // Named Front override after Top/Bottom/Sides.
+			Binding->FaceUV[0] = {1, 2.f};
+			Binding->FaceUV[2] = {2, .5f};
+			Binding->FaceUV[5] = {3, 1.5f};
+			blockgrid::Definition Definition;
+			Definition.Key = Public ? "project:public_face_package_tile" : "project:private_face_package_tile";
+			Definition.Assets = Binding;
+			auto Request = std::make_shared<blockgrid::EditRequest>();
+			Request->Binding = blockgrid::BindingEdit{Definition};
+			MutationGateway Gateway;
+			Require(Gateway.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), Game->GetObjectId(), Request},
+				ScriptSecurityContext::CoreTrusted()).Succeeded(), "bind pinned native per-face package definition");
+			const auto Id = Grid->GetField().GetDefinitionId(Definition.Key);
+			Require(Edit(Grid, Game->GetObjectId(), {Id, 0}, Public ? blockgrid::Cell{-1, 0, 3} : blockgrid::Cell{1, 1, 1}).Succeeded(),
+				"place nearby native per-face package cell");
+			const auto &Bound = Grid->GetField().GetDefinition(Id);
+			Require(Bound.Assets && Bound.Assets->Pins.size() == 3 && Bound.Assets->FaceUV == Binding->FaceUV &&
+				Bound.Assets->FaceMaterials == Binding->FaceMaterials, "exact per-face UV and two-material plus image pin closure");
+			auto &Ids = Public ? Shared : Private;
+			for (const auto &Pin : Bound.Assets->Pins) Ids.insert(Pin.Id);
+			const auto Prefix = Public ? "PublicFace" : "PrivateFace";
+			Require(Grid->ApplyAttributeMutation(std::string(Prefix) + "Definition", WireValue(Definition.Key),
+				ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success &&
+				Grid->ApplyAttributeMutation(std::string(Prefix) + "Digest", WireValue(blockgrid::DefinitionDigest(Bound)),
+				ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success, "persist face proof attributes on their own grid");
+		};
+		Add(Outside, true);
+		Add(Inside, false);
+		for (const auto &Id : Private) Require(!Shared.contains(Id), "private imported face closure must have distinct AssetIds");
+		std::ofstream Audience(Root / ".gargantuan/package-audience.json", std::ios::binary);
+		Audience << Json{{"Version", 1}, {"SharedAssets", Shared}}.dump();
+		Require(Audience.good(), "persist explicit public face material and transitive texture audience");
+	}
+
 	void AddPackageSessionProof(const std::shared_ptr<DataModel> &Game, const std::shared_ptr<BlockGrid> &Outside,
-		const std::shared_ptr<BlockGrid> &Inside) {
+		const std::shared_ptr<BlockGrid> &Inside, const std::filesystem::path &Root, bool FaceProof) {
+		if (FaceProof) AddPackageFaceProof(Game, Outside, Inside, Root);
 		constexpr auto PrivateDefinition = "project:private_sealed_package_tile";
 		MutationGateway Gateway;
 		auto Request = std::make_shared<blockgrid::EditRequest>();
@@ -562,6 +636,13 @@ namespace {
 			local Inside = World.NestedRegion.EastGrid
 			assert(Inside:GetBlock(Vector3.new(1, 0, 1)).Definition == "project:private_sealed_package_tile")
 			local Grid = World.WestGrid
+			if Grid:GetAttribute("PublicFaceDefinition") then
+				assert(Grid:GetBlock(Vector3.new(-1, 0, 3)).Definition == Grid:GetAttribute("PublicFaceDefinition"))
+				assert(Grid:GetDefinitionDigest(Grid:GetAttribute("PublicFaceDefinition")) == Grid:GetAttribute("PublicFaceDigest"))
+				assert(Inside:GetBlock(Vector3.new(1, 1, 1)).Definition == Inside:GetAttribute("PrivateFaceDefinition"))
+				assert(Inside:GetDefinitionDigest(Inside:GetAttribute("PrivateFaceDefinition")) == Inside:GetAttribute("PrivateFaceDigest"))
+				warn("[Spatial:PackageAuthority] Public and private per-face digests verified")
+			end
 			local Cell = Vector3.new(-2, 0, 3)
 			assert(Grid:GetBlock(Vector3.new(160, 0, 0)).Definition == "Brick")
 			Grid:DefineChannel("private_damage", {Kind="UInt8", Default=0, Persistent=true})
@@ -587,7 +668,7 @@ namespace {
 		auto Client = std::make_shared<Script>();
 		Client->SetName("SpatialObserver");
 		Client->SetRunContext(Enums::RunContext::Client);
-		Client->SetSource(R"(
+		Client->SetSource(std::string(FaceProof ? "local RequireFaceProof = true\n" : "local RequireFaceProof = false\n") + R"(
 			local World = game.Workspace
 			local Cell = Vector3.new(-2, 0, 3)
 			local Sent, Done = false, false
@@ -607,6 +688,10 @@ namespace {
 					Phase("Waiting for grid=" .. tostring(Grid ~= nil) .. " event=" .. tostring(Event ~= nil))
 					return
 				end
+				if RequireFaceProof and not Grid:GetAttribute("PublicFaceDefinition") then
+					Phase("Waiting for public face proof attributes")
+					return
+				end
 				local Ready, Block = pcall(function() return Grid:GetBlock(Cell) end)
 				if not Ready or not Block then Phase("Waiting for public cell: " .. tostring(Block)) return end
 				Phase("Observed " .. Block.Definition .. " sent=" .. tostring(Sent))
@@ -615,6 +700,13 @@ namespace {
 					if not Grid:GetValue(Cell, "signal") then return end
 					local Slab = Vector3.new(-2, 0, 2)
 					assert(Grid:GetBlock(Slab).Definition == "project:public_platform_slab")
+					if Grid:GetAttribute("PublicFaceDefinition") then
+						assert(Grid:GetAttribute("PublicFaceDefinition") == "project:public_face_package_tile")
+						assert(Grid:GetBlock(Vector3.new(-1, 0, 3)).Definition == Grid:GetAttribute("PublicFaceDefinition"))
+						assert(Grid:GetDefinitionDigest(Grid:GetAttribute("PublicFaceDefinition")) == Grid:GetAttribute("PublicFaceDigest"))
+						assert(Grid:GetAttribute("PrivateFaceDefinition") == nil and Grid:GetAttribute("PrivateFaceDigest") == nil)
+						warn("[Spatial:PackageObserver] Pinned per-face material digest verified")
+					end
 					local Center = Grid:CellToWorld(Slab)
 					local Hit = Grid:Raycast(Center + Vector3.new(0, 2, 0), Vector3.new(0, -4, 0))
 					assert(Hit and Hit.Cell == Slab and math.abs(Hit.Position.Y - Center.Y) < 0.001)
@@ -685,7 +777,7 @@ namespace {
 			SpawnFloor->SetCFrame(CFrame(0, -.5f, 0));
 			SpawnFloor->SetAnchored(true);
 			SpawnFloor->SetParent(Space);
-			AddPackageSessionProof(Game,Outside,Inside);
+			AddPackageSessionProof(Game,Outside,Inside,Root,WorkspaceTerrain);
 		}
 		else AddTerrainFixture(Space,Region);
 		if (WorkspaceTerrain) {
@@ -721,6 +813,22 @@ namespace {
 		Proof->SetParent(Space);
 		Game->MarkPersistenceSubtreeArchivable();
 		ProjectValue.PersistGameAtomically(ProjectValue.CaptureGame(Game,Game->GetAuthoritativeRevision()));
+		if (Session && WorkspaceTerrain) {
+			const auto PublicBytes = blockgrid::Encode(Outside->GetField());
+			const auto PrivateBytes = blockgrid::Encode(Inside->GetField());
+			auto Reopened = ProjectValue.DeserializeGame();
+			Reopened->InitializeLoadedProjectRevision();
+			auto ReopenedSpace = WorkspaceOf(Reopened);
+			auto Public = std::dynamic_pointer_cast<BlockGrid>(ReopenedSpace->FindFirstChild("WestGrid", false));
+			auto ReopenedRegion = ReopenedSpace->FindFirstChild("NestedRegion", false);
+			Require(bool(ReopenedRegion), "reopened private face domain is missing");
+			auto Private = std::dynamic_pointer_cast<BlockGrid>(ReopenedRegion->FindFirstChild("EastGrid", false));
+			Require(Public && Private && Public->EnsureAssetBindings() && Private->EnsureAssetBindings() &&
+				blockgrid::Encode(Public->GetField()) == PublicBytes && blockgrid::Encode(Private->GetField()) == PrivateBytes,
+				"project catalog/artifact closure and exact face schema survive native serialization/reopen");
+			Reopened->Destroy();
+			std::cout << "[Spatial:PackageFixture] Public/private face material, UV, texture closure reopened exactly\n";
+		}
 		Game->Destroy();
 	}
 }

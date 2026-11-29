@@ -15,14 +15,15 @@ int main(int ArgumentCount, char *Arguments[]) {
 			++Consumed;
 		}
 		if (ArgumentCount > Consumed + 1 && std::string_view(Arguments[Consumed + 1]) == "--owned-world") {
-			if (ArgumentCount < Consumed + 8) return 2;
+			if (ArgumentCount < Consumed + 9) return 2;
 			Profile = std::filesystem::u8path(Arguments[Consumed + 2]);
 			Slot = gargantuan::WorldSlot{Arguments[Consumed + 3], Arguments[Consumed + 4], Arguments[Consumed + 5], Arguments[Consumed + 6], Arguments[Consumed + 7]};
+			Slot->StorageId = Arguments[Consumed + 8];
 			if (!Profile.is_absolute() || !gargantuan::ProjectId::Parse(Slot->SaveId) ||
-				!gargantuan::ProjectId::Parse(Slot->WorldId) || Slot->Name.empty() || Slot->Name.size() > 96 ||
+				!gargantuan::ProjectId::Parse(Slot->WorldId) || !gargantuan::ProjectId::Parse(Slot->StorageId) || Slot->Name.empty() || Slot->Name.size() > 96 ||
 				Slot->Baseline.size() > 512 || Slot->Seed.size() > 128 || !gargantuan::IsPersistenceUtf8(Slot->Name) ||
 				!gargantuan::IsPersistenceUtf8(Slot->Seed)) return 2;
-			Consumed += 7;
+			Consumed += 8;
 		}
 		auto Control = std::make_shared<gargantuan::host::PrivateServerControl>(std::move(Profile), std::move(Slot), Seats);
 		if (!Control->Snapshot().AuthorityCurrent) return 2;

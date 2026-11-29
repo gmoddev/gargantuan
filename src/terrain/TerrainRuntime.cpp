@@ -4,6 +4,7 @@
 
 #include "terrain/PhysicsStage.hpp"
 #include "terrain/VisualDensityView.hpp"
+#include "terrain/TerrainMaterialPalette.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/Profiler.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
@@ -57,7 +58,7 @@ namespace gargantuan::terrain {
           Physics(AllowReplicaReplacement ? std::make_unique<PhysicsStage>(Physics,
               PhysicsStageLimits{.MaxCohortChunks = 2 * MaximumReplicaContourChunks})
                                           : std::make_unique<PhysicsStage>(Physics)),
-          Render(TerrainOwner, std::move(Palette)), Edits(std::in_place, World, Jobs) {
+          Render(TerrainOwner, Palette, Palette && Palette->HasTexturedBindings() ? TerrainMaterialRenderMode::PrimitivePbr : TerrainMaterialRenderMode::Tint), Edits(std::in_place, World, Jobs) {
         if (ExperimentalVisualDensity) Detail = std::make_unique<VisualDensityView>(Jobs, Render);
     }
 

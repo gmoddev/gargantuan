@@ -2,6 +2,7 @@
 #include "gargantuan/assets/GasInstanceSerialization.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/Camera.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/Character.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Folder.hpp"
@@ -12,9 +13,11 @@
 #include "gargantuan/classes/PlayerGui.hpp"
 #include "gargantuan/classes/ScreenGui.hpp"
 #include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/classes/WeldConstraint.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/render/Renderer.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/services/ActionMap.hpp"
 #include "gargantuan/services/CharacterControlService.hpp"
 #include "gargantuan/services/Players.hpp"
@@ -464,6 +467,161 @@ namespace {
 		return Value;
 	}
 
+	void TestDefaultSlopeBudget() {
+		using namespace gargantuan;
+		for (const int Rate : {30, 60, 120}) {
+			auto Game = std::make_shared<DataModel>();
+			auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+			auto PlayersValue = std::dynamic_pointer_cast<Players>(Game->GetService("Players"));
+			PlayersValue->SetDefaultCameraEnabled(false);
+			auto Ramp = MakePart(World, "SlopeBudgetRamp", {0, 0, 0}, {160, 2, 32});
+			const float Angle = std::atan(0.3f), Cosine = std::cos(Angle), Sine = std::sin(Angle);
+			Ramp->SetCFrame(CFrame({0, 0, 0}, glm::mat3(
+				glm::vec3(Cosine, Sine, 0), glm::vec3(-Sine, Cosine, 0), glm::vec3(0, 0, 1))));
+			std::vector<std::string> Errors;
+			HeadlessRenderer Renderer(Vector2(640, 480));
+			Engine Runtime(Game, &Renderer, [&](std::string Severity, std::string Message) {
+				if (Severity == "Error") Errors.push_back(std::move(Message));
+			});
+			Runtime.Script->Step(); Runtime.Script->Step();
+			auto Player = *Runtime.Players->GetLocalPlayer();
+			Check(Player->GetCharacter().has_value(), "slope fixture assembles the shipped Character");
+			if (!Player->GetCharacter()) { Runtime.Destroy(); continue; }
+			auto Character = std::dynamic_pointer_cast<KinematicCharacter>(*Player->GetCharacter());
+			Check(Character != nullptr, "slope fixture uses native kinematic motion");
+			if (!Character) { Runtime.Destroy(); continue; }
+			Character->SetPosition({8, 8, 0}); Character->SetVelocity({0, 0, 0});
+			for (int Tick = 0; Tick < Rate * 2; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+			Check(Character->GetGrounded(), "slope budget fixture starts with accepted floor contact");
+			const auto Start = Character->GetPosition();
+			(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Pressed));
+			for (int Tick = 0; Tick < Rate; ++Tick) {
+				const auto Before = Character->GetPosition();
+				Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+				const auto Delta = Character->GetPosition() - Before;
+				Check(glm::length(glm::vec2(Delta.x, Delta.z)) <= 16.0f / Rate + 0.002f,
+					"every actual uphill displacement respects the tick budget at 30/60/120 Hz");
+			}
+			(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Released));
+			const auto Travel = Character->GetPosition() - Start;
+			Check(Travel.x > 5 && Travel.y > 1 && Travel.x <= 16.02f,
+				"stock locomotion climbs a smooth native slope without an uphill speed boost");
+			const auto DescentStart = Character->GetPosition();
+			(void)Runtime.ProcessEvent(Key(LogicalKey::A, ButtonState::Pressed));
+			for (int Tick = 0; Tick < Rate; ++Tick) {
+				const auto Before = Character->GetPosition();
+				Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+				const auto Delta = Character->GetPosition() - Before;
+				// The native capsule projects gravity at floor contacts. Descent is
+				// therefore not an exact 16 m/s policy guarantee. This independent
+				// safety envelope catches runaway travel without clamping the solver.
+				Check(glm::length(glm::vec2(Delta.x, Delta.z)) <= 24.0f / Rate + 0.005f,
+					"native downhill traversal stays within its explicit no-runaway envelope");
+			}
+			(void)Runtime.ProcessEvent(Key(LogicalKey::A, ButtonState::Released));
+			const auto Descent = Character->GetPosition() - DescentStart;
+			Check(Descent.x < -5 && Descent.y < -1,
+				"stock locomotion descends the native slope at 30/60/120 Hz");
+			for (int Tick = 0; Tick < Rate; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+			Check(Character->GetGrounded() && Character->GetPosition().y > 0,
+				"native downhill traversal recovers accepted support without passing through the ramp");
+			Check(Errors.empty(), "stock slope policy has no Luau runtime errors");
+			Runtime.Destroy();
+		}
+	}
+
+	void TestDefaultStepSupportBoundaries() {
+		using namespace gargantuan;
+		for (const int Case : {0, 1, 2}) {
+			const std::string Name = Case == 0 ? "query-disabled collidable grid" :
+				Case == 1 ? "actor-selected spatial domain" : "angled ceiling exact lift";
+			const auto Verify = [&](bool Value, const char *Message) { Check(Value, (Name + ": " + Message).c_str()); };
+			auto Game = std::make_shared<DataModel>();
+			auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+			auto PlayersValue = std::dynamic_pointer_cast<Players>(Game->GetService("Players"));
+			PlayersValue->SetDefaultCameraEnabled(false);
+			std::shared_ptr<SpatialRegion> Region;
+			if (Case == 1) {
+				Region = std::make_shared<SpatialRegion>();
+				Region->SetName("ActorStepDomain");
+				Region->SetParent(World);
+				// A route through Workspace would hit this three-metre wall. The
+				// actor's explicit domain has only the traversable one-metre ledge.
+				(void)MakePart(World, "ForeignWorkspaceWall", {4, 1.5f, 0}, {4, 3, 6});
+			}
+			auto Floor = MakePart(World, "StepBoundaryFloor", {0, -1, 0}, {60, 2, 60});
+			if (Region) Floor->SetSpatialRegion(Region);
+			if (Case != 2) {
+				auto Grid = std::make_shared<BlockGrid>();
+				Grid->SetName("NonQueryableLedge");
+				Grid->SetCanQuery(false);
+				Grid->SetCFrame(CFrame(2, 0, -3));
+				Grid->SetParent(World);
+				if (Region) Grid->SetSpatialRegion(Region);
+				auto Edit = std::make_shared<blockgrid::EditRequest>();
+				Edit->Writes.push_back({{{0, 0, 0}, {4, 1, 6}}, {blockgrid::Stone, 0}});
+				MutationGateway Gateway;
+				Verify(Gateway.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), Game->GetObjectId(), Edit},
+					ScriptSecurityContext::CoreTrusted()).Succeeded() && Grid->GetCanCollide() && !Grid->GetCanQuery(),
+					"fixture installs an actual collidable grid excluded from semantic queries");
+			} else {
+				(void)MakePart(World, "RoofStep", {4, .5f, 0}, {4, 1, 6});
+			}
+			std::vector<std::string> Errors;
+			HeadlessRenderer Renderer(Vector2(640, 480));
+			Engine Runtime(Game, &Renderer, [&](std::string Severity, std::string Message) {
+				if (Severity == "Error") Errors.push_back(std::move(Message));
+			});
+			Runtime.Script->Step(); Runtime.Script->Step();
+			auto Player = *Runtime.Players->GetLocalPlayer();
+			Verify(Player->GetCharacter().has_value(), "shipped controller assembles its Character");
+			if (!Player->GetCharacter()) { Runtime.Destroy(); continue; }
+			auto Character = std::dynamic_pointer_cast<KinematicCharacter>(*Player->GetCharacter());
+			Verify(Character && Character->GetRootPart(), "fixture uses the native kinematic Character and root");
+			if (!Character || !Character->GetRootPart()) { Runtime.Destroy(); continue; }
+			if (Region) (*Character->GetRootPart())->SetSpatialRegion(Region);
+			World->SetCurrentSpatialRegion(std::nullopt);
+			World->GetCurrentCamera()->SetCFrame(CFrame(0, 5, 0));
+			Character->SetPosition({0, 6, 0}); Character->SetVelocity({0, 0, 0});
+			constexpr int Rate = 60;
+			for (int Tick = 0; Tick < 120; ++Tick) Runtime.RunService->PreSimulation->Fire(1.f / Rate);
+			Verify(Character->GetGrounded() && Near(Character->GetPosition().y, 2.f, .02f),
+				"actor settles on its selected domain floor before the obstruction is added");
+			if (Case == 2) {
+				// Match the retained native failure: create this roof only after
+				// settling, so it tests incomplete/projected lift rather than spawn.
+				auto Roof = MakePart(World, "AngledRoof", {1, 5.38f, 0}, {6, .5f, 8});
+				constexpr float Angle = .5235987756f;
+				const float Cosine = std::cos(Angle), Sine = std::sin(Angle);
+				Roof->SetCFrame(CFrame({1, 5.38f, 0}, glm::mat3(
+					glm::vec3(Cosine, Sine, 0), glm::vec3(-Sine, Cosine, 0), glm::vec3(0, 0, 1))));
+			}
+			const auto Start = Character->GetPosition();
+			float MaximumY = Start.y;
+			(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Pressed));
+			for (int Tick = 0; Tick < 32; ++Tick) {
+				const auto Before = Character->GetPosition();
+				Runtime.RunService->PreSimulation->Fire(1.f / Rate);
+				const auto Delta = Character->GetPosition() - Before;
+				MaximumY = std::max(MaximumY, Character->GetPosition().y);
+				Verify(glm::length(glm::vec2(Delta.x, Delta.z)) <= 16.f / Rate + .002f,
+					"actual committed tick displacement stays inside the horizontal movement budget");
+			}
+			(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Released));
+			if (Case == 2) {
+				Verify(Character->GetPosition().x > .9f && Character->GetPosition().x < 1.1f && MaximumY < Start.y + .02f,
+					"angled ceiling blocks the incomplete exact lift instead of spending projected lift travel");
+			} else {
+				Verify(Character->GetPosition().x > 5.f && MaximumY > Start.y + .9f && MaximumY < Start.y + 1.1f,
+					"stock policy makes useful forward progress over the one-metre ledge");
+			}
+			Verify(Character->GetGrounded() && Character->GetFloorNormal().y > .9f && Character->GetPosition().y > 1.9f,
+				"actual movement recovers floor support after traversal or blocked lift");
+			Verify(Errors.empty(), "controller runs without Luau errors");
+			Runtime.Destroy();
+		}
+	}
+
 	void TestDefaultPlayerRuntime() {
 		using namespace gargantuan;
 		auto Game = std::make_shared<DataModel>();
@@ -575,7 +733,11 @@ Witness.Parent = game
 		(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Pressed));
 		float MaximumStepHeight = Character->GetPosition().y;
 		for (int Frame = 0; Frame < 32; ++Frame) {
+			const auto Before = Character->GetPosition();
 			Runtime.RunService->PreSimulation->Fire(1.0f / 60.0f);
+			const auto Applied = Character->GetPosition() - Before;
+			Check(glm::length(glm::vec2(Applied.x, Applied.z)) <= 16.0f / 60.0f + .005f,
+				"useful low-step traversal spends no radius-sized horizontal inset");
 			MaximumStepHeight = std::max(MaximumStepHeight, Character->GetPosition().y);
 		}
 		(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Released));
@@ -583,6 +745,8 @@ Witness.Parent = game
 			MaximumStepHeight > 2.75f && Character->GetPosition().x > 5.0f,
 			"Luau step policy traverses useful low obstacles using bounded native capsule queries"
 		);
+		Check(Character->GetGrounded() && Character->GetPosition().y > 1.9f,
+			"useful low-step traversal recovers actual support after the ledge");
 
 		HostEvent RightDown = PointerButtonEvent{{1}, PointerButton::Right, ButtonState::Pressed, {0.0f, 0.0f}};
 		auto Capture = Runtime.ProcessEvent(RightDown);
@@ -1216,6 +1380,8 @@ int main() {
 	TestPlayerGuiScriptWaitRetirement();
 	TestCharacterSchema();
 	TestDefaultPlayerRuntime();
+	TestDefaultSlopeBudget();
+	TestDefaultStepSupportBoundaries();
 	TestEngineReattachAfterShutdown();
 	TestCustomControllerPath();
 	TestMovementPolicyResults();

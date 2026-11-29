@@ -115,6 +115,7 @@ namespace gargantuan {
 			std::shared_ptr<IPersistenceProvider> Catalog;
 			WorldCatalog::SlotProvider Open;
 			std::string Baseline;
+			std::vector<std::string> CompatibleBaselines;
 			std::filesystem::path Directory;
 		};
 		PlaySession(PlaySessionId Id, std::uint64_t Revision, std::uint32_t Width, std::uint32_t Height,

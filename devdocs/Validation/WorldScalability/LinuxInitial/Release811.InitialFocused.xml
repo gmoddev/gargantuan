@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="Linux-clang++-19"
+	tests="10"
+	failures="3"
+	disabled="0"
+	skipped="0"
+	hostname="fa0fdfcf36e2"
+	time="2"
+	timestamp="2026-11-29T01:57:47"
+	>
+	<testcase name="gargantuan_terrainfieldtests" classname="gargantuan_terrainfieldtests" time="0.00570762" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;terrain"/>
+		</properties>
+		<system-out>[Terrain:FieldTests] Passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_terraincoordinatortests" classname="gargantuan_terraincoordinatortests" time="0.0142215" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;terrain"/>
+		</properties>
+		<system-out>[Terrain:CoordinatorTests] Passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_terrainrendertests" classname="gargantuan_terrainrendertests" time="0.0067349" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;terrain"/>
+		</properties>
+		<system-out>[Terrain:RenderTests] Passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_blockgrid_field" classname="gargantuan_blockgrid_field" time="0.00978967" status="run">
+		<properties>
+			<property name="cmake_labels" value="blockgrid;persistence;storage"/>
+		</properties>
+		<system-out>[BlockGrid:RegionalField] sourceBytes=1189745 sourceCells=393216 windowBytes=42341 windowCells=13824 pages=27
+[BlockGrid:FieldTest] Storage, admission, codec and oracle passed
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_blockgrid_render_edit" classname="gargantuan_blockgrid_render_edit" time="0.00853904" status="run">
+		<properties/>
+		<system-out></system-out>
+	</testcase>
+	<testcase name="gargantuan_blockgrid_binding" classname="gargantuan_blockgrid_binding" time="0.0370081" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="blockgrid;editorhost;luau;runtime;schema"/>
+		</properties>
+		<system-out>[BlockGrid:BindingTest] Cannot clone BlockGrid 'BlockGrid': Archivable is false
+[C] function BlockGridTestTrace
+[C] function Instance.__namecall
+BlockGridNative
+
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_blockgrid_persistence" classname="gargantuan_blockgrid_persistence" time="1.00606" status="run">
+		<properties>
+			<property name="cmake_labels" value="blockgrid;editor;gas;packaging;persistence"/>
+		</properties>
+		<system-out>[BlockGrid:Persistence] 1189785 bytes, 5 native artifacts, 3455 project JSON bytes. Clone, Play, disk, GASM, GASP, package and failure checks passed.
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_blockgrid_session" classname="gargantuan_blockgrid_session" time="0.0844483" status="run">
+		<properties>
+			<property name="cmake_labels" value="headless;network;spatial"/>
+		</properties>
+		<system-out>[Runtime:Luau] [Instance.Players.PlayerRuntimeModules.DefaultPlayerRuntime] [string "Instance.Players.PlayerRuntimeModules.DefaultPlayerRuntime"]:0: attempt to call a nil value
+[BlockGrid:PairedStream] acknowledged=2 withheld=1 halfInstalledRejected=1
+[Runtime:Luau] [Instance.Players.PlayerRuntimeModules.DefaultPlayerRuntime] [string "Instance.Players.PlayerRuntimeModules.DefaultPlayerRuntime"]:0: attempt to call a nil value
+[BlockGrid:ControllerStream] initialFragments=2 secondaryOffers=9 continuousTicks=75 canceledByCamera=0
+[BlockGrid:Session] Two scoped peers installed collision, public state and live edits
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_physics_backend" classname="gargantuan_physics_backend" time="0.83895" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="physics;runtime"/>
+		</properties>
+		<system-out>ERROR: [Physics:Constraint] Constraint update failed for Workspace.Instance: Constraint description is invalid
+[Physics:DenseContactRegression] decoys=300 cache=256 sparse_ray=1 dense_ray=1 sparse_began=1 dense_began=1
+[Physics:ChunkSeam] left=1/0 across=0/0 right=0/0 away=0/1
+[Physics:JointPersistence] Decoded=1 Hinge=1 Slider=1 Spring=1
+[Physics:JointPersistence] A0=1 A1=1 Enabled=1 Type=Hinge Limit=1 Motor=1 Upper=0.4 SliderForce=1000 SpringHz=8
+[Physics:JointPersistence] Decoded=1 Hinge=1 Slider=1 Spring=1
+[Physics:JointPersistence] A0=1 A1=1 Enabled=1 Type=Hinge Limit=1 Motor=1 Upper=0.4 SliderForce=1000 SpringHz=8
+[Physics:Persistence] Kinematic=1 Group=7 Mask=129 LinearDamping=0.25 AngularDamping=0.5 GravityScale=1.5 Sleep=0 CCD=1
+LUAU ERROR: [BlockGrid:Access] Grid configuration requires local authority
+FAIL: normal gameplay Luau can issue repeated bounded immutable semantic raycasts
+</system-out>
+	</testcase>
+	<testcase name="gargantuan_player_runtime" classname="gargantuan_player_runtime" time="0.206995" status="fail">
+		<failure message="Failed"/>
+		<properties>
+			<property name="cmake_labels" value="headless;player;runtime"/>
+		</properties>
+		<system-out>FAIL: Luau step policy traverses useful low obstacles using bounded native capsule queries
+ERROR: [Player:Character] Teardown observer failed: native removal observer failure
+ERROR: [Player:Character] Teardown observer failed: native Player teardown observer failure
+</system-out>
+	</testcase>
+</testsuite>

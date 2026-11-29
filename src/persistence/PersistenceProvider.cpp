@@ -163,7 +163,8 @@ namespace gargantuan {
 	}
 
 	bool IsPersistenceResultValid(const PersistenceRequest& Request, const PersistenceResult& Result) noexcept {
-		if (Result.Status < PersistenceStatus::Ok || Result.Status > PersistenceStatus::StaleCursor) return false;
+		if ((Result.Status < PersistenceStatus::Ok || Result.Status > PersistenceStatus::StaleCursor) &&
+			Result.Status != PersistenceStatus::StorageFull) return false;
 		if (Result.Status != PersistenceStatus::Ok)
 			return Result.Revision == 0 && !Result.Record && Result.Records.empty() && Result.Cursor.empty();
 		if (Request.Operation == PersistenceOperation::Query) {

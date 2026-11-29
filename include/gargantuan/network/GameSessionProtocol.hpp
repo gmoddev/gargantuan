@@ -27,6 +27,12 @@ namespace gargantuan::network {
 	// overlaps development v2 and uses an incompatible replication format.
 	inline constexpr std::uint16_t AuthenticatedGameSessionProtocolVersion = 19;
 	inline constexpr std::uint16_t AuthenticatedDistributionProtocolVersion = 20;
+	inline constexpr std::uint16_t AuthenticatedSpatialProtocolVersion = 21;
+	inline constexpr std::uint16_t AuthenticatedManagedSpatialProtocolVersion = 22;
+	[[nodiscard]] constexpr bool IsAuthenticatedGameSessionVersion(std::uint16_t Version) {
+		return Version == AuthenticatedGameSessionProtocolVersion || Version == AuthenticatedDistributionProtocolVersion ||
+			Version == AuthenticatedSpatialProtocolVersion || Version == AuthenticatedManagedSpatialProtocolVersion;
+	}
 	inline constexpr std::size_t MaximumGameSessionFrameBytes = 256;
 
 	enum class GameSessionMessageKind : std::uint8_t {
@@ -53,6 +59,8 @@ namespace gargantuan::network {
 		NetworkLimits AdvertisedLimits;
 		std::array<std::byte, GameAdmissionProofBytes> Proof{};
 		std::string RuntimeDistributionIdentity;
+		AssetContentId TerrainBinding;
+		bool SpatialContent{};
 	};
 
 	struct GameSessionServerAccepted {

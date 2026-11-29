@@ -48,6 +48,9 @@ namespace gargantuan::terrain {
 
         EditStatus Convert(FieldError Error) noexcept {
             switch (Error) {
+                case FieldError::OwnedBytesExceeded: return EditStatus::FieldBytesExceeded;
+                case FieldError::DirectoryEntriesExceeded: return EditStatus::FieldEntriesExceeded;
+                case FieldError::PreparedBytesExceeded: return EditStatus::PreparedFieldBytesExceeded;
                 case FieldError::LimitExceeded:
                 case FieldError::OutOfMemory: return EditStatus::LimitExceeded;
                 case FieldError::StaleDependency:
@@ -297,7 +300,7 @@ namespace gargantuan::terrain {
                 if (!Chunk) return std::unexpected(Chunk.error());
                 const auto Bytes = CountGeometryBytes(*Chunk);
                 if (Bytes > MaximumCohortGeometryBytes - GeometryBytes)
-                    return std::unexpected(EditStatus::LimitExceeded);
+                    return std::unexpected(EditStatus::CohortGeometryBytesExceeded);
                 GeometryBytes += Bytes;
                 Result.Chunks.push_back(std::move(*Chunk));
             }
@@ -323,7 +326,7 @@ namespace gargantuan::terrain {
                 if (!Chunk->Visual) continue;
                 const auto ChunkBytes = CountGeometryBytes(*Chunk);
                 if (ChunkBytes > MaximumCohortGeometryBytes - Bytes)
-                    return std::unexpected(EditStatus::LimitExceeded);
+                    return std::unexpected(EditStatus::CohortGeometryBytesExceeded);
                 Bytes += ChunkBytes;
                 Ready.push_back(std::move(*Chunk));
             }
@@ -389,7 +392,7 @@ namespace gargantuan::terrain {
                     NextBytes -= CountVisualBytes(At->second);
             for (const auto &Chunk : Output.Chunks) {
                 const auto Bytes = CountVisualBytes(Chunk.Visual);
-                if (Bytes > MaximumResidentVisualBytes - NextBytes) return Fail(EditStatus::LimitExceeded);
+                if (Bytes > MaximumResidentVisualBytes - NextBytes) return Fail(EditStatus::ResidentGeometryBytesExceeded);
                 NextBytes += Bytes;
                 if (Chunk.Visual && !Resident.contains(Chunk.Key)) Additions.emplace(Chunk.Key, Chunk.Visual);
             }
@@ -564,7 +567,7 @@ namespace gargantuan::terrain {
         G_PROFILE("Terrain::AdmitEdit");
         if (ExpectedRevision && State->Storage.GetRevision() != *ExpectedRevision)
             return std::unexpected(EditStatus::Stale);
-        if (State->Pending.size() == MaximumOutstanding) return std::unexpected(EditStatus::LimitExceeded);
+        if (State->Pending.size() == MaximumOutstanding) return std::unexpected(EditStatus::OutstandingEditsExceeded);
         if (State->Next == std::numeric_limits<EditTicket>::max()) return std::unexpected(EditStatus::Unavailable);
         if (State->Pending.empty()) static_cast<void>(State->Storage.RetireEmptyEntries());
         std::shared_ptr<PendingEdit> Work;
@@ -578,7 +581,7 @@ namespace gargantuan::terrain {
             if (!WriteKeys) return std::unexpected(Convert(WriteKeys.error()));
             const auto Keys = GetRegionChunks(ExpandWithinField(*Bounds, 2));
             if (!Keys) return std::unexpected(Convert(Keys.error()));
-            if (Keys->size() > MaximumCohortChunks) return std::unexpected(EditStatus::LimitExceeded);
+            if (Keys->size() > MaximumCohortChunks) return std::unexpected(EditStatus::AffectedChunksExceeded);
             auto Dependencies = GetDependencies(*Keys);
             if (!Dependencies) return std::unexpected(Convert(Dependencies.error()));
             auto Base = State->Storage.Capture(*Dependencies);
@@ -588,10 +591,11 @@ namespace gargantuan::terrain {
             Work->Dependencies = std::move(*Dependencies);
             Work->Targets.reserve(Keys->size());
             for (const auto Key : *Keys) {
+                const bool AtCapacity = !State->Active.Capture(Key) && State->Active.GetCount() >= MaximumActiveChunks;
                 const auto Activity = State->Active.Activate(Key, Base->GetVersion(Key).value());
                 if (!Activity) {
                     State->ReleaseTargets(Work->Targets);
-                    return std::unexpected(EditStatus::LimitExceeded);
+                    return std::unexpected(AtCapacity ? EditStatus::ActiveChunksExceeded : EditStatus::LimitExceeded);
                 }
                 const auto Previous = State->Resident.find(Key);
                 Work->Targets.push_back({*Activity, Previous == State->Resident.end() ? nullptr : Previous->second});

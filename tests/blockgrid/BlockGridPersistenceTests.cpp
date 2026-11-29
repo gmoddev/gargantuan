@@ -35,6 +35,7 @@ namespace {
 		auto Grid=std::dynamic_pointer_cast<BlockGrid>(World->FindFirstDescendant("SavedGrid"));
 		Require(Grid && Grid->GetObjectId()!=Original && blockgrid::Encode(Grid->GetField())==Expected,
 			"Restored world lost canonical grid data or reused an authoring lifetime");
+		Require(Grid->GetCellSize()==4,"Restored world lost its four-unit cell scale");
 		Require(Grid->GetField().GetValue({12,12,12},0)==231 && Grid->GetField().GetValue({12,12,12},1)==17,
 			"Trusted restore lost public or private cell state");
 	}
@@ -84,6 +85,7 @@ namespace {
 		Game->InitializeLoadedProjectRevision();
 		const auto Grid=std::make_shared<BlockGrid>();
 		Grid->SetName("SavedGrid");
+		Grid->SetCellSize(4);
 		Grid->SetCanCollide(false);
 		Grid->SetCanQuery(false);
 		Grid->SetVisible(false);

@@ -1,5 +1,20 @@
 # Native BlockGrid cell field and binary dataset
 
+The world-scalability candidate's [provider and collision grouping contract](SpatialQueryProviderFiltering.md)
+adds leaf-local static cube aggregation and read-only `GetCollisionInfo()`
+diagnostics. Static provider counts are bounded by the unchanged 65,536 world
+piece budget, rather than the obsolete 4,096 body-filter quota. Moving grids
+retain their 4,096 auxiliary provider ceiling and all assembly limits.
+
+For an opt-in rejected-candidate trace, launch the native process with
+`GARGANTUAN_BLOCKGRID_ADMISSION_DIAGNOSTICS=1`. An admission failure then reports
+its actual reason, candidate provider split (mesh/convex), semantic piece lower
+bound, prior world reservation and candidate leaf/cell counts in the synchronous
+`[BlockGrid:Admission]` error. Counts describe the rejected candidate, not
+`GetCollisionInfo()`'s accepted state. Piece traversal stops after the existing
+piece ceiling, so the diagnostic labels that count as a lower bound. This switch
+does not change admission, collision participation, provider or assembly limits.
+
 The grid owns signed integer cells. Air is implicit. The private 8³ leaves use a single value for uniform occupancy, sorted index/value pairs for at most 64 occupied cells, and dense values for mixed higher occupancy. Stone and Brick have stable definition IDs 1 and 2. ID 0 is air and accepts only orientation 0. Occupied cells accept 24 proper cube orientations, with 0 as identity. Data has no per-cell Instance, worker or simulation tick.
 
 Coordinates range from −1,048,576 through 1,048,575. A half-open maximum can equal 1,048,576. Edits admit up to 1,024 commands and 32,768 cumulative visits. The field caps live pages at 16,384, occupied cells at 1,048,576 and its encodable dataset at 16 MiB. All checks happen before installation. A changed command batch advances one data revision. A rejected batch or one that restores its original state preserves the old data and revision. Immutable page payloads allow existing snapshots to keep their own contents.
@@ -26,7 +41,7 @@ The `gargantuan_blockgrid_persistence` CTest covers a 393,216-cell grid, project
 
 The nullable saved `SpatialRegion` reference uses the existing generation-aware membership mixin. A grid can remain parented to Workspace while participating in its assigned chart. Runtime block revisions and work handles bind to the effective WorldRoot, its activation and the grid's own native registration lifetime. Leaving and returning to the same chart invalidates earlier work, including a handle opened while the region was detached. Reparenting inside the same effective chart preserves the registration and a dynamic grid's body and velocity.
 
-`Instance.new("BlockGrid")` creates an independent, empty grid with unit cells and identity pose. Configure `CellSize` to 0.5, 1 or 2 while empty. A proper rigid `CFrame` locates the local grid, and `Visible`, `CanCollide` and `CanQuery` govern the corresponding consumers. These five descriptor properties participate in ordinary persistence. The native cells have their own versioned codec. `BlockRevision` is a scoped read-only observation, excluded from saved and replicated properties.
+`Instance.new("BlockGrid")` creates an independent, empty grid with unit cells and identity pose. Configure `CellSize` to 0.5, 1, 2, 3 or 4 while empty. These exact discrete values are representable without approximation; arbitrary fractional scaling is not admitted. A proper rigid `CFrame` locates the local grid, and `Visible`, `CanCollide` and `CanQuery` govern the corresponding consumers. These five descriptor properties participate in ordinary persistence. Existing values and encodings are unchanged; newer three/four-unit authored descriptors require a runtime admitting those values. Native field addresses, pages, orientation and the cell codec remain integer and independent of world scale. Dynamic hull, mass and cell-coordinate limits and the physics world-coordinate envelope remain unchanged: increasing cell size does not waive mass or world bounds. Terrain sampling choices are a separate contract. The native cells have their own versioned codec. `BlockRevision` is a scoped read-only observation, excluded from saved and replicated properties.
 
 After adoption, an authoritative offline or server creator can call `SetBlock`, `RemoveBlock`, `Fill` and `Clear`. The typed synchronous mutation command checks the current Main domain, actor capability, generation and DataModel identity. A changed edit advances the world revision and publishes one committed BlockRevision notification. A duplicate write preserves its revision. `GetBlock` returns a fresh definition/orientation table for an occupied cell and nil for known air. `ReadRegion` checks up to 4,096 positions and returns the captured revision and occupied cells in X-fastest order. On a network client, both calls require installed coverage for the cells they read. `IsRegionAvailable` checks that coverage before a read. `CellToWorld` returns a center. `WorldToCell` floors the inverse rigid transform in double precision.
 
@@ -59,6 +74,72 @@ The VM admits four edits and four traversals per grid, up to 64 total handles, 6
 WorldRoot merges adjacent cubes with identical effective collision/query participation. Slabs and stairs use one or two oriented boxes per cell. Wedges use a native Box3D hull. An opted-in sphere, box or capsule overlap returns distinct grid cells with a pinned grid revision. Detailed pieces directly identify their cell. Merged cubes are subdivided in grid coordinates with the same Box3D convex overlap predicate and tolerance used by the world query. A result that proves one additional unique participant sets `Truncated`. Exhausting 32,768 refinement checks reports unavailability. With `IncludeBlockGrids`, the combined limit admits ordinary Parts in their existing order, then the Terrain owner, then grid cells. At equal nearest cast distance an existing Part or Terrain hit retains precedence.
 
 ## Project materials and static mesh definitions
+
+### Incremental textured render pages
+
+Native primitive definitions additionally accept `TopMaterial`, `BottomMaterial`
+and `SideMaterial` defaults, and `FaceMaterials` overrides keyed by `Right`,
+`Left`, `Top`, `Bottom`, `Back` and `Front` (+X, -X, +Y, -Y, +Z and -Z in the
+unrotated block). Individual overrides win over the three convenience defaults;
+the whole `Material` remains the final fallback. `FaceUV` uses those same keys
+with optional `QuarterTurns` (integer 0 through 3) and `Scale` (finite 1/16 through
+16). Material references still belong to the reusable definition, not each cell.
+The six face roles share the existing bounded transitive resource closure.
+
+Primitive UVs are generated in block-local coordinates and rotate with the
+block. Vertical sides use upright V and horizontal U; top and bottom use local
+X/Z planes. Quarter turns rotate UVs around the face center before applying the
+repeat scale; tangent directions follow that rotation for normal mapping. Slabs,
+stairs and wedges select the nearest local normal face, preferring Y at an equal
+slope, so tread/slope materials use the top and risers use their corresponding
+side. Imported Mesh definitions retain their authored material slots and UVs;
+they reject native face overrides. A UV override requires a material resource.
+
+BGRD version 5 adds face-role and UV masks only to descriptors with nondefault
+face metadata. Existing definitions retain their version 1, 2 or 4 encoding;
+version 3 state wrappers can contain the new base. Face descriptor digests use
+version 3 while existing descriptor digests remain unchanged. Pinned closure
+validation, replica bytes, authoring inverse capture and dependency limits share
+the canonical descriptor. Unknown face names, unsupported UV settings, invalid
+asset roles and out-of-bound values reject before semantic installation.
+
+Asset-backed fields publish private 32³ render pages under the original grid's
+ObjectId. Native 8³ semantic leaves remain the sole cell owners; render pages
+are derived meshes, never Instances, collision owners or persistence records.
+The renderer consumes their immutable mesh/material bindings through a separate
+BlockGrid draw list. Transform-only updates reuse every page mesh. The ordinary
+untextured isolated-cube patch path remains in place.
+
+After a geometry revision changes, extraction scans the native leaf directory
+and compares immutable leaf identities with a pinned prior snapshot. This is
+O(number of source leaves), not constant-time semantic edit processing. Geometry
+generation and upload are restricted to changed pages and face-neighbor pages
+whose boundary leaves changed. Occlusion queries read the complete same-grid
+field across private page boundaries. Independent grid Instances retain their
+separate visibility and transform semantics. Definition or hydrated resource
+changes conservatively invalidate all affected grid pages.
+
+The projection admits at most 4,096 private BlockGrid page draws in one world.
+Publication byte limits still apply. New page preparation is staged locally;
+incremental denial retains the prior grid render revision and reports a
+publication diagnostic rather than partially replacing that grid. A full resync
+re-emits all retained mesh resources; geometry or resource admission failure
+rejects the complete snapshot before committing publisher state. Removed pages, hidden or destroyed grids,
+and transitions between asset-backed and ordinary geometry retire obsolete
+resources in the same publication that changes their bindings. Snapshot pins and
+draw lists are immutable; no worker or GPU state becomes semantic cell authority.
+
+`gargantuan_blockgrid_binding` exercises imported material preservation, private
+page aggregation, interior/edge/corner invalidation, internal boundary culling,
+unchanged reuse, full resync and visibility retirement. The campaign qualification
+report records executed build/test results separately; source assertions alone
+are not a performance or graphical qualification.
+
+Its foliage regression independently checks noncolliding opaque, cutout and
+transparent cube neighbors at the x31/32 page boundary through add/remove edits.
+Opaque full coverage culls the shared face; alpha coverage preserves the exposed
+solid face. A bounded-publication regression checks retained incremental geometry,
+rejected oversized full snapshots and a successful smaller retry.
 
 `SetBlock`, `Fill` and buffered edits accept `"material:" .. MaterialId` directly. First use pins a white, collidable cube using that project material and commits the binding with the cells in one revision. Invalid bounds, failed provider admission and edits which remove their provisional placements leave the palette untouched. A buffered edit may introduce up to sixteen new materials. Studio undo and redo include the resulting bindings and cell state together.
 

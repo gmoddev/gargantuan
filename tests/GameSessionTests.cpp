@@ -948,6 +948,37 @@ namespace {
 			.PlayerId = 1, .Identity = SessionIdentityKind::Authenticated, .NegotiatedLimits = Limits,
 			.Version = AuthenticatedGameSessionProtocolVersion}).has_value(),
 			"v2 acceptance requires authenticated identity kind");
+		for (const bool ManagedSpatial : {false, true}) {
+			const std::string PairIdentity = ManagedSpatial ? Pair : std::string{};
+			const auto WireVersion = ManagedSpatial ? AuthenticatedManagedSpatialProtocolVersion : AuthenticatedSpatialProtocolVersion;
+			const auto Hello = EncodeGameSessionMessage(GameSessionAuthenticatedClientHello{
+				77, Limits, TestAdmissionProof(), PairIdentity, Binding, true});
+			Check(Hello && (*Hello)[4] == static_cast<std::byte>(WireVersion), "authenticated spatial hello selects its own wire profile");
+			if (!Hello) continue;
+			const auto Decoded = DecodeGameSessionMessage(*Hello);
+			const auto *Value = Decoded ? std::get_if<GameSessionAuthenticatedClientHello>(&*Decoded) : nullptr;
+			Check(Value && Value->Proof == TestAdmissionProof() && Value->TerrainBinding == Binding && Value->SpatialContent &&
+				Value->RuntimeDistributionIdentity == PairIdentity, "authenticated spatial hello preserves proof, content and package bindings");
+			for (std::size_t Size = 0; Size < Hello->size(); ++Size)
+				Check(!DecodeGameSessionMessage(std::span(*Hello).first(Size)), "truncated authenticated spatial hello is rejected");
+			auto Downgraded = *Hello;
+			Downgraded[4] = static_cast<std::byte>(ManagedSpatial ? AuthenticatedDistributionProtocolVersion : AuthenticatedGameSessionProtocolVersion);
+			Check(!DecodeGameSessionMessage(Downgraded), "authenticated spatial proof cannot downgrade to a nonspatial wire profile");
+			const auto AcceptedSpatial = EncodeGameSessionMessage(GameSessionServerAccepted{
+				.Nonce = 77, .SessionEpoch = 1, .Replication = ReplicationEpoch(1), .Player = {1, 1}, .PlayerId = 1,
+				.Identity = SessionIdentityKind::Authenticated, .NegotiatedLimits = Limits, .TerrainBinding = Binding,
+				.RuntimeDistributionIdentity = PairIdentity, .SpatialContent = true, .AuthorizedSpatialRegion = {2, 3},
+				.Version = AuthenticatedSpatialProtocolVersion});
+			const auto AcceptedValue = AcceptedSpatial ? DecodeGameSessionMessage(*AcceptedSpatial) : SerializationResult<GameSessionMessage>(SerializationFailure(SerializationErrorCode::InvalidValue, "missing fixture"));
+			const auto *Acceptance = AcceptedValue ? std::get_if<GameSessionServerAccepted>(&*AcceptedValue) : nullptr;
+			Check(Acceptance && Acceptance->Version == AuthenticatedSpatialProtocolVersion && Acceptance->Identity == SessionIdentityKind::Authenticated &&
+				Acceptance->AuthorizedSpatialRegion == ObjectId{2, 3} && Acceptance->TerrainBinding == Binding &&
+				Acceptance->RuntimeDistributionIdentity == PairIdentity, "authenticated spatial acceptance preserves identity and server-selected domain");
+		}
+		const auto ReadySpatial = EncodeGameSessionMessage(GameSessionClientReady{1, ReplicationEpoch(1), {1, 1}, Binding, true, AuthenticatedSpatialProtocolVersion});
+		const auto ReadyValue = ReadySpatial ? DecodeGameSessionMessage(*ReadySpatial) : SerializationResult<GameSessionMessage>(SerializationFailure(SerializationErrorCode::InvalidValue, "missing fixture"));
+		Check(ReadyValue && std::get<GameSessionClientReady>(*ReadyValue).Version == AuthenticatedSpatialProtocolVersion &&
+			std::get<GameSessionClientReady>(*ReadyValue).TerrainBinding == Binding, "authenticated spatial Ready carries its exact content profile");
 	}
 
 #if defined(GARGANTUAN_WITH_GNS)
@@ -4719,6 +4750,11 @@ int main(int ArgumentCount, char **Arguments) {
 			TestRejectedStructuralAdmissionIsPeerTerminal(true);
 			TestProductionLifecycleComposition(true, true);
 			TestProductionLifecycleComposition(false, true);
+			return Failures == 0 ? 0 : 1;
+		}
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--authenticated-spatial-protocol") {
+			TestProtocolBounds();
+			TestAuthenticatedAdmission();
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount != 1) throw std::invalid_argument("Unknown game-session test selection");

@@ -1,6 +1,6 @@
 {
-  "SourceRevision": "830f5f26ea5642c9a6d7e281db8df0fb3982e5df",
-  "Status": "QualifiedDevelopmentCandidate",
+  "SourceRevision": "WORKTREE",
+  "Status": "DeclarationSource",
   "Types": [
     {
       "Name": "Axes",
@@ -1975,7 +1975,7 @@
     "src/scripting/LibCFrame.cpp": "60983819bcdf7cd453fbd426633eaf828dc6ef82ba9801984ed110cf3cc23291",
     "src/scripting/LibColor3.cpp": "7ddb1e39f52adc3bcec4a71b8c5e7d5facdbbd15a8d95ad6d7f86ab6c4ec47c7",
     "src/scripting/LibEnum.cpp": "63037cf4ed1cd2ffc237d6dfa29941c5ac157441e0979def10dd007a80fe91a1",
-    "src/scripting/LibInstance.cpp": "a038029344f4ddd4ecc52a9db020172ec273fc7dbc374a4868a2c881f68c8564",
+    "src/scripting/LibInstance.cpp": "70d939fc07921a6acf203dc4f01f10eaa72025be9838f0ffa9f2fbec6cff7ceb",
     "src/scripting/LibRandom.cpp": "827c6f00490d40872dae96e2d33f38ea472119d2068677ee2d809f264d3cbf45",
     "src/scripting/LibRaycastParams.cpp": "5d9e5c8a54933dda883e1339bbbb394542d40a3376ad1492bd5705f1a8021fa1",
     "src/scripting/LibRequire.cpp": "ed6178c5b9985d4e56ef4f2b4b1d93b0d64ebf797fb398349e26ee70f33187e7",

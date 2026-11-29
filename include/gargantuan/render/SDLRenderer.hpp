@@ -6,6 +6,7 @@
 #pragma once
 
 #include "gargantuan/render/Renderer.hpp"
+#include "gargantuan/runtime/PlayerSettings.hpp"
 
 #include <memory>
 #include <array>
@@ -88,6 +89,7 @@ namespace gargantuan {
 		std::uint64_t LastUiPreparationNanoseconds = 0;
 		std::uint64_t LastSubmissionNanoseconds = 0;
 		std::uint64_t LastGpuCompletionWaitNanoseconds = 0;
+		std::uint64_t LastPresentationWaitNanoseconds = 0;
 		// Inclusive CPU recording phases. These are host clocks, never GPU timestamps.
 		std::uint64_t LastShadowClassificationNanoseconds = 0;
 		std::uint64_t LastProjectionValidationNanoseconds = 0;
@@ -183,7 +185,7 @@ namespace gargantuan {
 		std::uint64_t MaterialSourceRehydrates = 0;
 	};
 
-	class SDLRenderer final : public BaseRenderer {
+	class SDLRenderer final : public BaseRenderer, public PlayerDisplayProvider {
 	  public:
 		explicit SDLRenderer(const Vector2 &ViewportSize);
 		SDLRenderer(const Vector2 &ViewportSize, SDLRendererOptions Options);
@@ -191,6 +193,12 @@ namespace gargantuan {
 
 		using BaseRenderer::Draw;
 		void Draw(RenderPublicationPtr Publication) override;
+		// Consume every incremental publication even between capped presentations.
+		void Draw(RenderPublicationPtr Publication, bool Present);
+		[[nodiscard]] PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const override;
+		[[nodiscard]] PlayerDisplaySettings GetPlayerDisplaySettings() const override;
+		std::string ApplyPlayerDisplaySettings(const PlayerDisplaySettings &Settings) override;
+		void SetPlayerGraphicsSettings(const PlayerGraphicsSettings &Settings);
 		void Resize(int WidthValue, int HeightValue) override;
 		void Destroy() override;
 		[[nodiscard]] RendererCapabilities GetCapabilities() const override { return {true, true}; }

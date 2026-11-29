@@ -3,7 +3,7 @@ title: Player
 description: Public creator reference for Player.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 A gameplay player identity whose lifetime is independent from transport connections.
 
@@ -110,7 +110,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Requests admission for the player's controlled root to a destination WorldRoot. A running server Script owns the resulting status handle.
 
 ```text
-[=[(self: Player, Destination: WorldRoot, DestinationPose: CFrame, Minimum: Vector3, Maximum: Vector3) -> ({ GetStatus: (self: unknown) -> ("Pending" | "Applied" | "CommittedUnconfirmed" | "Canceled" | "Stale" | "Denied" | "Busy" | "Expired"), Cancel: (self: unknown) -> ("Pending" | "Applied" | "CommittedUnconfirmed" | "Canceled" | "Stale" | "Denied" | "Busy" | "Expired") }?, string?)]=]
+(self: Player, Destination: WorldRoot, DestinationPose: CFrame, Minimum: Vector3, Maximum: Vector3) -> ({ GetStatus: (self: unknown) -> ("Pending" | "Applied" | "CommittedUnconfirmed" | "Canceled" | "Stale" | "Denied" | "Busy" | "Expired"), Cancel: (self: unknown) -> ("Pending" | "Applied" | "CommittedUnconfirmed" | "Canceled" | "Stale" | "Denied" | "Busy" | "Expired") }?, string?)
 ```
 
 ```json

@@ -22,7 +22,8 @@ namespace gargantuan::blockgrid {
 				std::ranges::any_of(Text,[](char C){return C!='0';});
 		}
 		void ValidatePins(const AssetBinding& A) {
-			if (A.Pins.empty() || A.Pins.size()>MaximumAssetPins || (A.Material.empty() && A.Mesh.empty()))
+			if (A.Pins.empty() || A.Pins.size()>MaximumAssetPins || (A.Material.empty() && A.Mesh.empty() &&
+				std::ranges::all_of(A.FaceMaterials,[](const auto &Value){return Value.empty();})))
 				throw std::invalid_argument("[BlockGrid:Asset] Invalid resource closure");
 			std::string_view Last;
 			for (const auto& Pin:A.Pins) {
@@ -39,10 +40,23 @@ namespace gargantuan::blockgrid {
 					throw std::invalid_argument("[BlockGrid:Asset] Asset role does not match a pinned resource");
 			};
 			Role(A.Material,AssetKind::Material); Role(A.Mesh,AssetKind::Mesh); Role(A.Collision,AssetKind::Collision);
+			for (unsigned Face=0;Face<6;++Face) {
+				Role(A.FaceMaterials[Face],AssetKind::Material);
+				const auto &UV=A.FaceUV[Face];
+				if (UV.QuarterTurns>3 || !std::isfinite(UV.Scale) || UV.Scale<1.f/16 || UV.Scale>16.f)
+					throw std::invalid_argument("[BlockGrid:Asset] Invalid bounded face UV transform");
+			}
+			if (!A.Mesh.empty() && A.HasFaceOverrides())
+				throw std::invalid_argument("[BlockGrid:Asset] Imported meshes retain their authored material slots and UVs");
 		}
 	}
 	std::size_t AssetBindingBytes(const AssetBinding& A) noexcept {
-		return 2+A.Material.size()+A.Mesh.size()+A.Collision.size()+97*A.Pins.size();
+		std::size_t Bytes=2+A.Material.size()+A.Mesh.size()+A.Collision.size()+97*A.Pins.size();
+		if (A.HasFaceOverrides()) {
+			Bytes+=2;
+			for (unsigned I=0;I<6;++I) Bytes+=A.FaceMaterials[I].size()+(A.FaceUV[I]!=AssetBinding::UV{}?5:0);
+		}
+		return Bytes;
 	}
 	std::size_t AssetPinCharge(const Definition& D) noexcept {
 		if (!D.Assets) return 0;
@@ -54,7 +68,7 @@ namespace gargantuan::blockgrid {
 		const auto Lower=[](char C){return C>='a' && C<='z';};
 		const bool Alias=D.Key.starts_with("material:");
 		if (Alias) {
-			if (!D.Assets || D.Assets->Material!=std::string_view(D.Key).substr(9) || !D.Assets->Mesh.empty() ||
+			if (!D.Assets || D.Assets->HasFaceOverrides() || D.Assets->Material!=std::string_view(D.Key).substr(9) || !D.Assets->Mesh.empty() ||
 				D.Geometry!=Shape::Cube || D.Color!=Point{1,1,1} || !D.CanCollide || !D.Queryable || D.Ports!=63)
 				throw std::invalid_argument("[BlockGrid:Asset] Material shorthand requires a plain material cube");
 		} else if (!D.Key.starts_with(Prefix) || D.Key.size()<=Prefix.size() || D.Key.size()>Prefix.size()+48 ||
@@ -86,6 +100,16 @@ namespace gargantuan::blockgrid {
 			for (const auto& Pin:D.Assets->Pins) {
 				Bytes.push_back(Pin.Kind); Bytes.insert(Bytes.end(),Pin.Id.begin(),Pin.Id.end());
 				Bytes.insert(Bytes.end(),Pin.Digest.begin(),Pin.Digest.end());
+			}
+			if (D.Assets->HasFaceOverrides()) {
+				Bytes[4]=3;
+				for (unsigned I=0;I<6;++I) {
+					const auto &Material=D.Assets->FaceMaterials[I];
+					Bytes.push_back(static_cast<std::uint8_t>(Material.size())); Bytes.insert(Bytes.end(),Material.begin(),Material.end());
+					Bytes.push_back(D.Assets->FaceUV[I].QuarterTurns);
+					const auto Bits=std::bit_cast<std::uint32_t>(D.Assets->FaceUV[I].Scale);
+					for (unsigned Byte=0;Byte<4;++Byte) Bytes.push_back(static_cast<std::uint8_t>(Bits>>(8*Byte)));
+				}
 			}
 		}
 		return AssetContentId::Hash(Bytes).ToString();

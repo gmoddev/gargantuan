@@ -1,9 +1,9 @@
 ---
 title: Standalone menus, pause and sessions
-description: Application lifetime and gameplay sessions in the separately qualified lifecycle candidate.
+description: Application lifetime, world slots, preferences and native player settings.
 ---
 
-This section targets lifecycle Engine `61f8520d782ea2810f168fa38d3b28027aff7a89`, tree `afd46a229a18f552c92961620241b7156ff4b704`. Its owner qualified five affected Windows installed tests and three Linux native tests. The spatial reference elsewhere on this site targets a different candidate. Combining the source trees requires integration qualification. The [candidate reference](../lifecycle-reference/index.md) records the lifecycle declarations independently.
+The published standalone lifecycle baseline is Engine `b350fd5406776353d680af05ef1bd811bed4ef46`, including the runtime integration at `b054ecfbf`. This guide also describes the creator maturity candidate's added APIs. Those additions require the matching qualified distribution. The [generated reference](../lifecycle-reference/index.md) follows the checked-out declarations; qualification records distinguish source implementation, installed behavior and live provider evidence.
 
 ## Author an application entry
 
@@ -43,6 +43,128 @@ Session operations expose Await, GetResult, progress and completion signals. Use
 
 `StartLocal` can select a provisioned private Server. `Host` opens an enrolled multiplayer Server and joins as a player. `FindServers` uses launcher-supplied LAN or Node discovery. `Join` accepts an admitted direct target or listing identity. `Reconnect` starts a new connection to the previous remote session. `Leave` retires the current gameplay session. Present LastError on a returned Idle state so a failed connection can return to a usable menu. Optional managed services require the matching host enrollment and package configuration.
 
+## Persistent application preferences
+
+The maturity candidate adds a bounded local profile API on the persistent
+application graph. It is available from the application entry and registered
+menu controllers before, during and after gameplay. Gameplay DataStore remains
+world-scoped and authoritative. Studio Disposable Play does not retain settings.
+
+```luau
+local Application = game:GetService("ApplicationService")
+local Read = Application:GetPreferences():Await()
+if Read.Ok then
+	local Preferences = Read.Value
+	local Volume = Preferences.Values.MasterVolume
+	if Volume == nil then Volume = 1 end
+	local Saved = Application:SetPreferences({
+		SchemaVersion = 1,
+		ExpectedRevision = Preferences.Revision,
+		Values = {MasterVolume = Volume, Captions = true},
+	}):Await()
+	if not Saved.Ok then
+		print("[Application:Preferences] " .. Saved.Code)
+	end
+end
+```
+
+SetPreferences replaces all Values. Preserve existing fields when changing only
+one setting. Values permits up to 64 string keys with Boolean, finite number or
+string values, bounded to 16 KiB encoded. No nested tables or arbitrary files are
+exposed. Missing preferences return schema zero and revision `"0"`. Creators
+own defaults and explicit settings-schema upgrades; schema downgrades fail.
+Conflict requires a fresh read. UnknownOutcome requires read-back before retry.
+RequiresRecovery preserves corrupt data for trusted recovery.
+
+## Rename, recover and annotate worlds
+
+The maturity candidate adds these operations, all returning the same asynchronous
+handle and explicit Ok/error result as Create:
+
+```luau
+local Saves = game:GetService("WorldSaveService")
+local Renamed = Saves:Rename({SaveId = SelectedSaveId, Name = "My World"}):Await()
+local Annotated = Saves:UpdateMetadata({
+	SaveId = SelectedSaveId,
+	Metadata = {Difficulty = "Hard", Favorite = true},
+	Preview = "asset:world-preview",
+}):Await()
+-- After game-owned confirmation and a successful SessionService:Leave():
+local Deleted = Saves:Delete({SaveId = SelectedSaveId}):Await()
+local Recoverable = Saves:ListDeleted():Await()
+local Restored = Saves:Restore({SaveId = SelectedSaveId}):Await()
+```
+
+World identities remain stable. LastPlayed is UTC Unix seconds, updated after
+successful session admission; storage failure can leave the previous timestamp.
+Metadata supports 16 scalar fields, 2 KiB encoded. Preview is an opaque asset
+reference resolved by the game. RecoveryState distinguishes Ready, Initializing,
+Deleted and Migrating. A pending native migration reports RequiresRecovery and
+its opaque RecoveryId. CompatibilityFingerprint exposes the saved baseline hash.
+
+Delete retains world bytes as a tombstone and does not reclaim storage or slot
+capacity. List omits deleted slots; ListDeleted provides recovery pages. An active
+or independently owned world rejects deletion with SaveInUse. ResolveCreate
+reads an uncertain mutation's RecoveryId. Restore preserves identity and data.
+Catalog updates remain atomic; StorageFull preserves the prior root. Catalog
+format 2 rejects older readers on downgrade rather than ignoring tombstones.
+
+When a trusted package declares the exact predecessor data compatible,
+`AdoptCompatibility({SaveId, ExpectedBaseline})` records the new baseline and
+previous hash without rewriting world data. It requires an inactive, initialized,
+nondeleted slot. It does not migrate incompatible data. See the
+[profile architecture](../../../../../devdocs/CurrentArchitecture/ApplicationProfiles.md)
+for bounds, trust and recovery behavior.
+
+### Transforming incompatible local saves
+
+Use the installed target Player's trusted maintenance command for actual record
+changes. First close the selected game session and inspect the admitted package:
+
+```powershell
+& 'C:\Games\MyGame\GargantuanPlayer.exe' --headless --inspect-world-contract
+```
+
+Copy its reported Baseline into TargetBaseline. Obtain SaveId and the exact
+saved CompatibilityFingerprint from the world menu. A version-1 migration plan
+contains a new random 32-hex MigrationId, those identities and up to 64 unique
+typed persistence operations. This example changes a game-owned document; replace
+the example identities and expected record revision with actual values:
+
+```json
+{
+  "Version": 1,
+  "MigrationId": "0123456789abcdef0123456789abcdef",
+  "SaveId": "11111111111111111111111111111111",
+  "ExpectedBaseline": "world-v2/OLD_EXACT_HASH",
+  "TargetBaseline": "world-v2/NEW_EXACT_HASH",
+  "Operations": [{
+    "Kind": "Document", "Operation": "Put", "Store": "WorldProgress",
+    "Key": "Arrival", "ExpectedRevision": 7,
+    "Value": {"Schema": 2, "Arrived": true}
+  }]
+}
+```
+
+```powershell
+& 'C:\Games\MyGame\GargantuanPlayer.exe' --headless --migrate-world-plan 'C:\Migration\World.json'
+```
+
+The target requires explicit WorldDataVersion and WorldGeneratorVersion
+declarations. The tool copies the verified original, transforms the candidate,
+validates it and atomically selects it while keeping the original for recovery.
+World identities remain stable. A pending or uncertain migration blocks ordinary
+world startup. Repeat the identical plan and MigrationId to reconcile a lost
+acknowledgement; do not generate a new ID as an automatic retry.
+
+To abandon that pending attempt explicitly, add `--abort-world-migration` to the
+same command. Abort preserves original and candidate files. A later new attempt
+must use a new MigrationId. The tool never silently overwrites interrupted backup
+files. Old packages reject the upgraded catalog rather than reopening the old
+database accidentally. This maintenance path supports local authoritative
+packages; a distributed-only Player and Node-managed persistence require their
+own trusted host workflows. No gameplay script receives filesystem access.
+
 ## Pause and return to the title
 
 `RunService:PauseGameplay():Await()` requests a hold at a simulation boundary. Check its result before showing a pause menu or suppressing gameplay input. `ResumeGameplay():Await()` releases the caller's hold. The returned effective state can remain paused when another hold still exists. `IsGameplayPaused` and GameplayPauseChanged expose committed state.
@@ -52,3 +174,62 @@ The application presentation and menu callbacks continue while an offline gamepl
 Await `SessionService:Leave()` before reusing a selected world slot. Show any failure rather than assuming pending writes drained. `ApplicationService:GetState()` reads the local presentation state when available. `Quit()` requests shutdown after the current callback, and Closing signals the host's committed closure.
 
 The qualified scope excludes long Windows profile-root paths and authenticated non-loopback spatial play. Existing development-local spatial Yard and managed remote-terrain receipts have distinct scopes. The owner's 100-session replacement measurement does not establish a memory plateau.
+
+## Native settings candidate
+
+The creator maturity development candidate adds `ApplicationService:GetPlayerSettingsCapabilities()`,
+`GetPlayerSettings()` and `SetPlayerSettings(Options)`. These methods belong to the
+persistent application entry/menu graph. Query capabilities before enabling a
+native option, check `Ok`, and re-query effective state while `Pending` is true.
+This is implemented source with separate qualification limits; it does not extend
+the installed lifecycle receipts above.
+
+```luau
+local Application = game:GetService("ApplicationService")
+local Capabilities = Application:GetPlayerSettingsCapabilities()
+if Capabilities.Ok and Capabilities.Value.Available then
+	local Applied = Application:SetPlayerSettings({
+		PresentationMode = "VSync",
+		FrameRateLimit = 120,
+		MasterVolume = 0.8,
+		MenuMusicVolume = 0.4,
+		GameplayMusicVolume = 0.7,
+		EffectsVolume = 0.9,
+	})
+	if not Applied.Ok then
+		warn("[Menu:Settings] " .. Applied.Code)
+	end
+end
+local Mix = game:GetService("AudioMixService")
+Mix:SetCategoryGain(Enum.SoundMixCategory.UI, 0.8)
+```
+
+WindowMode accepts Windowed, Borderless or Exclusive; Width/Height use window
+coordinates and DisplayId comes from the current bounded Displays list.
+Exclusive resolution and Immediate/Mailbox presentation depend on platform
+support. FrameRateLimit is zero for uncapped or 15..1000. Volume fields are finite
+0..1 gains. Profile factors multiply each graph's local AudioMixService controls;
+Music-category Sounds use the menu or gameplay music gain for their lifetime.
+World pause continues to hold gameplay audio independently of menu audio.
+
+Persist accepted scalar fields through the application preference store, then
+apply them at bootstrap. Re-query transient DisplayId values after restart.
+Settings stay outside world saves and replaceable installation files. Native
+failures return Code and Effective; the platform can accept some changes before
+a later one fails. Applications should provide a visible revert/timeout control
+for asynchronous display changes.
+
+GetPlayerSettings also returns previous-opportunity Timing, separating frame
+interval, CPU, simulation, presentation-acquisition and explicit pacing waits.
+GpuMeasurementAvailable is false: these CPU clocks do not measure GPU work.
+When capabilities allow, RenderQuality accepts Low/Medium/High, ShadowQuality
+accepts Authored/Off/Low/Medium/High, and RenderDistance accepts zero (authored)
+or 16..100000 units. High/Medium/Low caps local lights at 512/128/32 and caps shadow
+quality; it does not select antialiasing or resolution scaling. Explicit shadow
+presets use the existing cascade resources, while Off suppresses actual shadow
+caster passes. EffectiveShadowQuality reports the preset ceiling. RenderDistance
+clamps the copied display camera without changing the game's authored camera or
+physics, and zero restores the authored view. Persist these scalar options with
+the other application preferences. See the
+[native settings contract](../../../../../devdocs/CurrentArchitecture/NativePlayerSettings.md)
+for ownership, bounds, scheduling and outstanding installed-package gates.

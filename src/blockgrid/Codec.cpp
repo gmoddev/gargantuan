@@ -44,7 +44,8 @@ namespace gargantuan::blockgrid {
 	std::vector<std::uint8_t> EncodeBase(const Field& F) {
 		std::vector<std::uint8_t> Out(std::begin(Magic),std::end(Magic));
 		Out.reserve(F.EncodedBytes);
-		Out.push_back(F.HasAssetBindings()?4:F.Definitions?2:1);
+		const bool FaceOverrides=F.Definitions && std::ranges::any_of(F.Definitions->Entries,[](const auto &D) { return D.Assets && D.Assets->HasFaceOverrides(); });
+		Out.push_back(FaceOverrides?5:F.HasAssetBindings()?4:F.Definitions?2:1);
 		if (F.Definitions) {
 			Put(Out,static_cast<std::uint32_t>(F.Definitions->Entries.size()),2);
 			for (const auto& D:F.Definitions->Entries) {
@@ -55,8 +56,17 @@ namespace gargantuan::blockgrid {
 				Put(Out,unsigned(D.CanCollide)|(unsigned(D.Queryable)<<1)|(unsigned(bool(D.Assets))<<2),1);
 				Put(Out,D.Ports,1);
 				if (const auto& A=D.Assets) {
-					Put(Out,unsigned(!A->Material.empty())|(unsigned(!A->Mesh.empty())<<1)|(unsigned(!A->Collision.empty())<<2),1);
+					Put(Out,unsigned(!A->Material.empty())|(unsigned(!A->Mesh.empty())<<1)|(unsigned(!A->Collision.empty())<<2)|(unsigned(A->HasFaceOverrides())<<3),1);
 					for (const auto* S:{&A->Material,&A->Mesh,&A->Collision}) Out.insert(Out.end(),S->begin(),S->end());
+					if (A->HasFaceOverrides()) {
+						unsigned Materials=0,UVs=0;
+						for (unsigned I=0;I<6;++I) { Materials|=unsigned(!A->FaceMaterials[I].empty())<<I; UVs|=unsigned(A->FaceUV[I]!=AssetBinding::UV{})<<I; }
+						Put(Out,Materials,1); Put(Out,UVs,1);
+						for (unsigned I=0;I<6;++I) {
+							if (Materials&(1u<<I)) Out.insert(Out.end(),A->FaceMaterials[I].begin(),A->FaceMaterials[I].end());
+							if (UVs&(1u<<I)) { Put(Out,A->FaceUV[I].QuarterTurns,1); Put(Out,std::bit_cast<std::uint32_t>(A->FaceUV[I].Scale),4); }
+						}
+					}
 					Put(Out,static_cast<unsigned>(A->Pins.size()),1);
 					for (const auto& Pin:A->Pins) {
 						Put(Out,Pin.Kind,1); Out.insert(Out.end(),Pin.Id.begin(),Pin.Id.end());
@@ -89,7 +99,7 @@ namespace gargantuan::blockgrid {
 		Reader In{Bytes, sizeof(Magic)};
 		Field Result;
 		const auto Version=In.Take(1);
-		if (Version==2 || Version==4) {
+		if (Version==2 || Version==4 || Version==5) {
 			const auto N=In.Take(2);
 			if (!N || N>MaximumDefinitions || N>(Bytes.size()-In.Offset)/25) Invalid();
 			auto Bindings=std::make_shared<Field::Catalog>();
@@ -101,16 +111,28 @@ namespace gargantuan::blockgrid {
 				D.Geometry=static_cast<Shape>(In.Take(1));
 				for (auto& C:D.Color) C=std::bit_cast<float>(In.Take(4));
 				const auto Flags=In.Take(1);
-				if (Flags>(Version==4?7u:3u)) Invalid();
+				if (Flags>(Version>=4?7u:3u)) Invalid();
 				D.CanCollide=(Flags&1)!=0; D.Queryable=(Flags&2)!=0;
 				D.Ports=static_cast<std::uint8_t>(In.Take(1));
 				if (Flags&4) {
 					const auto Roles=In.Take(1);
-					if (!Roles || Roles>7) Invalid();
+					if (!Roles || Roles>(Version==5?15u:7u)) Invalid();
 					auto A=std::make_shared<AssetBinding>();
 					if (Roles&1) A->Material=In.Text(32);
 					if (Roles&2) A->Mesh=In.Text(32);
 					if (Roles&4) A->Collision=In.Text(32);
+					if (Roles&8) {
+						const auto Materials=In.Take(1), UVs=In.Take(1);
+						if ((Materials|UVs)==0 || (Materials|UVs)>63) Invalid();
+						for (unsigned Face=0;Face<6;++Face) {
+							if (Materials&(1u<<Face)) A->FaceMaterials[Face]=In.Text(32);
+							if (UVs&(1u<<Face)) {
+								A->FaceUV[Face].QuarterTurns=static_cast<std::uint8_t>(In.Take(1));
+								A->FaceUV[Face].Scale=std::bit_cast<float>(In.Take(4));
+								if (A->FaceUV[Face]==AssetBinding::UV{}) Invalid();
+							}
+						}
+					}
 					const auto Count=In.Take(1);
 					if (!Count || Count>MaximumAssetPins || Count>MaximumCatalogPins-Bindings->PinCount ||
 						Count>(Bytes.size()-In.Offset)/97) Invalid();
@@ -128,7 +150,8 @@ namespace gargantuan::blockgrid {
 				if (!Bindings->Names.emplace(D.Key,Id).second) Invalid();
 				Bindings->Entries.push_back(std::move(D));
 			}
-			if (Version==4 && !Bindings->AssetCount) Invalid();
+			if (Version>=4 && !Bindings->AssetCount) Invalid();
+			if (Version==5 && !std::ranges::any_of(Bindings->Entries,[](const auto &D) { return D.Assets && D.Assets->HasFaceOverrides(); })) Invalid();
 			Result.Definitions=std::move(Bindings);
 			In.MaximumId=static_cast<std::uint16_t>(Brick+N);
 		} else if (Version!=1) Invalid();

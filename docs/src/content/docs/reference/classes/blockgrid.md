@@ -3,7 +3,7 @@ title: BlockGrid
 description: Public creator reference for BlockGrid.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 A discrete construction grid with native, automatically partitioned cells.
 
@@ -89,7 +89,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### BlockGrid.CellSize
 
-Uniform world units per cell. Choose 0.5, 1, or 2 while empty.
+Uniform world units per cell. Choose 0.5, 1, 2, 3, or 4 while empty.
 
 ```json
 {
@@ -217,7 +217,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Registers a project definition and returns the current grid revision.
 
 ```text
-(self: BlockGrid, Key: string, Spec: { Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }) -> string
+(self: BlockGrid, Key: string, Spec: { Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }) -> string
 ```
 
 ```json
@@ -337,6 +337,23 @@ Returns a block or nil for verified air. Unavailable replica cells raise an erro
 
 ```text
 (self: BlockGrid, Cell: Vector3) -> { Definition: string, Orientation: { Up: string, Front: string } }?
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.GetCollisionInfo
+
+Observes current native collision reservations and preparation without advancing publication. Piece and provider counts differ for grouped static cuboids; these are diagnostics, not future edit admission guarantees.
+
+```text
+(self: BlockGrid) -> { Available: boolean, Ready: boolean, ReservedPieces: number, PreparedProviders: number, InstalledProviders: number, WorldReservedPieces: number, MaximumProviders: number, MaximumWorldPieces: number }
 ```
 
 ```json
@@ -506,7 +523,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Replaces a registered definition at the expected grid revision.
 
 ```text
-(self: BlockGrid, Key: string, Spec: { Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }, Expected: string) -> string
+(self: BlockGrid, Key: string, Spec: { Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }, Expected: string) -> string
 ```
 
 ```json

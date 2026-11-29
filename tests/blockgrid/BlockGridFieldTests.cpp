@@ -6,6 +6,7 @@
 #include "gargantuan/blockgrid/Traversal.hpp"
 #include "gargantuan/blockgrid/Transfer.hpp"
 #include "gargantuan/blockgrid/Assets.hpp"
+#include "gargantuan/blockgrid/AssetAudience.hpp"
 #include "RegionalGridFixture.hpp"
 #include <algorithm>
 #include <array>
@@ -163,6 +164,72 @@ namespace {
 		Check(Site.ApplyMaterialChanges(Materials,Changes,false) && Site.GetRevision()==2);
 		std::swap(Placement.Before,Placement.After);
 		Check(Site.ApplyMaterialChanges(Materials,Changes,true) && Site.GetRevision()==3 && Encode(Site)==Before);
+	}
+	void TestFaceMaterialCodec() {
+		using gargantuan::AssetKind;
+		const std::string Primary(32,'1'), Accent(32,'2');
+		auto Binding=std::make_shared<AssetBinding>();
+		Binding->Material=Primary;
+		Binding->Pins={{Primary,std::string(64,'a'),static_cast<std::uint8_t>(AssetKind::Material)}};
+		Definition Plain{"project:plain"}; Plain.Assets=Binding;
+		Field Legacy; Check(Legacy.Define(Plain));
+		// Frozen V4 record and BDEF2 digest, independently derived from the
+		// accepted b350fd540 little-endian representation, not today's encoder.
+		constexpr std::string_view GoldenHex=
+			"424752440401000d70726f6a6563743a706c61696e000000803f0000803f0000803f073f01"
+			"31313131313131313131313131313131313131313131313131313131313131310103"
+			"3131313131313131313131313131313131313131313131313131313131313131"
+			"6161616161616161616161616161616161616161616161616161616161616161"
+			"616161616161616161616161616161616161616161616161616161616161616100000000";
+		std::vector<std::uint8_t> Golden;
+		const auto Nibble=[](char Value) { return Value<='9'?Value-'0':Value-'a'+10; };
+		for (std::size_t I=0;I<GoldenHex.size();I+=2) Golden.push_back(static_cast<std::uint8_t>(Nibble(GoldenHex[I])*16+Nibble(GoldenHex[I+1])));
+		if (Encode(Legacy)!=Golden || Encode(Decode(Golden))!=Golden ||
+			DefinitionDigest(Plain)!="c14e3de31f037f5ba11e38df2bfec43a4a311828bb0ba2570321f275f245b9f2")
+			throw std::runtime_error("[BlockGrid:FaceCodec] Legacy V4 bytes or BDEF2 digest changed");
+		auto Faces=std::make_shared<AssetBinding>(*Binding);
+		Faces->FaceMaterials[2]=Accent;
+		Faces->FaceUV[0]={1,2.f};
+		Faces->Pins.push_back({Accent,std::string(64,'b'),static_cast<std::uint8_t>(AssetKind::Material)});
+		Definition Spec{"project:faces"}; Spec.Assets=Faces;
+		Field Source; Check(Source.Define(Spec) && Fill(Source,SingleCell({0,0,0}),{3,0}));
+		const auto Bytes=Encode(Source);
+		Check(Bytes[4]==5 && Encode(Decode(Bytes))==Bytes);
+		SharedAssetPins Shared;
+		for (const auto &Pin : Faces->Pins) Shared.emplace(Pin.Id,Pin.Digest);
+		Check(AdmitsAssetPins(Source,&Shared));
+		Shared.erase(Accent);
+		if (AdmitsAssetPins(Source,&Shared)) throw std::runtime_error("[BlockGrid:FaceCodec] Audience admitted an unshared face material");
+		Shared.emplace(Accent,std::string(64,'c'));
+		if (AdmitsAssetPins(Source,&Shared)) throw std::runtime_error("[BlockGrid:FaceCodec] Audience admitted a stale face material digest");
+		const ReplicaCoverage Whole{.Whole=true};
+		Check(!Source.CapturePages(Whole,[&](const Field &Schema) { return AdmitsAssetPins(Schema,&Shared); }));
+		Shared[Accent]=std::string(64,'b');
+		const auto PublicPages=Source.CapturePages(Whole,[&](const Field &Schema) { return AdmitsAssetPins(Schema,&Shared); });
+		Check(PublicPages.has_value());
+		ReplicaCoverage InstalledCoverage;
+		const auto Replica=Field::DecodePages(PublicPages->Bytes,InstalledCoverage);
+		Check(Replica.GetDefinition(3)==Spec && Replica.Get({0,0,0})==Block{3,0});
+		constexpr std::size_t Roles=36, MaterialMask=69, UVMask=70, Turns=71, AccentRole=76, SecondPinKind=206;
+		Check(Bytes[Roles]==9 && Bytes[MaterialMask]==4 && Bytes[UVMask]==1 && Bytes[Turns]==1 && Bytes[SecondPinKind]==3);
+		const auto RejectBytes=[&](std::vector<std::uint8_t> Invalid,const char *Case) {
+			try { (void)Decode(Invalid); } catch (const std::exception&) { return; }
+			throw std::runtime_error(std::string("[BlockGrid:FaceCodec] Accepted malformed V5 ")+Case);
+		};
+		auto Bad=Bytes; Bad[MaterialMask]=64; RejectBytes(Bad,"material mask");
+		Bad=Bytes; Bad[UVMask]=64; RejectBytes(Bad,"UV mask");
+		Bad=Bytes; Bad[MaterialMask]=Bad[UVMask]=0; RejectBytes(Bad,"empty extension");
+		Bad=Bytes; Bad[Turns]=4; RejectBytes(Bad,"quarter turn");
+		Bad=Bytes; Bad[Turns+1]=0; Bad[Turns+2]=0; Bad[Turns+3]=0xc0; Bad[Turns+4]=0x7f; RejectBytes(Bad,"NaN UV scale");
+		Bad=Bytes; Bad[SecondPinKind]=static_cast<std::uint8_t>(AssetKind::Image); RejectBytes(Bad,"wrong face material role");
+		Bad=Bytes; std::fill_n(Bad.begin()+AccentRole,32,static_cast<std::uint8_t>('3')); RejectBytes(Bad,"unresolved face material role");
+		Check(Source.DefineChannel({"charge",ChannelKind::UInt8,0,true,true,false,true}));
+		const Operation Write=ValueWrite{{0,0,0},0,42}; Check(Source.ApplyOperations(std::span(&Write,1)));
+		const auto Stateful=Encode(Source);
+		Check(Stateful[4]==3 && Stateful[13]==5);
+		const auto Restored=Decode(Stateful);
+		if (Restored.GetValue({0,0,0},0)!=42 || Restored.GetDefinition(3)!=Spec || Encode(Restored)!=Stateful)
+			throw std::runtime_error("[BlockGrid:FaceCodec] V3 state envelope lost nested V5 descriptor or channel value");
 	}
 	void TestDefinitions() {
 		Field F;
@@ -330,6 +397,7 @@ namespace {
 int main() try {
 	TestDefinitions();
 	TestAssetPins();
+	TestFaceMaterialCodec();
 	TestBilateralTransfer(); TestReplicaPages();
 	TestState();
 	TestTraversal();

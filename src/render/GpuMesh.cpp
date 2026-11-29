@@ -27,6 +27,9 @@ namespace gargantuan {
 		}
 
 		Mesh ConvertMesh(const RenderMeshCreate &MeshData) {
+			if (!MeshData.Vertices || !MeshData.HasIndexData() || !MeshData.GetIndexCount() ||
+				MeshData.GetIndexCount() % 3 || !MeshData.AreIndicesInRange(MeshData.Vertices->size()))
+				throw std::invalid_argument("[Renderer:Mesh] Invalid index payload");
 			Mesh Result;
 			Result.Vertices.reserve(MeshData.Vertices->size());
 			for (std::size_t Index = 0; Index < MeshData.Vertices->size(); ++Index) {
@@ -40,7 +43,7 @@ namespace gargantuan {
 				}
 				Result.Vertices.push_back(Converted);
 			}
-			Result.Indices = *MeshData.Indices;
+			if (MeshData.Indices) Result.Indices = *MeshData.Indices;
 			return Result;
 		}
 	}
@@ -67,6 +70,21 @@ namespace gargantuan {
 
 	SDLGpuMesh::SDLGpuMesh(const RenderMeshCreate &MeshData, SDLRendererMetrics *MetricsValue)
 		: SDLGpuMesh(ConvertMesh(MeshData), MetricsValue) {
+		if (MeshData.Indices16) {
+			constexpr auto MaximumBufferSize = std::numeric_limits<std::uint32_t>::max();
+			const auto PayloadBytes = MeshData.GetIndexBytes();
+			if (PayloadBytes > MaximumBufferSize - 3)
+				throw std::length_error("Compact index buffer exceeds SDL buffer limits");
+			// Keep copy regions aligned even when an odd triangle count has six
+			// payload bytes modulo four. Padding is never an additional index.
+			const auto BufferBytes = (PayloadBytes + 3) & ~std::size_t(3);
+			if (BufferBytes > MaximumBufferSize - VertexBufferSize)
+				throw std::length_error("Combined compact mesh exceeds SDL transfer buffer limits");
+			CompactIndices = MeshData.Indices16;
+			IndexElementSize = SDL_GPU_INDEXELEMENTSIZE_16BIT;
+			IndexCount = static_cast<std::uint32_t>(MeshData.GetIndexCount());
+			IndexBufferSize = static_cast<std::uint32_t>(BufferBytes);
+		}
 		if (Metrics && MeshData.SkinInfluences) ++Metrics->SkinnedSourceResourceCreations;
 		if (MeshData.SkinInfluences) ImmutablePositionBounds.reset();
 	}
@@ -119,7 +137,11 @@ namespace gargantuan {
 			throw std::runtime_error(std::format("Failed to map mesh transfer buffer: {}", SDL_GetError()));
 		}
 		std::memcpy(pointer, Vertices.data(), VertexBufferSize);
-		std::memcpy((uint8_t *)pointer + VertexBufferSize, Indices.data(), IndexBufferSize);
+		const auto IndexPayloadBytes = CompactIndices ? CompactIndices->size() * sizeof(std::uint16_t) : Indices.size() * sizeof(std::uint32_t);
+		std::memcpy((uint8_t *)pointer + VertexBufferSize,
+			CompactIndices ? static_cast<const void *>(CompactIndices->data()) : static_cast<const void *>(Indices.data()), IndexPayloadBytes);
+		if (IndexPayloadBytes < IndexBufferSize)
+			std::memset((uint8_t *)pointer + VertexBufferSize + IndexPayloadBytes, 0, IndexBufferSize - IndexPayloadBytes);
 		SDL_UnmapGPUTransferBuffer(gpu, TransferBuffer);
 
 		return TransferBuffer;

@@ -72,9 +72,12 @@ namespace gargantuan {
 		std::set<std::pair<ObjectId, std::string>> EmittedDiagnostics;
 		std::array<float, AudioRuntime::MixBlockFrames * 2> MixBuffer{};
 		AudioMixService::EffectiveGains AppliedGains = UnityGains;
+		AudioMixService::EffectiveGains ProfileGains = UnityGains;
 		std::array<std::array<float, AudioRuntime::MixBlockFrames>, AudioMixService::CategoryCount> GainRamps;
 		std::vector<ObjectId> Completed;
 		AudioRuntimeMetrics Metrics;
+		std::optional<std::chrono::steady_clock::time_point> LastMixOpportunity;
+		double ObservedStepSeconds = 0;
 		std::uint64_t AssetChangeSequence = 1;
 		bool ShutDown = false;
 
@@ -371,21 +374,49 @@ namespace gargantuan {
 		if (!State || State->ShutDown || State->PlaybackHeld == Held) return;
 		if (State->Backend) State->Backend->SetPlaybackHeld(Held);
 		State->PlaybackHeld = Held;
+		State->LastMixOpportunity.reset();
+		State->ObservedStepSeconds = 0;
+	}
+
+	void AudioRuntime::SetProfileGains(double Master, double Music, double Effects) {
+		for (const auto Gain : {Master, Music, Effects})
+			if (!std::isfinite(Gain) || Gain < 0 || Gain > 1) throw std::invalid_argument("[Audio:Profile] Invalid gain");
+		if (!State || State->ShutDown) return;
+		State->ProfileGains.fill(static_cast<float>(Master));
+		State->ProfileGains[static_cast<std::size_t>(Enums::SoundMixCategory::Music)] *= static_cast<float>(Music);
+		State->ProfileGains[static_cast<std::size_t>(Enums::SoundMixCategory::Effects)] *= static_cast<float>(Effects);
 	}
 
 	void AudioRuntime::Step(const CFrame &Listener) {
 		if (!State || State->ShutDown || State->PlaybackHeld) return;
 		runtime_detail::MeasureWork(runtime_detail::WorkPhase::AudioReconcile, [&] { State->Reconcile(); });
 		const auto Service = State->MixService.lock();
-		const auto TargetGains = Service ? Service->CaptureEffectiveGains() : Impl::UnityGains;
+		auto TargetGains = Service ? Service->CaptureEffectiveGains() : Impl::UnityGains;
+		for (std::size_t Index = 0; Index < TargetGains.size(); ++Index) TargetGains[Index] *= State->ProfileGains[Index];
 		if (!State->Backend || !State->Backend->IsAvailable() || State->ActiveVoiceCount() == 0) {
+			State->LastMixOpportunity.reset();
+			State->ObservedStepSeconds = 0;
 			State->AppliedGains = TargetGains;
 			State->Metrics.ActiveVoices = State->ActiveVoiceCount();
 			if (State->Backend) State->Metrics.Backend = State->Backend->GetMetrics();
 			return;
 		}
+		// A presentation cap or a blocking swapchain can space main-thread pumps
+		// farther apart than the normal 21ms queue. Retain the low-latency default,
+		// adapting only to observed wall cadence, with fixed work/storage ceilings.
+		constexpr std::size_t MaximumAdaptiveFrames = 8192;
+		const auto Now = std::chrono::steady_clock::now();
+		if (State->LastMixOpportunity) {
+			const auto Elapsed = std::chrono::duration<double>(Now - *State->LastMixOpportunity).count();
+			State->ObservedStepSeconds = std::max(std::min(Elapsed, 0.2), State->ObservedStepSeconds * 0.98);
+		}
+		State->LastMixOpportunity = Now;
+		const auto RequestedFrames = static_cast<std::size_t>(std::ceil(
+			State->ObservedStepSeconds * State->Backend->GetSampleRate() * 1.25));
+		const auto QueueTarget = std::clamp(RequestedFrames, TargetQueuedFrames, MaximumAdaptiveFrames - MixBlockFrames);
+		const auto BlockLimit = std::max(MaximumBlocksPerStep, (QueueTarget + MixBlockFrames - 1) / MixBlockFrames);
 		auto QueuedFrames = State->Backend->GetQueuedFrames();
-		for (std::size_t Block = 0; Block < MaximumBlocksPerStep && QueuedFrames < TargetQueuedFrames; ++Block) {
+		for (std::size_t Block = 0; Block < BlockLimit && QueuedFrames < QueueTarget; ++Block) {
 			State->Mix(Listener, TargetGains);
 			if (!State->Backend->Submit(State->MixBuffer)) {
 				State->FailVoices();

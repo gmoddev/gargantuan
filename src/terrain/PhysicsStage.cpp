@@ -72,6 +72,7 @@ namespace gargantuan::terrain {
 			Result.Shape = {PhysicsShapeKind::StaticTriangleMesh, glm::vec3{1.0f}, std::move(Mesh)};
 			Result.Anchored = true;
 			Result.CanTouch = false;
+			Result.RequiresTerrainQuery = true;
 			return Result;
 		}
 	}
@@ -215,7 +216,7 @@ namespace gargantuan::terrain {
 		if (!Grid.IsValid() || (State->InstalledGrid && *State->InstalledGrid != Grid))
 			return std::unexpected(EditStatus::InvalidInput);
 		if (Chunks.size() > State->Limits.MaxCohortChunks)
-			return std::unexpected(EditStatus::LimitExceeded);
+			return std::unexpected(EditStatus::CollisionFootprintExceeded);
 
 		try {
 			std::set<ChunkKey> Seen;
@@ -237,11 +238,12 @@ namespace gargantuan::terrain {
 				const auto MeshBytes = Chunk.Collision.Positions.size() * sizeof(glm::vec3) +
 					Chunk.Collision.Indices.size() * sizeof(std::uint32_t);
 				if (MeshBytes > State->Limits.MaxCandidateBytes - Bytes)
-					return std::unexpected(EditStatus::LimitExceeded);
+					return std::unexpected(EditStatus::CollisionPreparedBytesExceeded);
 				Bytes += MeshBytes;
 			}
-			if (State->Chunks.size() - RemovalCount + AdditionCount > State->Limits.MaxLiveChunks ||
-				AdditionCount > std::numeric_limits<std::uint64_t>::max() - State->NextResourceRevision)
+			if (State->Chunks.size() - RemovalCount + AdditionCount > State->Limits.MaxLiveChunks)
+				return std::unexpected(EditStatus::CollisionChunksExceeded);
+			if (AdditionCount > std::numeric_limits<std::uint64_t>::max() - State->NextResourceRevision)
 				return std::unexpected(EditStatus::LimitExceeded);
 
 			std::unique_ptr<StagedPublication> Handle = std::make_unique<Impl::Transaction>(State);

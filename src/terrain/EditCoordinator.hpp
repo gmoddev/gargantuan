@@ -31,6 +31,19 @@ namespace gargantuan::terrain {
         PublicationDenied,
         Unavailable,
         ReopenCapacityExceeded,
+        OutstandingEditsExceeded,
+        AffectedChunksExceeded,
+        ActiveChunksExceeded,
+        CohortGeometryBytesExceeded,
+        ResidentGeometryBytesExceeded,
+        RenderBytesExceeded,
+        RenderChunksExceeded,
+        FieldBytesExceeded,
+        FieldEntriesExceeded,
+        PreparedFieldBytesExceeded,
+        CollisionFootprintExceeded,
+        CollisionPreparedBytesExceeded,
+        CollisionChunksExceeded,
     };
 
     struct EditReceipt {

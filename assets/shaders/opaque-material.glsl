@@ -11,6 +11,7 @@ layout(location = 7) flat in vec4 FragmentMaterialFlags;
 layout(location = 8) flat in vec4 FragmentEmissiveOcclusion;
 layout(location = 9) flat in vec4 FragmentMaterialControls;
 layout(location = 10) flat in vec4 FragmentColorSamplerModes;
+layout(location = 11) flat in vec4 FragmentTextureProjection;
 
 layout(location = 0) out vec4 OutputColor;
 
@@ -100,8 +101,57 @@ vec3 SafeDirection(vec3 Value, vec3 Fallback) {
     return LengthSquared > 1e-12 && !isinf(LengthSquared) ? Value * inversesqrt(LengthSquared) : Fallback;
 }
 
+vec3 ProjectionWeights() {
+    vec3 Weight = abs(SafeDirection(FragmentNormal, vec3(0, 1, 0)));
+    Weight *= Weight;
+    Weight *= Weight;
+    return Weight / max(Weight.x + Weight.y + Weight.z, 1e-8);
+}
+
+vec3 ProjectionSigns() {
+    return mix(vec3(-1.0), vec3(1.0), greaterThanEqual(FragmentNormal, vec3(0.0)));
+}
+
+vec2 ProjectionUV(int Axis) {
+    vec3 Point = WorldPosition.xyz * FragmentTextureProjection.x;
+    vec3 Signs = ProjectionSigns();
+    if (Axis == 0) return vec2(Point.y, Point.z * Signs.x);
+    if (Axis == 1) return vec2(Point.x, -Point.z * Signs.y);
+    return vec2(Point.x, Point.y * Signs.z);
+}
+
+vec4 SampleMaterialMap(sampler2D Map) {
+    if (FragmentTextureProjection.x <= 0.0) return texture(Map, FragmentUV);
+    vec3 Weight = ProjectionWeights();
+    return texture(Map, ProjectionUV(0)) * Weight.x + texture(Map, ProjectionUV(1)) * Weight.y +
+        texture(Map, ProjectionUV(2)) * Weight.z;
+}
+
+vec4 SampleMaterialColor(sampler2D Map, bool NativeSrgb, int WrapMode, int FilterMode) {
+    if (FragmentTextureProjection.x <= 0.0) return SampleLinearColor(Map, FragmentUV, NativeSrgb, WrapMode, FilterMode);
+    vec3 Weight = ProjectionWeights();
+    return SampleLinearColor(Map, ProjectionUV(0), NativeSrgb, WrapMode, FilterMode) * Weight.x +
+        SampleLinearColor(Map, ProjectionUV(1), NativeSrgb, WrapMode, FilterMode) * Weight.y +
+        SampleLinearColor(Map, ProjectionUV(2), NativeSrgb, WrapMode, FilterMode) * Weight.z;
+}
+
 vec3 MaterialNormal(vec3 Normal) {
     if (FragmentMaterialFlags.z > 0.5) {
+        if (FragmentTextureProjection.x > 0.0) {
+            vec3 Weight = ProjectionWeights();
+            vec3 Signs = ProjectionSigns();
+            vec3 X = texture(NormalTexture, ProjectionUV(0)).xyz * 2.0 - 1.0;
+            vec3 Y = texture(NormalTexture, ProjectionUV(1)).xyz * 2.0 - 1.0;
+            vec3 Z = texture(NormalTexture, ProjectionUV(2)).xyz * 2.0 - 1.0;
+            X.xy *= FragmentMaterialControls.x;
+            Y.xy *= FragmentMaterialControls.x;
+            Z.xy *= FragmentMaterialControls.x;
+            vec3 DeltaX = vec3((X.z - 1.0) * Signs.x, X.x, X.y * Signs.x);
+            vec3 DeltaY = vec3(Y.x, (Y.z - 1.0) * Signs.y, -Y.y * Signs.y);
+            vec3 DeltaZ = vec3(Z.x, Z.y * Signs.z, (Z.z - 1.0) * Signs.z);
+            Normal = SafeDirection(Normal + DeltaX * Weight.x + DeltaY * Weight.y + DeltaZ * Weight.z, Normal);
+            return gl_FrontFacing ? Normal : -Normal;
+        }
         vec3 Tangent = FragmentTangent.xyz - Normal * dot(Normal, FragmentTangent.xyz);
         if (dot(Tangent, Tangent) > 1e-12 && !isinf(dot(Tangent, Tangent))) {
             Tangent = normalize(Tangent);
@@ -199,7 +249,7 @@ void main() {
     bool Physical = FragmentMaterialFlags.x > 0.5;
     vec4 baseColor = FragmentColor;
     if (FragmentMaterialFlags.y > 0.5) {
-        baseColor *= Physical ? SampleLinearColor(BaseColorTexture, FragmentUV, FragmentMaterialControls.z > 0.5,
+        baseColor *= Physical ? SampleMaterialColor(BaseColorTexture, FragmentMaterialControls.z > 0.5,
             int(FragmentColorSamplerModes.x), int(FragmentColorSamplerModes.z)) : texture(BaseColorTexture, FragmentUV);
     }
     if (FragmentMaterialValues.y == 1.0 && baseColor.a < FragmentMaterialValues.x) discard;
@@ -215,18 +265,18 @@ void main() {
         float Metallic = FragmentMaterialValues.z;
         float Roughness = FragmentMaterialValues.w;
         if (FragmentMaterialFlags.x > 1.5) {
-            vec2 RoughnessMetallic = texture(MetallicRoughnessTexture, FragmentUV).gb;
+            vec2 RoughnessMetallic = SampleMaterialMap(MetallicRoughnessTexture).gb;
             Metallic *= RoughnessMetallic.y;
             Roughness *= RoughnessMetallic.x;
         }
         vec3 Base = clamp(baseColor.rgb, 0.0, 1.0);
         float Occlusion = FragmentEmissiveOcclusion.w > 0.0 ?
-            mix(1.0, texture(OcclusionTexture, FragmentUV).r, FragmentEmissiveOcclusion.w) : 1.0;
+            mix(1.0, SampleMaterialMap(OcclusionTexture).r, FragmentEmissiveOcclusion.w) : 1.0;
         color = EvaluateEnvironment(Base, Normal, View, Metallic, Roughness) * Occlusion;
         color += Sun * EvaluateDirect(Base, Normal, Light, View, Metallic, Roughness);
         color += EvaluateLocalLights(Base, Normal, View, Metallic, Roughness, true);
         vec3 Emissive = FragmentEmissiveOcclusion.rgb;
-        if (FragmentMaterialControls.y > 0.5) Emissive *= SampleLinearColor(EmissiveTexture, FragmentUV,
+        if (FragmentMaterialControls.y > 0.5) Emissive *= SampleMaterialColor(EmissiveTexture,
             FragmentMaterialControls.w > 0.5, int(FragmentColorSamplerModes.y), int(FragmentColorSamplerModes.w)).rgb;
         color += Emissive;
     } else {

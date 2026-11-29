@@ -3,12 +3,13 @@ title: Creator reference
 description: Public creator reference for Creator reference.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 ## Classes and services
 
 - [ActionMap](./classes/actionmap.md) — Service
 - [Animator](./classes/animator.md) — Class
+- [ApplicationService](./classes/applicationservice.md) — Service
 - [AssetService](./classes/assetservice.md) — Service
 - [Attachment](./classes/attachment.md) — Class
 - [AttachmentMesh](./classes/attachmentmesh.md) — Class
@@ -68,6 +69,7 @@ Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Loca
 - [Script](./classes/script.md) — Class
 - [ScrollingFrame](./classes/scrollingframe.md) — Class
 - [ServiceProvider](./classes/serviceprovider.md) — Class
+- [SessionService](./classes/sessionservice.md) — Service
 - [Sky](./classes/sky.md) — Class
 - [SoftBodyAttachment](./classes/softbodyattachment.md) — Class
 - [SoftBodyMaterial](./classes/softbodymaterial.md) — Class
@@ -89,6 +91,7 @@ Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Loca
 - [WeldConstraint](./classes/weldconstraint.md) — Class
 - [Workspace](./classes/workspace.md) — Service
 - [WorldRoot](./classes/worldroot.md) — Class
+- [WorldSaveService](./classes/worldsaveservice.md) — Service
 
 ## Native datatypes and libraries
 

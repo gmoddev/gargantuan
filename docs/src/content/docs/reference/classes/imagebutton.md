@@ -3,7 +3,7 @@ title: ImageButton
 description: Public creator reference for ImageButton.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 A focusable image control with pointer and keyboard activation
 

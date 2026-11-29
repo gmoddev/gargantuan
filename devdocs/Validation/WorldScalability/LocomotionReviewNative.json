@@ -1,0 +1,177 @@
+{
+  "PolicySHA256": "351b83a7560c8e0e49af171e5998d6df50dade78e694cd9e31bf3848765745f1",
+  "Scope": "Candidate Luau policy injected into pinned b054 runtime; actual Terrain, Part stairs and named-domain BlockGrid traversal. Not a compiled candidate Engine or multiplayer qualification.",
+  "Passed": true,
+  "Engine": "b054ecfbf377796e03556078b82a2aadab9717ee",
+  "Directory": "C:\\Groundwork\\Validation\\Walking-Review-e84d996a",
+  "Diagnostics": [
+    {
+      "Sequence": 1,
+      "TimestampMilliseconds": 1795914182068,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session is running"
+    },
+    {
+      "Sequence": 2,
+      "TimestampMilliseconds": 1795914182069,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork slope regression.InteractionService.DefaultInteractionRuntime] completed"
+    },
+    {
+      "Sequence": 3,
+      "TimestampMilliseconds": 1795914182662,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Before jump\tfalse\t1.995\ttrue\tVector3(16, 0, 0)"
+    },
+    {
+      "Sequence": 4,
+      "TimestampMilliseconds": 1795914182662,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] After jump\t2.82833\tfalse\tVector3(0, 50, 0)"
+    },
+    {
+      "Sequence": 5,
+      "TimestampMilliseconds": 1795914182663,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Before jump\ttrue\t1.995\ttrue\tVector3(23.999996, 3.2424927e-05, 1.769911e-05)"
+    },
+    {
+      "Sequence": 6,
+      "TimestampMilliseconds": 1795914182663,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] After jump\t2.82833\tfalse\tVector3(0, 50, 0)"
+    },
+    {
+      "Sequence": 7,
+      "TimestampMilliseconds": 1795914182673,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tTerrain downhill\t30\tVector3(-16.429688, -4.919898, 0.0051817587)\t16.5317\tsupported ticks\t30"
+    },
+    {
+      "Sequence": 8,
+      "TimestampMilliseconds": 1795914182677,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tTerrain downhill\t60\tVector3(-16.050583, -4.780162, 1.0057502e-05)\t17.258\tsupported ticks\t29"
+    },
+    {
+      "Sequence": 9,
+      "TimestampMilliseconds": 1795914182681,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tTerrain downhill\t120\tVector3(-16.019707, -4.796584, 0)\t16.463\tsupported ticks\t24"
+    },
+    {
+      "Sequence": 10,
+      "TimestampMilliseconds": 1795914182740,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs uphill\t30\tVector3(13.937782, 2.4988334, 0)\t16\tsupported ticks\t30"
+    },
+    {
+      "Sequence": 11,
+      "TimestampMilliseconds": 1795914182741,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs downhill\t30\tVector3(-16.157055, -2.4988334, 0)\t17.5105\tsupported ticks\t25"
+    },
+    {
+      "Sequence": 12,
+      "TimestampMilliseconds": 1795914182743,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs uphill\t60\tVector3(13.0040455, 1.9999998, 0)\t16\tsupported ticks\t56"
+    },
+    {
+      "Sequence": 13,
+      "TimestampMilliseconds": 1795914182743,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs downhill\t60\tVector3(-16.00034, -1.9999998, 0)\t16.0107\tsupported ticks\t48"
+    },
+    {
+      "Sequence": 14,
+      "TimestampMilliseconds": 1795914182746,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs uphill\t120\tVector3(13.183304, 2.0753753, 0)\t16\tsupported ticks\t111"
+    },
+    {
+      "Sequence": 15,
+      "TimestampMilliseconds": 1795914182747,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tPart stairs downhill\t120\tVector3(-15.9931345, -2.0753753, 0)\t16.0046\tsupported ticks\t90"
+    },
+    {
+      "Sequence": 16,
+      "TimestampMilliseconds": 1795914182749,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tBlockGrid named-domain step\t30\tVector3(15.422522, 0.49999976, 0)\t16\tsupported ticks\t30"
+    },
+    {
+      "Sequence": 17,
+      "TimestampMilliseconds": 1795914182751,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tBlockGrid named-domain step\t60\tVector3(15.219952, 0.49999976, 0)\t16\tsupported ticks\t60"
+    },
+    {
+      "Sequence": 18,
+      "TimestampMilliseconds": 1795914182753,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview]\tBlockGrid named-domain step\t120\tVector3(15.374836, 0.49999976, 0)\t16\tsupported ticks\t115"
+    },
+    {
+      "Sequence": 19,
+      "TimestampMilliseconds": 1795914182753,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:LocomotionReview] EXTRA_PASS"
+    },
+    {
+      "Sequence": 20,
+      "TimestampMilliseconds": 1795914182755,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Stock uphill m/s\t31.0162"
+    },
+    {
+      "Sequence": 21,
+      "TimestampMilliseconds": 1795914182755,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t30\t14.0512\t4.21462"
+    },
+    {
+      "Sequence": 22,
+      "TimestampMilliseconds": 1795914182755,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t60\t14.3311\t4.29882"
+    },
+    {
+      "Sequence": 23,
+      "TimestampMilliseconds": 1795914182755,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] Fixed rate / horizontal / rise\t120\t15.0372\t4.5112"
+    },
+    {
+      "Sequence": 24,
+      "TimestampMilliseconds": 1795914182755,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Groundwork:Walking] SLOPE_PASS"
+    }
+  ]
+}

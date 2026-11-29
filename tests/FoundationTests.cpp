@@ -58,6 +58,7 @@
 #include "../src/runtime/PreparedPropertyCommit.hpp"
 #include "../src/serialization/JsonCodec.hpp"
 #include "../src/terrain/PhysicsStage.hpp"
+#include "../src/terrain/TerrainMutation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -95,6 +96,11 @@ namespace gargantuan {
 			World.InitializeTerrainRuntime(RuntimeMode::Offline);
 			// The fixture stages a synthetic cohort in the runtime-owned, mutable provider.
 			return const_cast<terrain::PhysicsStage *>(World.GetTerrainPhysics());
+		}
+		static void PollTerrain(WorldRoot &World) { World.PollTerrainWork(); }
+		static bool IsTerrainTicketCanceled(const WorldRoot &World, std::uint64_t Ticket) {
+			const auto Receipt = World.GetTerrainTicket(Ticket);
+			return Receipt && Receipt->Status == "Canceled";
 		}
 	};
 }
@@ -481,6 +487,60 @@ namespace {
 			Check(Replaced.Succeeded() && Replaced.Instance == LegacyPart && !Replaced.TerrainInstance,
 				"retired terrain body no longer participates in the semantic hit");
 		} else Check(false, "provider admits a terrain chunk retirement");
+		World->Destroy();
+	}
+
+	void TestTerrainGatewayOutstandingEditLimit() {
+		using namespace gargantuan;
+		auto World = std::make_shared<DataModel>();
+		auto Space = std::static_pointer_cast<Workspace>(World->GetService("Workspace"));
+		auto TerrainValue = Space->GetTerrain();
+		Check(WorldRootTestAccess::AttachTerrainQueryFixture(*Space) != nullptr,
+			"terrain gateway admission fixture starts the native edit runtime");
+		MutationGateway Gateway;
+		const auto Security = ScriptSecurityContext::ServerRuntime();
+		const auto ProjectRevision = World->GetAuthoritativeRevision();
+		const auto FieldRevision = TerrainValue->GetField().GetRevision();
+		const terrain::SamplePoint Point{2, 2, 2};
+		const auto Before = TerrainValue->GetField().Read(Point);
+		std::shared_ptr<Instance> Root = World;
+		const auto Source = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		auto Payload = std::make_shared<terrain::TerrainMutation>();
+		Payload->ExpectedRevision = FieldRevision;
+		Payload->Request = std::vector<terrain::SampleWrite>{{Point, {-730, 3}}};
+		const SubmitTerrainEditCommand Command{TerrainValue->GetObjectId(), World->GetObjectId(), Payload};
+		std::vector<std::uint64_t> Tickets;
+		// Worker preparation may finish; only main-thread polling can install or
+		// retire a pending edit. Do not poll before the fifth actual gateway call.
+		for (int Index = 0; Index < 4; ++Index) {
+			const auto Accepted = Gateway.Apply(Command, Security);
+			Check(Accepted.Succeeded() && Accepted.TerrainTicket.has_value(),
+				"four terrain gateway submissions are admitted before polling");
+			if (Accepted.TerrainTicket) Tickets.push_back(*Accepted.TerrainTicket);
+		}
+		const auto Denied = Gateway.Apply(Command, Security);
+		Check(Tickets.size() == 4 && Denied.Status == MutationStatus::ResourceLimit && !Denied.TerrainTicket &&
+			Denied.Message.find("Resource=OutstandingEdits") != std::string::npos &&
+			Denied.Message.find("The terrain outstanding edit limit is full. Wait for an earlier edit to finish.") != std::string::npos,
+			"fifth terrain edit keeps ResourceLimit compatibility and concrete diagnostics without inventing a ticket");
+		Check(World->GetAuthoritativeRevision() == ProjectRevision && TerrainValue->GetField().GetRevision() == FieldRevision &&
+			TerrainValue->GetField().Read(Point) == Before &&
+			InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root) == Source,
+			"synchronous terrain admission denial preserves accepted revisions and authored source");
+		for (const auto Ticket : Tickets)
+			Check(Gateway.Apply(CancelTerrainEditCommand{TerrainValue->GetObjectId(), World->GetObjectId(), Ticket}, Security).Succeeded(),
+				"accepted terrain admission fixture tickets cancel through the gateway");
+		const auto AllCanceled = [&] {
+			return std::ranges::all_of(Tickets, [&](auto Ticket) { return WorldRootTestAccess::IsTerrainTicketCanceled(*Space, Ticket); });
+		};
+		const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+		while (!AllCanceled() && std::chrono::steady_clock::now() < Deadline) {
+			WorldRootTestAccess::PollTerrain(*Space);
+			if (!AllCanceled()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		}
+		Check(AllCanceled() && TerrainValue->GetField().GetRevision() == FieldRevision &&
+			TerrainValue->GetField().Read(Point) == Before && World->GetAuthoritativeRevision() == ProjectRevision,
+			"canceled pending gateway edits retire deterministically without committing field or project revisions");
 		World->Destroy();
 	}
 
@@ -9389,6 +9449,7 @@ int main() {
 	TestRuntimeWorkAccounting();
 	TestTerrainWorkspaceOwnership();
 	TestTerrainColliderQueryProjection();
+	TestTerrainGatewayOutstandingEditLimit();
 	TestTerrainRuntimeLuau();
 	TestHierarchyAndDestruction();
 	TestServiceProviderSemantics();

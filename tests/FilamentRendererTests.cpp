@@ -228,6 +228,10 @@ namespace {
 		Metrics = Renderer.GetLastMetrics();
 		Check(Metrics.ResidentMeshes == 0 && Metrics.ResidentTextures == 0 && Metrics.RenderableObjects == 0,
 			"removal retires entities before their meshes and textures");
+		auto Compact=std::make_shared<RenderPublication>(*Initial); Compact->Id=7;
+		Compact->MeshCreates.front().Indices.reset();
+		Compact->MeshCreates.front().Indices16=std::make_shared<const std::vector<std::uint16_t>>(Indices->begin(),Indices->end());
+		Check(Renderer.Capture(Compact)==Before,"Filament 16-bit index upload preserves exact rendered pixels");
 	}
 
 	void TestInvalidConstructionCleanup() {

@@ -257,6 +257,7 @@ namespace gargantuan {
 	const DataModel::ServiceDefinitions &DataModel::GetServiceDefinitions() const {
 		if (ApplicationGraph) {
 			static const ServiceDefinitions Application{
+				{"AudioMixService", SchemaId::FromNativeName("Engine", "AudioMixService")},
 				{"RunService", SchemaId::FromNativeName("Engine", "RunService")},
 				{"SessionService", SchemaId::FromNativeName("Engine", "SessionService")},
 				{"WorldSaveService", SchemaId::FromNativeName("Engine", "WorldSaveService")},

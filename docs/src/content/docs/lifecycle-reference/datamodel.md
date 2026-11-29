@@ -1,9 +1,9 @@
 ---
-title: DataModel lifecycle candidate
-description: Candidate-only reference for DataModel.
+title: DataModel lifecycle reference
+description: Generated lifecycle reference for DataModel.
 ---
 
-Source `61f8520d782ea2810f168fa38d3b28027aff7a89`. Qualified unreleased lifecycle candidate.
+Declaration source: `WORKTREE`. Check host capabilities and distribution qualification.
 
 Class that provides the root hierachy and services
 
@@ -17,6 +17,57 @@ Project-local durable SourceId of the standalone client entry. Empty uses direct
 {
   "Name": "ApplicationEntry",
   "Description": "Project-local durable SourceId of the standalone client entry. Empty uses direct startup.",
+  "Type": "t.String",
+  "Unmodified": "std::string()",
+  "Serializable": true,
+  "Replicated": false,
+  "AuthoringOnly": true,
+  "Category": "Application"
+}
+```
+
+## DataModel.WorldCompatibleBaselines
+
+JSON array of at most 16 exact predecessor world fingerprints explicitly declared compatible by the creator. This declares data compatibility; it does not transform world records.
+
+```json
+{
+  "Name": "WorldCompatibleBaselines",
+  "Description": "JSON array of at most 16 exact predecessor world fingerprints explicitly declared compatible by the creator. This declares data compatibility; it does not transform world records.",
+  "Type": "t.String",
+  "Unmodified": "std::string()",
+  "Serializable": true,
+  "Replicated": false,
+  "AuthoringOnly": true,
+  "Category": "Application"
+}
+```
+
+## DataModel.WorldDataVersion
+
+Creator-owned persistent world data format. Set with WorldGeneratorVersion to declare compatibility across package updates; empty retains strict legacy fingerprint matching.
+
+```json
+{
+  "Name": "WorldDataVersion",
+  "Description": "Creator-owned persistent world data format. Set with WorldGeneratorVersion to declare compatibility across package updates; empty retains strict legacy fingerprint matching.",
+  "Type": "t.String",
+  "Unmodified": "std::string()",
+  "Serializable": true,
+  "Replicated": false,
+  "AuthoringOnly": true,
+  "Category": "Application"
+}
+```
+
+## DataModel.WorldGeneratorVersion
+
+Creator-owned persistent baseline and generator contract. Change when existing world records cannot safely replay over a new generator or baseline.
+
+```json
+{
+  "Name": "WorldGeneratorVersion",
+  "Description": "Creator-owned persistent baseline and generator contract. Change when existing world records cannot safely replay over a new generator or baseline.",
   "Type": "t.String",
   "Unmodified": "std::string()",
   "Serializable": true,

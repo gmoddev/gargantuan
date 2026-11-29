@@ -70,7 +70,9 @@ def VerifyPair(Fixture, Packager, PlayerRuntime, ServerRuntime, Directory, WithT
     Run([Fixture, "--write-terrain-session-project" if WithTerrain else "--write-session-project", Project], Directory)
     Settings = Project / ".gargantuan"
     WriteJson(Settings / "runtime-distribution.json", {"Version": 1, "SessionIdentity": uuid4().hex})
-    WriteJson(Settings / "package-audience.json", {"Version": 1, "SharedAssets": []})
+    Audience = Settings / "package-audience.json"
+    if not Audience.exists():
+        WriteJson(Audience, {"Version": 1, "SharedAssets": []})
     Configuration = "Development" if WithTerrain else "Release"
     Server, ServerMetadata = Build(Packager, Project, ServerRuntime, "DedicatedServer", Directory, Configuration)
     Player, PlayerMetadata = Build(Packager, Project, PlayerRuntime, "DistributedPlayer", Directory, Configuration)

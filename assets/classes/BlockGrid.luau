@@ -5,7 +5,7 @@ const function Native(Signature: string, Description: string, Edit: boolean?)
 end
 const Rotation = '{ Up: string, Front: string }'
 const Block = '{ Definition: string, Orientation: ' .. Rotation .. ' }'
-const Definition = '{ Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }'
+const Definition = '{ Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }'
 const Bounds = '{ Min: Vector3, MaxExclusive: Vector3 }'
 const Filter = '{ Definitions: {string}?, Where: { Channel: string, Equals: boolean | number }? }'
 const Packed = '{ Size: Vector3, Bindings: {[string]: string}, Palette: {' .. Block .. '}, Cells: buffer }'
@@ -20,7 +20,7 @@ return c({
 			overrideRead = "GetSpatialRegion", overrideWrite = "SetSpatialRegion", serializable = true, replicated = true,
 			materializationDependency = "Hard", category = "World", description = "Optional independent spatial domain. Without an assignment the grid uses its enclosing world."},
 		CellSize = {type = t.Float, unmodified = "1.0f", overrideRead = "GetCellSize", overrideWrite = "SetCellSize",
-			serializable = true, replicated = true, category = "Grid", description = "Uniform world units per cell. Choose 0.5, 1, or 2 while empty."},
+			serializable = true, replicated = true, category = "Grid", description = "Uniform world units per cell. Choose 0.5, 1, 2, 3, or 4 while empty."},
 		CFrame = {type = t.CFrame, unmodified = "gargantuan::CFrame()", overrideRead = "GetCFrame", overrideWrite = "SetCFrame",
 			serializable = true, replicated = true, category = "Transform", editorHint = "CFrameComponents", description = "Rigid grid-local to world transform."},
 		Visible = {type = t.Bool, unmodified = "true", overrideRead = "GetVisible", overrideWrite = "SetVisible",
@@ -59,6 +59,7 @@ return c({
 		FindActive = Native("(self: BlockGrid, Channel: string, Bounds: " .. Bounds .. ") -> " .. Cursor, "Traverses nondefault members of an indexed channel."),
 		IsRegionAvailable = Native("(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> boolean", "Reports whether every cell in a half-open local region has installed content, including verified air."),
 		CellToWorld = Native("(self: BlockGrid, Cell: Vector3) -> Vector3", "Returns the world position of a cell center."),
+		GetCollisionInfo = Native("(self: BlockGrid) -> { Available: boolean, Ready: boolean, ReservedPieces: number, PreparedProviders: number, InstalledProviders: number, WorldReservedPieces: number, MaximumProviders: number, MaximumWorldPieces: number }", "Observes current native collision reservations and preparation without advancing publication. Piece and provider counts differ for grouped static cuboids; these are diagnostics, not future edit admission guarantees."),
 		WorldToCell = Native("(self: BlockGrid, Position: Vector3) -> Vector3", "Returns the local cell containing the world point."),
 		Raycast = Native("(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: " .. Block .. ", Position: Vector3, Normal: Vector3, Revision: string }?", "Returns the closest exact current cell hit on the world segment."),
 	},

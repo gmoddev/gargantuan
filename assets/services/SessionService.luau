@@ -17,9 +17,9 @@ return c({
 	},
 	methods = {
 		Host = { asLuau = true, description = "Opens an enrolled multiplayer Server and joins it as a player.",
-			luauSignature = '(self: SessionService, Options: {SaveId: string?, MaxPlayers: number?, Discovery: ("LAN" | "Node")?}?) -> ' .. Operation },
+			luauSignature = '(self: SessionService, Options: {SaveId: string?, MaxPlayers: number?, Discovery: ("LAN" | "Node" | "Steam")?}?) -> ' .. Operation },
 		FindServers = { asLuau = true, description = "Lists current sessions supplied by the native launcher for the selected source.",
-			luauSignature = '(self: SessionService, Source: "LAN" | "Node", Cursor: string?) -> ' .. OperationType("{Items: {{Id: string, Name: string}}, NextCursor: string?}") },
+			luauSignature = '(self: SessionService, Source: "LAN" | "Node" | "Steam", Cursor: string?) -> ' .. OperationType("{Items: {{Id: string, Name: string}}, NextCursor: string?}") },
 		Reconnect = { asLuau = true, description = "Starts a fresh connection to the last remote session after leaving or disconnecting.",
 			luauSignature = "(self: SessionService) -> " .. Operation },
 		GetSession = { asLuau = true, description = "Returns a session snapshot.", luauSignature = "(self: SessionService) -> " .. Info },

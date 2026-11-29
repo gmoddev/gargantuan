@@ -556,13 +556,14 @@ namespace gargantuan::host {
 		}
 		const bool SpatialContent = Payload->SpatialContent;
 		const bool NetworkTerrain = SpatialContent ? !Payload->WorkspaceTerrainManifest.empty() : !Payload->TerrainArtifacts.empty();
+		const bool AuthenticatedSpatial = SpatialContent && Managed && HostConfiguration.AdmissionProvider;
 		if (SpatialContent && (Payload->Inspection.Target != RuntimeDistributionTarget::DedicatedServer || !BindEndpoint ||
-			!network::IsLoopbackTransportEndpoint(*BindEndpoint) || HostConfiguration.ReliableService)) {
-			std::cerr << "[Spatial:Package] Packaged spatial sessions require a dedicated Server and a loopback endpoint.\n";
+			(!network::IsLoopbackTransportEndpoint(*BindEndpoint) && !AuthenticatedSpatial) || HostConfiguration.ReliableService)) {
+			std::cerr << "[Spatial:Package] Spatial sessions require a dedicated Server and either loopback or authenticated native-server identity.\n";
 			return 7;
 		}
-		if (NetworkTerrain && (Payload->Inspection.Configuration != PackageConfiguration::Development || !BindEndpoint ||
-			!network::IsLoopbackTransportEndpoint(*BindEndpoint) || HostConfiguration.ReliableService)) {
+		if (NetworkTerrain && (HostConfiguration.ReliableService || (!AuthenticatedSpatial &&
+			(Payload->Inspection.Configuration != PackageConfiguration::Development || !BindEndpoint || !network::IsLoopbackTransportEndpoint(*BindEndpoint))))) {
 			std::cerr << "[Terrain:Network] Terrain delivery currently requires a loopback Development package and standard reliable service.\n";
 			return 7;
 		}
@@ -643,9 +644,19 @@ namespace gargantuan::host {
 			if (PrivateControl && PrivateControl->GetWorldSlot()) {
 				const auto &Slot = *PrivateControl->GetWorldSlot();
 				const auto &Profile = PrivateControl->GetProfile();
-				if (application_template::WorldBaseline(*Payload) != Slot.Baseline) return 28;
+				if (!application_template::MatchesWorldBaseline(*Payload, Slot.Baseline)) return 28;
 				Writer = std::make_unique<WorldWriter>(Profile, *ProjectId::Parse(Slot.SaveId));
-				auto Storage = MakeDurableLocalPersistenceProvider({.Path = Profile / (Slot.SaveId + ".sqlite"),
+				auto CatalogStorage = MakeDurableLocalPersistenceProvider({.Path = Profile / "world-catalog.sqlite",
+					.ProfileId = Payload->Inspection.Identity.ToString(), .CreateIfMissing = false});
+				WorldSelectionReader Selection(std::make_unique<WorldCatalog>(CatalogStorage, World,
+					application_template::WorldBaseline(*Payload), WorldCatalog::SlotProvider{},
+					application_template::CompatibleWorldBaselines(Payload->ProjectJson)), Slot);
+				const auto SelectionDeadline = PersistenceClock::now() + PersistenceRuntime::MaximumDeadline;
+				while (!Selection.Poll()) {
+					if (PersistenceClock::now() >= SelectionDeadline) return 28;
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+				auto Storage = MakeDurableLocalPersistenceProvider({.Path = Profile / (GetWorldStorageId(Slot) + ".sqlite"),
 					.ProfileId = Payload->Inspection.Identity.ToString() + "/" + Slot.WorldId, .CreateIfMissing = false, .RecordWorldWrites = true});
 				if (!Storage) throw std::runtime_error("[Lifecycle:Storage] Private writer is unavailable");
 				const auto Open = Storage->Execute({.Store = "WorldAdmission", .Key = "Profile",

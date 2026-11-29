@@ -116,6 +116,12 @@ them in scope rather than silently selecting one source.
 
 ## Current architecture routing
 
+- [Optional creator platform candidate](../../devdocs/CurrentArchitecture/CreatorPlatformProvider.md)
+  records real SDK-backed lobby/content operations and trusted session admission boundaries.
+
+- [Native player settings candidate](../../devdocs/CurrentArchitecture/NativePlayerSettings.md)
+  records host-owned display/pacing/audio configuration and explicit qualification limits.
+
 - [Terrain Foundation 1 development implementation](../../devdocs/CurrentArchitecture/TerrainFoundation1.md)
   describes world-owned terrain, private active metadata, and development
   qualification boundaries. [Terrain ownership decision](../adr/TerrainFoundation1.md).

@@ -13,6 +13,7 @@
 #include "runtime/WorldWriter.hpp"
 #include "runtime/RuntimeWorkTrace.hpp"
 #include "gargantuan/Engine.hpp"
+#include "gargantuan/audio/AudioRuntime.hpp"
 #include "gargantuan/persistence/LocalPersistenceProvider.hpp"
 #include "gargantuan/services/WorldSaveService.hpp"
 #include "gargantuan/services/InputService.hpp"
@@ -89,13 +90,23 @@ namespace gargantuan::host {
 		auto *Graphics = dynamic_cast<SDLRenderer *>(&Device);
 		std::unique_ptr<HeadlessRenderer> Surface;
 		std::shared_ptr<SimulationTimeline> Clock;
+		std::shared_ptr<PlayerSimulationCadence> SimulationCadence;
 		std::unique_ptr<WorldWriter> Writer;
+		std::unique_ptr<WorldSelectionReader> SelectedSlot;
 		std::unique_ptr<Engine> Session;
 		std::shared_ptr<DataModel> PreparingWorld;
 		std::unique_ptr<Engine> PreparingSession;
 		std::shared_ptr<DataModel> ClientSources;
 		std::unique_ptr<network::GameSession> Connection;
+		std::shared_ptr<PlatformOperation> HostedLobbyOperation;
 		std::uint64_t HandshakeTick = 0;
+		auto NextHandshake = std::chrono::steady_clock::time_point{};
+		const auto StepHandshake = [&] {
+			const auto Now = std::chrono::steady_clock::now();
+			if (Now < NextHandshake) return;
+			NextHandshake = Now + PlayerSimulationCadence::Interval;
+			Connection->Step(++HandshakeTick);
+		};
 		std::unique_ptr<PrivateServerProcess> OwnedServer, RetiringServer;
 		bool ChangingHold = false, LostControl = false;
 		bool AwaitingOwnerReady = false;
@@ -104,10 +115,16 @@ namespace gargantuan::host {
 		std::shared_future<std::shared_ptr<PrivateServerSnapshot>> PrivatePackageReady;
 		PackageCancellationToken PackageCopy;
 		const auto StopConnection = [&] {
+			if (HostedLobbyOperation) {
+				HostedLobbyOperation->CancelRequested = true;
+				(void)App.Platform.Submit(PlatformAction::LeaveLobby);
+				HostedLobbyOperation.reset();
+			}
 			if (Connection) Connection->Stop();
 			Connection.reset();
 			ClientSources.reset();
 			HandshakeTick = 0;
+			NextHandshake = {};
 		};
 		std::shared_ptr<PersistenceHandle> StorageAdmission;
 		bool Draining = false;
@@ -142,6 +159,7 @@ namespace gargantuan::host {
 			StorageAdmission.reset();
 			PreparingWorld.reset();
 			if (!Session) Writer.reset();
+			SelectedSlot.reset();
 			if (!Session) { Surface.reset(); Clock.reset(); }
 			return std::exchange(StartDrainStatus, PersistenceStatus::Ok);
 		};
@@ -156,6 +174,9 @@ namespace gargantuan::host {
 			if (const auto Command = App.Gui.SynchronizeTextInput(true)) Platform.Apply(*Command);
 		};
 		auto Last = std::chrono::steady_clock::now();
+		auto LastOpportunity = Last;
+		auto NextPresentation = Last;
+		std::uint32_t PreviousCap = 0;
 		std::cout << "[Lifecycle:Player] Application entry registered its title\n";
 		int ExitCode = SessionSmoke ? 8 : 0;
 		auto ServerCloseStatus = PersistenceStatus::Ok;
@@ -166,6 +187,9 @@ namespace gargantuan::host {
 #endif
 		for (std::uint64_t Frame = 0;; ++Frame) {
 			const auto Started = std::chrono::steady_clock::now();
+			PlayerFrameTiming FrameTiming;
+			FrameTiming.FrameIntervalNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(Started - LastOpportunity).count());
+			LastOpportunity = Started;
 #if defined(GARGANTUAN_WORK_TRACE)
 			runtime_detail::HostWorkTrace::Frame TraceFrame(Trace, Started, PreviousFrame, Frame);
 			PreviousFrame = Started;
@@ -289,7 +313,11 @@ namespace gargantuan::host {
 			if (Session && (LostControl || (OwnedServer && OwnedServer->Exited() && !App.Sessions.IsLeaving()) ||
 				((!OwnedServer || (!App.Sessions.IsLeaving() && !OwnedServer->IsClosing())) && Connection && (Connection->GetStatus() == network::GameSessionStatus::Failed ||
 					Connection->GetStatus() == network::GameSessionStatus::Closed)))) {
-				if (Connection) std::clog << "[Lifecycle:Connection] Connection retired: " << Connection->GetFailure() << std::endl;
+				if (Connection) {
+					const auto Reason = Connection->GetFailureReason();
+					std::clog << "[Lifecycle:Connection] Connection retired: DisconnectReason="
+						<< (Reason ? static_cast<unsigned>(*Reason) : 255u) << std::endl;
+				}
 				if (OwnedServer) OwnedServer->WithdrawListing();
 				ReleaseGameplayInput();
 				LostControl = ChangingHold = false;
@@ -317,7 +345,7 @@ namespace gargantuan::host {
 					if (Private && !PrivateServer) throw SessionAdmissionFailure::UnsupportedTopology;
 					if (Hosting && (!PrivateServer->Invitations || Package.Inspection.Audience != PackageAudience::DistributedPlayer))
 						throw SessionAdmissionFailure::UnsupportedTopology;
-					if (Joining && (Private || PinnedLaunch || Directory) && (Package.SpatialContent || Terrain))
+					if (Joining && (Private || PinnedLaunch || Directory) && Terrain && !Package.SpatialContent)
 						throw SessionAdmissionFailure::UnsupportedTopology;
 					if (Joining && Package.SpatialContent && Package.Inspection.Audience != PackageAudience::DistributedPlayer)
 						throw SessionAdmissionFailure::UnsupportedTopology;
@@ -337,13 +365,26 @@ namespace gargantuan::host {
 						}
 						if (Hosting) {
 							(void)Connection->Poll();
-							Connection->Step(++HandshakeTick);
+							StepHandshake();
 							if (Connection->GetStatus() != network::GameSessionStatus::Ready) throw SessionAdmissionFailure::Disconnected;
-							if (!OwnedServer->OwnerReady()) return false;
-							OwnedServer->PublishGuests(*PrivateServer->Invitations, Package.Inspection.Identity.ToString(), PrivateServer->Manifest);
+							if (OwnedServer->GetListingId().empty()) {
+								if (!OwnedServer->OwnerReady()) return false;
+								OwnedServer->PublishGuests(*PrivateServer->Invitations, Package.Inspection.Identity.ToString(), PrivateServer->Manifest,
+									std::string(App.Sessions.GetHostDiscoverySource()));
+							}
+							if (App.Sessions.GetHostDiscoverySource() == "Steam") {
+								if (!HostedLobbyOperation) HostedLobbyOperation = App.Platform.Submit(PlatformAction::CreateLobby,
+									{.Name = Package.Inspection.DisplayName, .SessionId = OwnedServer->GetListingId(), .Capacity = App.Sessions.HostCapacity()});
+								if (!HostedLobbyOperation->Result) return false;
+								if (!HostedLobbyOperation->Result->Succeeded()) {
+									std::clog << "[Platform:Hosting] " << HostedLobbyOperation->Result->Code << '\n';
+									throw SessionAdmissionFailure::Unavailable;
+								}
+							}
 							AwaitingOwnerReady = false;
 						}
 						Session = std::move(PreparingSession);
+						Clock->SetHeld(SimulationTimeline::Hold::Gameplay, false);
 						PendingGameplayResize.reset();
 						Session->ProcessService->Alive = true;
 						break;
@@ -376,6 +417,8 @@ namespace gargantuan::host {
 								const auto &Grant = Private ? PrivateGrant : Selected ? Selected : Admission;
 								const auto Endpoint = Private || Selected ? std::optional(Grant->Endpoint) : ParseEndpoint(App.Sessions.GetJoinAddress());
 								if (!Endpoint) throw SessionAdmissionFailure::InvalidOptions;
+								if (Package.SpatialContent && !network::IsLoopbackTransportEndpoint(*Endpoint) && (!Grant || !Grant->ServerKey))
+									throw SessionAdmissionFailure::NotAuthorized;
 								if (!Private && PinnedLaunch) {
 									if (!Admission || App.Sessions.InvitationExpired() || Endpoint->Host != Admission->Endpoint.Host || Endpoint->Port != Admission->Endpoint.Port)
 										throw SessionAdmissionFailure::NotAuthorized;
@@ -393,9 +436,11 @@ namespace gargantuan::host {
 								}
 							}
 							(void)Connection->Poll();
-							Connection->Step(++HandshakeTick);
+							StepHandshake();
 							if (Connection->GetStatus() == network::GameSessionStatus::Failed) {
-								std::clog << "[Lifecycle:Connection] Admission failed: " << Connection->GetFailure() << '\n';
+								const auto Reason = Connection->GetFailureReason();
+								std::clog << "[Lifecycle:Connection] Admission failed: DisconnectReason="
+									<< (Reason ? static_cast<unsigned>(*Reason) : 255u) << '\n';
 								if (Connection->GetFailureReason() == network::DisconnectReason::AuthenticationFailure)
 									throw SessionAdmissionFailure::NotAuthorized;
 								throw SessionAdmissionFailure::Disconnected;
@@ -420,15 +465,19 @@ namespace gargantuan::host {
 						if (const auto *Slot = App.Sessions.GetStartingSlot(); Slot && !Joining) {
 							Writer = std::make_unique<WorldWriter>(Profile(),
 								*ProjectId::Parse(Slot->SaveId));
+							SelectedSlot = std::make_unique<WorldSelectionReader>(App.Sessions.GetCatalogReader(), *Slot);
 							auto Service = std::dynamic_pointer_cast<WorldSaveService>(PreparingWorld->GetService("WorldSaveService"));
 							Service->BindSlot(*Slot);
 						}
 						return false;
 					}
+					if (SelectedSlot && !SelectedSlot->Poll()) return false;
 					const auto Mode = Device.GetCapabilities().Graphical ? HeadlessRenderer::PublicationMode::DeferredGpuPresentation
 						: HeadlessRenderer::PublicationMode::SemanticOnly;
 					auto NewSurface = std::make_unique<HeadlessRenderer>(Vector2(Width, Height), Mode);
 					auto NewClock = std::make_shared<SimulationTimeline>();
+					NewClock->SetHeld(SimulationTimeline::Hold::Gameplay, true);
+					auto NewCadence = std::make_shared<PlayerSimulationCadence>(NewClock->Now());
 					EngineProviderConfiguration Providers;
 					Providers.AudioEnabled = Graphics != nullptr;
 					Providers.AudioOutput = App.GetAudioOutput();
@@ -439,7 +488,7 @@ namespace gargantuan::host {
 					Providers.AdmitSpatialContent = Joining && Package.SpatialContent;
 					if (const auto *Slot = App.Sessions.GetStartingSlot(); Slot && !Joining) {
 						Providers.Persistence = MakeDurableLocalPersistenceProvider({
-							.Path = Profile() / (Slot->SaveId + ".sqlite"),
+							.Path = Profile() / (GetWorldStorageId(*Slot) + ".sqlite"),
 							.ProfileId = Package.Inspection.Identity.ToString() + "/" + Slot->WorldId, .CreateIfMissing = false, .RecordWorldWrites = true});
 						if (!Providers.Persistence) throw std::runtime_error("[Lifecycle:Storage] World writer unavailable");
 					}
@@ -448,9 +497,10 @@ namespace gargantuan::host {
 					if (const auto Storage = NewSession->Script->GetPersistenceRuntime()) Storage->TrackSessionWrites();
 					if (!Joining && App.Sessions.GetStartingSlot()) StorageAdmission = NewSession->Script->GetPersistenceRuntime()->Submit({
 						.Store = "WorldAdmission", .Key = "Profile"});
-					NewSession->SetDevelopmentClock([NewClock] { return NewClock->Now(); });
+					NewSession->SetDevelopmentClock([NewCadence] { return NewCadence->Now(); });
 					Surface = std::move(NewSurface);
 					Clock = std::move(NewClock);
+					SimulationCadence = std::move(NewCadence);
 					PreparingSession = std::move(NewSession);
 					PreparingWorld.reset();
 					return false;
@@ -472,6 +522,7 @@ namespace gargantuan::host {
 							StopConnection();
 							Session.reset();
 							Writer.reset();
+							SelectedSlot.reset();
 							Surface.reset();
 							Clock.reset();
 							AppPublisher.RequestFullResync();
@@ -483,6 +534,7 @@ namespace gargantuan::host {
 					Session.reset();
 					OwnedServer.reset();
 					Writer.reset();
+					SelectedSlot.reset();
 					Surface.reset();
 					Clock.reset();
 					AppPublisher.RequestFullResync();
@@ -522,7 +574,7 @@ namespace gargantuan::host {
 			if (!App.Sessions.IsLeaving()) Draining = false;
 			if (App.GameplayInputReleasePending) ReleaseGameplayInput();
 			if (App.QuitRequested) continue;
-			RenderPublicationPtr Gameplay;
+			std::vector<RenderPublicationPtr> GameplayFrames;
 			App.FlushPresentation();
 			if (Session && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
 				if (PendingGameplayResize) {
@@ -535,9 +587,20 @@ namespace gargantuan::host {
 						Connection->GetStatus() == network::GameSessionStatus::Failed);
 				};
 				if (!Closed()) {
-					if (SessionSmoke && Connection && App.GameplayInputEnabled) SmokeProbe.SubmitMovement(*Session);
-					Session->Step();
-					if (Connection) Connection->Step(Session->GetSimulationTick());
+					if (App.Settings && Session->Audio) {
+						const auto Settings = App.Settings->GetSettings();
+						Session->Audio->SetProfileGains(Settings.MasterVolume, Settings.GameplayMusicVolume, Settings.EffectsVolume);
+					}
+					const auto SimulationStarted = std::chrono::steady_clock::now();
+					for (unsigned Step = 0; Step < 4 && SimulationCadence->Consume(Clock->Now()) && !Closed(); ++Step) {
+						if (SessionSmoke && Connection && App.GameplayInputEnabled) SmokeProbe.SubmitMovement(*Session);
+						Session->Step();
+						++FrameTiming.SimulationSteps;
+						if (auto Publication = Surface->TakeLastPublication()) GameplayFrames.push_back(std::move(Publication));
+						if (Connection) Connection->Step(Session->GetSimulationTick());
+						if (!Session->ProcessService->Alive) break;
+					}
+					FrameTiming.SimulationNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - SimulationStarted).count());
 					if (SessionSmoke && Connection && SmokeProbe.Completed(*Session, *Connection, !Graphics))
 						Session->ProcessService->MarkExit(0);
 				}
@@ -553,7 +616,6 @@ namespace gargantuan::host {
 					App.Sessions.RetireDisconnected(App);
 					continue;
 				}
-				Gameplay = Surface->TakeLastPublication();
 				if (!Session->ProcessService->Alive) {
 					ExitCode = Session->ProcessService->ExitCode;
 					App.QuitRequested = true;
@@ -563,23 +625,56 @@ namespace gargantuan::host {
 				if (Session->Content) Session->Content->Step(false);
 				if (const auto Storage = Session->Script->GetPersistenceRuntime()) Storage->Pump();
 			}
-			if (Gameplay && Gameplay->FullResync) AppPublisher.RequestFullResync();
+			if (std::ranges::any_of(GameplayFrames, [](const auto &Value) { return Value->FullResync; })) AppPublisher.RequestFullResync();
 			if (const auto Command = App.Gui.SynchronizeTextInput()) Platform.Apply(*Command);
 			App.Gui.Publish(AppPublisher);
 			const auto AppFrame = AppPublisher.PublishPresentation(Width, Height);
 			const auto Submitted = Graphics ? Graphics->GetSubmittedFrames() : 0;
-			Device.Draw(Display.Compose(Gameplay, *AppFrame, Session != nullptr));
+			const auto Settings = App.Settings ? App.Settings->GetSettings() : PlayerSettings{};
+			if (Graphics) Graphics->SetPlayerGraphicsSettings(Settings);
+			const auto Cap = Settings.FrameRateLimit;
+			if (Cap != PreviousCap) { NextPresentation = Started; PreviousCap = Cap; }
+			const auto BeforeDraw = std::chrono::steady_clock::now();
+			const bool Present = Cap == 0 || BeforeDraw >= NextPresentation;
+			if (Present && Cap != 0) NextPresentation = NextPresentationDeadline(NextPresentation, BeforeDraw, Cap);
+			// Every delta is consumed. Only the final current publication requests
+			// a swapchain image, so low FPS never discards intervening world edits.
+			if (GameplayFrames.empty()) GameplayFrames.push_back(nullptr);
+			auto AppIncrement = *AppFrame;
+			for (std::size_t Index = 0; Index < GameplayFrames.size(); ++Index) {
+				auto Publication = Display.Compose(GameplayFrames[Index], AppIncrement, Session != nullptr, Settings);
+				if (Graphics) Graphics->Draw(std::move(Publication), Present && Index + 1 == GameplayFrames.size());
+				else Device.Draw(std::move(Publication));
+				AppIncrement.FullResync = AppIncrement.UiChanged = false;
+				AppIncrement.TextureCreates.clear(); AppIncrement.TextureUpdates.clear(); AppIncrement.TextureRemoves.clear();
+				AppIncrement.Viewports.reset();
+			}
+			if (Graphics) FrameTiming.PresentationWaitNanoseconds = Graphics->GetMetrics().LastPresentationWaitNanoseconds;
 			const auto Receipt = App.Gui.GetApplicationFrame();
 			if ((!Graphics || Graphics->GetSubmittedFrames() != Submitted) && App.Gui.AcknowledgeApplicationFrame(Receipt)) {
 				if (Receipt != Displayed) DisplayedSince = SDL_GetTicksNS();
 				Displayed = Receipt;
 			}
-			const auto Deadline = Started + std::chrono::microseconds(16'667);
+			const auto BeforeWait = std::chrono::steady_clock::now();
+			// VSync owns its own pacing. Explicit caps share host opportunities
+			// with a 60Hz simulation deadline instead of imposing a second 60Hz
+			// sleep after every presented frame.
+			auto Deadline = BeforeWait;
+			if (Cap != 0) Deadline = NextPresentation;
+			else if (!Graphics) Deadline = Started + PlayerSimulationCadence::Interval;
+			if (Session && SimulationCadence && Clock && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
+				const auto SimulationDeadline = BeforeWait + std::max(PlayerSimulationCadence::Clock::duration::zero(), SimulationCadence->Deadline() - Clock->Now());
+				if (Cap != 0 || !Graphics) Deadline = std::min(Deadline, SimulationDeadline);
+			}
+			FrameTiming.CpuWorkNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(BeforeWait - Started).count());
+			FrameTiming.CpuWorkNanoseconds -= std::min(FrameTiming.CpuWorkNanoseconds, FrameTiming.PresentationWaitNanoseconds);
 #if defined(GARGANTUAN_WORK_TRACE)
 			TraceFrame.SetDeadline(Deadline, std::chrono::steady_clock::now());
 			runtime_detail::WorkScope Pacing(runtime_detail::WorkPhase::HostFramePacing);
 #endif
 			std::this_thread::sleep_until(Deadline);
+			FrameTiming.PacingWaitNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - BeforeWait).count());
+			if (App.Settings) App.Settings->Timing = FrameTiming;
 		}
 #if defined(GARGANTUAN_WORK_TRACE)
 		Trace.Write();

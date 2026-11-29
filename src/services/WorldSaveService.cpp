@@ -26,10 +26,16 @@ namespace gargantuan {
 	int WorldSaveService::List(lua_State *L, Instance *Receiver) {
 		return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::List);
 	}
+	int WorldSaveService::ListDeleted(lua_State *L, Instance *Receiver) { return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::ListDeleted); }
 	int WorldSaveService::Create(lua_State *L, Instance *Receiver) {
 		return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::Create);
 	}
 	int WorldSaveService::ResolveCreate(lua_State *L, Instance *Receiver) {
 		return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::Resolve);
 	}
+	int WorldSaveService::Rename(lua_State *L, Instance *Receiver) { return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::Rename); }
+	int WorldSaveService::Delete(lua_State *L, Instance *Receiver) { return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::Delete); }
+	int WorldSaveService::Restore(lua_State *L, Instance *Receiver) { return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::Restore); }
+	int WorldSaveService::UpdateMetadata(lua_State *L, Instance *Receiver) { return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::UpdateMetadata); }
+	int WorldSaveService::AdoptCompatibility(lua_State *L, Instance *Receiver) { return ApplicationSession::RequestCatalog(L, Receiver, WorldCatalogAction::AdoptCompatibility); }
 }

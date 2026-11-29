@@ -1223,7 +1223,7 @@ namespace gargantuan {
 				Config.Path = Directory / "catalog.sqlite";
 				Storage.Catalog = MakeDurableLocalPersistenceProvider(Config);
 				Storage.Open = [Directory, Identity = ProjectValue.Identity.ToString()](const WorldSlot &Slot, bool Create) {
-					return MakeDurableLocalPersistenceProvider({.Path = Directory / (Slot.SaveId + ".sqlite"),
+					return MakeDurableLocalPersistenceProvider({.Path = Directory / (GetWorldStorageId(Slot) + ".sqlite"),
 						.ProfileId = Identity + "/" + Slot.WorldId, .CreateIfMissing = Create, .RecordWorldWrites = true});
 				};
 			}
@@ -2437,8 +2437,10 @@ namespace gargantuan {
 						const auto Hash = [](const std::string &Bytes) {
 							return AssetContentId::Hash(std::span(reinterpret_cast<const std::uint8_t *>(Bytes.data()), Bytes.size())).ToString();
 						};
-						Storage.Baseline = Hash(Snapshot->Contents) + "/" + Hash(Snapshot->Assets.CatalogJson) +
-							"/" + Hash(ActivePreRunSource.value_or(""));
+						Storage.Baseline = application_template::DeclaredWorldBaseline(CurrentProject->Identity, Snapshot->Contents,
+							ActivePreRunSource.value_or("")).value_or(Hash(Snapshot->Contents) + "/" + Hash(Snapshot->Assets.CatalogJson) +
+							"/" + Hash(ActivePreRunSource.value_or("")));
+						Storage.CompatibleBaselines = application_template::CompatibleWorldBaselines(Snapshot->Contents);
 						auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
 						NewPlaySession = std::make_unique<PlaySession>(Id, Snapshot->Revision, Width, Height,
 							std::move(Template), Assets->CaptureRuntimeAssets(), AudioEnabled, Open, std::move(Storage));
@@ -4063,7 +4065,8 @@ namespace gargantuan {
 				}
 				if (Define) {
 					if (HasRevisionConflict()) return Fail("RevisionConflict","The project changed before the definition edit");
-					if (!HasOnlyFields(parameters, {"Scope","Object","Definition","Shape","Color","Material","Mesh","Collision","Revision","ExpectedRevision","TransactionId"}) ||
+					if (!HasOnlyFields(parameters, {"Scope","Object","Definition","Shape","Color","Material","Mesh","Collision",
+						"TopMaterial","BottomMaterial","SideMaterial","FaceMaterials","FaceUV","Revision","ExpectedRevision","TransactionId"}) ||
 						!parameters.contains("Definition") || !parameters["Definition"].is_string() ||
 						!parameters.contains("Revision") || !parameters["Revision"].is_string() ||
 						!parameters.contains("Shape") || !parameters["Shape"].is_string() ||
@@ -4076,15 +4079,59 @@ namespace gargantuan {
 					Spec.Key = parameters["Definition"].get<std::string>();
 					Spec.Geometry = static_cast<blockgrid::Shape>(Found - Shapes.begin());
 					auto Assets=std::make_shared<blockgrid::AssetBinding>();
+					const auto ParseRole=[](const Json &Value)->std::optional<std::string> {
+						if (!Value.is_string()) return std::nullopt;
+						std::string_view Text=Value.get_ref<const std::string&>();
+						if (Text.starts_with("asset://")) Text.remove_prefix(8);
+						const auto Id=AssetId::Parse(Text);
+						return Id?std::optional(Id->ToString()):std::nullopt;
+					};
 					for (const auto& [Name,Slot]:std::array{std::pair{"Material",&Assets->Material},
 						std::pair{"Mesh",&Assets->Mesh},std::pair{"Collision",&Assets->Collision}}) {
 						if (!parameters.contains(Name)) continue;
 						const auto& Value=parameters[Name];
-						const auto Ref=Value.is_string()?AssetReference::Parse(Value.get_ref<const std::string&>()):std::nullopt;
-						if (!Ref || !Ref->ProjectAsset) return Fail("InvalidGridRequest","Choose a project catalog asset for "+std::string(Name));
-						*Slot=Ref->ProjectAsset->ToString();
+						const auto Ref=ParseRole(Value);
+						if (!Ref) return Fail("InvalidGridRequest","Choose a project catalog asset for "+std::string(Name));
+						*Slot=*Ref;
 					}
-					if (!Assets->Mesh.empty() || !Assets->Material.empty() || !Assets->Collision.empty()) Spec.Assets=Assets;
+					constexpr std::array<std::string_view,6> FaceNames{"Right","Left","Top","Bottom","Back","Front"};
+					for (const auto Name : {"TopMaterial","BottomMaterial","SideMaterial"}) {
+						if (!parameters.contains(Name)) continue;
+						const auto Ref=ParseRole(parameters[Name]);
+						if (!Ref) return Fail("InvalidGridRequest","Choose a project catalog material for "+std::string(Name));
+						for (unsigned Face=0;Face<6;++Face)
+							if ((Face==2 && Name==std::string_view("TopMaterial")) || (Face==3 && Name==std::string_view("BottomMaterial")) ||
+								(Face!=2 && Face!=3 && Name==std::string_view("SideMaterial"))) Assets->FaceMaterials[Face]=*Ref;
+					}
+					for (const auto Name : {"FaceMaterials","FaceUV"}) {
+						if (!parameters.contains(Name)) continue;
+						const auto &Faces=parameters[Name];
+						if (!Faces.is_object() || !HasOnlyFields(Faces,{"Right","Left","Top","Bottom","Back","Front"}))
+							return Fail("MalformedRequest","Face settings require at most six named local faces");
+						for (const auto &[FaceName,Value] : Faces.items()) {
+							const auto Face=static_cast<unsigned>(std::ranges::find(FaceNames,std::string_view(FaceName))-FaceNames.begin());
+							if (Name==std::string_view("FaceMaterials")) {
+								const auto Ref=ParseRole(Value);
+								if (!Ref) return Fail("InvalidGridRequest","Choose a project catalog material for "+FaceName);
+								Assets->FaceMaterials[Face]=*Ref;
+							} else {
+								if (!Value.is_object() || !HasOnlyFields(Value,{"QuarterTurns","Scale"})) return Fail("MalformedRequest","Unknown face UV field");
+								if (Value.contains("QuarterTurns")) {
+									const auto &Turns=Value["QuarterTurns"];
+									if (!Turns.is_number() || !std::isfinite(Turns.get<double>()) || Turns.get<double>()<0 ||
+										Turns.get<double>()>3 || std::trunc(Turns.get<double>())!=Turns.get<double>()) return Fail("InvalidGridRequest","Face QuarterTurns must be an integer from 0 through 3");
+									Assets->FaceUV[Face].QuarterTurns=static_cast<std::uint8_t>(Turns.get<double>());
+								}
+								if (Value.contains("Scale")) {
+									const auto &Scale=Value["Scale"];
+									if (!Scale.is_number() || !std::isfinite(Scale.get<double>()) || Scale.get<double>()<1.0/16 || Scale.get<double>()>16)
+										return Fail("InvalidGridRequest","Face Scale must be finite from 1/16 through 16");
+									Assets->FaceUV[Face].Scale=static_cast<float>(Scale.get<double>());
+								}
+							}
+						}
+					}
+					if (!Assets->Mesh.empty() || !Assets->Material.empty() || !Assets->Collision.empty() || Assets->HasFaceOverrides()) Spec.Assets=Assets;
 					if (Spec.Geometry==blockgrid::Shape::Mesh) Spec.CanCollide=!Assets->Collision.empty();
 					for (unsigned Index = 0; Index < 3; ++Index) {
 						const auto &Channel = parameters["Color"][Index];

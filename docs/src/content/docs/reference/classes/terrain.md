@@ -3,7 +3,7 @@ title: Terrain
 description: Public creator reference for Terrain.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 The protected volumetric terrain of the Workspace.
 
@@ -87,10 +87,10 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### Terrain.GetEditStatus
 
-Returns the pending or terminal receipt of a recent edit ticket.
+Returns the pending or terminal receipt of a recent edit ticket. Capacity denials retain Status LimitExceeded and may include a Resource category and Diagnostic explaining field, render or collision admission.
 
 ```text
-(self: Terrain, Ticket: string) -> { Status: string, Revision: string?, CollisionReady: boolean }?
+(self: Terrain, Ticket: string) -> { Status: string, Revision: string?, CollisionReady: boolean, Diagnostic: string?, Resource: string? }?
 ```
 
 ```json

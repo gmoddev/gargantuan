@@ -832,6 +832,8 @@ namespace gargantuan {
 				if (!IsFinite(Request.Origin) || !IsFinite(Request.Direction) || !std::isfinite(Distance) ||
 					Distance < MinimumRaycastDistance || Distance > MaximumRaycastDistance ||
 					Request.Filter.Bodies.size() > MaximumRaycastFilterBodies ||
+					Request.Filter.Providers.size() > MaximumRaycastFilterBodies || !std::ranges::is_sorted(Request.Filter.Providers) ||
+					!std::ranges::is_sorted(Request.Filter.Bodies) ||
 					Request.Filter.CollisionGroup > MaximumPhysicsCollisionGroup) {
 					Result.Status = PhysicsOperationStatus::InvalidDescription;
 					Result.Message = "Physics raycast request is invalid or exceeds a query bound";
@@ -873,9 +875,12 @@ namespace gargantuan {
 					const auto *Record = Context->Self->FindBody(*Owner);
 					if (!Record || !Record->Description.CanQuery.value_or(Record->Description.CanCollide) ||
 						(Record->Description.RequiresBlockGridQuery && !Context->Filter->IncludeBlockGrids) ||
+						(Record->Description.RequiresTerrainQuery && !Context->Filter->IncludeTerrain) ||
 						!PhysicsCanCollide(Context->Filter->CollisionGroup, Context->Filter->CollisionMask,
 							Record->Description.CollisionGroup, Record->Description.CollisionMask)) return 1.0f;
-					const bool Listed = std::binary_search(
+					const bool Listed = (Record->Description.QueryProvider && std::binary_search(
+						Context->Filter->Providers.begin(), Context->Filter->Providers.end(), Record->Description.QueryProvider)) ||
+						(Record->Description.RequiresTerrainQuery && Context->Filter->TerrainListed) || std::binary_search(
 						Context->Filter->Bodies.begin(), Context->Filter->Bodies.end(), *Owner
 					);
 					const bool Accepted = Context->Filter->Type == PhysicsQueryFilterType::Include ? Listed : !Listed;

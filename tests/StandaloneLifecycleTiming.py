@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import statistics
 import subprocess
 import tempfile
 import time
@@ -67,8 +68,9 @@ task.defer(function()
         LongestStart = math.max(LongestStart, Active - Started)
         LongestLeave = math.max(LongestLeave, os.clock() - Active)
         if Cycle == 10 or Cycle == 50 or Cycle == 100 then
+            task.wait(0.5)
             print("[Lifecycle:Settled] " .. Cycle)
-            task.wait(0.4)
+            task.wait(1.2)
         end
     end
     Watch:Disconnect()
@@ -95,12 +97,14 @@ def Usage(Process):
     return dict(WorkingSet=Data.WorkingSet, PrivateBytes=Data.Private, Handles=Handles.value)
 
 
-def Observe(Player, Directory, Application, Headless):
+def Observe(Player, Directory, Application, Headless, SettledCycles=(10, 50, 100)):
     Log = Directory / "timing.log"
-    Args = [Player, "--profile-root", Directory, "--max-frames", "3600" if Application else "210"]
+    TimeoutSeconds = 45 + max(SettledCycles) * 0.5 if Application else 30
+    Args = [Player, "--profile-root", Directory, "--max-frames", str(int(TimeoutSeconds * 120)) if Application else "210"]
     if Headless:
         Args.append("--headless")
     Settled = {}
+    Sampling = {}
     ReadySeconds = None
     Started = time.monotonic()
     with Log.open("wb") as Stream, subprocess.Popen(Args, cwd=Directory, env=ManagedEnvironment(),
@@ -110,10 +114,20 @@ def Observe(Player, Directory, Application, Headless):
                 Output = Log.read_text(errors="replace")
                 if ReadySeconds is None and "[Lifecycle:Ready] " in Output:
                     ReadySeconds = round(time.monotonic() - Started, 3)
-                for Cycle in (10, 50, 100):
-                    if Cycle not in Settled and f"[Lifecycle:Settled] {Cycle}\n" in Output:
-                        Settled[Cycle] = Usage(Process)
-                if time.monotonic() - Started > 105:
+                for Cycle in SettledCycles:
+                    if Cycle in Settled or f"[Lifecycle:Settled] {Cycle}\n" not in Output:
+                        continue
+                    Now = time.monotonic()
+                    Samples = Sampling.setdefault(Cycle, [])
+                    if not Samples or Now - Samples[-1][0] >= 0.1:
+                        Samples.append((Now, Usage(Process)))
+                    if len(Samples) == 7:
+                        Settled[Cycle] = {Key: statistics.median(Row[1][Key] for Row in Samples)
+                                          for Key in Samples[0][1]}
+                        Settled[Cycle]["Samples"] = len(Samples)
+                        Settled[Cycle]["PrivateBytesRange"] = [min(Row[1]["PrivateBytes"] for Row in Samples),
+                                                               max(Row[1]["PrivateBytes"] for Row in Samples)]
+                if time.monotonic() - Started > TimeoutSeconds:
                     raise TimeoutError("Paired Player did not finish")
                 time.sleep(0.05)
         finally:
@@ -129,7 +143,7 @@ def Observe(Player, Directory, Application, Headless):
                              Output, re.MULTILINE)
     Needed = {"Gameplay", "Presentation", "Held", "Title"} if Application else {"Gameplay"}
     if Process.returncode or ReadySeconds is None or set(Metrics) != Needed or (Application and
-            (set(Settled) != {10, 50, 100} or len(Transitions) != 1)):
+            (set(Settled) != set(SettledCycles) or len(Transitions) != 1)):
         raise RuntimeError(f"Incomplete timing run: exit={Process.returncode}, ready={ReadySeconds}, "
                            f"metrics={sorted(Metrics)}, settled={sorted(Settled)}, transitions={len(Transitions)}\n"
                            + Output[-1200:])
@@ -137,6 +151,11 @@ def Observe(Player, Directory, Application, Headless):
                   ElapsedSeconds=round(time.monotonic()-Started, 3))
     if Application:
         Result["MaximumTransitionMilliseconds"] = dict(zip(("FrameInterval", "Start", "Leave"), map(float, Transitions[0])))
+        Result["ResourceGrowth"] = [{"FromCycle": Before, "ToCycle": After,
+            "PrivateBytes": Settled[After]["PrivateBytes"] - Settled[Before]["PrivateBytes"],
+            "BytesPerReplacement": (Settled[After]["PrivateBytes"] - Settled[Before]["PrivateBytes"]) / (After - Before),
+            "Handles": Settled[After]["Handles"] - Settled[Before]["Handles"]}
+            for Before, After in zip(SettledCycles, SettledCycles[1:])]
     return Result
 
 
@@ -145,6 +164,8 @@ def Main():
     for Name in ("project", "packager", "runtime", "output"):
         Parser.add_argument("--" + Name, type=lambda Value: Path(Value).resolve(), required=True)
     Parser.add_argument("--only", choices=("Application", "Direct"))
+    Parser.add_argument("--replacements", type=int, choices=(100, 250, 500), default=100)
+    Parser.add_argument("--headless-only", action="store_true")
     Options = Parser.parse_args()
     if os.name != "nt":
         Parser.error("The installed Player resource observer requires Windows")
@@ -159,7 +180,11 @@ def Main():
         App = next(Row for Row in Scene["Children"] if Row["Name"] == "Application")
         Game = next(Row for Row in Scene["Children"] if Row["Name"] == "GameScripts")
         Game["Children"][0]["Properties"]["Source"]["String"] = World
-        App["Children"][0]["Properties"]["Source"]["String"] = Menu
+        SettledCycles = (10, 50, 100) + ((250,) if Options.replacements >= 250 else ()) + ((500,) if Options.replacements == 500 else ())
+        MenuSource = Menu.replace("for Cycle = 1, 100 do", f"for Cycle = 1, {Options.replacements} do")
+        MenuSource = MenuSource.replace("if Cycle == 10 or Cycle == 50 or Cycle == 100 then",
+            "if " + " or ".join(f"Cycle == {Cycle}" for Cycle in SettledCycles) + " then")
+        App["Children"][0]["Properties"]["Source"]["String"] = MenuSource
         for Name in ("Application", "Direct"):
             if Options.only and Name != Options.only:
                 continue
@@ -174,9 +199,9 @@ def Main():
             Player = Package / "GargantuanPlayer.exe"
             Results[Name] = dict(PlayerSha256=hashlib.sha256(Player.read_bytes()).hexdigest(),
                                  PackageBytes=sum(P.stat().st_size for P in Package.rglob("*") if P.is_file()))
-            for Mode in ("Headless", "Window"):
+            for Mode in (("Headless",) if Options.headless_only else ("Headless", "Window")):
                 print("[Lifecycle:Timing] Observing " + Name + " " + Mode, flush=True)
-                Results[Name][Mode] = [Observe(Player, Root, Name == "Application", Mode == "Headless") for _ in range(2)]
+                Results[Name][Mode] = [Observe(Player, Root, Name == "Application", Mode == "Headless", SettledCycles) for _ in range(2)]
     with Options.output.open("x", encoding="utf-8") as Output:
         json.dump(Results, Output, indent=2)
 

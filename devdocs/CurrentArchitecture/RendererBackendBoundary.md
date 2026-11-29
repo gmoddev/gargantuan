@@ -57,6 +57,13 @@ The publisher retains incremental state for one live WorldRoot, its spatial acti
 
 ## SDL backend ownership
 
+The [native player settings candidate](NativePlayerSettings.md) layers closed
+local light/shadow budgets and camera distance onto the existing copied standalone
+presentation frame. Authored worlds and publications remain immutable. A private
+SDL frame-context switch suppresses legacy/cascade/spot shadow passes and binds
+initialized fallbacks under Off. Quality changes invalidate only renderer-owned
+shadow caches; no geometry/material mapping or spatial representation is changed.
+
 The explicit `SDLRenderer` public entry point uses an incomplete private
 implementation. Its public header contains no SDL include or handle. Backend
 helpers live under `src/render/sdl/`:

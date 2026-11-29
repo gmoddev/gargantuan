@@ -191,6 +191,9 @@ def Value(Expression: str) -> object:
 
 def SignatureText(Expression: str, Constants: dict[str, str]) -> str:
     """Read strings, references and concatenation in declarative type signatures."""
+    LongString = re.fullmatch(r"\[(=*)\[(.*)\]\1\]", Expression, re.S)
+    if LongString:
+        return LongString[2]
     Parts = []
     Token = r"""\s*("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[A-Za-z_]\w*)\s*"""
     while True:
@@ -216,7 +219,10 @@ def SignatureText(Expression: str, Constants: dict[str, str]) -> str:
 
 def MethodFields(Body: str, Helper: dict[str, str], Constants: dict[str, str]) -> dict[str, str]:
     if Body.startswith("{"):
-        return Fields(Body)
+        Result = Fields(Body)
+        if "luauSignature" in Result:
+            Result["luauSignature"] = json.dumps(SignatureText(Result["luauSignature"], Constants))
+        return Result
     if not Helper or not Body.startswith("Native(") or not Body.endswith(")"):
         raise ValueError(f"Unsupported method declaration: {Body[:100]}")
     Args = SplitExpressions(Body[7:-1])

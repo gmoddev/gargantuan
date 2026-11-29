@@ -36,10 +36,10 @@ namespace {
 			if (Node->GetName() == Name) return std::dynamic_pointer_cast<BlockGrid>(Node);
 		return {};
 	}
-	std::shared_ptr<BlockGrid> Seed(std::shared_ptr<Instance> Parent, std::string Name, std::uint16_t Material) {
+	std::shared_ptr<BlockGrid> Seed(std::shared_ptr<Instance> Parent, std::string Name, std::uint16_t Material, float Unit = 2) {
 		auto Grid = std::make_shared<BlockGrid>();
 		Grid->SetName(Name);
-		Grid->SetCellSize(2);
+		Grid->SetCellSize(Unit);
 		blockgrid::Field Field;
 		const std::array Writes{blockgrid::Write{blockgrid::SingleCell({-3, 0, 1}), {Material, 0}}};
 		Require(Field.Apply(Writes), "authoritative placement failed");
@@ -55,9 +55,9 @@ namespace {
 		Grid->SetParent(Parent);
 		return Grid;
 	}
-	void CheckInstallationRaces() {
+	void CheckInstallationRaces(float Unit = 2) {
 		auto Author = std::make_shared<DataModel>();
-		auto Source = Seed(Author->GetService("Workspace"), "Placed", blockgrid::Stone);
+		auto Source = Seed(Author->GetService("Workspace"), "Placed", blockgrid::Stone, Unit);
 		const auto Id = Source->GetObjectId();
 		ReplicationCoordinator Coordinator(Author);
 		const auto Baseline = Coordinator.AddPeer({1, 1}, ReplicationEpoch(1));
@@ -101,7 +101,7 @@ namespace {
 		Offer.Kind = GridStreamKind::Installed;
 		Out.Receive(Offer, ResolveSource, 5);
 		Require(!Out.IsInstalled(Id, *Source), "late acknowledgement admitted stale placement");
-		Shell->SetCellSize(2);
+		Shell->SetCellSize(Unit);
 		Shell->SetCanQuery(false);
 		Out.Pump(ResolveSource, Send, 6);
 		In.Receive(Read(), ResolveShell, 6);
@@ -168,7 +168,7 @@ namespace {
 #include "ControllerGridStream.inl"
 	void Run(bool Socket) {
 		BootstrapNativeRuntimeSchema();
-		CheckInstallationRaces();
+	for (const float Unit : {2.f, 3.f, 4.f}) CheckInstallationRaces(Unit);
 		CheckPairedInstallations();
 		CheckControllerGridStream();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});

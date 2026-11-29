@@ -5,8 +5,11 @@
 #include "gargantuan/runtime/WorldCatalog.hpp"
 #include "gargantuan/runtime/SessionSnapshot.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "../scripting/LuauTableStorage.hpp"
 
 #include <limits>
+#include <cmath>
+#include <type_traits>
 #include <utility>
 
 namespace gargantuan {
@@ -18,6 +21,39 @@ namespace gargantuan {
 			lua_pushstring(L, Value);
 			lua_setfield(L, -2, Name);
 		}
+		void PushValues(lua_State *L, const ApplicationValues &Values) {
+			lua_createtable(L, 0, static_cast<int>(Values.size()));
+			for (const auto &[Key, Value] : Values) {
+				std::visit([&](const auto &Item) {
+					using Type = std::decay_t<decltype(Item)>;
+					if constexpr (std::is_same_v<Type, bool>) lua_pushboolean(L, Item);
+					else if constexpr (std::is_same_v<Type, double>) lua_pushnumber(L, Item);
+					else lua_pushlstring(L, Item.data(), Item.size());
+				}, Value);
+				lua_setfield(L, -2, Key.c_str());
+			}
+			lua_setreadonly(L, -1, true);
+		}
+		ApplicationValues ReadValues(lua_State *L, int Index, std::size_t Limit) {
+			if (!lua_istable(L, Index) || LuauTableStorageSlots(lua_topointer(L, Index)) > Limit * 4)
+				throw std::invalid_argument("Invalid values table");
+			Index = lua_absindex(L, Index);
+			if (lua_getmetatable(L, Index)) { lua_pop(L, 1); throw std::invalid_argument("Values cannot have a metatable"); }
+			ApplicationValues Values;
+			lua_pushnil(L);
+			while (lua_next(L, Index)) {
+				if (Values.size() == Limit || lua_type(L, -2) != LUA_TSTRING || !lua_objlen(L, -2) || lua_objlen(L, -2) > 64)
+					throw std::invalid_argument("Invalid value key");
+				const std::string Key(lua_tostring(L, -2), lua_objlen(L, -2));
+				if (lua_isboolean(L, -1)) Values.emplace(Key, lua_toboolean(L, -1) != 0);
+				else if (lua_type(L, -1) == LUA_TNUMBER && std::isfinite(lua_tonumber(L, -1))) Values.emplace(Key, lua_tonumber(L, -1));
+				else if (lua_type(L, -1) == LUA_TSTRING && lua_objlen(L, -1) <= 1024)
+					Values.emplace(Key, std::string(lua_tostring(L, -1), lua_objlen(L, -1)));
+				else throw std::invalid_argument("Unsupported value");
+				lua_pop(L, 1);
+			}
+			return Values;
+		}
 
 	}
 	void PushWorldSlot(lua_State *L, const WorldSlot &Slot) {
@@ -27,7 +63,14 @@ namespace gargantuan {
 			StringField(L, "Name", Slot.Name.c_str());
 			if (!Slot.Seed.empty()) StringField(L, "Seed", Slot.Seed.c_str());
 			StringField(L, "Revision", "1");
-			StringField(L, "Compatibility", Slot.Initializing ? "Initializing" : Slot.Compatible ? "Compatible" : "RequiresMigration");
+			StringField(L, "CompatibilityFingerprint", Slot.Baseline.c_str());
+			if (!Slot.PreviousBaseline.empty()) StringField(L, "PreviousCompatibilityFingerprint", Slot.PreviousBaseline.c_str());
+			StringField(L, "Compatibility", !Slot.PendingMigrationId.empty() ? "RequiresRecovery" : Slot.Initializing ? "Initializing" : Slot.Compatible ? "Compatible" : "RequiresMigration");
+			StringField(L, "RecoveryState", !Slot.PendingMigrationId.empty() ? "Migrating" : Slot.Deleted ? "Deleted" : Slot.Initializing ? "Initializing" : "Ready");
+			if (!Slot.PendingMigrationId.empty()) StringField(L, "RecoveryId", Slot.PendingMigrationId.c_str());
+			lua_pushnumber(L, static_cast<double>(Slot.LastPlayed)); lua_setfield(L, -2, "LastPlayed");
+			PushValues(L, Slot.Metadata); lua_setfield(L, -2, "Metadata");
+			if (!Slot.Preview.empty()) StringField(L, "Preview", Slot.Preview.c_str());
 			lua_setreadonly(L, -1, true);
 		}
 
@@ -104,7 +147,13 @@ namespace gargantuan {
 					StringField(L, "Message", "World storage could not complete the requested operation.");
 					if (!Catalog->RecoveryId.empty()) StringField(L, "RecoveryId", Catalog->RecoveryId.c_str());
 				} else if (Catalog) {
-					if (Page) {
+					if (Catalog->Preferences) {
+						lua_createtable(L, 0, 3);
+						lua_pushnumber(L, Catalog->Preferences->SchemaVersion); lua_setfield(L, -2, "SchemaVersion");
+						StringField(L, "Revision", Catalog->Preferences->Revision.c_str());
+						PushValues(L, Catalog->Preferences->Values); lua_setfield(L, -2, "Values");
+						lua_setreadonly(L, -1, true);
+					} else if (Page) {
 						lua_createtable(L, 0, 2);
 						lua_createtable(L, static_cast<int>(Catalog->Items.size()), 0);
 						int Index = 0;
@@ -163,6 +212,7 @@ namespace gargantuan {
 		bool Irreversible = false;
 		bool Announced = false;
 		std::string SaveId;
+		std::string Discovery = "LAN";
 		std::string Address;
 		std::string Listing, ServerKey;
 		std::optional<WorldSlot> Slot;
@@ -265,6 +315,8 @@ namespace gargantuan {
 	}
 
 	int ApplicationSession::FindServers(lua_State *L, Instance *Receiver) {
+		if (lua_type(L, 2) == LUA_TSTRING && std::string_view(lua_tostring(L, 2), lua_objlen(L, 2)) == "Steam")
+			return CreatorPlatformRuntime::Request(L, Receiver, PlatformAction::FindLobbies, true);
 		const auto *App = Caller(L, Receiver);
 		auto Op = std::make_shared<Operation>();
 		const std::string_view Source = lua_type(L, 2) == LUA_TSTRING ? std::string_view(lua_tostring(L, 2), lua_objlen(L, 2)) : std::string_view{};
@@ -393,7 +445,11 @@ namespace gargantuan {
 					} else if (Command == SessionCommand::Host && Key == "Discovery" && lua_type(L, -1) == LUA_TSTRING) {
 						const std::string_view Source(lua_tostring(L, -1), lua_objlen(L, -1));
 						if (Source == "Node") Op->Result = Reply{"UnsupportedTopology", "Node owns server deployment for this source."};
-						else if (Source != "LAN") Op->Result = Reply{"InvalidOptions", "Unknown hosting source."};
+						else if (Source == "Steam") {
+							const auto Capabilities = App->Platform.GetCapabilities();
+							if (!Capabilities.Lobbies || !Capabilities.TrustedSessionBroker) Op->Result = Reply{"BrokerUnavailable", "Steam hosting requires its optional native provider and trusted grant broker."};
+							else Op->Discovery = "Steam";
+						} else if (Source != "LAN") Op->Result = Reply{"InvalidOptions", "Unknown hosting source."};
 					} else if (Command == SessionCommand::StartLocal && Key == "PrivateServer" && lua_isboolean(L, -1)) {
 						Op->PrivateServer = lua_toboolean(L, -1);
 					} else Op->Result = Reply{"InvalidOptions", "Unknown world selection option."};
@@ -401,7 +457,7 @@ namespace gargantuan {
 				}
 			}
 			if (!Op->SaveId.empty() && !App->Sessions.OpenCatalog()) Op->Result = Reply{"Unavailable", "World storage is unavailable."};
-			if (!Op->SaveId.empty() && App->Sessions.CatalogOperation) Op->Result = Reply{"Busy", "World selection is busy."};
+			if (!Op->SaveId.empty() && (App->Sessions.CatalogOperation || App->Sessions.CatalogMaintenance)) Op->Result = Reply{"Busy", "World selection is busy."};
 			if (!Op->Result) {
 				if (StartsSession(Command)) {
 					if (App->Sessions.Generation == std::numeric_limits<std::uint64_t>::max()) {
@@ -427,8 +483,8 @@ namespace gargantuan {
 	}
 
 	void ApplicationSession::ConfigureCatalog(std::shared_ptr<IPersistenceProvider> Provider, std::shared_ptr<DataModel> Graph,
-		std::string Baseline, WorldCatalog::SlotProvider Open) {
-		Catalog = std::make_shared<WorldCatalog>(std::move(Provider), std::move(Graph), std::move(Baseline), std::move(Open));
+		std::string Baseline, WorldCatalog::SlotProvider Open, std::vector<std::string> CompatibleBaselines, WorldCatalog::SlotGuard Guard) {
+		Catalog = std::make_shared<WorldCatalog>(std::move(Provider), std::move(Graph), std::move(Baseline), std::move(Open), std::move(CompatibleBaselines), std::move(Guard));
 	}
 
 	int ApplicationSession::RequestCatalog(lua_State *L, Instance *Receiver, WorldCatalogAction Action) {
@@ -437,18 +493,21 @@ namespace gargantuan {
 		if (!App) Op->Result = Reply{"NotAuthorized", "The local application owns world selection."};
 		else if (App->IsClosing()) Op->Result = Reply{"WrongState", "The application is closing."};
 		else if (!App->Sessions.OpenCatalog()) Op->Result = Reply{"Unavailable", "World storage is unavailable."};
-		else if (App->Sessions.CatalogOperation || (App->Sessions.Pending && !App->Sessions.Pending->SaveId.empty()))
+		else if (App->Sessions.CatalogOperation || App->Sessions.CatalogMaintenance || (App->Sessions.Pending && !App->Sessions.Pending->SaveId.empty()))
 			Op->Result = Reply{"Busy", "A world catalog operation is pending."};
 		else {
 			const auto ReadString = [&](int Index, bool Optional) -> std::string {
 				if (Optional && lua_isnoneornil(L, Index)) return {};
-				if (lua_type(L, Index) != LUA_TSTRING || lua_objlen(L, Index) > 256) throw std::invalid_argument("Invalid string");
+				if (lua_type(L, Index) != LUA_TSTRING || lua_objlen(L, Index) > 512) throw std::invalid_argument("Invalid string");
 				size_t Size{};
 				const char *Text = lua_tolstring(L, Index, &Size);
 				return {Text, Size};
 			};
 			try {
-				std::string Value, Seed;
+				std::string Value, Seed, Preview;
+				ApplicationValues Values;
+				unsigned SchemaVersion = 0;
+				const int OriginalTop = lua_gettop(L);
 				if (Action == WorldCatalogAction::Create) {
 					if (!lua_istable(L, 2)) throw std::invalid_argument("Invalid create options");
 					lua_rawgetfield(L, 2, "Name");
@@ -457,18 +516,53 @@ namespace gargantuan {
 					lua_rawgetfield(L, 2, "Seed");
 					Seed = ReadString(-1, true);
 					lua_pop(L, 1);
-				} else Value = ReadString(2, Action == WorldCatalogAction::List);
-				App->Sessions.Catalog->Begin(Action, std::move(Value), std::move(Seed));
-				Op->Page = Action == WorldCatalogAction::List;
+				} else if (Action == WorldCatalogAction::ReadPreferences) {
+					if (!lua_isnoneornil(L, 2)) throw std::invalid_argument("Unexpected preference options");
+				} else if (Action == WorldCatalogAction::WritePreferences) {
+					if (!lua_istable(L, 2)) throw std::invalid_argument("Invalid preference options");
+					lua_rawgetfield(L, 2, "ExpectedRevision"); Value = ReadString(-1, false); lua_pop(L, 1);
+					lua_rawgetfield(L, 2, "SchemaVersion");
+					const auto Version = lua_type(L, -1) == LUA_TNUMBER ? lua_tonumber(L, -1) : 0;
+					if (Version < 1 || Version > 1000000 || std::floor(Version) != Version) throw std::invalid_argument("Invalid preference schema");
+					SchemaVersion = static_cast<unsigned>(Version); lua_pop(L, 1);
+					lua_rawgetfield(L, 2, "Values"); Values = ReadValues(L, -1, 64); lua_pop(L, 1);
+				} else if (Action == WorldCatalogAction::List || Action == WorldCatalogAction::ListDeleted || Action == WorldCatalogAction::Resolve)
+					Value = ReadString(2, Action != WorldCatalogAction::Resolve);
+				else {
+					if (!lua_istable(L, 2)) throw std::invalid_argument("Invalid world management options");
+					lua_rawgetfield(L, 2, "SaveId"); Value = ReadString(-1, false); lua_pop(L, 1);
+					if (Action == WorldCatalogAction::Rename || Action == WorldCatalogAction::AdoptCompatibility) {
+						lua_rawgetfield(L, 2, Action == WorldCatalogAction::Rename ? "Name" : "ExpectedBaseline"); Seed = ReadString(-1, false); lua_pop(L, 1);
+					}
+					if (Action == WorldCatalogAction::UpdateMetadata) {
+						lua_rawgetfield(L, 2, "Metadata"); Values = ReadValues(L, -1, 16); lua_pop(L, 1);
+						lua_rawgetfield(L, 2, "Preview"); Preview = ReadString(-1, true); lua_pop(L, 1);
+					}
+					if ((Action == WorldCatalogAction::Delete || Action == WorldCatalogAction::Restore || Action == WorldCatalogAction::AdoptCompatibility) &&
+						App->Sessions.ActiveSlot && App->Sessions.ActiveSlot->SaveId == Value)
+						Op->Result = Reply{"SaveInUse", "Leave the selected world before changing its lifecycle."};
+				}
+				lua_settop(L, OriginalTop);
+				if (Op->Result) return Operation::Push(L, std::move(Op));
+				App->Sessions.Catalog->Begin(Action, std::move(Value), std::move(Seed), std::move(Values), std::move(Preview), SchemaVersion);
+				Op->Page = Action == WorldCatalogAction::List || Action == WorldCatalogAction::ListDeleted;
 				Op->OwnerGeneration = GetCurrentScriptSecurityContext().ExecutionGeneration;
 				Op->Owner = GetCurrentScriptSecurityContext().IssuingScript;
 				App->Sessions.CatalogOperation = Op;
-			} catch (const std::invalid_argument &) { Op->Result = Reply{"InvalidOptions", "Invalid world catalog arguments."}; }
+			} catch (const std::exception &) { lua_settop(L, 2); Op->Result = Reply{"InvalidOptions", "Invalid world catalog arguments."}; }
 		}
 		return Operation::Push(L, std::move(Op));
 	}
 
 	void ApplicationSession::PumpCatalog(ApplicationPresentation &App) {
+		if (CatalogMaintenance) {
+			auto Result = Catalog->Poll();
+			if (!Result) return;
+			CatalogMaintenance = false;
+			if (Result->Code.empty() && ActiveSlot && !Result->Items.empty() && Result->Items[0].SaveId == ActiveSlot->SaveId)
+				ActiveSlot = Result->Items[0];
+			return;
+		}
 		if (!CatalogOperation) return;
 		auto Op = CatalogOperation;
 		if (Op->CancelRequested || !App.IsOwnerCurrent(Op->Owner, Op->OwnerGeneration)) Catalog->Cancel();
@@ -579,6 +673,7 @@ namespace gargantuan {
 	const WorldSlot *ApplicationSession::GetStartingSlot() const {
 		return Pending && Pending->Slot ? &*Pending->Slot : nullptr;
 	}
+	std::string_view ApplicationSession::GetHostDiscoverySource() const { return Pending ? std::string_view(Pending->Discovery) : std::string_view("LAN"); }
 
 	void ApplicationSession::Commit(ApplicationPresentation &App, const Executor &Execute,
 		const std::function<PersistenceStatus()> &DiscardStart) {
@@ -628,6 +723,13 @@ namespace gargantuan {
 				if (!Resolved) return;
 				Op->ReadingSlot = false;
 				if (!Resolved->Code.empty()) Outcome.Catalog = std::make_shared<WorldCatalogResult>(std::move(*Resolved));
+				else if (!Resolved->Items.at(0).PendingMigrationId.empty()) {
+					auto Recovery = std::make_shared<WorldCatalogResult>();
+					Recovery->Code = "RequiresRecovery";
+					Recovery->RecoveryId = Resolved->Items.at(0).PendingMigrationId;
+					Outcome.Catalog = std::move(Recovery);
+				}
+				else if (Resolved->Items.at(0).Deleted) Outcome = {"Deleted", "Restore the selected world before starting it."};
 				else if (!Resolved->Items.at(0).Compatible) Outcome = {"Incompatible", "The selected world requires migration."};
 				else Op->Slot = Resolved->Items.at(0);
 			} catch (const std::invalid_argument &) { Outcome = {"InvalidOptions", "Invalid world slot identity."}; }
@@ -666,6 +768,7 @@ namespace gargantuan {
 					LastEndpoint = Remote ? Op->Address : std::string{};
 					LastListing = Remote ? Op->Listing : std::string{};
 					LastServerKey = Remote ? Op->ServerKey : std::string{};
+					if (ActiveSlot && Catalog) { Catalog->Begin(WorldCatalogAction::MarkPlayed, ActiveSlot->SaveId); CatalogMaintenance = true; }
 					break;
 				case SessionCommand::Leave: Active = Remote = Private = Hosting = Paused = false; PauseOwners.clear(); ActiveSlot.reset(); break;
 				case SessionCommand::Pause: case SessionCommand::Resume: break;

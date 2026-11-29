@@ -1313,12 +1313,12 @@ namespace gargantuan {
 		const auto &Records = TerrainEditTickets->Records;
 		const auto &Receipt = Records[Ticket % Records.size()];
 		if (Receipt.Ticket != Ticket) return std::nullopt;
-		if (!Receipt.Completion) return TerrainTicketInfo{"Pending", std::nullopt, {}};
+        if (!Receipt.Completion) return TerrainTicketInfo{"Pending", std::nullopt, {}, {}};
 		const auto &Completion = *Receipt.Completion;
 		return TerrainTicketInfo{terrain::GetEditStatusName(Completion.Status),
 			Completion.Status == terrain::EditStatus::Committed
 				? std::optional(Completion.CommittedRevision) : std::nullopt,
-			terrain::GetEditStatusDiagnostic(Completion.Status)};
+			terrain::GetEditStatusDiagnostic(Completion.Status), terrain::GetEditResourceName(Completion.Status)};
 	}
 
 	void WorldRoot::PollTerrainWork() {
@@ -1381,15 +1381,7 @@ namespace gargantuan {
 			return {PhysicsOperationStatus::InvalidDescription, "RaycastParams exceeds the 128-root limit"};
 
 		const auto CandidateTerrain = Params.IncludeTerrain ? GetTerrainQueryOwner() : nullptr;
-		const auto AppendTerrainBodies = [&] {
-			const auto *InstalledTerrain = GetTerrainPhysics();
-			if (!InstalledTerrain) return true;
-			if (InstalledTerrain->GetBodyCount() > MaximumRaycastFilterBodies - Filter.Bodies.size()) return false;
-			InstalledTerrain->AppendBodies(Filter.Bodies);
-			return true;
-		};
-		if (!Params.IncludeTerrain && Filter.Type == PhysicsQueryFilterType::Exclude && !AppendTerrainBodies())
-			return {PhysicsOperationStatus::InvalidDescription, "RaycastParams collider limit reached"};
+		Filter.IncludeTerrain = Params.IncludeTerrain;
 
 		std::vector<std::shared_ptr<Instance>> Pending;
 		Pending.reserve(Params.FilterDescendantsInstances.Values.size());
@@ -1416,10 +1408,13 @@ namespace gargantuan {
 				};
 			if (++Traversed > MaximumRaycastFilterTraversal)
 				return {PhysicsOperationStatus::InvalidDescription, "RaycastParams descendant traversal limit reached"};
-			if (Value == CandidateTerrain && !AppendTerrainBodies())
-				return {PhysicsOperationStatus::InvalidDescription, "RaycastParams collider limit reached"};
-			if (Params.IncludeBlockGrids && !AppendBlockGridFilter(Value->GetObjectId(), Filter.Bodies))
-				return {PhysicsOperationStatus::InvalidDescription, "RaycastParams collider limit reached"};
+			if (Value == CandidateTerrain) Filter.TerrainListed = true;
+			if (Params.IncludeBlockGrids && std::dynamic_pointer_cast<BlockGrid>(Value)) {
+				const auto Owner = Value->GetObjectId();
+				Filter.Providers.push_back((std::uint64_t{Owner.Generation} << 32) | Owner.Slot);
+				if (Filter.Providers.size() > MaximumRaycastFilterBodies)
+					return {PhysicsOperationStatus::InvalidDescription, "RaycastParams provider limit reached"};
+			}
 			if (auto Part = std::dynamic_pointer_cast<BasePart>(Value)) {
 				auto Found = PartBodies.find(Part->GetObjectId());
 				if (Found != PartBodies.end() && Physics.IsBodyValid(Found->second)) {
@@ -1445,6 +1440,7 @@ namespace gargantuan {
 						return {PhysicsOperationStatus::InvalidDescription, "RaycastParams descendant traversal limit reached"};
 		}
 		std::ranges::sort(Filter.Bodies);
+		std::ranges::sort(Filter.Providers);
 		Filter.Bodies.erase(std::unique(Filter.Bodies.begin(), Filter.Bodies.end()), Filter.Bodies.end());
 		return {};
 	}
@@ -1506,7 +1502,7 @@ namespace gargantuan {
 			if (Candidate.Distance - NearestDistance > TieEpsilon) break;
 			auto CandidatePart = ResolvePart(Candidate.Body);
 			auto CandidateGrid = CandidatePart ? nullptr : ResolveBlockGrid(Candidate.Body);
-			const auto Cell = CandidateGrid ? ResolveBlockCell(Candidate.Body, Candidate.Position) : std::nullopt;
+			const auto Cell = CandidateGrid ? ResolveBlockCell(Candidate.Body, Candidate.Position, Candidate.Normal) : std::nullopt;
 			std::optional<terrain::ChunkKey> CandidateChunk;
 			ObjectId CandidateObject{};
 			if (CandidatePart) CandidateObject = CandidatePart->GetObjectId();

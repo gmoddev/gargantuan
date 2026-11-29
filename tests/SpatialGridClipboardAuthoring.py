@@ -71,6 +71,42 @@ def Run(Engine, Project):
         Reject(lambda: Define("project:bad", "Mesh", Mesh=Resources["Material"]), "wrong role")
         Define("project:stair", "Wedge", Material=Resources["Material"])
         Define("project:panel", "Mesh", Mesh=Resources["Mesh"], Collision=Resources["Collision"])
+        Define("project:faces", "Cube", Material=Resources["Material"], TopMaterial=Resources["Material"],
+               BottomMaterial=Resources["Material"], SideMaterial=Resources["Material"],
+               FaceMaterials={"Front": Resources["Material"].removeprefix("asset://")},
+               FaceUV={"Right": {"QuarterTurns": 1, "Scale": 2}, "Top": {"Scale": 0.5}})
+        assert "project:faces" in Call("ReadBlockGridPalette", Scope=Scope, Object=Source)["Definitions"]
+        Call("Undo")
+        assert "project:faces" not in Call("ReadBlockGridPalette", Scope=Scope, Object=Source)["Definitions"]
+        Call("Redo")
+        assert "project:faces" in Call("ReadBlockGridPalette", Scope=Scope, Object=Source)["Definitions"]
+        for Settings, Reason in [
+            ({"FaceMaterials": {"Unknown": Resources["Material"]}}, "MalformedRequest"),
+            ({"FaceMaterials": [Resources["Material"]]}, "MalformedRequest"),
+            ({"FaceUV": {"Top": {"Unknown": 1}}}, "MalformedRequest"),
+            ({"FaceUV": {"Top": {"Scale": "NaN"}}}, "InvalidGridRequest"),
+            ({"FaceUV": {"Top": {"Scale": 1e300}}}, "InvalidGridRequest"),
+            ({"FaceUV": {"Top": {"Scale": 0}}}, "InvalidGridRequest"),
+            ({"FaceUV": {"Top": {"QuarterTurns": 1.5}}}, "InvalidGridRequest"),
+            ({"FaceUV": {"Top": {"QuarterTurns": 4}}}, "InvalidGridRequest"),
+            ({"FaceUV": {"Top": {"QuarterTurns": True}}}, "InvalidGridRequest"),
+            ({"TopMaterial": "material:" + Resources["Material"].removeprefix("asset://")}, "InvalidGridRequest"),
+            ({"SideMaterial": "builtin://material/stone"}, "InvalidGridRequest"),
+            ({"FaceMaterials": {"Top": Resources["Mesh"]}}, "wrong role"),
+        ]:
+            Before = Call("ReadBlockGridPalette", Scope=Scope, Object=Source)
+            ProjectBefore = Call("GetProjectState")["AuthoritativeRevision"]
+            Reject(lambda: Define("project:invalid_faces", "Cube", Material=Resources["Material"], **Settings), Reason)
+            assert Call("ReadBlockGridPalette", Scope=Scope, Object=Source) == Before
+            assert Call("GetProjectState")["AuthoritativeRevision"] == ProjectBefore
+        Before = Call("ReadBlockGridPalette", Scope=Scope, Object=Source)
+        Reject(lambda: Define("project:mesh_faces", "Mesh", Mesh=Resources["Mesh"],
+                              FaceMaterials={"Top": Resources["Material"]}), "Imported meshes")
+        assert Call("ReadBlockGridPalette", Scope=Scope, Object=Source) == Before
+        Revision = Read(Source, [0, 0, 0])["Revision"]
+        Fill(Source, [6, 0, 0], [7, 1, 1], "project:faces")
+        Reject(lambda: Call("DefineBlockGridBlock", Scope=Scope, Object=Source, Definition="project:stale_faces",
+                            Shape="Cube", Color=[255, 255, 255], TopMaterial=Resources["Material"], Revision=Revision), "Conflict")
         Fill(Source, [0, 0, 0], [1, 1, 1], "project:stair")
         Fill(Source, [2, 0, 1], [3, 1, 2], "project:panel")
         Copy = Call("CopyBlockGridRegion", Scope=Scope, Object=Source, Cell=[0, 0, 0], MaxExclusive=[3, 1, 2])
@@ -100,8 +136,10 @@ def Run(Engine, Project):
         Call("OpenProject", Root=Project.as_posix())
         Snapshot = Call("GetSnapshot")["Snapshot"]
         Target = next(Item["Id"] for Item in Snapshot["Objects"] if Item["Name"] == "Destination")
+        Source = next(Item["Id"] for Item in Snapshot["Objects"] if Item["Name"] == "Source")
         Scope = Snapshot["Cursor"]["Scope"]
         assert Read(Target, [-8, 3, 7])["Definition"] == "project:stair"
+        assert Read(Source, [6, 0, 0])["Definition"] == "project:faces"
         Reject(lambda: Call("PreviewBlockGridPaste", **dict(Request, Scope=Scope, Object=Target)), "StaleClipboard")
     print("[Studio:BlockGrid] Copied air, oriented wedges and pinned mesh/material assets across grids. Preview, undo, redo and reopen passed.")
 

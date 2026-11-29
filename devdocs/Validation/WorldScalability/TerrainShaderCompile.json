@@ -1,0 +1,21 @@
+{
+  "Scope": "Four lightweight shaderc compilations only. No GPU rendering, native core build, performance or platform qualification claim.",
+  "Worker": "dockerbox",
+  "Directory": "C:/Sandbox/Codex/Artifacts/WorldScalability20261128/ShaderProbe-e454cfd2",
+  "Compiler": "C:/Sandbox/Codex/Cache/gargantuan/shaderc/glslc.exe",
+  "CompilerSHA256": "fd1c32efb88eee1d8d2b9d9851d4a129bb0d8855a16ca19c965786328168a453",
+  "SourceClosure": "Every file in assets/shaders, copied as one tar snapshot. Digest is SHA256 of the sorted relative-path-to-SHA256 JSON map, separators comma/colon and no whitespace.",
+  "SourceClosureSHA256": "86479fc32539d4814656d94d4d4ebf5a07777efd50b571c78133fad08fe79acf",
+  "ChangedSources": {
+    "assets/shaders/opaque.vert": "d3cb874aae852a2d255128d997ef01fddbbd3712d0e0c9df576c43eb7e96aab1",
+    "assets/shaders/opaque-instanced.vert": "5d67df17d413aa1ae61c3a1ab8204af2c32f5d41e4ecf46600ad6f227906e712",
+    "assets/shaders/opaque-material.glsl": "9ba7236be4306216e94a27495f0e765ef03af513f1c89b2844dc2eea7248e4f2"
+  },
+  "Command": "glslc.exe <snapshot>/assets/shaders/<shader> -o <snapshot>/<shader>.spv",
+  "Results": [
+    {"Shader": "opaque.vert", "ExitCode": 0, "OutputBytes": 10544, "Diagnostics": ""},
+    {"Shader": "opaque-instanced.vert", "ExitCode": 0, "OutputBytes": 11792, "Diagnostics": ""},
+    {"Shader": "opaque.frag", "ExitCode": 0, "OutputBytes": 67728, "Diagnostics": ""},
+    {"Shader": "opaque-portable.frag", "ExitCode": 0, "OutputBytes": 56384, "Diagnostics": ""}
+  ]
+}

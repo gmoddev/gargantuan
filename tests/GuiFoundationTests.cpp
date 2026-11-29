@@ -200,6 +200,16 @@ namespace {
 		Entry->SetParent(FolderValue);
 		Entry->SetRunContext(Enums::RunContext::Client);
 		Entry->SetSource(R"(
+			local Mixer = game:GetService("AudioMixService")
+			assert(Mixer == game:FindService("AudioMixService"))
+			Mixer:SetMasterGain(0.25)
+			Mixer:SetCategoryGain(Enum.SoundMixCategory.Music, 0.5)
+			assert(Mixer:GetMasterGain() == 0.25 and Mixer:GetCategoryGain(Enum.SoundMixCategory.Music) == 0.5)
+			assert(game:GetService("ApplicationService"):GetPlayerSettings().Code == "Unavailable")
+			local Platform = game:GetService("ApplicationService"):GetPlatformCapabilities()
+			assert(table.isfrozen(Platform) and Platform.Provider == "None" and not Platform.Available)
+			assert(game:GetService("ApplicationService"):FindPlatformLobbies():Await().Code == "Unavailable")
+			assert(game:GetService("SessionService"):FindServers("Steam"):Await().Code == "BrokerUnavailable")
 			local Menu = Instance.new("ScreenGui")
 			Menu.Parent = script.Parent
 			assert(game:SetMainMenu(Menu).Ok and game:IsMainMenuVisible())
@@ -231,6 +241,236 @@ namespace {
 		Ordinary->SetSource("assert(game:SetMainMenu(nil).Code == 'NotAuthorized')");
 		VM->RunBootstrapScript(Ordinary);
 		Check(Ordinary->Status == ScriptStatus::Finished, "ordinary client cannot register an application menu");
+	}
+
+	void TestApplicationLuaTextBoxPointerInput() {
+		using namespace gargantuan;
+		auto Graph = ApplicationPresentation::CreateGraph();
+		auto FolderValue = std::make_shared<Folder>();
+		FolderValue->SetName("Application");
+		FolderValue->SetParent(Graph);
+		auto Entry = std::make_shared<Script>();
+		Entry->SetName("ApplicationTextFieldEntry");
+		Entry->SetParent(FolderValue);
+		Entry->SetRunContext(Enums::RunContext::Client);
+		Entry->SetSource(R"(
+			local Menu = Instance.new("ScreenGui")
+			Menu.Name = "CreatorMenu"
+			Menu.DisplayOrder = 100
+			Menu.Parent = script.Parent
+			local Page = Instance.new("Frame")
+			Page.Name = "Page"
+			Page.BackgroundTransparency = 1
+			Page.Position = UDim2.new(0.055, 0, 0.23, 0)
+			Page.Size = UDim2.new(0.53, 0, 0.65, 0)
+			Page.ZIndex = 3
+			Page.Parent = Menu
+			-- Actual creator Field defaults: no explicit Interactable/Selectable,
+			-- no CaptureFocus, and no runtime text/property injection.
+			local Item = Instance.new("TextBox")
+			Item.Name = "WorldName"
+			Item.Text = "New Ground"
+			Item.PlaceholderText = "World name"
+			Item.MaxLength = 48
+			Item.TextSize = 18 * 1.1
+			Item.TextColor3 = Color3.fromRGB(244, 235, 209)
+			Item.BackgroundColor3 = Color3.fromRGB(28, 49, 42)
+			Item.Position = UDim2.new(0, 0, 0.29, 0)
+			Item.Size = UDim2.new(0.86, 0, 0.095, 0)
+			Item.ZIndex = 4
+			Item.Parent = Page
+			assert(Item.Interactable and Item.Selectable and not Item.ReadOnly)
+			assert(Item.InputSink == Enum.InputSink.All)
+			assert(game:SetMainMenu(Menu).Ok)
+		)");
+		ApplicationPresentation App(Graph, Entry, std::filesystem::path(DefaultGuiFontPath));
+		App.Gui.SetViewport({2560, 1411, 1.0f, {}});
+		App.FlushPresentation();
+		const auto Input = std::dynamic_pointer_cast<TextBox>(Graph->FindFirstChild("WorldName", true));
+		Check(Entry->Status == ScriptStatus::Finished && Input && Input->GetInteractable() &&
+			Input->GetSelectable() && !Input->GetReadOnly() && Input->GetMaxLength() == 48,
+			"application Lua TextBox factory retains editable and selectable creator defaults");
+		if (!Input) return;
+		const auto InitialNode = FindNode(App.Gui.GetCommittedLayout(), Input->GetObjectId());
+		Check(InitialNode && InitialNode->FocusEligible && InitialNode->EffectiveVisible &&
+			InitialNode->Bounds.Contains(724, 634),
+			"Lua-created application field is focus eligible at the actual creator click coordinates");
+		const auto RenderedCaret = [&]() -> std::optional<float> {
+			const auto Node = FindNode(App.Gui.GetCommittedLayout(), Input->GetObjectId());
+			if (!Node) return std::nullopt;
+			const auto Frame = App.Gui.GetCommittedPresentation();
+			const auto Color = Input->GetTextColor3();
+			for (const auto &Batch : Frame->Frame.Batches) {
+				if (Batch.Texture || Batch.Viewport.IsValid()) continue;
+				for (std::size_t Index = 0; Index + 3 < Batch.Vertices.size(); Index += 4) {
+					const auto &First = Batch.Vertices[Index];
+					const auto &Last = Batch.Vertices[Index + 2];
+					if (Near(Last.Position.x - First.Position.x, 1) && Last.Position.y - First.Position.y > 1 &&
+						Node->Bounds.Contains(First.Position.x, First.Position.y) &&
+						Node->Bounds.Contains(Last.Position.x, Last.Position.y) &&
+						Near(First.Color.r, Color.R) && Near(First.Color.g, Color.G) && Near(First.Color.b, Color.B) &&
+						First.Color.a > 0.99f) return First.Position.x;
+				}
+			}
+			return std::nullopt;
+		};
+		Check(!RenderedCaret(), "unfocused application field does not emit a caret quad");
+		const auto InitialFrame = App.Gui.GetApplicationFrame();
+		Check(App.Gui.AcknowledgeApplicationFrame(InitialFrame), "present the Lua-created application field before input");
+		(void)App.ProcessEvent(PointerMoveEvent{{0}, {724, 634}, {}}, InitialFrame);
+		const bool Down = App.ProcessEvent(PointerButtonEvent{{0}, PointerButton::Left, ButtonState::Pressed, {724, 634}}, InitialFrame);
+		const bool Up = App.ProcessEvent(PointerButtonEvent{{0}, PointerButton::Left, ButtonState::Released, {724, 634}}, InitialFrame);
+		Check(Down && Up,
+			"acknowledged application field accepts actual pointer down and up without CaptureFocus");
+		App.FlushPresentation();
+		const auto CheckFocusedCaret = [&] {
+			const auto Node = FindNode(App.Gui.GetCommittedLayout(), Input->GetObjectId());
+			const auto Access = App.Gui.GetAccessibilitySnapshot();
+			const auto Accessible = std::ranges::find(Access->Nodes, Input->GetObjectId(), &GuiAccessibilityNode::Object);
+			// Focus-only changes preserve immutable layout snapshots. Inspect the
+			// current render publication, rather than their cached presentation copy.
+			Check(Node && Node->FocusEligible && Node->Presentation.Kind == GuiPresentationKind::TextInput && RenderedCaret(),
+				"pointer-focused application field commits a permanent editable caret");
+			Check(Accessible != Access->Nodes.end() && Accessible->Focused && Accessible->Editable &&
+				!Accessible->ReadOnly && Accessible->Value == Input->GetText() &&
+				Accessible->Caret == static_cast<std::uint32_t>(Input->GetCaretPosition()),
+				"application accessibility reports the same focused field value and caret");
+		};
+		CheckFocusedCaret();
+		Check(Input->GetCaretPosition() == 10 && Input->GetSelectionLength() == 0,
+			"pointer position beyond the initial label places an unselected caret at its end");
+		const auto NativeInput = App.Gui.SynchronizeTextInput();
+		const auto NativeState = NativeInput ? std::get_if<SetTextInputState>(&*NativeInput) : nullptr;
+		Check(NativeState && NativeState->Active && !NativeState->Secure && !NativeState->Multiline &&
+			NativeState->Width > 0 && NativeState->Height > 0 && NativeState->X <= 724 && NativeState->Y <= 634 &&
+			NativeState->X + NativeState->Width > 724 && NativeState->Y + NativeState->Height > 634,
+			"Lua pointer focus requests active native text input over the committed creator field bounds");
+		App.Step(0.35f);
+		CheckFocusedCaret();
+		const auto BeforeTextCaret = RenderedCaret();
+		const auto FocusedFrame = App.Gui.GetApplicationFrame();
+		Check(App.Gui.AcknowledgeApplicationFrame(FocusedFrame), "present focused application state before committed text input");
+		const auto Letter = BoundedUtf8::From("Q");
+		Check(Letter && App.ProcessEvent(TextInputEvent{{0}, *Letter}, FocusedFrame),
+			"application pointer-focused Lua TextBox accepts a bounded host text event");
+		App.FlushPresentation();
+		Check(Input->GetText() == "New GroundQ" && Input->GetCaretPosition() == 11 && Input->GetSelectionLength() == 0,
+			"committed host text updates the exact Lua-created field and advances its caret");
+		CheckFocusedCaret();
+		const auto AfterTextCaret = RenderedCaret();
+		Check(BeforeTextCaret && AfterTextCaret && *AfterTextCaret > *BeforeTextCaret,
+			"committed text advances the emitted caret geometry beyond its earlier focused publication");
+	}
+
+	void TestPlayerSettingsBindings() {
+		using namespace gargantuan;
+		struct Display final : PlayerDisplayProvider {
+			PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const override { return {.Available = true, .VSync = true, .ShadowQuality = true, .RenderDistance = true, .RenderQuality = true}; }
+			PlayerDisplaySettings GetPlayerDisplaySettings() const override { return {}; }
+			std::string ApplyPlayerDisplaySettings(const PlayerDisplaySettings &) override { return "UnsupportedPresentationMode"; }
+		} Native;
+		PlayerSettingsRuntime Settings(&Native);
+		auto Graph = ApplicationPresentation::CreateGraph();
+		auto FolderValue = std::make_shared<Folder>(); FolderValue->SetParent(Graph);
+		auto Entry = std::make_shared<Script>(); Entry->SetParent(FolderValue);
+		Entry->SetRunContext(Enums::RunContext::Client);
+		Entry->SetSource(R"(
+			local Application = game:GetService("ApplicationService")
+			local Caps = Application:GetPlayerSettingsCapabilities()
+			assert(Caps.Ok and Caps.Value.Available and Caps.Value.VSync and not Caps.Value.Immediate)
+			assert(table.isfrozen(Caps) and table.isfrozen(Caps.Value) and table.isfrozen(Caps.Value.Displays))
+			assert(Application:SetPlayerSettings({FrameRateLimit = 144, MasterVolume = 0.5}).Ok)
+			assert(Application:SetPlayerSettings({PresentationMode = "Immediate"}).Code == "UnsupportedPresentationMode")
+			assert(Application:SetPlayerSettings({Width = 1}).Code == "InvalidResolution")
+			assert(Application:SetPlayerSettings({MasterVolume = 0/0}).Code == "InvalidOptions")
+			assert(Application:SetPlayerSettings({Unknown = 1}).Code == "UnknownOption")
+			assert(Application:SetPlayerSettings({["Width\0Other"] = 1000}).Code == "UnknownOption")
+			assert(Application:SetPlayerSettings(table.create(4096)).Code == "InvalidOptions")
+			local Current = Application:GetPlayerSettings()
+			assert(Current.Ok and Current.Value.FrameRateLimit == 144 and Current.Value.MasterVolume == 0.5)
+			assert(Current.Value.PresentationMode == "VSync" and not Current.Timing.GpuMeasurementAvailable)
+			local Quality = Application:SetPlayerSettings({RenderQuality = "Low", ShadowQuality = "High", RenderDistance = 128})
+			assert(Quality.Ok and Quality.Value.EffectiveShadowQuality == "Low" and Quality.Value.RenderDistance == 128)
+			assert(Application:SetPlayerSettings({RenderQuality = "Extreme"}).Code == "InvalidRenderQuality")
+			assert(Application:SetPlayerSettings({ShadowQuality = "Arbitrary"}).Code == "InvalidShadowQuality")
+			assert(Application:SetPlayerSettings({RenderDistance = 1}).Code == "InvalidRenderDistance")
+			assert(table.isfrozen(Current.Value) and table.isfrozen(Current.Timing))
+			assert(Application:Quit().Ok)
+			assert(Application:SetPlayerSettings({FrameRateLimit = 30}).Code == "WrongState")
+		)");
+		ApplicationPresentation App(Graph, Entry, std::filesystem::path(DefaultGuiFontPath), {}, false, {}, {}, false, {}, &Settings);
+		Check(Entry->Status == ScriptStatus::Finished && App.QuitRequested, "native settings are validated and available during application bootstrap");
+	}
+
+	void TestPlatformSessionDiscovery() {
+		using namespace gargantuan;
+		struct Platform final : ICreatorPlatformProvider {
+			std::vector<std::shared_ptr<PlatformOperation>> Pending;
+			unsigned Leaves = 0;
+			CreatorPlatformCapabilities GetCapabilities() const override { CreatorPlatformCapabilities Value; Value.Provider = "Test"; Value.Available = Value.Lobbies = Value.TrustedSessionBroker = true; Value.Error.clear(); return Value; }
+			std::shared_ptr<PlatformOperation> Submit(PlatformAction Action, const PlatformRequest &) override {
+				auto Op = std::make_shared<PlatformOperation>();
+				if (Action == PlatformAction::LeaveLobby) { ++Leaves; Op->Result = PlatformResult{}; }
+				else Pending.push_back(Op);
+				return Op;
+			}
+			void Pump() override {
+				for (const auto &Op : Pending) {
+					if (Op->CancelRequested) { Op->Result = PlatformResult{"Cancelled", "Cancelled by test"}; continue; }
+					PlatformResult Result;
+					Result.Lobbies = {{"100", "Untrusted lobby name", "1234567890abcdef1234567890abcdef"},
+						{"101", "Unadmitted lobby", "abcdefabcdefabcdefabcdefabcdefab"}};
+					Op->Result = std::move(Result);
+				}
+				Pending.clear();
+			}
+			void Stop() override { for (auto &Op : Pending) Op->Result = PlatformResult{"Retired", "Stopped"}; Pending.clear(); }
+		};
+		auto Provider = std::make_shared<Platform>();
+		auto Graph = ApplicationPresentation::CreateGraph();
+		auto FolderValue = std::make_shared<Folder>(); FolderValue->SetParent(Graph);
+		auto Entry = std::make_shared<Script>(); Entry->SetParent(FolderValue); Entry->SetRunContext(Enums::RunContext::Client);
+		Entry->SetSource(R"(
+			local Sessions = game:GetService("SessionService")
+			local Application = game:GetService("ApplicationService")
+			-- Adding hash fields to an empty preallocated table can rehash its
+			-- unused array away. Keep numeric values until both fields exist,
+			-- then remove values without shrinking the backing allocation.
+			local Sparse = table.create(4096, false)
+			Sparse.Name = "Sparse lobby"
+			Sparse.SessionId = "1234567890abcdef1234567890abcdef"
+			for Index = 1, 4096 do Sparse[Index] = nil end
+			local Denied = Application:CreatePlatformLobby(Sparse):GetResult()
+			assert(Denied and Denied.Code == "InvalidOptions", "retained sparse storage was not synchronously rejected")
+			local Bounded = Application:CreatePlatformLobby({Name = "Bounded lobby", SessionId = "1234567890abcdef1234567890abcdef"})
+			assert(Bounded:GetState() == "Pending" and Bounded:Cancel(), "small valid lobby options were not admitted")
+			assert(Sessions:FindServers("Steam", nil, "extra"):Await().Code == "InvalidOptions")
+			local First = Sessions:FindServers("Steam")
+			local Cancelled = Sessions:FindServers("Steam")
+			assert(Cancelled:Cancel())
+			assert(First:GetState() == "Pending" and First:GetProgress().Phase == "Discovering")
+			task.defer(function()
+				local Result = First:Await()
+				assert(Result.Ok and #Result.Value.Items == 1)
+				assert(Result.Value.Items[1].Id == "1234567890abcdef1234567890abcdef")
+				assert(Result.Value.Items[1].Name == "Trusted session name")
+				assert(table.isfrozen(Result.Value.Items) and table.isfrozen(Result.Value.Items[1]))
+				assert(Cancelled:Await().Code == "Cancelled")
+				local Pending = {}
+				for Index = 1, 16 do Pending[Index] = Application:QueryPlatformContent() end
+				assert(Application:QueryPlatformContent():Await().Code == "Busy")
+				assert(Application:LeavePlatformLobby():Await().Ok)
+				for _, Operation in Pending do assert(Operation:Cancel()) end
+				assert(game:GetService("ApplicationService"):Quit().Ok)
+			end)
+		)");
+		ApplicationPresentation App(Graph, Entry, std::filesystem::path(DefaultGuiFontPath),
+			[](std::string Level, std::string Message) { std::cerr << "[Platform:Fixture] " << Level << " " << Message << '\n'; },
+			false, {}, {}, false, "Steam", nullptr, Provider);
+		Check(App.Sessions.OfferSession({"1234567890abcdef1234567890abcdef", "Trusted session name", std::chrono::steady_clock::now() + std::chrono::seconds(30), "127.0.0.1:12345", "key"}), "trusted discovery fixture is admitted");
+		App.Step(0.016f); App.Step(0.016f);
+		Check(App.QuitRequested, "Steam discovery intersects real provider rows with trusted native admission listings");
+		Check(Provider->Leaves == 1, "synchronous platform leave bypasses the full application operation budget");
 	}
 
 	void TestLayoutTextPresentationAndResources() {
@@ -1679,6 +1919,9 @@ int main() {
 		RunTest("LayoutTextPresentationAndResources", TestLayoutTextPresentationAndResources);
 		RunTest("ApplicationMenuProjection", TestApplicationMenuProjection);
 		RunTest("ApplicationBindings", TestApplicationBindings);
+		RunTest("ApplicationLuaTextBoxPointerInput", TestApplicationLuaTextBoxPointerInput);
+		RunTest("PlayerSettingsBindings", TestPlayerSettingsBindings);
+		RunTest("PlatformSessionDiscovery", TestPlatformSessionDiscovery);
 		RunTest("AutomaticSizeListAndClipping", TestAutomaticSizeListAndClipping);
 		RunTest("AutomaticSizePolicyTransition", TestAutomaticSizePolicyTransition);
 		RunTest("RotationOrderingAndAlpha", TestRotationOrderingAndAlpha);

@@ -249,6 +249,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "cmake/notices/Steamworks.txt",
+      "Purpose": "This optional runtime includes the Steamworks API redistributable from Valve.",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "cmake/notices/Unicode-Data.txt",
       "Purpose": "UNICODE LICENSE V3",
       "LastMeaningfulUpdate": null,
@@ -473,6 +486,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/ApplicationProfiles.md",
+      "Purpose": "Local application profiles and world management",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/AssetCollisionFoundation2B.md",
       "Purpose": "Asset Foundation 2B: canonical mesh collision",
       "LastMeaningfulUpdate": {
@@ -624,7 +653,24 @@
         "src/runtime/SemanticSpatialResolver.cpp",
         "src/services/AudioMixService.cpp",
         "tests/AudioFoundationBenchmark.cpp",
-        "tests/AudioFoundationTests.cpp"
+        "tests/AudioFoundationTests.cpp",
+        "tests/StandalonePackageAudio.md"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/AuthenticatedSpatialSessions.md",
+      "Purpose": "Authenticated spatial session candidate",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandaloneAuthenticatedSpatial.md"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -1294,6 +1340,26 @@
       ]
     },
     {
+      "Path": "devdocs/CurrentArchitecture/CreatorPlatformProvider.md",
+      "Purpose": "Optional creator platform candidate",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/platform/CreatorPlatform.hpp",
+        "src/host/player/SessionDirectory.hpp",
+        "src/platform/CreatorPlatform.cpp",
+        "src/platform/SteamCreatorPlatform.cpp",
+        "src/runtime/CreatorPlatformRuntime.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/CrossFoundationPackageSpatialIntegration.md",
       "Purpose": "Geometry, package spatial metadata and streaming integration",
       "LastMeaningfulUpdate": null,
@@ -1881,6 +1947,29 @@
       },
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/NativePlayerSettings.md",
+      "Purpose": "Native player settings candidate",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/runtime/PlayerSettings.hpp",
+        "src/host/player/StandalonePlayer.cpp",
+        "src/render/Renderer.cpp",
+        "src/runtime/ApplicationPresentation.cpp",
+        "src/services/ApplicationService.cpp",
+        "tests/PlayerSettingsTests.cpp",
+        "tests/StandalonePackageAudio.md",
+        "tests/StandalonePlayerSettings.md"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -2941,6 +3030,21 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/RenderIndexStorage.md",
+      "Purpose": "Lossless renderer index storage",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/RendererBackendBoundary.md",
       "Purpose": "Renderer backend boundary",
       "LastMeaningfulUpdate": {
@@ -3766,6 +3870,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/SpatialQueryProviderFiltering.md",
+      "Purpose": "Spatial query provider filtering",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/SpatialRuntimeProjectionFoundation3K.md",
       "Purpose": "Spatial runtime projection foundation 3K",
       "LastMeaningfulUpdate": {
@@ -3894,6 +4011,34 @@
       "StatusLabel": "Unverified",
       "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
       "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/TerrainResourceDiagnostics.md",
+      "Purpose": "Terrain resource admission diagnostics",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/TerrainTextureProjection.md",
+      "Purpose": "Opt-in Terrain texture projection",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
     },
     {
       "Path": "devdocs/CurrentArchitecture/TrustedResidencyDemandFoundation3M.md",
@@ -4730,6 +4875,19 @@
       },
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/CreatorMaturityCampaign.md",
+      "Purpose": "Standalone and creator maturity campaign",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tools/evidence"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -5922,6 +6080,84 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/WorldScalability/ConstructionAcceptance.md",
+      "Purpose": "Practical game construction latency acceptance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/WorldScalabilityConstruction.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/GroundworkScaleRunner.md",
+      "Purpose": "Actual Groundwork scale trials — candidate harness",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/WorldScalabilityGroundwork.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/LocomotionLowStep.md",
+      "Purpose": "One-metre ledge fallback",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/LocomotionReview.md",
+      "Purpose": "Independent locomotion review",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/PlayerRuntimeTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalability/Terrain384.md",
+      "Purpose": "Preserved 384 m Hybrid resource denial",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WorldScalabilityCampaign.md",
+      "Purpose": "World scalability and rendering maturity campaign",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/ki011-20261103/README.md",
       "Purpose": "KI-011 deterministic soft-body lifecycle qualification",
       "LastMeaningfulUpdate": null,
@@ -5953,6 +6189,19 @@
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
       "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/AuthenticatedSpatialSessions.md",
+      "Purpose": "Compose authenticated admission with spatial sessions",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
       "ObsoleteTermMentions": []
     },
     {
@@ -6063,6 +6312,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/OptionalCreatorPlatformProvider.md",
+      "Purpose": "Optional creator platform provider",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/PlanarMirror.md",
       "Purpose": "First-class planar Mirror",
       "LastMeaningfulUpdate": {
@@ -6120,6 +6382,19 @@
     {
       "Path": "docs/adr/TerrainNetworkBootstrap.md",
       "Purpose": "Multiplayer terrain delivery and collision admission",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/WorldSaveCompatibility.md",
+      "Purpose": "Persistent world compatibility across game updates",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6250,6 +6525,22 @@
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
       "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/protocols/Authenticated-Spatial-GSES-v21.md",
+      "Purpose": "Authenticated spatial GSES versions 21 and 22",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-28",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
       "ObsoleteTermMentions": []
     },
     {
@@ -6930,7 +7221,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/applicationservice.md",
-      "Purpose": "ApplicationService lifecycle candidate",
+      "Purpose": "ApplicationService lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6943,7 +7234,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/character.md",
-      "Purpose": "Character lifecycle candidate",
+      "Purpose": "Character lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6956,7 +7247,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/datamodel.md",
-      "Purpose": "DataModel lifecycle candidate",
+      "Purpose": "DataModel lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6969,7 +7260,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/index.md",
-      "Purpose": "Standalone lifecycle candidate reference",
+      "Purpose": "Standalone lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6982,7 +7273,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/runservice.md",
-      "Purpose": "RunService lifecycle candidate",
+      "Purpose": "RunService lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6995,7 +7286,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/sessionservice.md",
-      "Purpose": "SessionService lifecycle candidate",
+      "Purpose": "SessionService lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -7008,7 +7299,7 @@
     },
     {
       "Path": "docs/src/content/docs/lifecycle-reference/worldsaveservice.md",
-      "Purpose": "WorldSaveService lifecycle candidate",
+      "Purpose": "WorldSaveService lifecycle reference",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -7086,6 +7377,19 @@
     {
       "Path": "docs/src/content/docs/reference/classes/animator.md",
       "Purpose": "Animator",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/applicationservice.md",
+      "Purpose": "ApplicationService",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -7864,6 +8168,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/src/content/docs/reference/classes/sessionservice.md",
+      "Purpose": "SessionService",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/src/content/docs/reference/classes/sky.md",
       "Purpose": "Sky",
       "LastMeaningfulUpdate": null,
@@ -8126,6 +8443,19 @@
     {
       "Path": "docs/src/content/docs/reference/classes/worldroot.md",
       "Purpose": "WorldRoot",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/classes/worldsaveservice.md",
+      "Purpose": "WorldSaveService",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -9147,6 +9477,59 @@
         "tests/NewPhysicalGameSessionFarmNodeTlsTests.ps1",
         "tests/PhysicalFarmNodeResourcesTests.ps1",
         "tests/PhysicalGameSessionFarmNodeTests.ps1"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandaloneAuthenticatedSpatial.md",
+      "Purpose": "Installed authenticated spatial acceptance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandaloneAuthenticatedSpatial.py"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandaloneAuthenticatedSpatialPhysical.md",
+      "Purpose": "Installed spatial application: two physical PCs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandalonePackageAudio.md",
+      "Purpose": "Installed public player audio controls",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/RunPackageAudioPrivateDesktop.ps1",
+        "tests/StandalonePackageAudio.py"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/StandalonePlayerSettings.md",
+      "Purpose": "Installed player settings acceptance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandalonePlayerSettings.py"
       ],
       "Status": "Incomplete",
       "StatusLabel": "Current but incomplete",

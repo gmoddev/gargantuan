@@ -7,6 +7,7 @@
 #include "gargantuan/classes/Script.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
+#include "gargantuan/persistence/PersistenceProvider.hpp"
 #include "serialization/JsonCodec.hpp"
 
 #include <algorithm>
@@ -15,12 +16,93 @@
 #include <unordered_set>
 
 namespace gargantuan::application_template {
-	std::string WorldBaseline(const RuntimePackagePayload &Package) {
-		const auto Digest = [](const std::string &Value) {
+	namespace {
+		using Json = JsonCodec::Json;
+		std::string Digest(std::string_view Value) {
 			return AssetContentId::Hash(std::span(reinterpret_cast<const std::uint8_t *>(Value.data()), Value.size())).ToString();
-		};
+		}
+		Json WorldProperties(std::string_view Project) {
+			const auto Scene = JsonCodec::Parse(Project, 16 * 1024 * 1024, "world compatibility");
+			if (!Scene || !Scene->is_object() || !Scene->contains("Properties") || !Scene->at("Properties").is_object())
+				throw std::invalid_argument("[WorldSave:Compatibility] Invalid gameplay document");
+			return Scene->at("Properties");
+		}
+		std::string ReadDeclaration(const Json &Properties, const char *Name, std::size_t Maximum) {
+			if (!Properties.contains(Name)) return {};
+			const auto &Value = Properties.at(Name);
+			if (!Value.is_object() || Value.size() != 1 || !Value.contains("String") || !Value.at("String").is_string())
+				throw std::invalid_argument("[WorldSave:Compatibility] Expected a string declaration");
+			auto Text = Value.at("String").get<std::string>();
+			if (Text.size() > Maximum || !IsPersistenceUtf8(Text) ||
+				std::ranges::any_of(Text, [](unsigned char Byte) { return Byte < 32 || Byte == 127; }))
+				throw std::invalid_argument("[WorldSave:Compatibility] Declaration exceeds its bounds");
+			return Text;
+		}
+	}
+
+	std::optional<std::string> DeclaredWorldBaseline(const ProjectId &Identity, std::string_view Project,
+		std::string_view PreRunSource) {
+		const auto Properties = WorldProperties(Project);
+		const auto Data = ReadDeclaration(Properties, "WorldDataVersion", 96);
+		const auto Generator = ReadDeclaration(Properties, "WorldGeneratorVersion", 96);
+		if (Data.empty() && Generator.empty()) return {};
+		if (!Identity.IsValid() || Data.empty() || Generator.empty())
+			throw std::invalid_argument("[WorldSave:Compatibility] Both world data and generator versions are required");
+		// The creator explicitly owns data/generator compatibility. Package hashes,
+		// script bytes and replaceable asset catalogs are not persistent format IDs.
+		return "world-v2/" + Digest(Json{{"Project", Identity.ToString()}, {"Runtime", RuntimeCompatibilityVersion},
+			{"Data", Data}, {"Generator", Generator}, {"Schema", Digest(PreRunSource)}}.dump());
+	}
+
+	std::vector<std::string> CompatibleWorldBaselines(std::string_view Project) {
+		const auto Properties = WorldProperties(Project);
+		const auto Text = ReadDeclaration(Properties, "WorldCompatibleBaselines", 16 * 512 + 128);
+		if (Text.empty()) return {};
+		if (ReadDeclaration(Properties, "WorldDataVersion", 96).empty() ||
+			ReadDeclaration(Properties, "WorldGeneratorVersion", 96).empty())
+			throw std::invalid_argument("[WorldSave:Compatibility] Predecessors require an explicit world contract");
+		const auto Values = JsonCodec::Parse(Text, 16 * 512 + 128, "compatible world baselines");
+		if (!Values || !Values->is_array() || Values->size() > 16)
+			throw std::invalid_argument("[WorldSave:Compatibility] Expected at most 16 predecessor baselines");
+		std::vector<std::string> Result;
+		for (const auto &Value : *Values) {
+			if (!Value.is_string()) throw std::invalid_argument("[WorldSave:Compatibility] Invalid predecessor baseline");
+			const auto Baseline = Value.get<std::string>();
+			const bool Hex = [](std::string_view Part) {
+				return Part.size() == 64 && std::ranges::all_of(Part, [](char Byte) {
+					return (Byte >= '0' && Byte <= '9') || (Byte >= 'a' && Byte <= 'f');
+				});
+			}(Baseline.starts_with("world-v2/") ? std::string_view(Baseline).substr(9) : std::string_view{});
+			// Legacy: four SHA-256 components, including the possibly empty content
+			// manifest component used by Studio. Admit exact generated spellings only.
+			bool Legacy = !Baseline.empty() && Baseline.size() <= 259;
+			std::size_t Begin = 0, Parts = 0;
+			while (Legacy && Begin <= Baseline.size()) {
+				const auto End = Baseline.find('/', Begin);
+				const auto Part = std::string_view(Baseline).substr(Begin, End == std::string::npos ? End : End - Begin);
+				Legacy = (Part.size() == 64 || (Parts == 2 && Part.empty())) &&
+					std::ranges::all_of(Part, [](char Byte) { return (Byte >= '0' && Byte <= '9') || (Byte >= 'a' && Byte <= 'f'); });
+				++Parts;
+				if (End == std::string::npos) break;
+				Begin = End + 1;
+			}
+			if ((!Hex && !(Legacy && Parts == 4)) || std::ranges::find(Result, Baseline) != Result.end())
+				throw std::invalid_argument("[WorldSave:Compatibility] Invalid or duplicate predecessor baseline");
+			Result.push_back(Baseline);
+		}
+		return Result;
+	}
+
+	std::string WorldBaseline(const RuntimePackagePayload &Package) {
+		if (const auto Declared = DeclaredWorldBaseline(Package.Inspection.Identity, Package.ProjectJson, Package.PreRunSource.value_or("")))
+			return *Declared;
 		return Digest(Package.ProjectJson) + "/" + Digest(Package.Assets.CatalogJson) + "/" +
 			Package.ContentManifestDigest.ToString() + "/" + Digest(Package.PreRunSource.value_or(""));
+	}
+	bool MatchesWorldBaseline(const RuntimePackagePayload &Package, std::string_view Baseline) {
+		if (WorldBaseline(Package) == Baseline) return true;
+		const auto Accepted = CompatibleWorldBaselines(Package.ProjectJson);
+		return std::ranges::find(Accepted, Baseline) != Accepted.end();
 	}
 
 	namespace {

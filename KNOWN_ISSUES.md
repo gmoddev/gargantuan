@@ -1,10 +1,73 @@
 # Known issues
 
+The isolated [World Scalability campaign](devdocs/Validation/WorldScalabilityCampaign.md)
+tracks the Groundwork spatial/rendering findings and their implementation and
+qualification states. Candidate code is not a released resolution; historical
+accepted performance, safety and lifecycle gates remain in force.
+
 This file tracks verified current defects and engineering gaps that are useful
 to contributors but do not belong in the feature roadmap. An entry remains
 open until its resolution criteria are implemented and verified.
 
+## Standalone save migration candidate
+
+The creator maturity candidate implements trusted native local-save migration
+through checked SQLite backup, bounded typed record CAS transformations and an
+atomic catalog StorageId/baseline switch. The original database and prior pointer
+remain available; incomplete/uncertain attempts block startup until same-plan
+reconciliation or explicit abort. Older catalog readers reject migration format
+3 rather than selecting the original database after promotion. This is distinct
+from compatible-baseline adoption, which changes no data. Native migration and
+installed old-to-new, interruption/reconciliation, abort and downgrade checks
+passed on the isolated candidate. The actual Groundwork GH1 harmless-update
+fixture also passed predecessor adoption and two fresh-process reopens. These
+are candidate results, not a published resolution. See the
+[executed campaign record](devdocs/Validation/CreatorMaturityCampaign.md) and
+[application profiles and migration](devdocs/CurrentArchitecture/ApplicationProfiles.md).
+
 ## Terrain campaign development entries
+
+The authenticated spatial packaging correction admits complete Terrain closures
+only for trusted managed Dedicated Server spatial packages in Development or
+Release, including exact Workspace manifest/spacing agreement. Distributed
+Players retain only public pins and eligible client data. Focused packaging
+regressions cover missing/tampered chunks and pins, audience rejection and
+unchanged Development-only client deferral. Native packaging regressions passed.
+Installed authenticated Release loopback passed spatial/material, reconnect,
+durable replay and natural process-tree retirement. The first physical attempt
+exposed private snapshot MAX_PATH handling, followed by a child-working-directory
+limit. Both are corrected and covered by native admission/owned-launch tests
+beyond 300 characters. Subsequent physical hosting reaches readiness/Publish,
+but the guest times out. Counters restricted to the owned listener and peer pair
+observe TCP/IP Inspection drops and no outbound packets. No firewall policy was
+changed; physical non-loopback acceptance remains open.
+
+Optional Steam creator provider source adds real SDK-backed lobby discovery,
+membership and bounded data-only Workshop queries/download/read. Steam browser
+and hosting require the existing trusted proof broker, with Source=Steam;
+metadata cannot grant admission. The actual linked adapter initialized against
+the authorized private AppID, created and discovered its exact lobby, and left
+membership. Cross-account broker and compatible Workshop item qualification
+remain open; successful empty queries do not establish content hydration. See the
+[provider candidate scope](devdocs/CurrentArchitecture/CreatorPlatformProvider.md).
+The retirement correction lets synchronous leave bypass full/offline admission,
+reclaims ordinary cancelled/timed-out UGC ownership, and bounds lobby option
+storage. An unresolved late membership ticket explicitly disables lobby
+capabilities with RecoveringLobby until consumed or normal shutdown; content
+remains available. Deterministic adapter lifecycle/deadline and GUI regressions
+passed; those tests do not establish live SDK recovery behavior.
+
+Standalone creator maturity candidate: `ApplicationService` exposes bounded
+native display, presentation, frame-cap and profile-audio controls, and application
+bootstrap now attaches the concrete AudioMixService. Host simulation cadence is
+independent from capped presentation. Native quality and render-distance overrides
+layer closed light/shadow budgets and a camera-depth clamp onto copied presentation
+state. Native settings/cadence, immutable quality and actual GPU checks passed.
+The installed private-desktop journey passed with exclusive fullscreen explicitly
+excluded after a reported transition denial. Actual rendered stereo PCM passed
+gain, silence, pause, resume and retirement checks; physical speaker output,
+exclusive fullscreen and foreground presentation timing remain unmeasured. See
+[candidate architecture and verification scope](devdocs/CurrentArchitecture/NativePlayerSettings.md).
 
 | Issue | Disposition |
 | --- | --- |
@@ -35,9 +98,10 @@ observations. These dispositions apply to the 10B development branch.
 | Reliable remote callback order | Resolved on the independent 10B candidate at `39b747402`. Per-peer FIFOs keep their ordering across pump exhaustion and the outbound dependency queue preserves same-stream event and request order. Permanent regressions cover reentry, retirement, sustained saturation, simulated delivery and two-client GNS. |
 
 Public multiplayer package confidentiality remains a separate release gate.
-The unified private candidate uses a dedicated terrain handshake. Managed
-network packages reject authored terrain pending an independently qualified
-content audience and startup path.
+The accepted older unified private candidate uses a dedicated Terrain handshake.
+The creator candidate adds authenticated spatial admission and a narrow managed
+Dedicated Server package path with complete audience-checked Terrain closures;
+its installed and physical qualification scope is recorded above.
 
 ## Team Create Foundation 1
 
@@ -2533,3 +2597,22 @@ gates. Foundation 3M remains blocked.
   Git history for the completed record.
 - Keep planned features in the roadmap and security findings in their security
   workflow rather than duplicating them here.
+
+## Application profile maturity candidate (2026-11-28)
+
+The isolated creator-maturity candidate adds bounded application preferences and
+world rename, metadata, recoverable delete/restore and compatibility adoption.
+These APIs require affected-scope native and installed-package qualification
+before promotion. Delete retains data and catalog capacity; physical purge,
+backup/import/export and incompatible data transformation are not implemented.
+See [application profiles](devdocs/CurrentArchitecture/ApplicationProfiles.md).
+
+## Authenticated spatial candidate qualification (2026-11-28)
+
+The creator-maturity candidate composes provider admission and spatial content
+using GSES versions 21/22. Component fixtures cover hybrid Terrain/BlockGrid,
+identity and disclosure boundaries; execution evidence is recorded separately.
+Spatial pooled ReliableService remains rejected. Separately installed packages,
+the current world-candidate codecs, physical non-loopback traffic and internet
+deployment remain independent qualification gates. See the
+[authenticated spatial architecture](devdocs/CurrentArchitecture/AuthenticatedSpatialSessions.md).

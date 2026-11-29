@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace gargantuan {
 	struct PackageInspection;
@@ -12,6 +13,8 @@ namespace gargantuan {
 	class PrivateServerSnapshot final {
 	  public:
 		[[nodiscard]] static std::string ReadWorldBaseline(const std::filesystem::path &Source,
+			const std::string &ExpectedManifest, const PackageInspection &Client);
+		[[nodiscard]] static std::vector<std::string> ReadCompatibleWorldBaselines(const std::filesystem::path &Source,
 			const std::string &ExpectedManifest, const PackageInspection &Client);
 		[[nodiscard]] static std::shared_ptr<PrivateServerSnapshot> Stage(const std::filesystem::path &Source,
 			const std::string &ExpectedManifest, const PackageInspection &Client, const std::filesystem::path &Profile,

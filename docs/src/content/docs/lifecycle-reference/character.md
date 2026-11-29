@@ -1,9 +1,9 @@
 ---
-title: Character lifecycle candidate
-description: Candidate-only reference for Character.
+title: Character lifecycle reference
+description: Generated lifecycle reference for Character.
 ---
 
-Source `61f8520d782ea2810f168fa38d3b28027aff7a89`. Qualified unreleased lifecycle candidate.
+Declaration source: `WORKTREE`. Check host capabilities and distribution qualification.
 
 A movable character semantic root with one authoritative motion-admission boundary.
 
@@ -60,6 +60,20 @@ The optional spatial root synchronized to accepted Character movement.
   "Serializable": true,
   "Replicated": true,
   "Category": "Transform"
+}
+```
+
+## Character.GetMotionWorld
+
+Returns the live collision world of this Character's spatial root for read-only motion previews, or nil when unavailable.
+
+```json
+{
+  "Name": "GetMotionWorld",
+  "Description": "Returns the live collision world of this Character's spatial root for read-only motion previews, or nil when unavailable.",
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel",
+  "LuauSignature": "(self: Character) -> WorldRoot?"
 }
 ```
 

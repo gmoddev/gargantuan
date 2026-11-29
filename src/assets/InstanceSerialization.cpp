@@ -1152,7 +1152,10 @@ namespace gargantuan::InstanceSerialization {
 					instance->Destroy();
 					return state.ReturnError("Validation failed for property '{}' in {}", key, state.FormatCurrentPath());
 				}
-				const auto status = instance->ApplyPropertyMutation(key, deserialized, Enums::Permission::Engine);
+				// Materialization is a native validation boundary, like the enum path
+				// above. It must not inherit the gameplay caller's property domain.
+				const auto status = instance->ApplyPropertyMutation(key, deserialized, Enums::Permission::Engine,
+					ScriptSecurityContext::CoreTrusted());
 				if (status != MutationStatus::Success) throw std::runtime_error("Serialized property mutation rejected");
 			} catch (const std::bad_any_cast &e) {
 				instance->Destroy();

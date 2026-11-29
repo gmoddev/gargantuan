@@ -1,9 +1,9 @@
 ---
-title: RunService lifecycle candidate
-description: Candidate-only reference for RunService.
+title: RunService lifecycle reference
+description: Generated lifecycle reference for RunService.
 ---
 
-Source `61f8520d782ea2810f168fa38d3b28027aff7a89`. Qualified unreleased lifecycle candidate.
+Declaration source: `WORKTREE`. Check host capabilities and distribution qualification.
 
 Provides access to the runtime.
 

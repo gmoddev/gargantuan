@@ -66,6 +66,7 @@ namespace gargantuan {
 		WorldStorage Storage;
 		std::weak_ptr<DataModel> Graph;
 		std::unique_ptr<host::WorldWriter> Writer;
+		std::unique_ptr<host::WorldSelectionReader> SelectedSlot;
 		std::shared_ptr<IPersistenceProvider> Selected;
 		std::unique_ptr<PersistenceRuntime> Opening;
 		std::shared_ptr<PersistenceHandle> Admission;
@@ -113,8 +114,12 @@ namespace gargantuan {
 					if (!std::exchange(App.Preparing, true)) return false;
 					const auto *Slot = Menu->Sessions.GetStartingSlot();
 					if (Slot && !App.Selected) {
-						if (!App.Storage.Directory.empty()) App.Writer = std::make_unique<host::WorldWriter>(
-							App.Storage.Directory, *ProjectId::Parse(Slot->SaveId));
+						if (!App.SelectedSlot) {
+							if (!App.Storage.Directory.empty()) App.Writer = std::make_unique<host::WorldWriter>(
+								App.Storage.Directory, *ProjectId::Parse(Slot->SaveId));
+							App.SelectedSlot = std::make_unique<host::WorldSelectionReader>(Menu->Sessions.GetCatalogReader(), *Slot);
+						}
+						if (!App.SelectedSlot->Poll()) return false;
 						App.Selected = App.Storage.Open(*Slot, false);
 						if (!App.Selected) throw SessionAdmissionFailure::Unavailable;
 						App.Opening = std::make_unique<PersistenceRuntime>(App.Selected, App.Graph);
@@ -144,6 +149,7 @@ namespace gargantuan {
 					App.Child.reset();
 					App.Selected.reset();
 					App.Writer.reset();
+					App.SelectedSlot.reset();
 					Menu->ReturnToMenu();
 					App.Publisher.RequestFullResync();
 					break;
@@ -173,6 +179,7 @@ namespace gargantuan {
 				App.Child.reset();
 				App.Selected.reset();
 				App.Writer.reset();
+				App.SelectedSlot.reset();
 				return Status;
 			});
 			if (Menu->GameplayInputReleasePending) {
@@ -284,7 +291,11 @@ namespace gargantuan {
 			Paths::GetExecutableDirectory() / "runtime" / "GargantuanSans.ttf",
 			[this](std::string Level, std::string Message) { AddDiagnostic(std::move(Level), "Application", std::move(Message)); },
 			AudioEnabled, [&App, World = Graph.World](ApplicationSession &Sessions) {
-				if (App.Storage.Open) Sessions.ConfigureCatalog(App.Storage.Catalog, World, App.Storage.Baseline, App.Storage.Open);
+				if (App.Storage.Open) Sessions.ConfigureCatalog(App.Storage.Catalog, World, App.Storage.Baseline, App.Storage.Open, App.Storage.CompatibleBaselines,
+					[Directory = App.Storage.Directory](const WorldSlot &Slot) -> std::shared_ptr<void> {
+						if (Directory.empty()) return std::make_shared<int>(0);
+						return std::make_shared<host::WorldWriter>(Directory, *ProjectId::Parse(Slot.SaveId));
+					});
 			});
 		if (!App.Presentation->HasMainMenu()) {
 			App.Presentation.reset();

@@ -292,6 +292,41 @@ namespace {
 		Check(Projection.GetCompactTraversal().empty(), "clearing projection retires compact traversal pointers");
 	}
 
+	void TestCompactIndexPayloads() {
+		using namespace gargantuan;
+		auto Vertices = std::make_shared<const std::vector<RenderVertex>>(65536);
+		RenderMeshCreate Mesh{{409,1},1,1,Vertices,{}, {glm::vec3(0),glm::vec3(0)}};
+		Mesh.Indices16 = std::make_shared<const std::vector<std::uint16_t>>(std::initializer_list<std::uint16_t>{0,1,65535});
+		RenderPublication Value{.Id=1,.FullResync=true,.Frame=MakeFrame()};
+		Value.MeshCreates.push_back(Mesh);
+		RenderProjection Projection;
+		const auto Changes = Projection.Apply(Value);
+		Check(Changes.VertexUploadBytes == Vertices->size()*sizeof(RenderVertex)+6 && Projection.GetMeshCount()==1,
+			"16-bit max index is valid with 65536 vertices and exact upload bytes");
+		const auto Denies = [&](RenderMeshCreate Invalid) {
+			auto Candidate=Value; Candidate.Id=2; Candidate.MeshCreates={std::move(Invalid)};
+			CheckThrows<std::invalid_argument>([&] { (void)Projection.Apply(Candidate); }, "invalid compact index payload rejected");
+			Check(Projection.GetLastPublicationId()==1 && Projection.GetMeshCount()==1,"compact denial preserves projection atomically");
+		};
+		auto Both=Mesh; Both.Indices=std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{0,1,2}); Denies(Both);
+		auto Neither=Mesh; Neither.Indices16.reset(); Denies(Neither);
+		auto Empty=Mesh; Empty.Indices16=std::make_shared<const std::vector<std::uint16_t>>(); Denies(Empty);
+		auto Short=Mesh; Short.Indices16=std::make_shared<const std::vector<std::uint16_t>>(2); Denies(Short);
+		auto OutOfRange=Mesh; OutOfRange.Vertices=std::make_shared<const std::vector<RenderVertex>>(3); Denies(OutOfRange);
+
+		auto Game=std::make_shared<DataModel>();
+		auto World=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		RenderPublisher Publisher;
+		Publisher.SetAssetMeshChanges({Mesh},{});
+		const auto First=Publisher.Publish(*World,RenderCameraInput{},64,64);
+		RenderProjection AssetProjection; (void)AssetProjection.Apply(*First);
+		Publisher.RequestFullResync();
+		const auto Full=Publisher.Publish(*World,RenderCameraInput{},64,64);
+		(void)AssetProjection.Apply(*Full);
+		Check(Full->MeshCreates.size()==1 && Full->MeshCreates.front().Indices16==Mesh.Indices16 &&
+			!Full->MeshCreates.front().Indices,"full resync retains the exact compact immutable asset payload");
+	}
+
 	void TestDeformableAndGuiContracts() {
 		using namespace gargantuan;
 		RenderProjection Projection;
@@ -1682,6 +1717,7 @@ int main() {
 		TestProjectionOrderingAndIdentity();
 		TestCompactTraversalOrderAndLifecycle();
 		TestDeformableAndGuiContracts();
+		TestCompactIndexPayloads();
 		TestAnimationPaletteContracts();
 		TestIncrementalPublisher();
 		TestIncrementalWorldMembership();

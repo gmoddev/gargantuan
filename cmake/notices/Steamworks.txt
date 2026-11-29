@@ -1,0 +1,6 @@
+This optional runtime includes the Steamworks API redistributable from Valve.
+Steam and Steamworks are trademarks of Valve Corporation.
+Use of the proprietary Steamworks redistributable is governed by the developer's
+Steamworks agreement. The Steamworks SDK headers and publisher credentials are
+not part of this runtime distribution.
+https://partner.steamgames.com/

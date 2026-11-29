@@ -45,11 +45,23 @@ namespace gargantuan::blockgrid {
 		bool operator==(const ResourcePin&) const = default;
 	};
 	struct AssetBinding {
+		struct UV {
+			std::uint8_t QuarterTurns{};
+			float Scale{1.0f};
+			bool operator==(const UV&) const = default;
+		};
 		std::string Material, Mesh, Collision;
+		std::array<std::string,6> FaceMaterials;
+		std::array<UV,6> FaceUV;
+		[[nodiscard]] bool HasFaceOverrides() const {
+			for (unsigned I=0;I<6;++I) if (!FaceMaterials[I].empty() || FaceUV[I]!=UV{}) return true;
+			return false;
+		}
 		std::vector<ResourcePin> Pins;
 		std::shared_ptr<const ResolvedBlockAssets> Resolved;
 		[[nodiscard]] bool operator==(const AssetBinding& Other) const {
-			return Material==Other.Material && Mesh==Other.Mesh && Collision==Other.Collision && Pins==Other.Pins;
+			return Material==Other.Material && Mesh==Other.Mesh && Collision==Other.Collision && Pins==Other.Pins &&
+				FaceMaterials==Other.FaceMaterials && FaceUV==Other.FaceUV;
 		}
 	};
 	struct Definition {

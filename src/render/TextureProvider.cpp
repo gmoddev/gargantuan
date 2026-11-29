@@ -593,6 +593,10 @@ namespace gargantuan {
 			if (!Textures.empty()) {
 				for (const auto &Object : Publication.Creates) QueueObject(Object);
 				for (const auto &Object : Publication.Updates) QueueObject(Object);
+				if (Publication.TerrainDraws)
+					for (const auto &Object : *Publication.TerrainDraws) QueueObject(Object);
+				if (Publication.BlockGridDraws)
+					for (const auto &Object : *Publication.BlockGridDraws) QueueObject(Object);
 			}
 			if (!PendingMaterialEntries.empty() && BeginCopy()) {
 				bool UsedReusableTransfer = false;

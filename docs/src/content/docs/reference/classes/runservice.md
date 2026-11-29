@@ -3,7 +3,7 @@ title: RunService
 description: Public creator reference for RunService.
 ---
 
-Qualified development candidate `830f5f26ea5642c9a6d7e281db8df0fb3982e5df`. Local and unreleased. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API.
+Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
 Provides access to the runtime.
 
@@ -17,7 +17,67 @@ Inherited members from [Instance](./instance.md).
 
 ## Methods
 
+### RunService.IsGameplayPaused
+
+Returns the committed gameplay pause state.
+
+```text
+(self: RunService) -> boolean
+```
+
+```json
+{
+  "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### RunService.PauseGameplay
+
+Requests a pause at the next simulation boundary.
+
+```text
+(self: RunService) -> { Await: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }
+```
+
+```json
+{
+  "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### RunService.ResumeGameplay
+
+Releases the caller's gameplay pause.
+
+```text
+(self: RunService) -> { Await: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string }), GetResult: (self: any) -> ({ Ok: true, Value: boolean } | { Ok: false, Code: string, Message: string })?, GetState: (self: any) -> string, GetProgress: (self: any) -> {Phase: string}?, ProgressChanged: Signal, Cancel: (self: any) -> boolean, Completed: Signal }
+```
+
+```json
+{
+  "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ## Signals
+
+### RunService.GameplayPauseChanged
+
+Fired in presentation when the effective gameplay hold changes.
+
+```json
+{
+  "Args": "{ t.Bool }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
 ### RunService.PostSimulation
 

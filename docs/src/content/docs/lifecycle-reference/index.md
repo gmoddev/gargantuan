@@ -1,9 +1,9 @@
 ---
-title: Standalone lifecycle candidate reference
-description: Separately pinned menu, pause, session and world-slot APIs.
+title: Standalone lifecycle reference
+description: Generated menu, pause, session, preferences and world-slot APIs.
 ---
 
-Qualified lifecycle candidate `61f8520d782ea2810f168fa38d3b28027aff7a89`. These declarations belong to a separate source tree from the spatial reference.
+Declaration source: `WORKTREE`. Availability depends on the host and the qualified distribution. API presence alone does not establish installed or live platform qualification.
 
 - [ApplicationService](./applicationservice.md)
 - [Character](./character.md)

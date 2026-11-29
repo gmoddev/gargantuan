@@ -10,7 +10,7 @@
 
 namespace gargantuan::terrain {
     std::expected<std::shared_ptr<const TerrainMaterialPalette>, EditStatus> TerrainMaterialPalette::Resolve(
-        const AssetService &Assets, std::span<const TerrainMaterialBinding> Bindings) {
+        AssetService &Assets, std::span<const TerrainMaterialBinding> Bindings) {
         if (Bindings.size() > MaximumBindings) return std::unexpected(EditStatus::LimitExceeded);
         if (Bindings.empty()) return std::shared_ptr<const TerrainMaterialPalette>{};
         try {
@@ -18,7 +18,8 @@ namespace gargantuan::terrain {
             std::ranges::sort(Ordered, {}, &TerrainMaterialBinding::Id);
             MaterialId Previous = 0;
             for (const auto &Binding : Ordered) {
-                if (Binding.Id == Previous || !Binding.Asset.IsValid()) return std::unexpected(EditStatus::InvalidInput);
+                if (Binding.Id == Previous || !Binding.Asset.IsValid() || !std::isfinite(Binding.TextureScale) ||
+                    Binding.TextureScale < 0.f || Binding.TextureScale > 16.f) return std::unexpected(EditStatus::InvalidInput);
                 Previous = Binding.Id;
             }
 
@@ -35,8 +36,8 @@ namespace gargantuan::terrain {
                 if (!Source || Record->Kind != AssetKind::Material || Source->AlphaMode != AssetMaterialAlphaMode::Opaque)
                     return std::unexpected(EditStatus::InvalidInput);
 
-                // Terrain currently has no meaningful shared UV/tangent frame
-                // for project textures. The profile shares the authored factors.
+                // Legacy bindings retain the factor/tint profile. Explicit
+                // TextureScale opts into renderer-owned world projection.
                 RenderMaterialState Value;
                 Value.Revision = Record->ContentRevision;
                 Value.ShadingModel = RenderShadingModel::MetallicRoughness;
@@ -44,6 +45,13 @@ namespace gargantuan::terrain {
                 Value.Metallic = Source->MetallicFactor;
                 Value.Roughness = Source->RoughnessFactor;
                 Value.EmissiveFactor = Source->EmissiveFactor;
+                if (Binding.TextureScale > 0.f) {
+                    const auto Resolved = Assets.ResolveMaterial(AssetReference::FromAssetId(Binding.Asset).Value);
+                    if (!Resolved) return std::unexpected(EditStatus::Unavailable);
+                    Value = Resolved->RenderState;
+                    Value.WorldTextureScale = Binding.TextureScale;
+                    Palette->Textured = true;
+                }
                 const auto Channel = [](float Factor) {
                     return static_cast<std::uint8_t>(std::lround(std::clamp(Factor, 0.f, 1.f) * 255.f));
                 };
@@ -57,7 +65,7 @@ namespace gargantuan::terrain {
     }
 
     std::expected<std::shared_ptr<const TerrainMaterialPalette>, EditStatus>
-    ResolveTerrainMaterialBindings(const Workspace &World, const AssetService &Assets) {
+    ResolveTerrainMaterialBindings(const Workspace &World, AssetService &Assets) {
         try {
             const auto Attribute = World.GetAttributeValue(TerrainMaterialBindingsAttribute);
             if (!Attribute) return std::shared_ptr<const TerrainMaterialPalette>{};
@@ -80,13 +88,16 @@ namespace gargantuan::terrain {
             std::vector<TerrainMaterialBinding> Bindings;
             Bindings.reserve(Rows->size());
             for (const auto &Row : *Rows) {
-                if (!Row.is_object() || Row.size() != 2 || !Row.contains("Id") ||
+                if (!Row.is_object() || (Row.size() != 2 && Row.size() != 3) || !Row.contains("Id") ||
                     !Row.contains("Asset") || !Row["Asset"].is_string())
                     return std::unexpected(EditStatus::InvalidInput);
                 const auto Id = JsonCodec::DecodeUnsigned32(Row["Id"]);
                 const auto Asset = AssetId::Parse(Row["Asset"].get_ref<const std::string &>());
                 if (!Id || !*Id || !Asset) return std::unexpected(EditStatus::InvalidInput);
-                Bindings.push_back({*Id, *Asset});
+                if (Row.size() == 3 && (!Row.contains("TextureScale") || !Row["TextureScale"].is_number()))
+                    return std::unexpected(EditStatus::InvalidInput);
+                const auto Scale = Row.contains("TextureScale") ? Row["TextureScale"].get<float>() : 0.f;
+                Bindings.push_back({*Id, *Asset, Scale});
             }
             return TerrainMaterialPalette::Resolve(Assets, Bindings);
         } catch (const std::bad_alloc &) {
