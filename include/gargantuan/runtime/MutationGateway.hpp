@@ -3,7 +3,9 @@
 #include "gargantuan/runtime/AuthoritativeTransactions.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/WireValue.hpp"
+#include "gargantuan/runtime/WorldVisualPolicy.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
+#include <glm/vec3.hpp>
 
 #include <any>
 #include <condition_variable>
@@ -18,8 +20,17 @@
 
 namespace gargantuan {
 	namespace Gas { struct Document; }
-	namespace terrain { struct TerrainMutation; }
+	namespace terrain { struct TerrainMutation; struct SourceConfiguration; struct SourceResult; }
 	namespace blockgrid { struct EditRequest; }
+	namespace blockgrid {struct VisualSourceConfiguration;struct VisualSourceResult;}
+	struct BlockGridVisualSourceCommand {
+		enum class Operation {Configure,Complete,Invalidate,InvalidateRegion,RegisterResident,UnregisterResident};
+		ObjectId Object,ExpectedScope,Resident,SourceGrid;
+		Operation Action{};
+		std::shared_ptr<const blockgrid::VisualSourceConfiguration> Configuration;
+		std::shared_ptr<const blockgrid::VisualSourceResult> Result;
+		glm::ivec3 Minimum{},Maximum{};
+	};
 	inline constexpr std::size_t MaximumPendingMutations = 4096;
 
 	enum class MutationCommandOrigin { LocalInternal, Studio, AuthenticatedPeer };
@@ -113,6 +124,21 @@ namespace gargantuan {
 		ObjectId ExpectedScope;
 		std::uint64_t Ticket = 0;
 	};
+	struct ConfigureTerrainSourceCommand {
+		ObjectId Object;
+		ObjectId ExpectedScope;
+		std::shared_ptr<const terrain::SourceConfiguration> Configuration;
+	};
+	struct CompleteTerrainSourceCommand {
+		ObjectId Object;
+		ObjectId ExpectedScope;
+		std::shared_ptr<const terrain::SourceResult> Result;
+	};
+	struct ConfigureWorldVisualsCommand {
+		ObjectId Object;
+		ObjectId ExpectedScope;
+		WorldVisualPolicy Policy;
+	};
 	struct SubmitBlockGridEditCommand {
 		ObjectId Object;
 		ObjectId ExpectedScope;
@@ -145,7 +171,11 @@ namespace gargantuan {
 		ImportGasModelCommand,
 		SubmitTerrainEditCommand,
 		CancelTerrainEditCommand,
-		SubmitBlockGridEditCommand
+		ConfigureTerrainSourceCommand,
+		CompleteTerrainSourceCommand,
+		ConfigureWorldVisualsCommand,
+		SubmitBlockGridEditCommand,
+		BlockGridVisualSourceCommand
 	>;
 
 	enum class MutationStatus {

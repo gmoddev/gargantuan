@@ -4,6 +4,8 @@
 #include "gargantuan/classes/Terrain.hpp"
 
 #include "../terrain/TerrainMutation.hpp"
+#include "../terrain/TerrainRuntime.hpp"
+#include "../terrain/PhysicsStage.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/datatypes/Vector3.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
@@ -11,6 +13,7 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/scripting/Userdata.hpp"
 #include "gargantuan/terrain/Field.hpp"
+#include "gargantuan/terrain/RegionSource.hpp"
 
 #include <lua.h>
 
@@ -24,6 +27,9 @@
 #include <vector>
 
 namespace gargantuan {
+	std::uint64_t Terrain::GetContentRevision() const {
+		return Source ? Source->GetRevision() : Field->GetRevision();
+	}
 	namespace {
 		constexpr std::uint64_t MaximumRegionSamples = 4096;
 		constexpr std::size_t EncodedSampleBytes = 6;
@@ -207,6 +213,8 @@ namespace gargantuan {
 
 	void Terrain::RetireField() noexcept {
 		Field.reset();
+		Source.reset();
+		SourcePersistence.reset();
 	}
 
 	const terrain::Field &Terrain::GetField() const {
@@ -225,7 +233,7 @@ namespace gargantuan {
 			const auto &Field = static_cast<Terrain *>(Object)->GetField();
 			lua_pushnumber(L, Field.GetGrid().GetSpacing());
 			lua_setfield(L, -2, "SampleSpacing");
-			PushRevision(L, Field.GetRevision());
+			PushRevision(L, static_cast<Terrain *>(Object)->GetContentRevision());
 			lua_setfield(L, -2, "Revision");
 		}
 		lua_pushboolean(L, Available);
@@ -247,8 +255,14 @@ namespace gargantuan {
 		const terrain::SampleBox Box{ReadEndpoint(L, 2, false), ReadEndpoint(L, 3, true)};
 		const auto SampleCount = GetRegionSampleCount(Box);
 		const auto &Field = static_cast<Terrain *>(Object)->GetField();
+		const auto World = GetWorld(*Object);
+		const float Spacing = static_cast<float>(Field.GetGrid().GetSpacing());
+		if (static_cast<Terrain *>(Object)->Source && (!World || !World->HasTerrainQueryCoverage(
+			glm::vec3(Box.Min.X, Box.Min.Y, Box.Min.Z) * Spacing,
+			glm::vec3(Box.MaxExclusive.X - 1, Box.MaxExclusive.Y - 1, Box.MaxExclusive.Z - 1) * Spacing, {})))
+			throw std::runtime_error("[Terrain:Read] Required source contents are unavailable");
 		auto *Output = static_cast<std::uint8_t *>(lua_newbuffer(L, SampleCount * EncodedSampleBytes));
-		const auto Revision = Field.GetRevision();
+		const auto Revision = static_cast<Terrain *>(Object)->GetContentRevision();
 		for (auto Z = Box.Min.Z; Z < Box.MaxExclusive.Z; ++Z) {
 			for (auto Y = Box.Min.Y; Y < Box.MaxExclusive.Y; ++Y) {
 				for (auto X = Box.Min.X; X < Box.MaxExclusive.X; ++X) {
@@ -264,6 +278,69 @@ namespace gargantuan {
 		}
 		PushRevision(L, Revision);
 		return 2;
+	}
+
+	int Terrain::GetResourceInfo(lua_State *L, Instance *Object) {
+		const auto &Script = RequireReadAccess(L, *Object);
+		const auto World = GetWorld(*Object);
+		const bool Available = Script.Mode != RuntimeMode::NetworkClient;
+		// Quarantined runtimes still own resources. Do not hide the very
+		// retirement-failure accounting this inspection method must expose.
+		const auto *Runtime = Available && World ? World->TerrainRuntimeValue.get() : nullptr;
+		lua_createtable(L, 0, 28);
+		const auto Boolean = [&](const char *Name, bool Value) { lua_pushboolean(L, Value); lua_setfield(L, -2, Name); };
+		const auto Number = [&](const char *Name, std::size_t Value) { lua_pushnumber(L, static_cast<double>(Value)); lua_setfield(L, -2, Name); };
+		Boolean("FieldAvailable", Available);
+		Boolean("RuntimeAvailable", Runtime != nullptr);
+		Boolean("GpuRetirementObserved", false);
+		if (Available) {
+			const auto &Field = static_cast<Terrain *>(Object)->GetField();
+			const auto Stats = Field.GetStats();
+			const auto Limits = Field.GetLimits();
+			Number("FieldBytes", Stats.OwnedBytes);
+			Number("FieldEntries", Stats.Entries);
+			Number("FieldPages", Stats.MaterializedPages);
+			Number("MaximumFieldBytes", Limits.OwnedBytes);
+			Number("MaximumFieldEntries", Limits.DirectoryEntries);
+		}
+		if (Runtime) {
+			const auto Info = Runtime->GetEditResourceInfo();
+			Number("ActiveChunks", Info.ActiveChunks);
+			Number("PendingEdits", Info.PendingEdits);
+			Number("PreparedEdits", Info.PreparedEdits);
+			Number("PreparedFieldBytes", Info.PreparedFieldBytes);
+			Number("PreparedGeometryBytes", Info.PreparedGeometryBytes);
+			Number("PreparedRenderBytes", Info.PreparedRenderBytes);
+			Number("ResidentGeometryBytes", Info.ResidentGeometryBytes);
+			Number("RetainedVersionEntries", Info.RetainedVersionEntries);
+			Number("ReclaimableFieldEntries", Info.ReclaimableFieldEntries);
+			Number("MaximumActiveChunks", terrain::EditCoordinator::MaximumActiveChunks);
+			Number("MaximumPendingEdits", terrain::EditCoordinator::MaximumOutstanding);
+			Number("MaximumPreparedFieldBytesPerEdit", terrain::MaximumPreparedBytes);
+			Number("MaximumPreparedGeometryBytesPerEdit", terrain::EditCoordinator::MaximumCohortGeometryBytes);
+			Number("MaximumResidentGeometryBytes", terrain::EditCoordinator::MaximumResidentVisualBytes);
+			const auto Render = Runtime->CaptureRender();
+			Number("RenderBytes", Render ? Render->AdmissionBytes : 0);
+			Number("RenderChunks", Render ? Render->Chunks.size() : 0);
+			std::size_t BlendChunks=0, BlendLayers=0;
+			if (Render) for (const auto &[Key,Chunk]:Render->Chunks) {
+				static_cast<void>(Key);
+				if (const auto &Blend=Chunk.Resource.TerrainBlend; Blend && Blend->Palette) {
+					++BlendChunks;BlendLayers=std::max(BlendLayers,Blend->Palette->Layers.size());
+				}
+			}
+			Number("RenderBlendChunks",BlendChunks);
+			Number("RenderBlendPaletteLayers",BlendLayers);
+			Number("MaximumRenderBytes", terrain::RenderStage::MaximumBytes);
+			Number("MaximumRenderChunks", MaximumRenderTerrainChunks);
+			const auto &Collision = Runtime->GetPhysicsStage();
+			Number("CollisionChunks", Collision.GetBodyCount());
+			Number("MaximumCollisionChunks", Collision.GetLimits().MaxLiveChunks);
+			Number("UnretiredCollisionChunks", Collision.GetUnretiredBodyCount());
+			Boolean("CollisionHealthy", Collision.IsHealthy());
+		}
+		lua_setreadonly(L, -1, true);
+		return 1;
 	}
 
 	int Terrain::FillBall(lua_State *L, Instance *Object) {

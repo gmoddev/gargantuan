@@ -12,6 +12,7 @@
 #include "gargantuan/filesystem/Project.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
+#include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/gui/PlayerGuiScope.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
@@ -2630,6 +2631,7 @@ namespace gargantuan {
 					if (TerrainArtifacts) TerrainArtifacts->push_back(std::move(Pin));
 				} else if (TerrainDigest || !DomainBindings.empty()) {
 					std::set<terrain::TerrainArtifactId> AdmittedIds;
+					bool RetainChunkBytes = true;
 					const auto Reader = terrain::BudgetDocumentTerrainReads([&](const terrain::TerrainArtifactId &Id, std::size_t Maximum) ->
 						std::expected<std::vector<std::uint8_t>, terrain::TerrainPersistenceError> {
 						using enum terrain::TerrainPersistenceError;
@@ -2644,17 +2646,35 @@ namespace gargantuan {
 						const auto Text = ReadBoundedText(*File, Maximum);
 						if (Text.size() != Entry->Size) return std::unexpected(CorruptArtifact);
 						std::vector<std::uint8_t> Bytes(Text.begin(), Text.end());
-						if (AdmittedIds.insert(Id).second && TerrainArtifacts)
+						if (terrain::RegionSource::IsEnvelope(Bytes)) RetainChunkBytes = false;
+						if (AdmittedIds.insert(Id).second && TerrainArtifacts &&
+							(RetainChunkBytes || Id.Purpose == terrain::TerrainArtifactPurpose::Manifest))
 							TerrainArtifacts->push_back({Id, std::make_shared<const std::vector<std::uint8_t>>(Bytes)});
 						return Bytes;
 					});
 					if (TerrainDigest) {
-						const auto WorkspaceTerrain = terrain::LoadSceneTerrain(Manifest->Inspection.Identity, *TerrainDigest, Reader);
-						if (SpatialServerTerrain && WorkspaceTerrain->GetGrid().SpacingShift != Manifest->RuntimeDistribution->WorkspaceTerrainSpacingShift)
+						const auto WorkspaceTerrain = terrain::LoadSceneTerrainState(Manifest->Inspection.Identity, *TerrainDigest, Reader);
+						if (WorkspaceTerrain.Source) {
+							if ((Manifest->Inspection.Target && *Manifest->Inspection.Target != RuntimeDistributionTarget::OfflinePlayer) || IsLoopbackClient)
+								throw std::invalid_argument("[Package:Terrain] Source-backed network streaming is not admitted");
+							for (const auto &Leaf : WorkspaceTerrain.Source->GetBaseline().Chunks)
+								if (!WorkspaceTerrain.Source->ReadAuthored(Leaf.Key))
+									throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
+						}
+						if (SpatialServerTerrain && WorkspaceTerrain.Resident->GetGrid().SpacingShift != Manifest->RuntimeDistribution->WorkspaceTerrainSpacingShift)
 							throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::InvalidBinding);
 					}
-					for (const auto &[Node, Digest] : DomainBindings)
-						(void)terrain::LoadDomainTerrain(Manifest->Inspection.Identity, Node, Digest, Reader);
+					for (const auto &[Node, Digest] : DomainBindings) {
+						RetainChunkBytes = true;
+						const auto Domain = terrain::LoadDomainTerrainState(Manifest->Inspection.Identity, Node, Digest, Reader);
+						if (Domain.Source) {
+							if ((Manifest->Inspection.Target && *Manifest->Inspection.Target != RuntimeDistributionTarget::OfflinePlayer) || IsLoopbackClient)
+								throw std::invalid_argument("[Package:Terrain] Source-backed network streaming is not admitted");
+							for (const auto &Leaf : Domain.Source->GetBaseline().Chunks)
+								if (!Domain.Source->ReadAuthored(Leaf.Key))
+									throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
+						}
+					}
 					Admitted = AdmittedIds.size();
 				}
 				const auto Pinned = std::ranges::count_if(Manifest->Content, [](const ContentEntry &Entry) {
@@ -2932,9 +2952,26 @@ namespace gargantuan {
 			throw std::invalid_argument("A distributed Player package requires a replicated world");
 		if (Payload.LoadMode != PackageRuntimeLoadMode::Complete)
 			throw std::invalid_argument("[Package:Terrain] A complete payload is required to load a gameplay world");
+		const auto Artifacts = std::make_shared<const std::vector<terrain::TerrainArtifact>>(Payload.TerrainArtifacts);
+		const auto Filesystem = std::make_shared<DiskFilesystem>(PackageRoot / "content");
+		const auto Mount = std::make_shared<SourceMount>(*Filesystem);
 		const auto Reader = terrain::BudgetDocumentTerrainReads(
-			[&Payload](const terrain::TerrainArtifactId &Id, std::size_t Maximum) {
-				return terrain::ReadCapturedTerrainArtifact(Payload.TerrainArtifacts, Id, Maximum);
+			[Artifacts, Filesystem, Mount](const terrain::TerrainArtifactId &Id, std::size_t Maximum)
+				-> std::expected<std::vector<std::uint8_t>, terrain::TerrainPersistenceError> {
+				if (terrain::FindTerrainArtifact(*Artifacts, Id))
+					return terrain::ReadCapturedTerrainArtifact(*Artifacts, Id, Maximum);
+				// Source directories are already closure-verified at admission. A
+				// typed transitive pin may be retrieved lazily after loading. The
+				// owned mount confines the read; its digest is checked again here.
+				const auto Path = terrain::GetTerrainArtifactPath(Id);
+				if (!Path) return std::unexpected(terrain::TerrainPersistenceError::InvalidBinding);
+				SourceMountBudget Budget;
+				const auto Data = Mount->ReadFile(*Path, Maximum, Budget);
+				if (!Data) return std::unexpected(terrain::TerrainPersistenceError::MissingArtifact);
+				std::vector<std::uint8_t> Bytes(Data->begin(), Data->end());
+				if (AssetContentId::Hash(Bytes) != Id.Digest)
+					return std::unexpected(terrain::TerrainPersistenceError::CorruptArtifact);
+				return Bytes;
 			});
 		auto World = LoadPackagedScene(Payload, PackageRoot, terrain::GetSceneTerrainAdmission(Payload.Inspection.Identity, Reader),
 			terrain::GetDomainTerrainAdmission(Payload.Inspection.Identity, Reader));

@@ -5,6 +5,7 @@
 
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "terrain/RenderStage.hpp"
+#include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/animation/AnimationRuntime.hpp"
 #include "gargantuan/classes/ViewportFrame.hpp"
 
@@ -74,7 +75,8 @@ namespace gargantuan {
 				Left.ExposureMultiplier != Right.ExposureMultiplier ||
 				!Equal(Left.EnvironmentColor, Right.EnvironmentColor) || Left.Fog.Enabled != Right.Fog.Enabled ||
 				!Equal(Left.Fog.Color, Right.Fog.Color) || Left.Fog.Start != Right.Fog.Start ||
-				Left.Fog.End != Right.Fog.End || Left.Sky.has_value() != Right.Sky.has_value() ||
+				Left.Fog.End != Right.Fog.End || Left.Fog.SkyEnabled != Right.Fog.SkyEnabled ||
+				Left.Fog.HorizonAngle != Right.Fog.HorizonAngle || Left.Sky.has_value() != Right.Sky.has_value() ||
 				Left.LocalLights != Right.LocalLights || Left.EnvironmentRotation != Right.EnvironmentRotation ||
 				Left.IblIntensity != Right.IblIntensity || Left.ToneMapping != Right.ToneMapping ||
 				Left.ReflectionProbes != Right.ReflectionProbes || Left.DirectionalShadows != Right.DirectionalShadows)
@@ -536,6 +538,16 @@ namespace gargantuan {
 
 		std::size_t EstimatePublicationBytes(const RenderPublication &Publication) {
 			std::size_t Result = sizeof(RenderPublication);
+			const auto AddVariants=[&](const auto &Object) {
+				if (!Object.GeometryVariants) return;
+				Result=AddBounded(Result,MultiplyBounded(Object.GeometryVariants->size(),sizeof(RenderGeometryVariant)));
+				for (const auto &Variant:*Object.GeometryVariants) if (Variant.Primitives)
+					Result=AddBounded(Result,MultiplyBounded(Variant.Primitives->size(),sizeof(RenderPrimitiveMaterialState)));
+			};
+			for (const auto &Object:Publication.Creates) AddVariants(Object);
+			for (const auto &Object:Publication.Updates) AddVariants(Object);
+			if (Publication.TerrainDraws) for (const auto &Object:*Publication.TerrainDraws) AddVariants(Object);
+			if (Publication.BlockGridDraws) for (const auto &Object:*Publication.BlockGridDraws) AddVariants(Object);
 			if (Publication.EnvironmentChanged && Publication.Frame.Environment.LocalLights)
 				Result = AddBounded(Result, MultiplyBounded(Publication.Frame.Environment.LocalLights->size(),
 					sizeof(RenderLocalLightState)));
@@ -573,6 +585,14 @@ namespace gargantuan {
 							Create.GetIndexBytes()
 						)
 					);
+			for (const auto &Create : Publication.MeshCreates) if (Create.TerrainBlend) {
+				Result = AddBounded(Result, sizeof(RenderTerrainBlend));
+				if(Create.TerrainBlend->MaterialField) Result=AddBounded(Result,Create.TerrainBlend->MaterialField->size());
+				Result = AddBounded(Result, MultiplyBounded(Create.TerrainBlend->Ranges.size(), sizeof(RenderTerrainBlendRange)));
+				if (Create.TerrainBlend->Palette)
+					Result = AddBounded(Result, AddBounded(sizeof(RenderTerrainBlendPalette),
+						MultiplyBounded(Create.TerrainBlend->Palette->Layers.size(), sizeof(RenderTerrainBlendLayer))));
+			}
 			for (const auto &Update : Publication.MeshVertexUpdates)
 				if (Update.Vertices)
 					Result = AddBounded(Result, MultiplyBounded(Update.Vertices->size(), sizeof(RenderVertex)));
@@ -606,6 +626,13 @@ namespace gargantuan {
 						Result = AddBounded(Result, sizeof(RenderMeshCreate));
 						if (Mesh.Vertices) Result = AddBounded(Result, MultiplyBounded(Mesh.Vertices->size(), sizeof(RenderVertex)));
 						if (Mesh.HasIndexData()) Result = AddBounded(Result, Mesh.GetIndexBytes());
+						if (Mesh.TerrainBlend) {
+							Result = AddBounded(Result, AddBounded(sizeof(RenderTerrainBlend),
+								MultiplyBounded(Mesh.TerrainBlend->Ranges.size(), sizeof(RenderTerrainBlendRange))));
+							if(Mesh.TerrainBlend->MaterialField) Result=AddBounded(Result,Mesh.TerrainBlend->MaterialField->size());
+							if (Mesh.TerrainBlend->Palette) Result = AddBounded(Result, AddBounded(sizeof(RenderTerrainBlendPalette),
+								MultiplyBounded(Mesh.TerrainBlend->Palette->Layers.size(), sizeof(RenderTerrainBlendLayer))));
+						}
 					}
 					if (Scene->Geometry->Terrain) Result = AddBounded(Result,
 						MultiplyBounded(Scene->Geometry->Terrain->size(), sizeof(RenderObjectCreate)));
@@ -1008,6 +1035,8 @@ namespace gargantuan {
 			.Color = static_cast<glm::vec3>(LightingValue->GetFogColor()),
 			.Start = LightingValue->GetFogStart(),
 			.End = LightingValue->GetFogEnd(),
+			.SkyEnabled = LightingValue->GetFogSkyEnabled(),
+			.HorizonAngle = LightingValue->GetFogHorizonAngle(),
 		};
 
 		std::vector<std::shared_ptr<Sky>> EnabledSkies;
@@ -1345,6 +1374,7 @@ namespace gargantuan {
 		std::uint32_t ViewportHeight
 	) {
 		AssertAuthoritativeMutation("RenderPublication extraction");
+		terrain::trace::Scope PublicationTrace("RenderPublicationBuild");
 		LastProfile = {};
 		if (LastPublicationId == std::numeric_limits<RenderPublicationId>::max())
 			throw std::overflow_error("RenderPublication identity exhausted and will not roll over");
@@ -1376,6 +1406,7 @@ namespace gargantuan {
 			PublishedWorldActivation = Activation;
 			PublishedRealm = Realm;
 			PublishedGrids.clear();
+			PublishedLogicalTiles.clear();PublishedLogicalDescriptors.clear();PublishedLogicalReuse.reset();LastBlockGridDraws=std::make_shared<const RenderTerrainDraws>();
 			Scope = CurrentScope;
 			FullResyncRequested = true;
 			PublishedItems.clear();
@@ -1413,6 +1444,8 @@ namespace gargantuan {
 			Result->Diagnostics = Snapshot->Diagnostics;
 			const auto Environment = BuildEnvironmentState(World, Result->Diagnostics);
 			Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, Environment};
+			Result->Frame.BoundedVisualPreparation = World.GetVisualPolicy() && World.GetVisualPolicy()->Enabled;
+			Result->Frame.VisualDistanceLimit = Result->Frame.BoundedVisualPreparation ? World.GetVisualPolicy()->MaximumDistance : 0;
 			Result->EnvironmentChanged = true;
 			for (const auto &Diagnostic : DirtyBatch.Diagnostics)
 				Result->Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow, {}, Diagnostic});
@@ -1579,8 +1612,13 @@ namespace gargantuan {
 				Dirty->RequestFullResync(Scope, "Render full-resync publication exceeds its byte limit");
 				throw std::length_error("Render full-resync publication exceeds its byte limit");
 			}
+			PrepareBlockGridLods(*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),Grids);
+			LogicalTiles Logical;LogicalDescriptors Descriptors;LogicalReuseState LogicalReuse;
+			const bool LogicalChanged=PrepareLogicalBlockGrids(World,Grids,*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),Logical,Descriptors,LogicalReuse);
 			PublishedItems = std::move(Replacement);
 			PublishedGrids = std::move(Grids);
+			if(LogicalChanged){PublishedLogicalTiles=std::move(Logical);PublishedLogicalDescriptors=std::move(Descriptors);PublishedLogicalReuse=std::move(LogicalReuse);}
+			if(Result->BlockGridDraws)LastBlockGridDraws=Result->BlockGridDraws;
 			PublishedDeformables = std::move(DeformableReplacement);
 			CommittedAnimationPoses = AnimationPoses;
 			PublishedEnvironment = Environment;
@@ -1693,6 +1731,8 @@ namespace gargantuan {
 											  LocalLightOwners.contains(Record.Object));
 									  });
 		Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, PublishedEnvironment};
+		Result->Frame.BoundedVisualPreparation = World.GetVisualPolicy() && World.GetVisualPolicy()->Enabled;
+		Result->Frame.VisualDistanceLimit = Result->Frame.BoundedVisualPreparation ? World.GetVisualPolicy()->MaximumDistance : 0;
 		if (EnvironmentDirty) {
 			auto Candidate = BuildEnvironmentState(World, Result->Diagnostics);
 			if (!HasPublishedEnvironment || !Equal(Candidate, PublishedEnvironment)) {
@@ -1955,6 +1995,15 @@ namespace gargantuan {
 			Dirty->RequestFullResync(Scope, "Incremental render publication exceeds its byte limit");
 			throw std::length_error("Incremental render publication exceeds its byte limit");
 		}
+		if (Grids) {
+			const auto Limit=Dirty->GetLimits().MaximumPublicationBytes;
+			PrepareBlockGridLods(*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),*Grids);
+		}
+		LogicalTiles Logical;LogicalDescriptors Descriptors;LogicalReuseState LogicalReuse;bool LogicalChanged{};
+		{
+			const auto Limit=Dirty->GetLimits().MaximumPublicationBytes;
+			LogicalChanged=PrepareLogicalBlockGrids(World,Grids?*Grids:PublishedGrids,*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),Logical,Descriptors,LogicalReuse);
+		}
 		if (ProfilingEnabled)
 			LastProfile.PublicationConstructionNanoseconds +=
 				ProfileNanoseconds(ProfileClock::now() - FinalConstructionStart);
@@ -1965,6 +2014,8 @@ namespace gargantuan {
 			for (const auto &Create : Result->Creates) PublishedItems.emplace(Create.Item.Object, Create.Item);
 			for (const auto &Update : Result->Updates) PublishedItems.at(Update.Object) = Update.Item;
 			if (Grids) PublishedGrids = std::move(*Grids);
+			if(LogicalChanged){PublishedLogicalTiles=std::move(Logical);PublishedLogicalDescriptors=std::move(Descriptors);PublishedLogicalReuse=std::move(LogicalReuse);}
+			if(Result->BlockGridDraws)LastBlockGridDraws=Result->BlockGridDraws;
 			for (const auto Object : DeformableCacheRemoves) PublishedDeformables.erase(Object);
 			for (const auto &[Object, State] : DeformableCacheUpdates)
 				PublishedDeformables.insert_or_assign(Object, State);

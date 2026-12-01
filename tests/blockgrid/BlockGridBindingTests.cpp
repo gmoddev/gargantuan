@@ -5,9 +5,11 @@
 #include "gargantuan/classes/KinematicCharacter.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/classes/Script.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/blockgrid/Edit.hpp"
 #include "gargantuan/blockgrid/Assets.hpp"
+#include "gargantuan/blockgrid/VisualSource.hpp"
 #include "../../src/network/BlockGridPeer.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
@@ -25,12 +27,19 @@
 #include <iostream>
 #include <set>
 #include <stdexcept>
+#include <thread>
+#include <chrono>
 
 namespace gargantuan {
 	struct WorldRootTestAccess {
 		static void Backend(WorldRoot &World, std::unique_ptr<IPhysicsBackend> Value) { World.Physics = PhysicsWorld(std::move(Value)); }
 		static bool Sync(WorldRoot &World) { return World.SyncBlockGridCollision(); }
 		static auto Info(const WorldRoot &World, const BlockGrid &Grid) { return World.GetGridCollisionInfo(Grid); }
+		static bool StartVisualQueue(WorldRoot &World) { World.InitializeTerrain(); World.InitializeTerrainRuntime(RuntimeMode::Offline); return World.HasTerrainRuntime(); }
+		static void Visuals(WorldRoot &World,bool Enabled) {
+			WorldVisualPolicy Policy; Policy.Enabled=Enabled; Policy.BlockGridLod=Enabled;
+			World.VisualPolicy=std::make_unique<const WorldVisualPolicy>(Policy); ++World.VisualPolicyRevision;
+		}
 	};
 }
 
@@ -56,6 +65,155 @@ namespace {
 			Status=lua_pcall(Engine.L,0,0,lua_gettop(Engine.L)-1);
 		}
 		if (Status) throw std::runtime_error(lua_tostring(Engine.L,-1));
+	}
+	void TestLogicalVisualSourceBindings() {
+		auto Game=std::make_shared<DataModel>();
+		auto Space=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		const auto Managed=[&](RuntimeMode Mode,Enums::RunContext Context,std::string Text){
+			auto Engine=std::make_shared<ScriptEngine>(Game,std::function<void(std::string,std::string)>{},Mode);
+			auto Driver=std::make_shared<Script>();Driver->SetName("LogicalVisualBoundary");Driver->SetRunContext(Context);Driver->SetSource(std::move(Text));Driver->SetParent(Game);
+			if(Driver->Step(Engine->L)!=ScriptStatus::Finished)throw std::runtime_error("[BlockGrid:VisualBoundary] "+Driver->ErrorMessage);
+			Driver->SetEnabled(false);Engine->ShutdownRuntime();return Driver;
+		};
+		const auto Creator=Managed(RuntimeMode::Offline,Enums::RunContext::Server,R"lua(
+local W=game:GetService("Workspace") local V=Vector3.new
+local function Template(Name)
+ local G=Instance.new("BlockGrid") G.Name=Name G.CanCollide=false G.CanQuery=false G.Parent=W return G
+end
+local G=Template("VisualBoundaryProcedural")
+local function Deny(C) assert(not pcall(function() G:ConfigureVisualSource(C) end),"malformed visual configuration was admitted") end
+for _,C in {
+ {Kind="Other",Version="v1"}, {Kind=3,Version="v1"}, {Kind="Procedural",Version=""},
+ {Kind="Procedural",Version="v1",Unknown=true}, {Kind="Procedural",Version="v1",MinY=-8},
+ {Kind="Procedural",Version="v1",MaxExclusiveY=49}, {Kind="Procedural",Version="v1",MinY="-8",MaxExclusiveY=49},
+ {Kind="Procedural",Version="v1",MinY=false,MaxExclusiveY=49}, {Kind="Procedural",Version="v1",MinY=0/0,MaxExclusiveY=49},
+ {Kind="Procedural",Version="v1",MinY=-8.5,MaxExclusiveY=49}, {Kind="Procedural",Version="v1",MinY=49,MaxExclusiveY=-8},
+ {Kind="Procedural",Version="v1",MinY=-1048577,MaxExclusiveY=49}, {Kind="Authored",Version="map-v1"},
+} do Deny(C) end
+G:ConfigureVisualSource({Kind="Procedural",Version="v1",Seed="seed",Configuration="fixture",MinY=-8,MaxExclusiveY=49})
+assert(G:GetVisualSourceInfo().Configured and G:GetBlock(V(0,0,0))==nil)
+local Info=G:GetVisualSourceInfo() assert(not pcall(function() Info.Ready=100 end))
+local Revision=Info.Revision
+for _,Bounds in {{V(0,0,0)},{"bad",V(1,1,1)},{V(0,0,0),"bad"},{V(.5,0,0),V(1,1,1)},
+ {V(0,0,0),V(0,1,1)},{V(2,0,0),V(1,1,1)},{V(-1048577,0,0),V(1,1,1)}} do
+ assert(not pcall(function() G:InvalidateVisualRegion(Bounds[1],Bounds[2]) end),"invalid regional source bounds admitted")
+end
+G:InvalidateVisualRegion(V(-1,-1,-1),V(0,0,0)) assert(G:GetVisualSourceInfo().Revision==Revision,"regional invalidation advanced unrelated source epoch")
+local Physical=Instance.new("BlockGrid") Physical.Parent=W
+assert(not pcall(function() Physical:ConfigureVisualSource({Kind="Procedural",Version="v1"}) end))
+Physical:Destroy()
+local Occupied=Template("Occupied") Occupied:SetBlock(V(0,0,0),"Stone")
+assert(not pcall(function() Occupied:ConfigureVisualSource({Kind="Procedural",Version="v1"}) end)) Occupied:Destroy()
+local Map=Instance.new("BlockGrid") Map.Name="VisualBoundaryMap" Map.Parent=game
+Map:Fill(V(0,0,0),V(8,8,8),"Stone")
+local A=Template("VisualBoundaryAuthored")
+Map.CFrame=CFrame.new(1,0,0)
+assert(not pcall(function() A:ConfigureVisualSource({Kind="Authored",Version="map-v1",SourceGrid=Map}) end),"foreign authored cell chart admitted")
+Map.CFrame=CFrame.new() A.CellSize=2
+assert(not pcall(function() A:ConfigureVisualSource({Kind="Authored",Version="map-v1",SourceGrid=Map}) end),"foreign authored cell size admitted")
+A.CellSize=1
+local Wrong=Instance.new("Part") Wrong.Parent=W
+assert(not pcall(function() A:ConfigureVisualSource({Kind="Authored",Version="map-v1",SourceGrid=Wrong}) end)) Wrong:Destroy()
+A:ConfigureVisualSource({Kind="Authored",Version="map-v1",SourceGrid=Map,MinY=0,MaxExclusiveY=8})
+assert(A:GetVisualSourceInfo().Configured and A:TakeVisualRequest()==nil and A:GetBlock(V(0,0,0))==nil)
+Deny({Kind="Procedural",Version="v1",SourceGrid=Map})
+local Resident=Template("VisualBoundaryResident") Resident.CFrame=CFrame.new(1,0,0)
+assert(not pcall(function() G:RegisterVisualResident(Resident,V(0,0,0),V(16,16,16)) end),"foreign resident chart suppressed visual content")
+Resident.CFrame=CFrame.new()
+G:RegisterVisualResident(Resident,V(0,0,0),V(16,16,16))
+G:RegisterVisualResident(Resident,V(16,0,0),V(32,16,16))
+G:UnregisterVisualResident(Resident,V(0,0,0),V(16,16,16))
+G:UnregisterVisualResident(Resident,V(16,0,0),V(32,16,16)) Resident:Destroy()
+Map:Destroy() assert(A:GetVisualSourceInfo().Configured,"authored map retirement destroyed the captured baseline")
+)lua");
+		const auto Grid=std::dynamic_pointer_cast<BlockGrid>(Space->FindFirstChild("VisualBoundaryProcedural",false));
+		Check(Grid&&Grid->GetField().GetOccupiedCount()==0,"logical template materialized authoritative cells");
+		WorldRootTestAccess::Visuals(*Space,true);
+		Grid->UpdateVisualSourceDemand(MakeLookAtRenderCameraInput({0,20,0},{0,0,0},{0,0,1},75));
+		Managed(RuntimeMode::Offline,Enums::RunContext::Server,R"lua(
+local G=game:GetService("Workspace").VisualBoundaryProcedural local V=Vector3.new
+local R=assert(G:TakeVisualRequest(),"native visual demand did not issue a request")
+assert(R.Version=="v1" and R.Seed=="seed" and R.Configuration=="fixture" and R.Batch==0)
+assert(not pcall(function() R.Token="forged" end),"request was mutable")
+local Good,Why=G:CompleteVisualRequest("bad-token",{Features={},Bindings={}}) assert(not Good and Why=="Stale")
+local P=R.Min+V(1,1,1)
+local F={Min=P,MaxExclusive=P+V(1,1,1),Definition="Stone"}
+local function Deny(Payload) assert(not pcall(function() G:CompleteVisualRequest(R.Token,Payload) end),"malformed source result was admitted") end
+Deny({Features={},Bindings={},Unknown=true})
+Deny({Features={},Bindings=false}) Deny({Features={F}})
+Deny({Features={F},Bindings={Stone="bad-digest"}})
+Deny({Features={F},Bindings={}})
+Deny({Features={F},Bindings={Stone=G:GetDefinitionDigest("Stone"),Brick=G:GetDefinitionDigest("Brick")}})
+Deny({Features={Named=F},Bindings={}})
+Deny({Features={[2]=F},Bindings={Stone=G:GetDefinitionDigest("Stone")}})
+Deny({Features={{Min="not a vector",MaxExclusive=P+V(1,1,1),Definition="Stone"}},Bindings={Stone=G:GetDefinitionDigest("Stone")}})
+Deny({Features={{Min=P,MaxExclusive=P+V(1,1,1),Definition="Stone",Clear=true}},Bindings={}})
+Deny({Features={{Min=P,MaxExclusive=P+V(1,1,1),Definition="missing-definition"}},Bindings={}})
+Good,Why=G:CompleteVisualRequest(R.Token,{Features={{Min=P,MaxExclusive=P,Definition="Stone"}},Bindings={Stone=G:GetDefinitionDigest("Stone")}})
+assert(not Good and Why=="InvalidFeatureBounds","invalid native feature bounds were accepted")
+Good,Why=G:CompleteVisualRequest(R.Token,{Features={F},Bindings={Stone=G:GetDefinitionDigest("Stone")},More=true})
+assert(Good,Why)
+assert(not G:CompleteVisualRequest(R.Token,{Features={},Bindings={}}),"completed token replayed")
+local Next=assert(G:TakeVisualRequest()) assert(Next.Batch==1 and Next.Min==R.Min and Next.Level==R.Level)
+assert(G:FailVisualRequest(Next.Token) and not G:FailVisualRequest(Next.Token),"failure token replayed")
+assert(G:GetVisualSourceInfo().Failed==1 and G:GetBlock(P)==nil)
+)lua");
+		// The public boundary requires a current same-world server Script, not
+		// merely a capability-bearing anonymous or retired security context.
+		Run(Game,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),R"lua(
+assert(not pcall(function() game.Workspace.VisualBoundaryProcedural:InvalidateVisualSource() end))
+assert(not pcall(function() game.Workspace.VisualBoundaryProcedural:InvalidateVisualRegion(Vector3.zero,Vector3.new(1,1,1)) end))
+)lua");
+		auto Retired=ScriptSecurityContext::ServerRuntime();Retired.IssuingScript=Creator->GetObjectId();Retired.ExecutionGeneration=Creator->GetExecutionGeneration();
+		Run(Game,RuntimeMode::Offline,Retired,R"lua(
+assert(not pcall(function() game.Workspace.VisualBoundaryProcedural:InvalidateVisualSource() end),"retired script retained source authority")
+assert(not pcall(function() game.Workspace.VisualBoundaryProcedural:InvalidateVisualRegion(Vector3.zero,Vector3.new(1,1,1)) end),"retired script invalidated regional source")
+)lua");
+		Managed(RuntimeMode::NetworkServer,Enums::RunContext::Server,R"lua(
+assert(not pcall(function() game.Workspace.VisualBoundaryProcedural:InvalidateVisualSource() end),"network runtime bypassed offline source boundary")
+)lua");
+		Managed(RuntimeMode::Offline,Enums::RunContext::Client,R"lua(
+assert(not pcall(function() game.Workspace.VisualBoundaryProcedural:InvalidateVisualSource() end),"client mutated authoritative visual source")
+)lua");
+		auto Other=std::make_shared<DataModel>();
+		Run(Other,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),R"lua(
+local G=Instance.new("BlockGrid") G.Name="ForeignVisualBoundary" G.CanCollide=false G.CanQuery=false G.Parent=game.Workspace
+)lua");
+		{
+			auto Engine=std::make_shared<ScriptEngine>(Other,std::function<void(std::string,std::string)>{},RuntimeMode::Offline);
+			auto Driver=std::make_shared<Script>();Driver->SetRunContext(Enums::RunContext::Server);Driver->SetParent(Game);
+			Driver->SetSource(R"lua(
+assert(not pcall(function() game.Workspace.ForeignVisualBoundary:ConfigureVisualSource({Kind="Procedural",Version="v1"}) end),"foreign DataModel script acquired source authority")
+)lua");
+			if(Driver->Step(Engine->L)!=ScriptStatus::Finished)throw std::runtime_error("[BlockGrid:VisualBoundary] "+Driver->ErrorMessage);
+			Driver->SetEnabled(false);Engine->ShutdownRuntime();
+		}
+		Other->Destroy();
+		// Exercise actual native WorldRoot queue rebinding, not just two fake
+		// dispatch callbacks. Destroying the former region drains its worker pool.
+		auto Before=std::make_shared<SpatialRegion>();Before->SetName("VisualQueueBefore");Before->SetParent(Space);
+		auto After=std::make_shared<SpatialRegion>();After->SetName("VisualQueueAfter");After->SetParent(Space);
+		Check(WorldRootTestAccess::StartVisualQueue(*Before)&&WorldRootTestAccess::StartVisualQueue(*After),"native owner-rebind fixture requires both existing Terrain queues");
+		WorldRootTestAccess::Visuals(*Before,true);WorldRootTestAccess::Visuals(*After,true);
+		Managed(RuntimeMode::Offline,Enums::RunContext::Server,R"lua(
+local W=game:GetService("Workspace") local Map=Instance.new("BlockGrid") Map.Parent=game
+Map:Fill(Vector3.new(0,0,0),Vector3.new(8,8,8),"Stone")
+local G=Instance.new("BlockGrid") G.Name="ReboundVisualSource" G.CanCollide=false G.CanQuery=false G.Parent=W.VisualQueueBefore
+G:ConfigureVisualSource({Kind="Authored",Version="rebound-map",SourceGrid=Map,MinY=0,MaxExclusiveY=8}) Map:Destroy()
+)lua");
+		const auto Rebound=std::dynamic_pointer_cast<BlockGrid>(Before->FindFirstChild("ReboundVisualSource",false));
+		const auto View=MakeLookAtRenderCameraInput({4,20,4},{4,0,4},{0,0,1},75);
+		Check(Rebound!=nullptr,"native owner-rebind source was not created");Rebound->UpdateVisualSourceDemand(View);
+		Rebound->SetParent(After);Rebound->UpdateVisualSourceDemand(View);Before->Destroy();
+		const auto Deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);bool Ready=false;
+		do{
+			Rebound->UpdateVisualSourceDemand(View);
+			for(const auto &Tile:Rebound->CaptureVisualSource())if(Tile->Recipe&&!Tile->Recipe->empty())Ready=true;
+			if(!Ready)std::this_thread::yield();
+		}while(!Ready&&std::chrono::steady_clock::now()<Deadline);
+		Check(Ready&&Rebound->GetField().GetOccupiedCount()==0,"source moved to a live WorldRoot remained bound to retired owner's worker queue");
+		After->Destroy();
+		Game->Destroy();
 	}
 	class RetirementBackend final : public IPhysicsBackend {
 		std::unique_ptr<IPhysicsBackend> Native;
@@ -418,6 +576,44 @@ namespace {
 		(void)Projection.Apply(*Hidden);
 		Check(Hidden->MeshRemoves.size()==8 && std::ranges::none_of(Projection.GetBlockGridDraws(),[&](const auto &Draw) {
 			return Draw.Item.Object==Paged->GetObjectId(); }),"hidden grid retained private mesh resources");
+		// A real pinned material and immutable Field travel through the full page
+		// publisher/projection path; this is separate from pure rectangle coverage.
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),std::format(R"(
+			local G=Instance.new("BlockGrid") G.Name="LodTiles" G.CanCollide=false G.Parent=game.Workspace
+			G:DefineBlock("project:dense",{{Shape="Cube",Material="{}"}})
+			G:Fill(Vector3.zero,Vector3.new(4,1,4),"project:dense")
+		)",Material.ToString()));
+		const auto LodGrid=std::dynamic_pointer_cast<BlockGrid>(Space->FindFirstChild("LodTiles",false));
+		const auto LodSource=blockgrid::Encode(LodGrid->GetField());
+		const auto LodRevision=LodGrid->GetField().GetGeometryRevision();
+		const auto Fine=Publisher.Publish(*Space,Camera,256,144); (void)Projection.Apply(*Fine);
+		const auto FindLodDraw=[&]() -> const RenderProjectedObject & {
+			const auto Found=std::ranges::find_if(Projection.GetBlockGridDraws(),[&](const auto &Draw){return Draw.Item.Object==LodGrid->GetObjectId();});
+			Check(Found!=Projection.GetBlockGridDraws().end(),"LOD fixture page missing"); return *Found;
+		};
+		const auto FineIdentity=FindLodDraw().Mesh;
+		Check(!FindLodDraw().GeometryVariants,"null creator policy generated optional geometry");
+		WorldRootTestAccess::Visuals(*Space,true);
+		RenderPublicationPtr LodPacket;
+		for (unsigned I=0;I<12 && !FindLodDraw().GeometryVariants;++I) {
+			LodPacket=Publisher.Publish(*Space,Camera,256,144); (void)Projection.Apply(*LodPacket);
+		}
+		Check(FindLodDraw().GeometryVariants && FindLodDraw().GeometryVariants->size()==1 && FindLodDraw().Mesh==FineIdentity,
+			"optional exact variant did not retain fine identity");
+		const auto DerivedIdentity=FindLodDraw().GeometryVariants->front().Mesh;
+		Check(blockgrid::Encode(LodGrid->GetField())==LodSource && LodGrid->GetField().GetGeometryRevision()==LodRevision,
+			"visual derivation changed exact source or revision");
+		Publisher.RequestFullResync();
+		const auto LodResync=Publisher.Publish(*Space,Camera,256,144); (void)Projection.Apply(*LodResync);
+		Check(std::ranges::any_of(LodResync->MeshCreates,[&](const auto &Mesh){return Mesh.Mesh==DerivedIdentity;}) &&
+			FindLodDraw().GeometryVariants,"full resync lost derived closure");
+		WorldRootTestAccess::Visuals(*Space,false);
+		const auto LodOff=Publisher.Publish(*Space,Camera,256,144); (void)Projection.Apply(*LodOff);
+		Check(!FindLodDraw().GeometryVariants && FindLodDraw().Mesh==FineIdentity &&
+			std::ranges::any_of(LodOff->MeshRemoves,[&](const auto &Remove){return Remove.Mesh==DerivedIdentity;}),
+			"disabled policy retained a derived mesh or rebuilt fine geometry");
+		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),"game.Workspace.LodTiles:Destroy()");
+		(void)Projection.Apply(*Publisher.Publish(*Space,Camera,256,144));
 		Run(World,RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),
 			std::format("local Mat='{}'\nlocal Accent='{}'\nlocal NativeMesh='{}'\n",Material.ToString(),Visual->Primitives->back().Material->ToString(),Tile.Record->Id.ToString())+R"(
 			local G=Instance.new("BlockGrid") G.Name="FaceTiles" G.CanCollide=false G.Parent=game.Workspace
@@ -962,6 +1158,7 @@ namespace {
 int main() try {
 	using namespace gargantuan;
 	BootstrapNativeRuntimeSchema();
+	TestLogicalVisualSourceBindings();
 	TestAssetDefinitions();
 	TestLargeImportedProviders();
 	TestProviderRetirementFailure();

@@ -5,6 +5,7 @@
 #include "gargantuan/render/RenderPublication.hpp"
 #include "terrain/EditCoordinator.hpp"
 #include "terrain/VisualDensityPrefetch.hpp"
+#include "gargantuan/runtime/WorldVisualPolicy.hpp"
 
 namespace gargantuan::terrain {
     class RenderStage;
@@ -44,13 +45,17 @@ namespace gargantuan::terrain {
         static constexpr double EnterPixels = 1.0;
         static constexpr double ExitPixels = 1.5;
         static constexpr double PrefetchPixels = 2.0;
+        static constexpr std::size_t RenderStageBudgetDefault = 36 * 1024 * 1024;
 
         VisualDensityView(JobSystem &Jobs, RenderStage &Render) noexcept : Render(Render), Prefetch(Jobs) {}
+        void Invalidate() noexcept { Prefetch.Invalidate(); }
+        [[nodiscard]] bool IsPreparing() const noexcept { return Prefetch.IsPreparing(); }
         // Pass a monotonic view publication ID. Call Advance with no camera
         // before disabling a selector while its RenderStage remains live.
         [[nodiscard]] std::expected<VisualDensityViewReceipt, EditStatus> Advance(GridSpec Grid,
             const std::optional<VisualDensityCamera> &Camera, std::span<const VisualDensityInterest> Visible,
-            Revision Publication);
+            Revision Publication, const WorldVisualPolicy *Policy = nullptr,
+            std::size_t AggregateAdmissionLimit = RenderStageBudgetDefault);
 
     private:
         RenderStage &Render;

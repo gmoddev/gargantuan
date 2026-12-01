@@ -21,6 +21,7 @@
 #include "gargantuan/services/Lighting.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "terrain/RenderStage.hpp"
+#include "render/CameraContribution.hpp"
 
 #include <algorithm>
 #include <array>
@@ -59,6 +60,34 @@ namespace {
 		Item.ModelMatrix[3].x = X;
 		Item.InverseModelMatrix[3].x = -X;
 		return Item;
+	}
+
+	void TestCameraTransparencyContribution() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto PartValue = std::make_shared<Part>();
+		PartValue->SetAnchored(true); PartValue->SetCastShadow(true); PartValue->SetParent(World);
+		RenderPublisher Publisher; RenderProjection Projection;
+		const auto Camera = MakeLookAtRenderCameraInput({0, 0, 8}, {0, 0, 0}, {0, 1, 0});
+		for (const float Transparency : {0.0f, 1.0f, .5f, 0.0f, 1.0f}) {
+			PartValue->SetTransparency(Transparency);
+			const auto Publication = Publisher.Publish(*World, Camera, 64, 64);
+			(void)Projection.Apply(*Publication);
+			Check(Projection.GetLastPublicationId() == Publication->Id, "transparency transition projects normally");
+			const auto &Object = Projection.GetObjects().at(PartValue->GetObjectId());
+			Check(Object.Visible && Object.Item.CastShadow, "camera exclusion retains projected visibility and independent shadows");
+			Check(HasCameraContribution(Object.Item) == (Transparency < 1), "camera contribution follows current Part transparency");
+			Check(PartValue->GetParent() == World && PartValue->GetCanCollide(), "camera exclusion does not detach or disable collision");
+		}
+		RenderMaterialState Material; Material.BaseColorFactor.a = 0;
+		Material.OpacityMode = RenderOpacityMode::Transparent;
+		Check(!HasCameraContribution(Material), "zero-factor transparent primitive contributes no camera fragments");
+		Material.OpacityMode = RenderOpacityMode::Masked; Material.AlphaCutoff = 0;
+		Check(HasCameraContribution(Material), "masked cutoff-zero semantics are independent of parent Part transparency");
+		Material.OpacityMode = RenderOpacityMode::Opaque;
+		Check(HasCameraContribution(Material), "opaque material alpha semantics are retained");
+		Game->Destroy();
 	}
 
 	void TestCameraDepthConvention() {
@@ -1174,6 +1203,10 @@ namespace {
 		);
 		CheckThrows<std::invalid_argument>([&] { LightingValue->SetEnvironmentRotation(181.0f); },
 			"environment yaw rejects out-of-range values");
+		CheckThrows<std::invalid_argument>([&] { LightingValue->SetFogHorizonAngle(0.0f); },
+			"sky fog rejects zero angular transition");
+		CheckThrows<std::invalid_argument>([&] { LightingValue->SetFogHorizonAngle(std::numeric_limits<float>::quiet_NaN()); },
+			"sky fog rejects nonfinite angular transition");
 		CheckThrows<std::invalid_argument>([&] { LightingValue->SetIblIntensity(-0.1f); },
 			"image-based light intensity rejects negative values");
 		CheckThrows<std::invalid_argument>([&] { LightingValue->SetToneMapping(static_cast<Enums::ToneMappingMode>(2)); },
@@ -1235,11 +1268,14 @@ namespace {
 		LightingValue->SetFogEnabled(true);
 		LightingValue->SetFogStart(10.0f);
 		LightingValue->SetFogEnd(100.0f);
+		LightingValue->SetFogSkyEnabled(true);
+		LightingValue->SetFogHorizonAngle(20.0f);
 		auto Animated = Publisher.Publish(*World, Camera, 640, 360);
 		Check(
 			Animated->EnvironmentChanged && Animated->Creates.empty() && Animated->Updates.empty() &&
 				Animated->Removes.empty() && Animated->Frame.Environment.ExposureMultiplier == 2.0f &&
-				Animated->Frame.Environment.Fog.Enabled && Animated->Frame.Environment.EnvironmentRotation == -90.0f &&
+				Animated->Frame.Environment.Fog.Enabled && Animated->Frame.Environment.Fog.SkyEnabled &&
+				Animated->Frame.Environment.Fog.HorizonAngle == 20.0f && Animated->Frame.Environment.EnvironmentRotation == -90.0f &&
 				Animated->Frame.Environment.IblIntensity == 0.25f &&
 				Animated->Frame.Environment.ToneMapping == RenderToneMapping::Reinhard,
 			"many environment edits coalesce into one environment-only final-state publication"
@@ -1716,6 +1752,7 @@ int main() {
 		TestSceneEnvelopeLifecycle();
 		TestProjectionOrderingAndIdentity();
 		TestCompactTraversalOrderAndLifecycle();
+		TestCameraTransparencyContribution();
 		TestDeformableAndGuiContracts();
 		TestCompactIndexPayloads();
 		TestAnimationPaletteContracts();

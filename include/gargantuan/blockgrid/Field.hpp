@@ -170,6 +170,9 @@ namespace gargantuan::blockgrid {
 		[[nodiscard]] const Definition& GetDefinition(std::uint16_t Id) const;
 		[[nodiscard]] std::size_t GetDefinitionCount() const noexcept;
 		[[nodiscard]] bool HasAssetBindings() const noexcept { return Definitions && Definitions->AssetCount; }
+		// Immutable visual metadata capture; shares the pinned catalog but owns no
+		// cell/channel pages, authoritative occupancy, collision or query coverage.
+		[[nodiscard]] Field CaptureDefinitions()const;
 		// Atomically replaces only runtime resource views. Source pins and public revision stay stable.
 		void HydrateAssets(const std::function<std::shared_ptr<const AssetBinding>(const AssetBinding&)>& Resolve);
 		[[nodiscard]] bool IsValid(Block Value) const noexcept;

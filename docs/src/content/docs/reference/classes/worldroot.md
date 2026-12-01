@@ -62,6 +62,22 @@ Sweeps a capsule along Direction. Height includes both caps; the local axis is Y
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### WorldRoot.ConfigureVisuals
+
+Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.
+
+```text
+(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number? }) -> ()
+```
+
+```json
+{
+  "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### WorldRoot.GetDeformableInfo
 
 Returns bounded read-only counts and current simulation status for a descendant deformable body, or nil when unavailable.

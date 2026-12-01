@@ -115,6 +115,51 @@ namespace {
         Require(World.Commit(std::move(Next))->CommittedRevision == 3, "directory capacity reused without resetting field revision");
     }
 
+    void TestDerivedVersionRetention(BrickStorageMode Mode) {
+        Field World({}, {.BrickStorage = Mode});
+        std::array<ChunkKey, 3> Retained{{{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}};
+        for (int X = 0; X < 4; ++X) {
+            const SamplePoint Point{X * ChunkSide, 1, 0};
+            Require(World.Commit(PrepareWrites(World, std::array{SampleWrite{Point, {-100, 3}}})).has_value(),
+                "retained-version fixture fill");
+            Require(World.Commit(PrepareWrites(World, std::array{SampleWrite{Point, AirSample}})).has_value(),
+                "retained-version fixture clear");
+        }
+        const auto Version = World.GetVersion(Retained.front()).value();
+        std::size_t Retired{};
+        for (int I = 0; I < 4; ++I) Retired += World.RetireEmptyEntries(1, Retained);
+        Require(Retired == 1 && World.GetStats().Entries == 3 && World.GetStats().MaterializedPages == 0,
+            "bounded visits reach an unretained key beyond retained keys");
+        Require(World.GetVersion(Retained.front()) == Version && Version != ChunkVersion{},
+            "live derived owners preserve exact versions without data pages");
+        for (int I = 0; I < 3; ++I) static_cast<void>(World.RetireEmptyEntries(1));
+        Require(World.GetStats().Entries == 0 && World.GetStats().OwnedBytes == 0 && World.GetRevision() == 8,
+            "releasing derived retention reclaims metadata without a semantic edit");
+    }
+
+    void TestExactRows(BrickStorageMode Mode) {
+        Field World({}, {.BrickStorage = Mode});
+        std::vector<SampleWrite> Writes;
+        for (int Z = -2; Z <= 2; ++Z) for (int Y = -2; Y <= 2; ++Y) for (int X = -70; X <= 70; ++X) {
+            const auto Density = static_cast<std::int16_t>(Y * 256 + X % 7);
+            Writes.push_back({{X, Y, Z}, {Density, static_cast<MaterialId>(Density < 0 ? (X * X % 11) + 1 : 0)}});
+        }
+        auto Initial = Field::Prepare(World.Capture(GetRegionChunks({{-72, -3, -3}, {73, 4, 4}}).value()).value(), Writes);
+        Require(Initial.has_value() && World.Commit(std::move(*Initial)).has_value(), "row fixture committed");
+        const auto Snapshot = World.Capture(GetRegionChunks({{-72, -3, -3}, {73, 4, 4}}).value()).value();
+        std::array<Sample, ChunkSide + 3> Row;
+        for (int Z = -3; Z <= 3; ++Z) for (int Y = -3; Y <= 3; ++Y) for (int X = -72; X <= 38; ++X) {
+            Require(Snapshot.ReadRow({X, Y, Z}, Row).has_value(), "captured immutable row admitted");
+            for (std::size_t I = 0; I < Row.size(); ++I)
+                Require(Row[I] == Snapshot.Read({X + static_cast<std::int64_t>(I), Y, Z}).value(),
+                    "rows equal scalar reads through negative page/brick boundaries and canonical air");
+        }
+        Require(!Snapshot.ReadRow({MaximumSampleCoordinate, 0, 0}, Row), "row endpoint outside lattice denied");
+        Require(Snapshot.ReadRow({80, 0, 0}, Row).error() == FieldError::UncapturedDependency,
+            "unrequested row dependency is not canonical air");
+        Require(!Snapshot.ReadRow({0, 0, 0}, std::span<Sample>{}), "empty row denied");
+    }
+
     void TestBrushesAndSharedReads() {
         Field World(GridSpec{-1});
         const BoxBrush Add{{0, 0, 0}, {2, 2, 2}, BrushMode::Add, 97865};
@@ -146,6 +191,10 @@ int main() try {
     TestOptimisticCommit();
     TestBoundsAndFailure();
     TestTombstoneRetirement();
+    TestDerivedVersionRetention(BrickStorageMode::DensePalette);
+    TestDerivedVersionRetention(BrickStorageMode::LosslessColumns);
+    TestExactRows(BrickStorageMode::DensePalette);
+    TestExactRows(BrickStorageMode::LosslessColumns);
     TestBrushesAndSharedReads();
     std::cout << "[Terrain:FieldTests] Passed\n";
     return 0;

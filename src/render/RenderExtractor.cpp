@@ -130,6 +130,8 @@ namespace gargantuan {
 				.Color = static_cast<glm::vec3>(LightingValue->GetFogColor()),
 				.Start = LightingValue->GetFogStart(),
 				.End = LightingValue->GetFogEnd(),
+				.SkyEnabled = LightingValue->GetFogSkyEnabled(),
+				.HorizonAngle = LightingValue->GetFogHorizonAngle(),
 			};
 			return Result;
 		}

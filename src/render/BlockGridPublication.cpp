@@ -2,9 +2,17 @@
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
+#include "gargantuan/runtime/WorldVisualPolicy.hpp"
+#include "BlockGridVisualAggregation.hpp"
+#include "BlockGridFaceMaterial.hpp"
+#include "BlockGridVisualClipping.hpp"
+#include "gargantuan/blockgrid/VisualSource.hpp"
+#include "terrain/ThroughputTrace.hpp"
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <glm/ext/matrix_transform.hpp>
 #include <cmath>
 #include <limits>
 #include <set>
@@ -71,6 +79,49 @@ namespace gargantuan {
 			}
 			return (blockgrid::GetGeometry(Definition.Geometry, Block.Orientation).FullFaces & (1u << (Face ^ 1))) != 0;
 		}
+		std::optional<bool> ClipNativeDescriptor(RenderMeshCreate &Mesh,std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> &Primitives,
+			const blockgrid::Definition &Definition,std::uint8_t Orientation,const blockgrid_visual::Box &Clip,std::size_t Budget){
+			const auto *View=Definition.Assets?Definition.Assets->Resolved.get():nullptr;
+			if(Definition.Geometry==blockgrid::Shape::Mesh||(View&&View->VisualMesh))return {};
+			auto Vertices=std::make_shared<std::vector<RenderVertex>>();auto Indices=std::make_shared<std::vector<std::uint32_t>>();
+			std::vector<RenderPrimitiveMaterialState> Ranges;bool Within=true;
+			const auto Emit=[&](const blockgrid_visual::Polygon &P,const RenderMaterialState &Material){
+				if(P.size()<3||!Within)return;const auto N=(P.size()-2)*3;
+				const auto Bytes=P.size()*sizeof(RenderVertex)+N*sizeof(std::uint32_t)+sizeof(RenderPrimitiveMaterialState);
+				if(Bytes>Budget){Within=false;return;}Budget-=Bytes;
+				const auto First=static_cast<std::uint32_t>(Vertices->size()),Start=static_cast<std::uint32_t>(Indices->size());
+				Vertices->insert(Vertices->end(),P.begin(),P.end());for(std::uint32_t I=1;I+1<P.size();++I)Indices->insert(Indices->end(),{First,First+I,First+I+1});
+				if(!Ranges.empty()&&Ranges.back().Material==Material)Ranges.back().IndexCount+=static_cast<std::uint32_t>(N);
+				else Ranges.push_back({Start,static_cast<std::uint32_t>(N),Material});
+			};
+			for(std::size_t I=0;I<Mesh.Indices->size();I+=3){
+				blockgrid_visual::Polygon P{(*Mesh.Vertices)[(*Mesh.Indices)[I]],(*Mesh.Vertices)[(*Mesh.Indices)[I+1]],(*Mesh.Vertices)[(*Mesh.Indices)[I+2]]};
+				bool Coplanar=false;for(unsigned A=0;A<3;++A)for(auto B:{Clip.Minimum[A],Clip.Maximum[A]})if(B>0&&B<1)
+					Coplanar|=std::ranges::all_of(P,[&](const auto &V){return std::abs(V.Position[A]-B)<1e-6f;});
+				if(Coplanar)continue;RenderMaterialState Material;
+				if(Primitives)for(const auto &R:*Primitives)if(I>=R.FirstIndex&&I<R.FirstIndex+R.IndexCount){Material=R.Material;break;}
+				Emit(blockgrid_visual::Intersect(std::move(P),Clip),Material);
+			}
+			std::vector<std::vector<blockgrid_visual::Polygon>> Pieces;
+			const auto ShapeFaces=[&](blockgrid::Shape Shape,std::uint8_t Rotation,glm::vec3 Center,glm::vec3 Size){
+				std::vector<blockgrid_visual::Polygon> Faces;for(const auto &F:blockgrid::GetGeometry(Shape,Rotation).Faces){blockgrid_visual::Polygon P;
+					for(unsigned I=0;I<F.Count;++I){RenderVertex V;V.Position=Center+(Vector(F.Corners[I])-glm::vec3(.5f))*Size;P.push_back(V);}Faces.push_back(std::move(P));}return Faces;};
+			if(Definition.Geometry==blockgrid::Shape::Stairs||Definition.Geometry==blockgrid::Shape::Slab){
+				for(const auto &P:blockgrid::GetGeometry(Definition.Geometry,Orientation).Collision){const auto &B=blockgrid::Basis(P.Orientation);
+					const glm::mat3 Rotation(Vector(B[0]),Vector(B[1]),Vector(B[2]));
+					const auto S=glm::abs(Rotation[0])*P.Size[0]+glm::abs(Rotation[1])*P.Size[1]+glm::abs(Rotation[2])*P.Size[2];
+					Pieces.push_back(ShapeFaces(blockgrid::Shape::Cube,0,Vector(P.Center),S));}
+			}else Pieces.push_back(ShapeFaces(Definition.Geometry,Orientation,glm::vec3(.5f),glm::vec3(1)));
+			const auto &B=blockgrid::Basis(Orientation);const glm::mat3 Rotation(Vector(B[0]),Vector(B[1]),Vector(B[2]));
+			for(unsigned A=0;A<3;++A)for(unsigned Side=0;Side<2;++Side){const float Boundary=Side?Clip.Maximum[A]:Clip.Minimum[A];if(Boundary<=0||Boundary>=1)continue;
+				for(const auto &Piece:Pieces){auto P=blockgrid_visual::ConvexSection(Piece,A,Boundary,!Side);P=blockgrid_visual::Intersect(std::move(P),Clip);
+					if(P.size()<3)continue;const auto Face=MaterialFace(glm::transpose(Rotation)*P.front().Normal);
+					for(auto &V:P){V.Tint=VertexTint(Definition);PrimitiveUV(V,{0,0,0},Orientation,Definition,Face);}
+					Emit(P,View?View->FaceMaterials[Face].value_or(View->Material.value_or(RenderMaterialState{})):RenderMaterialState{});
+				}}
+			if(!Within)return {};if(Indices->empty())return false;Mesh.Vertices=std::move(Vertices);Mesh.Indices=std::move(Indices);
+			Primitives=std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(std::move(Ranges));return true;
+		}
 
 		std::size_t UploadBytes(const RenderMeshCreate &Mesh) {
 			return Mesh.Vertices->size() * sizeof(RenderVertex) + Mesh.Indices->size() * sizeof(std::uint32_t);
@@ -78,7 +129,9 @@ namespace gargantuan {
 
 		std::optional<RenderMeshCreate> MakeGridMesh(const blockgrid::Field &Field, std::size_t Budget,
 			std::shared_ptr<CubeSlots> &Slots, std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> &Primitives,
-			const std::vector<std::pair<blockgrid::Cell, const blockgrid::Leaf *>> *Leaves = nullptr) {
+			const std::vector<std::pair<blockgrid::Cell, const blockgrid::Leaf *>> *Leaves = nullptr,
+			const blockgrid::Cell *AggregatePage = nullptr,
+			const std::vector<blockgrid::VisualFeature> *LogicalFeatures=nullptr) {
 			// Keep retained vertex ranges only for sparse fields. Rebuilds of compact solids use the surface path.
 			if (!Field.HasAssetBindings() && Field.GetOccupiedCount() >= 64 && Field.GetOccupiedCount() <= Field.GetLeafCount() * blockgrid::LeafVolume / 8)
 				Slots = std::make_shared<CubeSlots>();
@@ -87,6 +140,24 @@ namespace gargantuan {
 			RenderBounds Bounds{glm::vec3(std::numeric_limits<float>::max()), glm::vec3(std::numeric_limits<float>::lowest())};
 			bool WithinBudget = true;
 			std::vector<RenderPrimitiveMaterialState> Ranges;
+			std::vector<BlockGridFaceRectangle> Rectangles;
+			if (AggregatePage) {
+				Slots.reset();
+				// Reordering opaque merged ranges around alpha primitives would change
+				// blending. Keep the entire original page when any source is uncertain.
+				bool Opaque=true;
+				if (!Leaves) return std::nullopt;
+				for (const auto &[Origin,Leaf]:*Leaves) Leaf->ForEachOccupied([&](unsigned,unsigned,unsigned,blockgrid::Block Value) {
+					const auto &Definition=Field.GetDefinition(Value.Definition);
+					// Partial/custom surfaces can have authored coplanar overlaps and
+					// double-sided ranges. Retain the entire original draw ordering.
+					if (Definition.Geometry!=blockgrid::Shape::Cube) Opaque=false;
+					if (Definition.Assets && (!Definition.Assets->Resolved || !Definition.Assets->Resolved->FullyOpaque)) Opaque=false;
+					if (Definition.Assets && Definition.Assets->Resolved && Definition.Assets->Resolved->VisualMesh) Opaque=false;
+				});
+				if (!Opaque) return std::nullopt;
+				if (!BuildBlockGridFaceRectangles(Field,*AggregatePage,Budget/FaceBytes,Rectangles)) return std::nullopt;
+			}
 			const auto AddRange = [&](std::size_t First, std::size_t Count, const RenderMaterialState &Material) {
 				if (!Count || !WithinBudget) return;
 				if (!Ranges.empty() && Ranges.back().Material == Material &&
@@ -172,6 +243,7 @@ namespace gargantuan {
 					for (int Sign : {-1, 1}) {
 						Normal[Axis] = Sign;
 						if (Covered(Field, Cell, 2 * Axis + (Sign < 0))) continue;
+						if (AggregatePage && BlockGridFaceAggregatable(Field,Value,2*Axis+(Sign<0))) continue;
 						if (Budget < FaceBytes) { WithinBudget = false; return; }
 						Budget -= FaceBytes;
 						const auto Origin = Position + (Sign > 0 ? Normal : glm::ivec3(0));
@@ -195,17 +267,70 @@ namespace gargantuan {
 						if (Sign > 0) Indices->insert(Indices->end(), {First, First+1, First+2, First, First+2, First+3});
 						else Indices->insert(Indices->end(), {First, First+2, First+1, First, First+3, First+2});
 						if (Field.HasAssetBindings()) AddRange(FaceFirst,Indices->size()-FaceFirst,
-							View?View->FaceMaterials[LocalFace].value_or(View->Material.value_or(RenderMaterialState{})):RenderMaterialState{});
+							BlockGridCubeFaceMaterial(Field,Cell,2*Axis+(Sign<0),View?View->FaceMaterials[LocalFace].value_or(View->Material.value_or(RenderMaterialState{})):RenderMaterialState{}));
 					}
 				}
 				if (Slots && Vertices->size() - Start == CubeVertices)
 					Slots->emplace(std::array{Cell.X, Cell.Y, Cell.Z}, Start);
 			};
-			if (Leaves) {
+			if(LogicalFeatures){
+				Slots.reset();
+				for(const auto &Feature:*LogicalFeatures){
+					const auto First=Vertices->size();Visit({0,0,0},Feature.Value);
+					const auto Scale=Feature.Maximum-Feature.Minimum;
+					const auto &D=Field.GetDefinition(Feature.Value.Definition);
+					const bool Cube=D.Geometry==blockgrid::Shape::Cube&&(!D.Assets||!D.Assets->Resolved||!D.Assets->Resolved->VisualMesh);
+					for(auto I=First;I<Vertices->size();++I){auto &V=(*Vertices)[I];
+						const auto Tangent=glm::vec3(V.Tangent);const auto Bitangent=glm::cross(V.Normal,Tangent)*V.Tangent.w;
+						if(Cube){V.TextureCoordinate*=glm::vec2(glm::dot(glm::abs(Tangent),Scale),glm::dot(glm::abs(Bitangent),Scale));
+						const auto &Basis=blockgrid::Basis(Feature.Value.Orientation);const glm::mat3 Rotation(Vector(Basis[0]),Vector(Basis[1]),Vector(Basis[2]));
+						const auto Face=MaterialFace(glm::transpose(Rotation)*V.Normal);const float UVScale=D.Assets?D.Assets->FaceUV[Face].Scale:1.f;
+						V.TextureCoordinate+=glm::vec2(glm::dot(Tangent,Feature.Minimum),glm::dot(Bitangent,Feature.Minimum))*UVScale;}
+						V.Position=Feature.Minimum+V.Position*Scale;V.Normal=glm::normalize(V.Normal/Scale);
+						V.Tangent=glm::vec4(glm::normalize(Tangent*Scale),V.Tangent.w);
+					}
+					if(!WithinBudget)break;
+				}
+				Bounds={glm::vec3(std::numeric_limits<float>::max()),glm::vec3(std::numeric_limits<float>::lowest())};
+				for(const auto &V:*Vertices){Bounds.Minimum=glm::min(Bounds.Minimum,V.Position);Bounds.Maximum=glm::max(Bounds.Maximum,V.Position);}
+			}else if (Leaves) {
 				for (const auto &[Origin, Leaf] : *Leaves) Leaf->ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block Value) {
 					Visit({Origin.X + static_cast<int>(X), Origin.Y + static_cast<int>(Y), Origin.Z + static_cast<int>(Z)}, Value);
 				});
 			} else Field.ForEachOccupied(Visit);
+			for (const auto &Rectangle:Rectangles) {
+				if (Budget<FaceBytes) { WithinBudget=false; break; }
+				Budget-=FaceBytes;
+				const auto Cell=Rectangle.Anchor;
+				const auto Value=Rectangle.Value;
+				const auto &Definition=Field.GetDefinition(Value.Definition);
+				const auto *View=Definition.Assets?Definition.Assets->Resolved.get():nullptr;
+				const auto Axis=Rectangle.Face/2;
+				const int Sign=(Rectangle.Face&1)?-1:1;
+				glm::ivec3 Normal(0),U(0),V(0);
+				Normal[Axis]=Sign; U[(Axis+1)%3]=static_cast<int>(Rectangle.Width); V[(Axis+2)%3]=static_cast<int>(Rectangle.Height);
+				const auto Origin=glm::ivec3(Cell.X,Cell.Y,Cell.Z)+(Sign>0?Normal:glm::ivec3(0));
+				const auto First=static_cast<std::uint32_t>(Vertices->size());
+				const auto FaceFirst=Indices->size();
+				const auto &Basis=blockgrid::Basis(Value.Orientation);
+				const glm::mat3 Rotation(Vector(Basis[0]),Vector(Basis[1]),Vector(Basis[2]));
+				const auto LocalFace=MaterialFace(glm::transpose(Rotation)*glm::vec3(Normal));
+				for (const auto &Offset:{glm::ivec3(0),U,U+V,V}) {
+					RenderVertex Vertex;
+					Vertex.Position=glm::vec3(Origin+Offset); Vertex.Normal=glm::vec3(Normal);
+					glm::vec3 Tangent(0); Tangent[(Axis+1)%3]=1;
+					Vertex.Tangent=glm::vec4(Tangent,float(Sign));
+					Vertex.TextureCoordinate={float(Offset[(Axis+1)%3]),float(Offset[(Axis+2)%3])};
+					Vertex.Tint=VertexTint(Definition);
+					if (Definition.Assets) PrimitiveUV(Vertex,Cell,Value.Orientation,Definition,LocalFace);
+					Vertices->push_back(Vertex);
+					Bounds.Minimum=glm::min(Bounds.Minimum,Vertex.Position); Bounds.Maximum=glm::max(Bounds.Maximum,Vertex.Position);
+				}
+				if (Sign>0) Indices->insert(Indices->end(),{First,First+1,First+2,First,First+2,First+3});
+				else Indices->insert(Indices->end(),{First,First+2,First+1,First,First+3,First+2});
+				if (Field.HasAssetBindings()) AddRange(FaceFirst,6,
+					View?View->FaceMaterials[LocalFace].value_or(View->Material.value_or(RenderMaterialState{})):RenderMaterialState{});
+			}
 			if (Slots && Slots->size() < Field.GetOccupiedCount() / 2) Slots.reset();
 			if (!WithinBudget || Indices->empty()) return std::nullopt;
 			if (!Ranges.empty())
@@ -226,6 +351,356 @@ namespace gargantuan {
 			}
 			return false;
 		}
+		bool Overlaps(const blockgrid::VisualFeature &A,const blockgrid_visual::Box &B){
+			return glm::all(glm::lessThan(A.Minimum,B.Maximum))&&glm::all(glm::greaterThan(A.Maximum,B.Minimum));
+		}
+		void SubtractBox(const blockgrid::VisualFeature &Source,const blockgrid_visual::Box &Box,std::vector<blockgrid::VisualFeature> &Out){
+			if(!Overlaps(Source,Box)){Out.push_back(Source);return;}
+			auto Rest=Source;
+			for(unsigned Axis=0;Axis<3;++Axis){
+				if(Rest.Minimum[Axis]<Box.Minimum[Axis]){auto Piece=Rest;Piece.Maximum[Axis]=Box.Minimum[Axis];Out.push_back(Piece);Rest.Minimum[Axis]=Box.Minimum[Axis];}
+				if(Rest.Maximum[Axis]>Box.Maximum[Axis]){auto Piece=Rest;Piece.Minimum[Axis]=Box.Maximum[Axis];Out.push_back(Piece);Rest.Maximum[Axis]=Box.Maximum[Axis];}
+			}
+		}
+		bool CoveredCube(const blockgrid::Field &Field,blockgrid::Block Value){
+			if(Value.Definition==blockgrid::Air)return true;
+			const auto &D=Field.GetDefinition(Value.Definition);if(D.Geometry!=blockgrid::Shape::Cube)return false;
+			return !D.Assets||(D.Assets->Resolved&&!D.Assets->Resolved->VisualMesh&&
+				(D.Assets->Resolved->FullyOpaque||std::ranges::all_of(D.Assets->Resolved->FullPixelCoverage,[](bool V){return V;})));
+		}
+		bool CubePrimitive(const blockgrid::Field &Field,blockgrid::Block Value){
+			const auto &D=Field.GetDefinition(Value.Definition);return D.Geometry==blockgrid::Shape::Cube&&(!D.Assets||!D.Assets->Resolved||!D.Assets->Resolved->VisualMesh);
+		}
+		std::optional<std::vector<blockgrid::VisualFeature>> LogicalParts(const blockgrid::Field &Definitions,
+			const blockgrid::VisualSourceTile &Tile,const std::vector<blockgrid::Region> &Residents,std::size_t MaximumParts){
+			std::vector<blockgrid::VisualFeature> Parts;
+			const auto TileMin=glm::vec3(Tile.Key.Minimum(1)),TileMax=TileMin+glm::vec3(Tile.Key.Span());
+			if(Tile.Recipe)Parts=*Tile.Recipe;
+			else for(const auto &Batch:Tile.Batches)for(const auto &Feature:Batch->Features){
+				const blockgrid_visual::Box B{Feature.Minimum,Feature.Maximum};
+				if(CoveredCube(Definitions,Feature.Value)){
+					std::vector<blockgrid::VisualFeature> Next;
+					for(const auto &Prior:Parts){
+						auto P=Prior;if(Overlaps(P,B)&&!CubePrimitive(Definitions,P.Value)&&!P.Clipped){P.Clipped=true;P.GeometryMinimum=P.Minimum;P.GeometryMaximum=P.Maximum;}
+						SubtractBox(P,B,Next);if(Next.size()>MaximumParts)return {};
+					}Parts=std::move(Next);
+				}
+				if(Feature.Value.Definition!=blockgrid::Air){Parts.push_back(Feature);if(Parts.size()>MaximumParts)return {};}
+			}
+			for(const auto &Region:Residents){
+				const blockgrid_visual::Box B{{Region.Min.X,Region.Min.Y,Region.Min.Z},{Region.MaxExclusive.X,Region.MaxExclusive.Y,Region.MaxExclusive.Z}};
+				if(glm::any(glm::greaterThanEqual(B.Minimum,TileMax))||glm::any(glm::lessThanEqual(B.Maximum,TileMin)))continue;
+				std::vector<blockgrid::VisualFeature> Next;
+				for(auto Part:Parts){
+					if(Overlaps(Part,B)&&!CubePrimitive(Definitions,Part.Value)&&!Part.Clipped){Part.Clipped=true;Part.GeometryMinimum=Part.Minimum;Part.GeometryMaximum=Part.Maximum;}
+					SubtractBox(Part,B,Next);if(Next.size()>MaximumParts)return {};
+				}Parts=std::move(Next);
+			}
+			// Cube features clip as exact solid pieces, including clear-created
+			// jambs. Noncube/custom triangles keep their original transform.
+			for(auto &Part:Parts){
+				if(!CubePrimitive(Definitions,Part.Value)&&!Part.Clipped&&(glm::any(glm::lessThan(Part.Minimum,TileMin))||glm::any(glm::greaterThan(Part.Maximum,TileMax)))){Part.Clipped=true;Part.GeometryMinimum=Part.Minimum;Part.GeometryMaximum=Part.Maximum;}
+				Part.Minimum=glm::max(Part.Minimum,TileMin);Part.Maximum=glm::min(Part.Maximum,TileMax);
+			}
+			std::erase_if(Parts,[](const auto &P){return glm::any(glm::greaterThanEqual(P.Minimum,P.Maximum));});
+			return Parts;
+		}
+	}
+
+	bool RenderPublisher::HasLogicalCapacityDenial(std::span<const RenderExtractionDiagnostic> Denials,ObjectId Owner){
+		return std::ranges::any_of(Denials,[&](const auto&D){return D.Issue==RenderExtractionIssue::PublicationOverflow&&(!D.Object.IsValid()||D.Object==Owner);});
+	}
+	bool RenderPublisher::PrepareLogicalBlockGrids(const WorldRoot &World,const GridMeshes &Grids,RenderPublication &Result,std::size_t Budget,
+		LogicalTiles &Next,LogicalDescriptors &Descriptors,LogicalReuseState &Reuse)const {
+		if(!World.HasLogicalVisualSourceParticipants&&PublishedLogicalTiles.empty())return false;
+		terrain::trace::Scope PreparationTrace("LogicalSceneryPrepare");
+		const auto InitialBudget=Budget,DiagnosticStart=Result.Diagnostics.size();
+		const auto Policy=World.GetVisualPolicy();
+		std::size_t ExistingLodBytes{},PreparedLodBytes{};
+		for(const auto &[Id,Grid]:Grids)if(Grid.Pages&&Grid.LodWorld==World.GetObjectId()&&Grid.LodWorldActivation==World.GetSpatialActivation())for(const auto &[Key,Page]:*Grid.Pages)if(Page.LodResource){
+			const auto Bytes=UploadBytes(*Page.LodResource)+MeshRecordBytes+sizeof(RenderGeometryVariant)+(Page.LodPrimitives?Page.LodPrimitives->size()*sizeof(RenderPrimitiveMaterialState):0);
+			ExistingLodBytes+=Bytes;const auto Prior=PublishedGrids.find(Id);bool Existing=false;
+			if(Prior!=PublishedGrids.end()&&Prior->second.Pages)if(const auto P=Prior->second.Pages->find(Key);P!=Prior->second.Pages->end())Existing=P->second.LodResource&&P->second.LodResource->Mesh==Page.LodResource->Mesh;
+			if(!Existing)PreparedLodBytes+=Bytes;
+		}
+		const auto ResidentBudget=Policy&&Policy->Enabled?Policy->GetBlockGridResidentGeometryBudget():0;
+		const auto PreparedBudget=Policy&&Policy->Enabled?Policy->GetBlockGridPreparedGeometryBudget():0;
+		const auto RetainedBudget=ResidentBudget-std::min(ResidentBudget,ExistingLodBytes);
+		auto PreparationBudget=PreparedBudget-std::min(PreparedBudget,PreparedLodBytes);
+		auto &Dependencies=Reuse.Dependencies;Dependencies.World=World.GetObjectId();Dependencies.Activation=World.GetSpatialActivation();Dependencies.PolicyRevision=World.GetVisualPolicyRevision();
+		if(Policy)Dependencies.Policy=*Policy;Dependencies.RetainedBudget=RetainedBudget;Dependencies.PreparationBudget=PreparationBudget;
+		const auto Ownership=[&](LogicalDependencies::Source &Source,const BlockGrid *Grid,const LogicalTiles &Tiles){
+			Source.Ownership.fill(0);Source.Revisions[2]=Source.Revisions[3]=0;
+			for(const auto &[Key,T]:Tiles)if(std::get<0>(Key)==Source.Object){const auto Index=Source.Revisions[2]++;
+				if(Index<256&&Grid&&Grid->OwnsVisualSourceTile({std::get<1>(Key),std::get<2>(Key),std::get<3>(Key),std::get<4>(Key)},T.SourceIdentity))Source.Ownership[Index/64]|=std::uint64_t(1)<<(Index%64);
+			}
+		};
+		World.ForEachBlockGrid([&](const BlockGrid &Grid){
+			if(!Grid.HasVisualSource())return;const auto Info=Grid.InspectVisualSource();LogicalDependencies::Source Source;Source.Object=Grid.GetObjectId();
+			Source.Eligible=Policy&&Policy->Enabled&&Policy->BlockGridLod&&Grid.GetVisible()&&Grid.EnsureAssetBindings();
+			Source.Revisions={Info.Lifetime,Info.Revision,0,0,Grid.GetDomainMembershipRevision(),Grid.GetConfigurationRevision(),Grid.GetAssetPublicationRevision(),Grid.GetVisualDefinitions().GetPublicRevision()};
+			Ownership(Source,&Grid,PublishedLogicalTiles);
+			if(Source.Eligible){for(const auto &Tile:Grid.CaptureVisualSource())Source.Tiles.emplace_back(Tile->Key.X,Tile->Key.Y,Tile->Key.Z,Tile->Key.Level,Tile->Identity);
+				for(const auto &Key:Grid.CaptureVisualSourceDemand())Source.Demand.emplace_back(Key.X,Key.Y,Key.Z,Key.Level);
+				for(const auto &R:Grid.CaptureVisualResidents())Source.Residents.push_back({R.Min.X,R.Min.Y,R.Min.Z,R.MaxExclusive.X,R.MaxExclusive.Y,R.MaxExclusive.Z});}
+			// Camera-priority order can change within an unchanged complete set.
+			// It is scheduling metadata, not a display dependency.
+			std::ranges::sort(Source.Tiles);std::ranges::sort(Source.Residents);
+			Dependencies.Sources.push_back(std::move(Source));
+		});
+		std::ranges::sort(Dependencies.Sources,{},&LogicalDependencies::Source::Object);
+		// Compare bounded source/tile metadata, never the instance closure. Commit
+		// this dependency state only with the publication that owns its maps.
+		const bool RetryForPublication=PublishedLogicalReuse&&PublishedLogicalReuse->RequiredPublicationBudget&&Budget>=PublishedLogicalReuse->RequiredPublicationBudget;
+		if(!Result.FullResync&&PublishedLogicalReuse&&std::ranges::all_of(Dependencies.Sources,[](const auto &S){return S.Revisions[2]<=256;})&&(PublishedLogicalReuse->Complete||(!PublishedLogicalReuse->RetryWithoutChange&&!RetryForPublication))&&PublishedLogicalReuse->Dependencies==Dependencies){
+			Result.LogicalBlockGridCoverage=PublishedLogicalReuse->Coverage;
+			for(std::size_t I=0;I<PublishedLogicalReuse->DenialCount;++I)Result.Diagnostics.push_back(PublishedLogicalReuse->Denials[I]);
+			if(!Result.BlockGridDraws)return false;
+			if(PublishedLogicalReuse->BindingBytes<=Budget){
+				const auto First=std::partition_point(LastBlockGridDraws->begin(),LastBlockGridDraws->end(),[](const auto &D){return !D.LogicalInstance;});
+				if(First!=LastBlockGridDraws->end()){
+					auto Draws=std::make_shared<RenderTerrainDraws>(*Result.BlockGridDraws);
+					Draws->insert(Draws->end(),First,LastBlockGridDraws->end());Result.BlockGridDraws=std::move(Draws);
+				}
+				return false;
+			}
+		}
+		// Fixed diagnostic/string allowance keeps a denied cohort observable
+		// without unbounded retained diagnostics or a new authority/service.
+		std::size_t DependencyBytes=sizeof(LogicalReuseState)+8*256+Dependencies.Sources.capacity()*sizeof(LogicalDependencies::Source);
+		for(const auto &Source:Dependencies.Sources)DependencyBytes+=Source.Tiles.capacity()*sizeof(Source.Tiles.front())+Source.Demand.capacity()*sizeof(Source.Demand.front())+Source.Residents.capacity()*sizeof(Source.Residents.front());
+		std::size_t RetainedBytes=DependencyBytes,Preparations{},Instances{},DescriptorPreparations{};
+		std::set<RenderMeshIdentity> UsedMeshes;
+		std::set<LogicalDescriptorKey> UsedEmptyProofs;
+		// Main-only proof keys (bounded by the same four256-tile owners) for
+		// retaining an unchanged published closure under temporary backpressure.
+		std::set<LogicalTileIdentity> ValidPriorTiles;
+		bool UnsupportedDescriptor{};
+		Descriptors=PublishedLogicalDescriptors;
+		const auto CurrentDescriptor=[&](const auto&Entry){
+			const auto Owner=std::ranges::find(Dependencies.Sources,std::get<0>(Entry.first),&LogicalDependencies::Source::Object);
+			return Owner!=Dependencies.Sources.end()&&Owner->Eligible&&std::get<1>(Entry.first)==Owner->Revisions[7]&&std::get<2>(Entry.first)==Owner->Revisions[1]&&
+				Entry.second.OwnerStamp==std::array<std::uint64_t,5>{Owner->Revisions[0],Dependencies.Activation,Owner->Revisions[4],Owner->Revisions[5],Owner->Revisions[6]};
+		};
+		std::erase_if(Descriptors,[&](const auto&Entry){return !CurrentDescriptor(Entry);});
+		const auto DescriptorFor=[&](const BlockGrid &Grid,const blockgrid::VisualFeature &Part)->std::optional<LogicalDescriptorKey>{
+			const auto &Definitions=Grid.GetVisualDefinitions();const auto &D=Definitions.GetDefinition(Part.Value.Definition);
+			if(Part.Clipped&&(D.Geometry==blockgrid::Shape::Mesh||(D.Assets&&D.Assets->Resolved&&D.Assets->Resolved->VisualMesh))){UnsupportedDescriptor=true;return {};}
+			const bool Cube=D.Geometry==blockgrid::Shape::Cube&&(!D.Assets||!D.Assets->Resolved->VisualMesh);
+			const auto Size=Cube?Part.Maximum-Part.Minimum:glm::vec3(1);
+			bool Periodic=true;float Period=1;
+			if(D.Assets){for(const auto &UV:D.Assets->FaceUV)Periodic&=std::trunc(UV.Scale)==UV.Scale;
+				const auto Inspect=[&](const RenderMaterialState &M){
+					const std::array<bool,5> Active{bool(M.BaseColorTexture),bool(M.NormalTexture),bool(M.MetallicRoughnessTexture),bool(M.EmissiveTexture),bool(M.OcclusionTexture)};
+					for(unsigned I=0;I<Active.size();++I)if(Active[I])for(auto Wrap:{M.TextureSamplers[I].WrapU,M.TextureSamplers[I].WrapV}){
+						if(Wrap==RenderTextureWrap::ClampToEdge)Periodic=false;
+						else if(Wrap==RenderTextureWrap::MirroredRepeat)Period=2;
+					}
+				};const auto &V=*D.Assets->Resolved;if(V.Material)Inspect(*V.Material);for(const auto &M:V.FaceMaterials)if(M)Inspect(*M);
+			}
+			const auto Phase=Cube?(Periodic?glm::fract(Part.Minimum/Period)*Period:Part.Minimum):glm::vec3(0);
+			std::array<std::uint32_t,14> Bits{Part.Value.Definition,Part.Value.Orientation};
+			for(unsigned I=0;I<3;++I){Bits[I+2]=std::bit_cast<std::uint32_t>(Size[I]);Bits[I+5]=std::bit_cast<std::uint32_t>(Phase[I]);}
+			blockgrid_visual::Box Clip{glm::vec3(0),glm::vec3(1)};
+			if(Part.Clipped){const auto Span=Part.GeometryMaximum-Part.GeometryMinimum;Clip={(Part.Minimum-Part.GeometryMinimum)/Span,(Part.Maximum-Part.GeometryMinimum)/Span};}
+			for(unsigned I=0;I<3;++I){Bits[I+8]=std::bit_cast<std::uint32_t>(Clip.Minimum[I]);Bits[I+11]=std::bit_cast<std::uint32_t>(Clip.Maximum[I]);}
+			const auto SourceInfo=Grid.InspectVisualSource();
+			LogicalDescriptorKey Key{Grid.GetObjectId(),Definitions.GetPublicRevision(),SourceInfo.Revision,Bits};
+			if(Descriptors.contains(Key))return Key;
+			if(DescriptorPreparations>=32)return {};
+			++DescriptorPreparations; // every expensive attempt, including an empty section
+			const std::array<std::uint64_t,5> OwnerStamp{SourceInfo.Lifetime,Dependencies.Activation,Grid.GetDomainMembershipRevision(),Grid.GetConfigurationRevision(),Grid.GetAssetPublicationRevision()};
+			std::shared_ptr<CubeSlots> Slots;std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Ranges;
+			const std::vector<blockgrid::VisualFeature> Feature{{Phase,Phase+Size,Part.Value}};
+			auto Mesh=MakeGridMesh(Definitions,std::min(RetainedBudget,PreparationBudget),Slots,Ranges,nullptr,nullptr,&Feature);
+			if(!Mesh)return {};
+			if(Part.Clipped){const auto Clipped=ClipNativeDescriptor(*Mesh,Ranges,D,Part.Value.Orientation,Clip,std::min(RetainedBudget,PreparationBudget));
+				if(!Clipped)return {};if(!*Clipped){
+					const auto Bytes=sizeof(LogicalDescriptorKey)+sizeof(PublishedLogicalDescriptor)+3*sizeof(void*);
+					if(Bytes>PreparationBudget)return {};PreparationBudget-=Bytes;
+					Descriptors.emplace(Key,PublishedLogicalDescriptor{.Bytes=Bytes,.Empty=true,.OwnerStamp=OwnerStamp});return Key;
+				}}
+			auto Vertices=std::make_shared<std::vector<RenderVertex>>(*Mesh->Vertices);
+			for(auto &V:*Vertices){V.Position=(V.Position-Phase)/Size;V.Normal=glm::normalize(V.Normal*Size);V.Tangent=glm::vec4(glm::normalize(glm::vec3(V.Tangent)/Size),V.Tangent.w);}
+			Mesh->Bounds={glm::vec3(std::numeric_limits<float>::max()),glm::vec3(std::numeric_limits<float>::lowest())};
+			for(const auto &V:*Vertices){Mesh->Bounds.Minimum=glm::min(Mesh->Bounds.Minimum,V.Position);Mesh->Bounds.Maximum=glm::max(Mesh->Bounds.Maximum,V.Position);}Mesh->Vertices=std::move(Vertices);
+			if(Ranges&&!Ranges->empty()&&std::ranges::all_of(*Ranges,[&](const auto &R){return R.Material==Ranges->front().Material;}))
+				Ranges=std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(std::vector<RenderPrimitiveMaterialState>{{0,static_cast<std::uint32_t>(Mesh->GetIndexCount()),Ranges->front().Material}});
+			const auto Bytes=Mesh->Vertices->capacity()*sizeof(RenderVertex)+Mesh->Indices->capacity()*sizeof(std::uint32_t)+MeshRecordBytes+
+				sizeof(LogicalDescriptorKey)+sizeof(PublishedLogicalDescriptor)+3*sizeof(void*)+(Ranges?Ranges->capacity()*sizeof(RenderPrimitiveMaterialState):0);
+			if(Bytes>PreparationBudget)return {};PreparationBudget-=Bytes;
+			if(Bytes>Budget){Reuse.RequiredPublicationBudget=std::max(Reuse.RequiredPublicationBudget,InitialBudget-Budget+Bytes);return {};}Budget-=Bytes;
+			Descriptors.emplace(Key,PublishedLogicalDescriptor{*Mesh,Ranges,Bytes,false,OwnerStamp});return Key;
+		};
+		World.ForEachBlockGrid([&](const BlockGrid &Grid){
+			if(!RetainedBudget||!Policy||!Policy->Enabled||!Policy->BlockGridLod||!Grid.HasVisualSource()||!Grid.GetVisible()||!Grid.EnsureAssetBindings())return;
+			const auto Tiles=Grid.CaptureVisualSource();if(Tiles.empty())return;
+			const auto SourceInfo=Grid.InspectVisualSource();
+			const auto Residents=Grid.CaptureVisualResidents();
+			const auto ClipsFor=[&](VisualTileKey K){
+				std::vector<std::array<std::int32_t,6>> Clips;const auto Min=K.Minimum(1),Max=Min+glm::dvec3(K.Span());
+				for(const auto &R:Residents)if(R.Min.X<Max.x&&R.MaxExclusive.X>Min.x&&R.Min.Y<Max.y&&R.MaxExclusive.Y>Min.y&&R.Min.Z<Max.z&&R.MaxExclusive.Z>Min.z)
+					Clips.push_back({R.Min.X,R.Min.Y,R.Min.Z,R.MaxExclusive.X,R.MaxExclusive.Y,R.MaxExclusive.Z});
+				return Clips;
+			};
+			for(const auto &[Key,Prior]:PublishedLogicalTiles)if(std::get<0>(Key)==Grid.GetObjectId()&&Prior.SourceLifetime==SourceInfo.Lifetime&&
+				Prior.SourceRevision==SourceInfo.Revision&&Grid.OwnsVisualSourceTile({std::get<1>(Key),std::get<2>(Key),std::get<3>(Key),std::get<4>(Key)},Prior.SourceIdentity)&&Prior.Clips==ClipsFor({std::get<1>(Key),std::get<2>(Key),std::get<3>(Key),std::get<4>(Key)})){
+				Next.emplace(Key,Prior);ValidPriorTiles.insert(Key);RetainedBytes+=Prior.Bytes;Instances+=Prior.Instances.size();
+			}
+			const auto Pose=Grid.GetCFrame();auto Base=glm::mat4(Pose.Rotation*static_cast<float>(Grid.GetCellSize()));Base[3]=glm::vec4(Pose.Position,1);
+			for(const auto &Tile:Tiles){
+				const auto &K=Tile->Key;const LogicalTileIdentity Key{Grid.GetObjectId(),K.X,K.Y,K.Z,K.Level};
+				const auto Clips=ClipsFor(K);
+				const auto Old=PublishedLogicalTiles.find(Key);
+				if(Old!=PublishedLogicalTiles.end()&&Old->second.Prepared&&Old->second.SourceIdentity==Tile->Identity&&Old->second.Clips==Clips){
+					if(Old->second.Bytes>RetainedBudget-std::min(RetainedBytes,RetainedBudget))continue;
+					continue;
+				}
+				// Optional geometry never blocks exact near publication. At most one
+				// new immutable tile recipe is constructed per publication opportunity.
+				if(Preparations++>=1)continue;
+				const auto Parts=LogicalParts(Grid.GetVisualDefinitions(),*Tile,Residents,MaximumRenderLogicalBlockGridInstances);
+				if(!Parts){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical Boolean piece capacity unavailable; tile remains incomplete"});continue;}
+				PublishedLogicalTile Candidate;Candidate.SourceIdentity=Tile->Identity;Candidate.SourceLifetime=SourceInfo.Lifetime;Candidate.SourceRevision=SourceInfo.Revision;Candidate.Clips=Clips;
+				// Primitive cube parts are known nonempty. Avoid geometric vector
+				// growth charging up to twice their actual fixed-budget residency.
+				if(Parts->size()<=RetainedBudget/sizeof(RenderObjectCreate)&&std::ranges::all_of(*Parts,[&](const auto &P){return CubePrimitive(Grid.GetVisualDefinitions(),P.Value);}))Candidate.Instances.reserve(Parts->size());
+				const auto Prior=Next.find(Key);const auto PriorInstances=Prior==Next.end()?0:Prior->second.Instances.size();
+				bool Accepted=true;
+				for(const auto &Part:*Parts){
+					if(Instances-PriorInstances+Candidate.Instances.size()>=MaximumRenderLogicalBlockGridInstances){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical instance capacity exceeded; tile remains incomplete"});Accepted=false;break;}
+					UnsupportedDescriptor=false;const auto Descriptor=DescriptorFor(Grid,Part);if(!Descriptor){Result.Diagnostics.push_back({UnsupportedDescriptor?RenderExtractionIssue::UnsupportedGeometry:RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),UnsupportedDescriptor?"[BlockGrid:VisualSource] Imported mesh Boolean caps are unsupported; tile remains incomplete":"[BlockGrid:VisualSource] Logical descriptor preparation allowance unavailable; tile remains incomplete"});Accepted=false;break;}
+					if(Descriptors.at(*Descriptor).Empty){Candidate.EmptyDescriptorProofs.insert(*Descriptor);continue;}
+					Candidate.DescriptorMeshes.insert(Descriptors.at(*Descriptor).Resource.Mesh);
+					static std::atomic_uint64_t NextInstance{1};auto Identity=NextInstance.load();
+					while(Identity!=std::numeric_limits<std::uint64_t>::max()&&!NextInstance.compare_exchange_weak(Identity,Identity+1)){}
+					if(Identity==std::numeric_limits<std::uint64_t>::max()){Accepted=false;break;}
+					const auto &D=Descriptors.at(*Descriptor);RenderItem Item;Item.Object=Grid.GetObjectId();
+					const auto Minimum=Part.Clipped?Part.GeometryMinimum:Part.Minimum,Maximum=Part.Clipped?Part.GeometryMaximum:Part.Maximum;
+					Item.ModelMatrix=glm::scale(glm::translate(Base,Minimum),Maximum-Minimum);Item.InverseModelMatrix=glm::inverse(Item.ModelMatrix);
+					Candidate.Instances.push_back({Item,D.Resource.Mesh,{},true,D.Primitives,{},Identity});
+				}
+				// Incomplete candidates retain descriptor progress, not discarded
+				// instance-vector high-water capacity that could prevent finishing.
+				if(!Accepted)std::vector<RenderObjectCreate>().swap(Candidate.Instances);
+				Candidate.Prepared=Accepted;
+				if(Prior!=Next.end()&&Prior->second.Selected&&Prior->second.Prepared){
+					if(Accepted)Candidate.Selected=true;
+					else{
+						// Keep the still-owned GPU representation and bounded new
+						// descriptor/proof progress until its replacement is ready.
+						auto Meshes=std::move(Candidate.DescriptorMeshes);auto Proofs=std::move(Candidate.EmptyDescriptorProofs);
+						Candidate=Prior->second;Candidate.DescriptorMeshes.insert(Meshes.begin(),Meshes.end());Candidate.EmptyDescriptorProofs.insert(Proofs.begin(),Proofs.end());
+					}
+				}
+			Candidate.Bytes=sizeof(PublishedLogicalTile)+sizeof(LogicalTileIdentity)+3*sizeof(void*)+Candidate.Instances.capacity()*sizeof(RenderObjectCreate)+Candidate.Clips.capacity()*sizeof(Candidate.Clips.front())+Candidate.DescriptorMeshes.size()*(sizeof(RenderMeshIdentity)+3*sizeof(void*))+Candidate.EmptyDescriptorProofs.size()*(sizeof(LogicalDescriptorKey)+3*sizeof(void*));
+				const auto PriorBytes=Prior==Next.end()?0:Prior->second.Bytes;
+				if(Candidate.Bytes>RetainedBudget-std::min(RetainedBytes-PriorBytes,RetainedBudget)){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical tile retained capacity exceeded; tile remains incomplete"});continue;}
+				if(const auto Prior=Next.find(Key);Prior!=Next.end()){RetainedBytes-=Prior->second.Bytes;Instances-=Prior->second.Instances.size();Next.erase(Prior);}
+				RetainedBytes+=Candidate.Bytes;Instances+=Candidate.Instances.size();Next.emplace(Key,std::move(Candidate));
+			}
+			bool Complete=true;std::set<LogicalTileIdentity> Desired;
+			for(const auto &Tile:Tiles){const auto &K=Tile->Key;const LogicalTileIdentity Key{Grid.GetObjectId(),K.X,K.Y,K.Z,K.Level};Desired.insert(Key);const auto Found=Next.find(Key);Complete&=Found!=Next.end()&&Found->second.Prepared&&Found->second.SourceIdentity==Tile->Identity;}
+			if(Complete){
+				for(auto It=Next.begin();It!=Next.end();)if(std::get<0>(It->first)==Grid.GetObjectId()){
+					if(!Desired.contains(It->first)){RetainedBytes-=It->second.Bytes;Instances-=It->second.Instances.size();It=Next.erase(It);}else{It->second.Selected=true;++It;}
+				}else ++It;
+			}
+		});
+		for(const auto &[Key,T]:Next){
+			for(const auto &I:T.Instances)UsedMeshes.insert(*I.Mesh);
+			UsedMeshes.insert(T.DescriptorMeshes.begin(),T.DescriptorMeshes.end());
+			UsedEmptyProofs.insert(T.EmptyDescriptorProofs.begin(),T.EmptyDescriptorProofs.end());
+		}
+		// Source descriptors and instance closures share the same retained half.
+		for(auto It=Descriptors.begin();It!=Descriptors.end();)if(It->second.Empty?!UsedEmptyProofs.contains(It->first):!UsedMeshes.contains(It->second.Resource.Mesh))It=Descriptors.erase(It);else{RetainedBytes+=It->second.Bytes;++It;}
+		if(RetainedBytes>RetainedBudget){
+			// Restore still-owned published representations and bounded prior
+			// progress. A failed same-key replacement must not erase its valid
+			// fallback or cycle an unselected preparation cohort under capacity.
+			Next.clear();for(const auto &[Key,T]:PublishedLogicalTiles)if(ValidPriorTiles.contains(Key))Next.emplace(Key,T);
+			UsedMeshes.clear();UsedEmptyProofs.clear();RetainedBytes=DependencyBytes;for(const auto &[Key,T]:Next){RetainedBytes+=T.Bytes;for(const auto &I:T.Instances)UsedMeshes.insert(*I.Mesh);UsedMeshes.insert(T.DescriptorMeshes.begin(),T.DescriptorMeshes.end());UsedEmptyProofs.insert(T.EmptyDescriptorProofs.begin(),T.EmptyDescriptorProofs.end());}
+			Descriptors=PublishedLogicalDescriptors;for(auto It=Descriptors.begin();It!=Descriptors.end();)if(!CurrentDescriptor(*It)||(It->second.Empty?!UsedEmptyProofs.contains(It->first):!UsedMeshes.contains(It->second.Resource.Mesh)))It=Descriptors.erase(It);else{RetainedBytes+=It->second.Bytes;++It;}
+			if(RetainedBytes>RetainedBudget){Next.clear();Descriptors.clear();}
+			Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,{},"[BlockGrid:VisualSource] Logical retained geometry capacity exceeded; replacement was not admitted"});
+		}
+		const auto Complete=[&](){
+			for(const auto &Source:Dependencies.Sources)if(Source.Eligible)for(const auto &[X,Y,Z,Level,Identity]:Source.Tiles){const auto Found=Next.find({Source.Object,X,Y,Z,Level});
+				if(Found==Next.end()||!Found->second.Prepared||!Found->second.Selected||Found->second.SourceIdentity!=Identity)return false;}
+			return true;
+		};
+		const auto FinishReuse=[&](){
+			terrain::trace::Event("LogicalSceneryResourceEnvelope",0,ResidentBudget,ExistingLodBytes,PreparedLodBytes,PreparationBudget,RetainedBytes);
+			// Commit the witness against Next, the map this publication owns.
+			// Optional source admissions and unused historical tier expiry are
+			// not visual changes; an actually retained fallback expiry is.
+			for(auto &Source:Dependencies.Sources){const auto Grid=std::dynamic_pointer_cast<BlockGrid>(ObjectRegistry::Get().Lookup(Source.Object));Ownership(Source,Grid.get(),Next);}
+			Reuse.Complete=Complete();
+			const auto SameTile=[](const auto &A,const auto &B){return A.first==B.first&&A.second.SourceIdentity==B.second.SourceIdentity&&A.second.Prepared==B.second.Prepared&&A.second.Selected==B.second.Selected&&A.second.Bytes==B.second.Bytes&&A.second.Clips==B.second.Clips&&A.second.DescriptorMeshes==B.second.DescriptorMeshes&&A.second.EmptyDescriptorProofs==B.second.EmptyDescriptorProofs;};
+			const auto SameDescriptor=[](const auto &A,const auto &B){return A.first==B.first&&A.second.Resource.Mesh==B.second.Resource.Mesh&&A.second.Empty==B.second.Empty&&A.second.OwnerStamp==B.second.OwnerStamp;};
+			Reuse.DescriptorPreparations=DescriptorPreparations;
+			Reuse.RetryWithoutChange=!Reuse.Complete&&(!std::ranges::equal(Next,PublishedLogicalTiles,SameTile)||!std::ranges::equal(Descriptors,PublishedLogicalDescriptors,SameDescriptor));
+			if(!Reuse.Complete)for(std::size_t I=DiagnosticStart;I<Result.Diagnostics.size()&&Reuse.DenialCount<Reuse.Denials.size();++I)Reuse.Denials[Reuse.DenialCount++]=Result.Diagnostics[I];
+			auto &Coverage=Reuse.Coverage;Coverage.World=Dependencies.World;Coverage.Activation=Dependencies.Activation;Coverage.PolicyRevision=Dependencies.PolicyRevision;
+			Coverage.Enabled=Policy&&Policy->Enabled&&Policy->BlockGridLod;
+			Coverage.SourceCount=Dependencies.Sources.size();
+			if(Policy){Coverage.MaximumDistance=Policy->MaximumDistance;Coverage.ResidentBudget=Policy->ResidentGeometryBudget;Coverage.PreparedBudget=Policy->PreparedGeometryBudget;}
+			for(const auto &Source:Dependencies.Sources){
+				const bool Blocked=!Reuse.RetryWithoutChange&&HasLogicalCapacityDenial(std::span(Reuse.Denials).first(Reuse.DenialCount),Source.Object);
+				RenderLogicalBlockGridSourceCoverage Owner;Owner.Source=Source.Object;Owner.Lifetime=Source.Revisions[0];Owner.Revision=Source.Revisions[1];Owner.Eligible=Source.Eligible;
+				std::set<std::tuple<std::int64_t,std::int64_t,std::int64_t,std::uint8_t>> Ready;
+				for(const auto &[X,Y,Z,Level,Identity]:Source.Tiles)Ready.emplace(X,Y,Z,Level);
+				for(const auto &[X,Y,Z,Level]:Source.Demand){
+					++Owner.Required;VisualTileKey Key{X,Y,Z,Level};bool Held=false,SourceReady=false;
+					for(;;){
+						SourceReady|=Ready.contains({Key.X,Key.Y,Key.Z,Key.Level});
+						if(const auto Found=Next.find({Source.Object,Key.X,Key.Y,Key.Z,Key.Level});Found!=Next.end()){
+							const auto &Tile=Found->second;const bool Empty=Tile.Instances.empty()&&Tile.DescriptorMeshes.empty();
+							Held|=Tile.Prepared&&(Tile.Selected||Empty)&&Tile.SourceLifetime==Owner.Lifetime&&Tile.SourceRevision==Owner.Revision;
+						}
+						if(Key.Level==VisualTileKey::MaximumLevel)break;
+						const auto Floor=[](auto N){return N/2-(N%2<0);};Key={Floor(Key.X),Floor(Key.Y),Floor(Key.Z),std::uint8_t(Key.Level+1)};
+					}
+					if(Held)++Owner.Held;else if(Blocked&&SourceReady)++Owner.CapacityBlocked;
+				}
+				Owner.Incomplete=Owner.Required-Owner.Held;Coverage.Required+=Owner.Required;Coverage.Held+=Owner.Held;Coverage.Incomplete+=Owner.Incomplete;Coverage.CapacityBlocked+=Owner.CapacityBlocked;
+				if(Coverage.OwnerCount<Coverage.Owners.size())Coverage.Owners[Coverage.OwnerCount++]=Owner;
+			}
+			Result.LogicalBlockGridCoverage=Coverage;
+		};
+		if(PublishedLogicalTiles.empty()&&Next.empty()){FinishReuse();return true;}
+		auto Draws=std::make_shared<RenderTerrainDraws>();
+		if(Result.BlockGridDraws)*Draws=*Result.BlockGridDraws;
+		else for(const auto &Draw:*LastBlockGridDraws)if(!Draw.LogicalInstance)Draws->push_back(Draw);
+		for(const auto &[Key,T]:Next)if(T.Selected)Draws->insert(Draws->end(),T.Instances.begin(),T.Instances.end());
+		std::ranges::sort(*Draws,[](const auto &A,const auto &B){
+			if(bool(A.LogicalInstance)!=bool(B.LogicalInstance))return !A.LogicalInstance;
+			return A.LogicalInstance?A.LogicalInstance<B.LogicalInstance:*A.Mesh<*B.Mesh;
+		});
+		std::size_t BindingBytes{};
+		for(const auto &Draw:*Draws){const auto Bytes=sizeof(RenderObjectCreate)+(Draw.Primitives?Draw.Primitives->size()*sizeof(RenderPrimitiveMaterialState):0);
+			if(Draw.LogicalInstance)Reuse.BindingBytes+=Bytes;
+			if(Draw.LogicalInstance||!Result.BlockGridDraws)BindingBytes+=Bytes;
+		}
+		if(Result.FullResync)for(const auto &[Key,D]:Descriptors)if(!D.Empty&&PublishedLogicalDescriptors.contains(Key))BindingBytes+=D.Bytes;
+		if(BindingBytes>Budget){
+			Reuse.RequiredPublicationBudget=std::max(Reuse.RequiredPublicationBudget,InitialBudget-Budget+BindingBytes);
+			if(!Result.FullResync&&!Result.BlockGridDraws&&ValidPriorTiles.size()==PublishedLogicalTiles.size()){
+				Next=PublishedLogicalTiles;Descriptors=PublishedLogicalDescriptors;
+				Reuse.BindingBytes=PublishedLogicalReuse?PublishedLogicalReuse->BindingBytes:0;
+				Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,{},"[BlockGrid:VisualSource] Replacement publication deferred; valid owned logical closure retained"});
+				FinishReuse();return true;
+			}
+			Next.clear();Descriptors.clear();std::erase_if(*Draws,[](const auto &D){return D.LogicalInstance!=0;});
+			Reuse.BindingBytes=0;
+			Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,{},"[BlockGrid:VisualSource] Optional logical draw closure exceeds publication budget"});
+		}
+		if(!Result.FullResync)for(const auto &[Key,D]:PublishedLogicalDescriptors)if(!D.Empty&&std::ranges::none_of(Descriptors,[&](const auto &P){return !P.second.Empty&&P.second.Resource.Mesh==D.Resource.Mesh;}))Result.MeshRemoves.push_back({D.Resource.Mesh});
+		for(const auto &[Key,D]:Descriptors)if(!D.Empty&&(Result.FullResync||!PublishedLogicalDescriptors.contains(Key)||PublishedLogicalDescriptors.at(Key).Resource.Mesh!=D.Resource.Mesh))Result.MeshCreates.push_back(D.Resource);
+		const auto Same=[](const auto &A,const auto &B){return A.LogicalInstance==B.LogicalInstance&&A.Item==B.Item&&A.Mesh==B.Mesh&&A.Primitives==B.Primitives&&A.Material==B.Material&&A.Visible==B.Visible&&A.GeometryVariants==B.GeometryVariants;};
+		if(Result.FullResync||Result.BlockGridDraws||!std::ranges::equal(*Draws,*LastBlockGridDraws,Same))Result.BlockGridDraws=std::move(Draws);
+		FinishReuse();
+		return true;
 	}
 
 	void RenderPublisher::PrepareBlockGrids(const WorldRoot &World, RenderPublication &Result,
@@ -260,6 +735,17 @@ namespace gargantuan {
 			const bool Changed = Old == PublishedGrids.end() || Old->second.Revision != GeometryRevision;
 			if (Field.HasAssetBindings()) {
 				auto State = Old == PublishedGrids.end() ? PublishedGrid{} : Old->second;
+				const auto Domain=WorldRoot::GetEffectiveWorld(Grid);
+				const auto *Policy=Domain?Domain->GetVisualPolicy():nullptr;
+				State.LodEnabled=Policy && Policy->Enabled && Policy->BlockGridLod;
+				State.LodWorld=Domain?Domain->GetObjectId():ObjectId{};
+				State.LodWorldActivation=Domain?Domain->GetSpatialActivation():0;
+				if (State.LodEnabled) {
+					State.LodEnterDistance=Policy->LodEnterDistance; State.LodExitDistance=Policy->LodExitDistance;
+					// The other fixed half belongs to Terrain visual residency. Exact
+					// canonical/fine geometry and physical storage are outside this budget.
+					State.LodCacheBudget=Policy->GetBlockGridResidentGeometryBudget(); State.LodPreparationBudget=Policy->GetBlockGridPreparedGeometryBudget();
+				}
 				if (State.Pages) ReservedPages-=State.Pages->size();
 				const bool Fresh = !State.Pages;
 				PageBindingsChanged |= Changed || Fresh || Item != State.Item;
@@ -302,7 +788,11 @@ namespace gargantuan {
 					bool Admitted=Groups.size()<=MaximumRenderBlockGridPages-std::min(PageCount+ReservedPages,MaximumRenderBlockGridPages);
 					for (const auto &Key : DirtyPages) {
 						if (!Admitted) break;
-						if (const auto Prior=Pages->find(Key);Prior!=Pages->end()) { Removes.push_back({Prior->second.Resource.Mesh}); Pages->erase(Prior); }
+						if (const auto Prior=Pages->find(Key);Prior!=Pages->end()) {
+							Removes.push_back({Prior->second.Resource.Mesh});
+							if (Prior->second.LodResource) Removes.push_back({Prior->second.LodResource->Mesh});
+							Pages->erase(Prior);
+						}
 						const auto Group=Groups.find(Key); if (Group==Groups.end()) continue;
 						std::shared_ptr<CubeSlots> Slots;
 						std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
@@ -414,7 +904,10 @@ namespace gargantuan {
 				if (Build) {
 					Domains = Domains | RenderUpdateDomain::Geometry | RenderUpdateDomain::Material;
 					if (Old->second.Pages) {
-						for (const auto &[Key,Page] : *Old->second.Pages) Result.MeshRemoves.push_back({Page.Resource.Mesh});
+						for (const auto &[Key,Page] : *Old->second.Pages) {
+							Result.MeshRemoves.push_back({Page.Resource.Mesh});
+							if (Page.LodResource) Result.MeshRemoves.push_back({Page.LodResource->Mesh});
+						}
 						PageBindingsChanged=true;
 					} else Result.MeshRemoves.push_back({Old->second.Resource.Mesh});
 				}
@@ -430,7 +923,13 @@ namespace gargantuan {
 		if (!Result.FullResync) {
 			for (const auto &[Id, Prior] : PublishedGrids) {
 				if (Next.contains(Id)) continue;
-				if (Prior.Pages) { for (const auto &[Key,Page] : *Prior.Pages) Result.MeshRemoves.push_back({Page.Resource.Mesh}); PageBindingsChanged=true; }
+				if (Prior.Pages) {
+					for (const auto &[Key,Page] : *Prior.Pages) {
+						Result.MeshRemoves.push_back({Page.Resource.Mesh});
+						if (Page.LodResource) Result.MeshRemoves.push_back({Page.LodResource->Mesh});
+					}
+					PageBindingsChanged=true;
+				}
 				else Result.MeshRemoves.push_back({Prior.Resource.Mesh});
 				Result.Removes.push_back({Id});
 			}
@@ -438,7 +937,132 @@ namespace gargantuan {
 		if (PageBindingsChanged) {
 			auto Draws=std::make_shared<std::vector<RenderObjectCreate>>();
 			for (const auto &[Id,State] : Next) if (State.Pages)
-				for (const auto &[Key,Page] : *State.Pages) Draws->push_back({State.Item,Page.Resource.Mesh,{},true,Page.Primitives});
+				for (const auto &[Key,Page] : *State.Pages) Draws->push_back({State.Item,Page.Resource.Mesh,{},true,Page.Primitives,Page.GeometryVariants});
+			std::ranges::sort(*Draws,{},[](const auto &Draw) { return *Draw.Mesh; });
+			Result.BlockGridDraws=std::move(Draws);
+		}
+	}
+
+	void RenderPublisher::PrepareBlockGridLods(RenderPublication &Result,std::size_t Budget,GridMeshes &Next) const {
+		if (std::ranges::none_of(Next,[](const auto &Entry){
+			return Entry.second.Pages && (Entry.second.LodEnabled || Entry.second.LodActive);
+		})) return;
+		using Key=std::array<std::int32_t,3>;
+		using Page=PublishedGrid::Page;
+		using PageMap=std::map<Key,Page>;
+		bool PageBindingsChanged=false;
+		constexpr std::size_t MaximumDerivedBytes=32*1024*1024;
+		std::size_t DerivedPreparations=0,DerivedBytes=0;
+		using Scope=std::pair<ObjectId,std::uint64_t>;
+		std::map<Scope,std::size_t> WorldBytes,PreparedBytes;
+		const auto DerivedPageBytes=[](const Page &Value) -> std::size_t {
+			return Value.LodResource ? UploadBytes(*Value.LodResource)+MeshRecordBytes+sizeof(RenderGeometryVariant)+
+				(Value.LodPrimitives?Value.LodPrimitives->size()*sizeof(RenderPrimitiveMaterialState):0) : 0;
+		};
+		const auto DerivedGridBytes=[&](const PublishedGrid &Value) {
+			std::size_t Bytes=0;
+			if (Value.Pages) for (const auto &[Key,Page]:*Value.Pages) Bytes+=DerivedPageBytes(Page);
+			return Bytes;
+		};
+		// A quiet publication has no page binding vector yet. Optional changes
+		// must also reserve that complete immutable association closure, rather
+		// than counting only the two new mesh payloads.
+		if (!Result.BlockGridDraws) {
+			std::size_t BindingBytes=0;
+			for (const auto &[Id,State]:Next) if (State.Pages) for (const auto &[Key,Page]:*State.Pages) {
+				BindingBytes+=sizeof(RenderObjectCreate)+(Page.Primitives?Page.Primitives->size()*sizeof(RenderPrimitiveMaterialState):0);
+				if (Page.GeometryVariants) for (const auto &Variant:*Page.GeometryVariants)
+					BindingBytes+=sizeof(RenderGeometryVariant)+(Variant.Primitives?Variant.Primitives->size()*sizeof(RenderPrimitiveMaterialState):0);
+			}
+			if (BindingBytes>Budget) return;
+			Budget-=BindingBytes;
+		}
+		// Required fine geometry for all grids has consumed its budget first.
+		for (const auto &[Id,State]:Next) if (State.Pages && (State.LodEnabled || State.LodActive)) {
+			const auto Bytes=DerivedGridBytes(State); DerivedBytes+=Bytes;
+			WorldBytes[{State.LodWorld,State.LodWorldActivation}]+=Bytes;
+		}
+		for (auto &[Id,State]:Next) if (State.Pages && (State.LodEnabled || State.LodActive)) {
+			// Optional resident derived cache. At most two page preparations per
+			// publication and 32 MiB retained across all grids. Fine publication and
+			// traversal never wait for this representation.
+			std::shared_ptr<PageMap> DerivedPages;
+			const Scope Scope{State.LodWorld,State.LodWorldActivation};
+			const auto MutablePage=[&](const Key &Key) -> Page & {
+				if (!DerivedPages) DerivedPages=std::make_shared<PageMap>(*State.Pages);
+				return DerivedPages->at(Key);
+			};
+			for (const auto &[Key,PriorPage]:*State.Pages) {
+				if (!State.LodEnabled) {
+					if (PriorPage.LodResource || PriorPage.LodAttempted) {
+						auto &Page=MutablePage(Key);
+						const auto Bytes=DerivedPageBytes(Page); DerivedBytes-=Bytes; WorldBytes[Scope]-=Bytes;
+						if (Page.LodResource && !Result.FullResync) Result.MeshRemoves.push_back({Page.LodResource->Mesh});
+						Page.LodResource.reset(); Page.LodPrimitives.reset(); Page.GeometryVariants.reset(); Page.LodAttempted=false;
+						PageBindingsChanged=true;
+					}
+					continue;
+				}
+				if (PriorPage.LodResource) {
+					if (WorldBytes[Scope]>State.LodCacheBudget || DerivedBytes>MaximumDerivedBytes) {
+						auto &Page=MutablePage(Key); const auto Bytes=DerivedPageBytes(Page);
+						DerivedBytes-=Bytes; WorldBytes[Scope]-=Bytes;
+						if (!Result.FullResync) Result.MeshRemoves.push_back({Page.LodResource->Mesh});
+						Page.LodResource.reset(); Page.LodPrimitives.reset(); Page.GeometryVariants.reset(); Page.LodAttempted=false;
+						PageBindingsChanged=true; continue;
+					}
+					if (Result.FullResync) {
+						const auto Bytes=DerivedPageBytes(PriorPage);
+						if (Bytes>Budget) {
+							auto &Page=MutablePage(Key); DerivedBytes-=Bytes; WorldBytes[Scope]-=Bytes;
+							Page.LodResource.reset(); Page.LodPrimitives.reset(); Page.GeometryVariants.reset(); Page.LodAttempted=false;
+							PageBindingsChanged=true; continue;
+						}
+						Budget-=Bytes; Result.MeshCreates.push_back(*PriorPage.LodResource);
+					}
+					const auto &Variant=PriorPage.GeometryVariants->front();
+					if (Variant.EnterDistance!=State.LodEnterDistance || Variant.ExitDistance!=State.LodExitDistance) {
+						auto &Page=MutablePage(Key);
+						Page.GeometryVariants=std::make_shared<const std::vector<RenderGeometryVariant>>(std::vector<RenderGeometryVariant>{
+							{Page.LodResource->Mesh,Page.LodResource->TopologyRevision,Page.LodResource->VertexRevision,
+							Page.LodPrimitives,State.LodEnterDistance,State.LodExitDistance}});
+						PageBindingsChanged=true;
+					}
+					continue;
+				}
+				if (PriorPage.LodAttempted || DerivedPreparations>=2 || DerivedBytes>=MaximumDerivedBytes ||
+					WorldBytes[Scope]>=State.LodCacheBudget || PreparedBytes[Scope]>=State.LodPreparationBudget || Budget<=MeshRecordBytes+FaceBytes) continue;
+				++DerivedPreparations;
+				auto &Page=MutablePage(Key); Page.LodAttempted=true;
+				std::vector<std::pair<blockgrid::Cell,const blockgrid::Leaf *>> Leaves;
+				// Only the page's at-most-64 existing 8³ leaves are enumerated.
+				for (int Z=0;Z<32;Z+=8) for (int Y=0;Y<32;Y+=8) for (int X=0;X<32;X+=8) {
+					const std::array<std::int32_t,3> Origin{Key[0]+X,Key[1]+Y,Key[2]+Z};
+					if (const auto Found=State.SourceLeaves->find(Origin);Found!=State.SourceLeaves->end())
+						Leaves.push_back({{Origin[0],Origin[1],Origin[2]},Found->second});
+				}
+				const blockgrid::Cell Origin{Key[0],Key[1],Key[2]};
+				std::shared_ptr<CubeSlots> Slots;
+				std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+				const auto Capacity=std::min({Budget,MaximumDerivedBytes-DerivedBytes,State.LodCacheBudget-WorldBytes[Scope],State.LodPreparationBudget-PreparedBytes[Scope]});
+				if (Capacity<=MeshRecordBytes+sizeof(RenderGeometryVariant)) continue;
+				const auto Mesh=MakeGridMesh(*State.FieldSnapshot,Capacity-MeshRecordBytes-sizeof(RenderGeometryVariant),Slots,Primitives,&Leaves,&Origin);
+				if (!Mesh || UploadBytes(*Mesh)>=UploadBytes(Page.Resource)) continue;
+				const auto Bytes=UploadBytes(*Mesh)+MeshRecordBytes+sizeof(RenderGeometryVariant)+
+					(Primitives?Primitives->size()*sizeof(RenderPrimitiveMaterialState):0);
+				if (Bytes>Capacity) continue;
+				Page.LodResource=*Mesh; Page.LodPrimitives=Primitives;
+				Page.GeometryVariants=std::make_shared<const std::vector<RenderGeometryVariant>>(std::vector<RenderGeometryVariant>{
+					{Mesh->Mesh,Mesh->TopologyRevision,Mesh->VertexRevision,Primitives,State.LodEnterDistance,State.LodExitDistance}});
+				Result.MeshCreates.push_back(*Mesh); Budget-=Bytes; DerivedBytes+=Bytes; WorldBytes[Scope]+=Bytes; PreparedBytes[Scope]+=Bytes; PageBindingsChanged=true;
+			}
+			if (DerivedPages) State.Pages=std::move(DerivedPages);
+			State.LodActive=State.LodEnabled;
+		}
+		if (PageBindingsChanged) {
+			auto Draws=std::make_shared<std::vector<RenderObjectCreate>>();
+			for (const auto &[Id,State] : Next) if (State.Pages)
+				for (const auto &[Key,Page] : *State.Pages) Draws->push_back({State.Item,Page.Resource.Mesh,{},true,Page.Primitives,Page.GeometryVariants});
 			std::ranges::sort(*Draws,{},[](const auto &Draw) { return *Draw.Mesh; });
 			Result.BlockGridDraws=std::move(Draws);
 		}

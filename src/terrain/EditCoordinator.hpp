@@ -44,16 +44,19 @@ namespace gargantuan::terrain {
         CollisionFootprintExceeded,
         CollisionPreparedBytesExceeded,
         CollisionChunksExceeded,
+        SourceOverridesExceeded,
     };
 
     struct EditReceipt {
         EditTicket Ticket{};
         EditStatus Status{};
         Revision CommittedRevision{};
+        std::optional<Revision> ContentRevision;
     };
 
     // Pure admission shared by persisted scenes and runtime startup.
     [[nodiscard]] std::expected<void, EditStatus> ValidateTerrainReopenProfile(const Field &Storage);
+    [[nodiscard]] std::expected<SampleBox, FieldError> GetTerrainEditBounds(GridSpec Grid, const EditRequest &Request);
 
     struct ChunkPublicationCandidate {
         ChunkKey Key;
@@ -72,9 +75,39 @@ namespace gargantuan::terrain {
         [[nodiscard]] virtual bool IsInstalled() const noexcept { return true; }
     };
 
+    class ContentPublication {
+    public:
+        virtual ~ContentPublication() = default;
+        [[nodiscard]] virtual bool IsCurrent() const noexcept = 0;
+        // Runs immediately after successful Field commit, before final provider
+        // install. A quarantined physical provider must not lose logical edits.
+        virtual void Install() noexcept = 0;
+    };
+
+    class PublicationPreparation {
+    public:
+        virtual ~PublicationPreparation() = default;
+        // Worker-only immutable preparation. No live provider/world access.
+        [[nodiscard]] virtual EditStatus Prepare(std::stop_token Stop) = 0;
+        [[nodiscard]] virtual std::size_t GetPreparedRenderBytes() const noexcept {return 0;}
+    };
+
     class CohortPublisher {
     public:
         virtual ~CohortPublisher() = default;
+        [[nodiscard]] virtual std::expected<std::unique_ptr<ContentPublication>, EditStatus>
+        PrepareContent(const PreparedEdit &) { return std::unique_ptr<ContentPublication>{}; }
+        [[nodiscard]] virtual std::optional<Revision> GetContentRevision() const { return {}; }
+        // Main reserves before dispatch. A null result preserves synchronous
+        // custom-provider behavior without an additional worker phase.
+        [[nodiscard]] virtual std::expected<std::shared_ptr<PublicationPreparation>, EditStatus>
+        ReservePreparation(GridSpec, std::span<const ChunkPublicationCandidate>) { return std::shared_ptr<PublicationPreparation>{}; }
+        [[nodiscard]] virtual std::expected<std::unique_ptr<StagedPublication>, EditStatus>
+        StagePrepared(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks,
+            const std::shared_ptr<PublicationPreparation> &Preparation) {
+            if (Preparation) return std::unexpected(EditStatus::PublicationDenied);
+            return Stage(Grid, Chunks);
+        }
         [[nodiscard]] virtual std::expected<std::unique_ptr<StagedPublication>, EditStatus>
         Stage(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks) = 0;
     };
@@ -92,7 +125,25 @@ namespace gargantuan::terrain {
     // snapshots, stop state and results and never retain this or a Field pointer.
     class EditCoordinator final {
     public:
-        EditCoordinator(Field &Storage, JobSystem &Jobs);
+        static constexpr std::size_t MaximumOutstanding = 4;
+        static constexpr std::size_t MaximumActiveChunks = 512;
+        // One native 32-cubed source leaf plus the existing two-sample contour
+        // expansion. Ordinary and semantic creator edits retain their cap of 8.
+        static constexpr std::size_t MaximumSourceCohortChunks = 27;
+        static constexpr std::size_t MaximumCohortGeometryBytes = 16 * 1024 * 1024;
+        static constexpr std::size_t MaximumResidentVisualBytes = 64 * 1024 * 1024;
+        struct ResourceInfo {
+            std::size_t PendingEdits{};
+            std::size_t PreparedEdits{};
+            std::size_t PreparedFieldBytes{};
+            std::size_t PreparedGeometryBytes{};
+            std::size_t PreparedRenderBytes{};
+            std::size_t ResidentGeometryBytes{};
+            std::size_t ActiveChunks{};
+            std::size_t RetainedVersionEntries{};
+            std::size_t ReclaimableFieldEntries{};
+        };
+        EditCoordinator(Field &Storage, JobSystem &Jobs, bool CaptureMaterials=false);
         ~EditCoordinator();
         EditCoordinator(const EditCoordinator &) = delete;
         EditCoordinator &operator=(const EditCoordinator &) = delete;
@@ -104,9 +155,20 @@ namespace gargantuan::terrain {
         [[nodiscard]] bool NeedsPoll() const noexcept;
         [[nodiscard]] std::size_t GetPendingCount() const noexcept;
         [[nodiscard]] std::size_t GetActiveCount() const noexcept;
+        [[nodiscard]] ResourceInfo GetResourceInfo() const noexcept;
 
     private:
         friend class TerrainRuntime;
+        [[nodiscard]] bool ConfigureMaterialCapture(bool Value) noexcept;
+        [[nodiscard]] bool CanConfigureMaterialCapture(bool Value) const noexcept;
+        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitMaterialization(EditRequest Request);
+        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitSourceMaterialization(ChunkKey Key,
+            std::vector<SampleWrite> Writes);
+        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitLogical(EditRequest Request,
+            std::optional<Revision> ExpectedRevision);
+        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitImpl(EditRequest Request,
+            std::optional<Revision> ExpectedRevision, bool Semantic, std::optional<Revision> ExpectedLogical = {},
+            bool SourceLeaf = false);
         // Only used during detached runtime construction. Failure destroys the
         // owning publisher and any earlier batches admitted to it.
         [[nodiscard]] std::expected<void, EditStatus> BuildInitialResidency(CohortPublisher &Publisher);

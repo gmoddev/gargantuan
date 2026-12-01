@@ -97,7 +97,8 @@ namespace gargantuan {
 		PredictionModeHandler Prediction,
 		PossessionSubmitHandler SubmitPossession,
 		PossessionInputHandler ReadPossession,
-		PossessionMotionHandler MovePossession
+		PossessionMotionHandler MovePossession,
+		ExtendedClientSubmitHandler SubmitExtended
 	) {
 		if (RuntimeAttachmentGeneration != 0 || NextRuntimeAttachmentGeneration == 0) return std::nullopt;
 		for (const auto &[Name, Registered] : ActionsByName) {
@@ -107,6 +108,7 @@ namespace gargantuan {
 		const auto Generation = NextRuntimeAttachmentGeneration++;
 		RuntimeAttachmentGeneration = Generation;
 		ClientSubmit = std::move(Submit);
+		ExtendedClientSubmit = std::move(SubmitExtended);
 		ClientAction = std::move(Action);
 		ActionRegistration = std::move(Register);
 		PredictionMode = std::move(Prediction);
@@ -131,6 +133,7 @@ namespace gargantuan {
 	void CharacterControlService::DetachRuntime() {
 		RuntimeAttachmentGeneration = 0;
 		ClientSubmit = {};
+		ExtendedClientSubmit = {};
 		ClientAction = {};
 		ActionRegistration = {};
 		PredictionMode = {};
@@ -146,6 +149,7 @@ namespace gargantuan {
 		if (Generation == 0 || RuntimeAttachmentGeneration != Generation) return;
 		RuntimeAttachmentGeneration = 0;
 		ClientSubmit = {};
+		ExtendedClientSubmit = {};
 		ClientAction = {};
 		ActionRegistration = {};
 		PredictionMode = {};
@@ -185,7 +189,9 @@ namespace gargantuan {
 		StackValue<Vector2>::Push(L, Vector2(Command.MoveIntent));
 		lua_pushnumber(L, Command.FacingYawRadians);
 		lua_pushboolean(L, Command.JumpRequested());
-		const auto Status = CallGameplay(L, 5, 3);
+		lua_pushnumber(L, Command.VerticalIntent);
+		lua_pushinteger(L, Command.MovementMode);
+		const auto Status = CallGameplay(L, 7, 3);
 		if (Status != LUA_OK) {
 			const auto *Message = lua_tostring(L, -1);
 			LOG_ERROR(Lua, "[Character:Control] movement policy failed: %s", Message ? Message : "unknown error");
@@ -266,14 +272,22 @@ namespace gargantuan {
 		const auto Intent = CheckStackValue<Vector2>(L, 2).Value;
 		const auto Facing = CheckStackValue<float>(L, 3);
 		const auto Jump = CheckStackValue<bool>(L, 4);
+		const auto Vertical = lua_isnoneornil(L, 5) ? 0.0f : CheckStackValue<float>(L, 5);
+		const auto ModeValue = lua_isnoneornil(L, 6) ? 0.0f : CheckStackValue<float>(L, 6);
+		const bool Extended = Vertical != 0 || ModeValue != 0;
 		const bool Valid = std::isfinite(Intent.x) && std::isfinite(Intent.y) &&
 						   glm::length(Intent) <= network::MaximumCharacterMoveIntentMagnitude &&
 						   std::isfinite(Facing) && std::abs(Facing) <= 3.14159265358979323846f &&
-						   Service->SimulationTick != 0 && Service->SimulationDeltaSeconds > 0 && Service->ClientSubmit;
+						   std::isfinite(Vertical) && std::abs(Vertical) <= 1 && std::isfinite(ModeValue) &&
+						   ModeValue >= 0 && ModeValue <= 255 && std::floor(ModeValue) == ModeValue &&
+						   Service->SimulationTick != 0 && Service->SimulationDeltaSeconds > 0 &&
+						   (Extended ? bool(Service->ExtendedClientSubmit) : bool(Service->ClientSubmit));
 		lua_pushboolean(
 			L,
 			Valid &&
-				Service->ClientSubmit(Service->SimulationTick, Service->SimulationDeltaSeconds, Intent, Facing, Jump)
+				(Extended ? Service->ExtendedClientSubmit(Service->SimulationTick, Service->SimulationDeltaSeconds, Intent, Facing, Jump,
+					Vertical, static_cast<std::uint8_t>(ModeValue)) :
+				Service->ClientSubmit(Service->SimulationTick, Service->SimulationDeltaSeconds, Intent, Facing, Jump))
 		);
 		return 1;
 	}

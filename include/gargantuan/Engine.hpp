@@ -15,6 +15,7 @@
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/runtime/EngineProviderConfiguration.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/runtime/PlayerSettings.hpp"
 #include "gargantuan/runtime/SemanticSpatialResolver.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/ActionMap.hpp"
@@ -89,6 +90,8 @@ namespace gargantuan {
 		~Engine();
 
 		void Step();
+		// Trusted host Main safe point after presentation; no simulation or Luau.
+		void PollSourcePreparation();
 		// The enclosing host can pump application events between startup steps.
 		[[nodiscard]] bool AdvanceStartup();
 		void SetDevelopmentClock(std::function<std::chrono::steady_clock::time_point()> Clock);
@@ -99,6 +102,9 @@ namespace gargantuan {
 		// Trusted native composition only; never reflected or exposed to Luau.
 		[[nodiscard]] ResidencyDemandPolicy *GetResidencyDemandPolicy() const { return ResidencyPolicy.get(); }
 		void SetStreamingDiagnosticsEnabled(bool Enabled);
+		// Trusted host Main only. No reflected API or source/collision authority.
+		[[nodiscard]] bool SetPlayerVisualDistance(double Requested) noexcept;
+		[[nodiscard]] PlayerVisualDistanceState GetPlayerVisualDistanceState() const { return PlayerVisualDistance; }
 		[[nodiscard]] StreamingDiagnostics GetStreamingDiagnostics(ResidencyDiagnosticQuery Query = {}) const;
 		[[nodiscard]] CharacterRootMotionMetrics GetCharacterRootMotionMetrics() const {
 			return RootMotionMetrics;
@@ -113,6 +119,8 @@ namespace gargantuan {
 		std::chrono::steady_clock::time_point LastTick{};
 		std::function<std::chrono::steady_clock::time_point()> DevelopmentClock;
 		bool Destroyed = false;
+		double RequestedPlayerVisualDistance{};
+		PlayerVisualDistanceState PlayerVisualDistance;
 		std::optional<RuntimeMode> StartupMode;
 		bool PreloadContent = false;
 		std::chrono::steady_clock::time_point StartupDeadline;

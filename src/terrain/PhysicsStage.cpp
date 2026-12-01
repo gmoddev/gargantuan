@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 #include "PhysicsStage.hpp"
+#include "terrain/ThroughputTrace.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -76,6 +77,22 @@ namespace gargantuan::terrain {
 			return Result;
 		}
 	}
+
+	class PhysicsStage::Preparation final : public PublicationPreparation {
+	public:
+		std::uint64_t Namespace{};
+		GridSpec Grid;
+		std::vector<ChunkKey> Keys;
+		std::vector<PhysicsBodyDesc> Descriptions;
+		std::shared_ptr<PhysicsMeshPreparation> Backend;
+		EditStatus Prepare(std::stop_token Stop) override {
+			if (Stop.stop_requested()) return EditStatus::Canceled;
+			const auto Result = Backend->Run(Stop);
+			if (Stop.stop_requested()) return EditStatus::Canceled;
+			return Result.Succeeded() ? EditStatus::Committed : Result.Status == PhysicsOperationStatus::ResourceLimit
+				? EditStatus::CollisionPreparedBytesExceeded : EditStatus::PreparationFailed;
+		}
+	};
 
 	struct PhysicsStage::Impl {
 		struct Resident {
@@ -211,6 +228,64 @@ namespace gargantuan::terrain {
 
 	std::expected<std::unique_ptr<StagedPublication>, EditStatus>
 	PhysicsStage::Stage(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks) {
+		return StageImpl(Grid, Chunks, nullptr);
+	}
+
+	std::expected<std::shared_ptr<PublicationPreparation>, EditStatus>
+	PhysicsStage::ReservePreparation(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks) {
+		if (!State->Healthy || !State->World->IsValid() || State->Pending)
+			return std::unexpected(EditStatus::Unavailable);
+		if (!Grid.IsValid() || Chunks.size() > State->Limits.MaxCohortChunks ||
+			(State->InstalledGrid && *State->InstalledGrid != Grid)) return std::unexpected(EditStatus::InvalidInput);
+		try {
+			std::vector<PhysicsMeshPreparationSize> Sizes;
+			std::vector<const ChunkPublicationCandidate *> Selected;
+			std::set<ChunkKey> Seen;
+			std::size_t Bytes{};
+			for (const auto &Chunk : Chunks) {
+				if (!IsValid(Chunk.Key) || !Seen.insert(Chunk.Key).second || !ValidMesh(Chunk.Collision, Grid))
+					return std::unexpected(EditStatus::InvalidInput);
+				if ((!Chunk.GeometryChanged && State->Chunks.contains(Chunk.Key)) || Chunk.Collision.Indices.empty()) continue;
+				const auto Next = Chunk.Collision.Positions.size() * sizeof(glm::vec3) + Chunk.Collision.Indices.size() * sizeof(std::uint32_t);
+				if (Next > State->Limits.MaxCandidateBytes - Bytes) return std::unexpected(EditStatus::CollisionPreparedBytesExceeded);
+				Bytes += Next;
+				Sizes.push_back({Chunk.Collision.Positions.size(), Chunk.Collision.Indices.size()}); Selected.push_back(&Chunk);
+			}
+			if (Sizes.empty()) return std::shared_ptr<PublicationPreparation>{};
+			if (Sizes.size() > std::numeric_limits<std::uint64_t>::max() - State->NextResourceRevision)
+				return std::unexpected(EditStatus::LimitExceeded);
+			// The count-based permit precedes all new canonical conversion arrays.
+			auto Permit = State->World->ReserveMeshPreparation(Sizes);
+			if (!Permit) return std::unexpected(Permit.error().Status == PhysicsOperationStatus::ResourceLimit
+				? EditStatus::CollisionPreparedBytesExceeded : EditStatus::PreparationFailed);
+			if (!*Permit) return std::shared_ptr<PublicationPreparation>{};
+			auto Result = std::make_shared<Preparation>();
+			Result->Namespace = State->Namespace; Result->Grid = Grid; Result->Backend = std::move(*Permit);
+			Result->Keys.reserve(Selected.size()); Result->Descriptions.reserve(Selected.size());
+			std::vector<std::shared_ptr<const PhysicsTriangleMesh>> Sources; Sources.reserve(Selected.size());
+			for (const auto *Chunk : Selected) {
+				Result->Keys.push_back(Chunk->Key);
+				Result->Descriptions.push_back(Describe(Chunk->Key, Grid, Chunk->Collision, State->Namespace, State->NextResourceRevision++));
+				Sources.push_back(Result->Descriptions.back().Shape.Mesh);
+			}
+			if (!Result->Backend->SetSources(Sources).Succeeded()) return std::unexpected(EditStatus::PreparationFailed);
+			return std::shared_ptr<PublicationPreparation>(std::move(Result));
+		} catch (const std::bad_alloc &) { return std::unexpected(EditStatus::LimitExceeded); }
+	}
+
+	std::expected<std::unique_ptr<StagedPublication>, EditStatus>
+	PhysicsStage::StagePrepared(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks,
+		const std::shared_ptr<PublicationPreparation> &Value) {
+		if (!Value) return Stage(Grid, Chunks);
+		const auto Prepared = std::dynamic_pointer_cast<Preparation>(Value);
+		if (!Prepared || Prepared->Namespace != State->Namespace || Prepared->Grid != Grid)
+			return std::unexpected(EditStatus::Stale);
+		return StageImpl(Grid, Chunks, Prepared.get());
+	}
+
+	std::expected<std::unique_ptr<StagedPublication>, EditStatus>
+	PhysicsStage::StageImpl(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks, const Preparation *Cooked) {
+		trace::Scope Trace("PhysicsLiveCohortStage", 0, 0, 0, 0, 0, Chunks.size());
 		if (!State->Healthy || !State->World->IsValid() || State->Pending)
 			return std::unexpected(EditStatus::Unavailable);
 		if (!Grid.IsValid() || (State->InstalledGrid && *State->InstalledGrid != Grid))
@@ -243,8 +318,27 @@ namespace gargantuan::terrain {
 			}
 			if (State->Chunks.size() - RemovalCount + AdditionCount > State->Limits.MaxLiveChunks)
 				return std::unexpected(EditStatus::CollisionChunksExceeded);
-			if (AdditionCount > std::numeric_limits<std::uint64_t>::max() - State->NextResourceRevision)
+			if (!Cooked && AdditionCount > std::numeric_limits<std::uint64_t>::max() - State->NextResourceRevision)
 				return std::unexpected(EditStatus::LimitExceeded);
+			std::unique_ptr<PhysicsMeshAdoption> Adoption;
+			if (Cooked) {
+				if (AdditionCount != Cooked->Keys.size()) return std::unexpected(EditStatus::Stale);
+				std::size_t Index{};
+				for (const auto &Chunk : Chunks) {
+					if ((!Chunk.GeometryChanged && State->Chunks.contains(Chunk.Key)) || Chunk.Collision.Indices.empty()) continue;
+					if (Index >= Cooked->Keys.size() || Cooked->Keys[Index] != Chunk.Key) return std::unexpected(EditStatus::Stale);
+					const auto &Source = *Cooked->Descriptions[Index].Shape.Mesh;
+					if (*Source.Indices != Chunk.Collision.Indices || Source.Positions->size() != Chunk.Collision.Positions.size() ||
+						!std::ranges::equal(*Source.Positions, Chunk.Collision.Positions, [](const glm::vec3 &A, SurfacePoint B) {
+							return A.x == B.X && A.y == B.Y && A.z == B.Z;
+						})) return std::unexpected(EditStatus::Stale);
+					++Index;
+				}
+				auto Accepted = State->World->AdmitMeshPreparation(Cooked->Backend);
+				if (!Accepted) return std::unexpected(Accepted.error().Status == PhysicsOperationStatus::ResourceLimit
+					? EditStatus::CollisionPreparedBytesExceeded : EditStatus::Stale);
+				Adoption = std::move(*Accepted);
+			}
 
 			std::unique_ptr<StagedPublication> Handle = std::make_unique<Impl::Transaction>(State);
 			auto &Prepared = State->Pending.emplace();
@@ -252,6 +346,7 @@ namespace gargantuan::terrain {
 			Prepared.Created.reserve(AdditionCount);
 			Prepared.Superseded.reserve(RemovalCount);
 			Prepared.Painted.reserve(Chunks.size());
+			std::size_t CookIndex{};
 			for (const auto &Chunk : Chunks) {
 				const bool PreviouslyOwned = State->Chunks.contains(Chunk.Key);
 				if (!Chunk.GeometryChanged && PreviouslyOwned) {
@@ -262,7 +357,7 @@ namespace gargantuan::terrain {
 					Prepared.Superseded.push_back(Chunk.Key);
 				if (Chunk.Collision.Indices.empty())
 					continue;
-				const auto Description = Describe(Chunk.Key, Grid, Chunk.Collision, State->Namespace,
+				const auto Description = Cooked ? Cooked->Descriptions[CookIndex++] : Describe(Chunk.Key, Grid, Chunk.Collision, State->Namespace,
 					State->NextResourceRevision++);
 				PhysicsBodyId Body;
 				try {
@@ -299,6 +394,9 @@ namespace gargantuan::terrain {
 	std::size_t PhysicsStage::GetBodyCount() const noexcept {
 		return State->Owners.size();
 	}
+
+	std::size_t PhysicsStage::GetUnretiredBodyCount() const noexcept { return State->Unretired.size(); }
+	PhysicsStageLimits PhysicsStage::GetLimits() const noexcept { return State->Limits; }
 
 	bool PhysicsStage::IsStaging() const noexcept {
 		return State->Pending.has_value();

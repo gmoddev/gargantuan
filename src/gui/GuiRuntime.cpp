@@ -1172,8 +1172,13 @@ namespace gargantuan {
 					if (Node.Depth <= ScrollDepth) break;
 					Node.Bounds.X += Delta.GetX();
 					Node.Bounds.Y += Delta.GetY();
-					Node.Transform.Tx += Delta.GetX();
-					Node.Transform.Ty += Delta.GetY();
+					// Bounds already move in world coordinates. Conjugate the
+					// transform by that translation, keeping its rotation about
+					// the moved bounds without applying the scroll twice.
+					Node.Transform.Tx += Delta.GetX() -
+						(Node.Transform.M00 * Delta.GetX() + Node.Transform.M01 * Delta.GetY());
+					Node.Transform.Ty += Delta.GetY() -
+						(Node.Transform.M10 * Delta.GetX() + Node.Transform.M11 * Delta.GetY());
 					Node.TransformedBounds.X += Delta.GetX();
 					Node.TransformedBounds.Y += Delta.GetY();
 					const auto Parent = Cache.NodeByObject.find(Node.Parent);

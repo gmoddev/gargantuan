@@ -54,6 +54,7 @@ namespace gargantuan {
 		Publication->FullResync = true;
 		Publication->Frame = {
 			Snapshot->ViewportWidth, Snapshot->ViewportHeight, 1.0f, Snapshot->Camera, Snapshot->Environment,
+			Snapshot->BoundedVisualPreparation,
 		};
 		Publication->EnvironmentChanged = true;
 		Publication->Diagnostics = Snapshot->Diagnostics;
@@ -104,6 +105,7 @@ namespace gargantuan {
 		SDLSpotShadowAtlas SpotShadowAtlas;
 		std::unordered_map<ObjectId, std::uint64_t> ShadowPoseRevisions;
 		SDLRendererMetrics Metrics;
+		SDLVisualUploadBudget VisualUploadBudget;
 		std::uint32_t RemainingPaletteUploadFailures = 0;
 		std::uint32_t RemainingShaderCreationFailures = 0;
 		std::uint32_t RemainingPipelineCreationFailures = 0;
@@ -338,6 +340,7 @@ namespace gargantuan {
 			}
 			State->Metrics.LastShadowClassificationNanoseconds = Nanoseconds(Clock::now() - ProjectionStart);
 			const auto Changes = State->Projection.Apply(*Publication);
+			State->VisualUploadBudget.Reset(State->Projection.GetFrame().BoundedVisualPreparation);
 			if (State->Options.EnableInstancing && State->InstanceResources) {
 				const auto InstanceStart = Clock::now();
 				(void)State->InstanceResources->Apply(*Publication);
@@ -358,7 +361,10 @@ namespace gargantuan {
 			State->Metrics.LastMeshTransferNanoseconds = Nanoseconds(Clock::now() - MeshStart);
 			State->Metrics.CpuMeshTransferNanoseconds += State->Metrics.LastMeshTransferNanoseconds;
 			const auto TextureStart = Clock::now();
-			State->TextureResources->ApplyPublication(*Publication);
+			State->MeshResources->VisitTerrainBlendPalettes(State->Projection,[&](const auto &Palette) {
+				(void)State->TextureResources->FindTerrainBlendPalette(Palette);
+			});
+			State->TextureResources->ApplyPublication(*Publication, &State->VisualUploadBudget);
 			State->Metrics.LastTextureTransferNanoseconds = Nanoseconds(Clock::now() - TextureStart);
 			State->Metrics.CpuTextureTransferNanoseconds += State->Metrics.LastTextureTransferNanoseconds;
 			State->RequiresFullResync = false;
@@ -409,6 +415,7 @@ namespace gargantuan {
 		Frame.ProfileDetailed = State->Options.ProfileDetailed;
 		Frame.UseSolidShadowDepth = State->UseSolidShadowDepth;
 		Frame.PlayerShadowsEnabled = GetEffectivePlayerShadowQuality(State->PlayerGraphics) != "Off";
+		Frame.PlayerAntialiasing = State->HdrSceneEnabled && State->PlayerGraphics.Antialiasing == "FXAA";
 		Frame.UseCompactTraversal = State->Options.UseCompactTraversal;
 		Frame.EnableInstancing = State->Options.EnableInstancing && State->InstanceResources &&
 			State->InstanceResources->GetRecords().IsAvailable();
@@ -420,6 +427,7 @@ namespace gargantuan {
 		Frame.ShadowMapTexture = State->ShadowMapTexture;
 		Frame.ShadowSampler = State->ShadowSampler;
 		Frame.TextureResources = State->TextureResources.get();
+		Frame.VisualUploadBudget = &State->VisualUploadBudget;
 		Frame.InstanceResources = State->InstanceResources.get();
 		Frame.MaterialSamplers = &State->MaterialSamplers;
 		Frame.Metrics = &State->Metrics;
@@ -568,6 +576,7 @@ namespace gargantuan {
 		if (!State || !State->Gpu || !State->WindowClaimed || State->Options.Offscreen) return Result;
 		Result.Available = Result.Windowed = Result.Borderless = Result.VSync = true;
 		Result.RenderDistance = true;
+		Result.Antialiasing = State->HdrSceneEnabled && State->HdrSceneTexture;
 		Result.ShadowQuality = Result.RenderQuality = SDL_GPUTextureSupportsFormat(State->Gpu, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
 			SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
 		Result.Immediate = SDL_WindowSupportsGPUPresentMode(State->Gpu, State->Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
@@ -659,17 +668,27 @@ namespace gargantuan {
 		return {};
 	}
 
+	std::string SDLRenderer::GetEffectivePlayerAntialiasing() const {
+		return State && State->Gpu && State->HdrSceneEnabled && State->HdrSceneTexture ? State->PlayerGraphics.Antialiasing : "Off";
+	}
+
 	void SDLRenderer::SetPlayerGraphicsSettings(const PlayerGraphicsSettings &Settings) {
 		if (!State) throw std::logic_error("[Renderer:Quality] Renderer is not initialized");
 		if (Settings.RenderQuality != "Low" && Settings.RenderQuality != "Medium" && Settings.RenderQuality != "High")
 			throw std::invalid_argument("[Renderer:Quality] Invalid render quality");
+		if (Settings.Antialiasing != "Off" && Settings.Antialiasing != "FXAA")
+			throw std::invalid_argument("[Renderer:Quality] Invalid antialiasing");
+		if (Settings.Antialiasing != "Off" && (!State->HdrSceneEnabled || !State->HdrSceneTexture))
+			throw std::invalid_argument("[Renderer:Quality] Antialiasing requires the supported HDR scene resolve");
 		if (Settings.ShadowQuality != "Authored" && Settings.ShadowQuality != "Off" && Settings.ShadowQuality != "Low" && Settings.ShadowQuality != "Medium" && Settings.ShadowQuality != "High")
 			throw std::invalid_argument("[Renderer:Quality] Invalid shadow quality");
 		if (!std::isfinite(Settings.RenderDistance) || (Settings.RenderDistance != 0 && (Settings.RenderDistance < 16 || Settings.RenderDistance > 100000)))
 			throw std::invalid_argument("[Renderer:Quality] Invalid render distance");
 		if (State->PlayerGraphics == Settings) return;
+		const bool ShadowPolicyChanged = State->PlayerGraphics.ShadowQuality != Settings.ShadowQuality ||
+			State->PlayerGraphics.RenderQuality != Settings.RenderQuality || State->PlayerGraphics.RenderDistance != Settings.RenderDistance;
 		State->PlayerGraphics = Settings;
-		State->ShadowCache.Invalidate(); State->SpotShadowAtlas.Invalidate();
+		if (ShadowPolicyChanged) { State->ShadowCache.Invalidate(); State->SpotShadowAtlas.Invalidate(); }
 	}
 
 	void SDLRenderer::Resize(int WidthValue, int HeightValue) {
@@ -737,6 +756,16 @@ namespace gargantuan {
 		auto Metrics = State->Metrics;
 		if (State->TextureResources) {
 			Metrics.MaterialViewBytes = State->TextureResources->GetMaterialViewBytes();
+			Metrics.TerrainBlendPalettesReady = State->TextureResources->GetTerrainBlendReadyCount();
+			Metrics.TerrainBlendPaletteBytes = State->TextureResources->GetTerrainBlendBytes();
+			Metrics.TerrainBlendUnsupportedPalettes = State->TextureResources->GetTerrainBlendUnsupportedCount();
+			Metrics.MaterialPreparationBytes = State->TextureResources->GetMaterialPreparationBytes();
+			Metrics.LastOptionalVisualUploadBytes = State->VisualUploadBudget.Enabled ?
+				SDLVisualUploadBudget::MaximumBytes - State->VisualUploadBudget.Bytes : 0;
+			Metrics.LastOptionalVisualResources = State->VisualUploadBudget.Enabled ?
+				SDLVisualUploadBudget::MaximumResources - State->VisualUploadBudget.Resources : 0;
+			Metrics.LastOptionalVisualMipPixels = State->VisualUploadBudget.Enabled ?
+				SDLVisualUploadBudget::MaximumMipPixels - State->VisualUploadBudget.MipPixels : 0;
 			Metrics.MaterialSourceBytes = State->TextureResources->GetMaterialSourceBytes();
 			Metrics.MaterialViewFallbacks = State->TextureResources->GetMaterialViewFallbacks();
 			Metrics.MaterialUploadStagingBytes = State->TextureResources->GetMaterialUploadStagingBytes();

@@ -260,9 +260,19 @@ namespace gargantuan::host {
 						} else (void)App.Gui.ProcessEvent(Event, {});
 						continue;
 					}
+					// After the existing focus/stale-frame gates, offer Escape to the
+					// live gameplay modal before the outer application pause binding.
+					const auto *Key=std::get_if<KeyEvent>(&Event);
+					const bool GameplayFirst=Key && Key->Logical==LogicalKey::Escape && Session &&
+						App.GameplayInputEnabled && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving();
+					if(GameplayFirst) {
+						const auto Result=Session->ProcessEvent(Event);
+						if(Result.Command) Platform.Apply(*Result.Command);
+						if(Result.Consumed) continue;
+					}
 					const bool Consumed = App.ProcessEvent(Event, Displayed);
 					if (App.GameplayInputReleasePending) ReleaseGameplayInput();
-					if (Session && !Consumed && App.GameplayInputEnabled && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
+					if (Session && !GameplayFirst && !Consumed && App.GameplayInputEnabled && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
 						const auto Result = Session->ProcessEvent(Event);
 						if (Result.Command) Platform.Apply(*Result.Command);
 					}
@@ -323,6 +333,7 @@ namespace gargantuan::host {
 				LostControl = ChangingHold = false;
 				StopConnection();
 				Session.reset();
+				if (App.Settings) App.Settings->SetVisualDistanceState({});
 				Surface.reset();
 				Clock.reset();
 				if (OwnedServer) RetiringServer = std::move(OwnedServer);
@@ -521,6 +532,7 @@ namespace gargantuan::host {
 							RetiringServer = std::move(OwnedServer);
 							StopConnection();
 							Session.reset();
+							if (App.Settings) App.Settings->SetVisualDistanceState({});
 							Writer.reset();
 							SelectedSlot.reset();
 							Surface.reset();
@@ -532,6 +544,7 @@ namespace gargantuan::host {
 					}
 					StopConnection();
 					Session.reset();
+					if (App.Settings) App.Settings->SetVisualDistanceState({});
 					OwnedServer.reset();
 					Writer.reset();
 					SelectedSlot.reset();
@@ -575,6 +588,7 @@ namespace gargantuan::host {
 			if (App.GameplayInputReleasePending) ReleaseGameplayInput();
 			if (App.QuitRequested) continue;
 			std::vector<RenderPublicationPtr> GameplayFrames;
+			if (App.Settings && !Session) App.Settings->SetVisualDistanceState({});
 			App.FlushPresentation();
 			if (Session && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
 				if (PendingGameplayResize) {
@@ -587,9 +601,10 @@ namespace gargantuan::host {
 						Connection->GetStatus() == network::GameSessionStatus::Failed);
 				};
 				if (!Closed()) {
-					if (App.Settings && Session->Audio) {
+					if (App.Settings) {
 						const auto Settings = App.Settings->GetSettings();
-						Session->Audio->SetProfileGains(Settings.MasterVolume, Settings.GameplayMusicVolume, Settings.EffectsVolume);
+						(void)Session->SetPlayerVisualDistance(Settings.RenderDistance);
+						if (Session->Audio) Session->Audio->SetProfileGains(Settings.MasterVolume, Settings.GameplayMusicVolume, Settings.EffectsVolume);
 					}
 					const auto SimulationStarted = std::chrono::steady_clock::now();
 					for (unsigned Step = 0; Step < 4 && SimulationCadence->Consume(Clock->Now()) && !Closed(); ++Step) {
@@ -600,6 +615,7 @@ namespace gargantuan::host {
 						if (Connection) Connection->Step(Session->GetSimulationTick());
 						if (!Session->ProcessService->Alive) break;
 					}
+					if (App.Settings) App.Settings->SetVisualDistanceState(Session->GetPlayerVisualDistanceState());
 					FrameTiming.SimulationNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - SimulationStarted).count());
 					if (SessionSmoke && Connection && SmokeProbe.Completed(*Session, *Connection, !Graphics))
 						Session->ProcessService->MarkExit(0);
@@ -610,6 +626,7 @@ namespace gargantuan::host {
 					ReleaseGameplayInput();
 					StopConnection();
 					Session.reset(); Surface.reset(); Clock.reset();
+					if (App.Settings) App.Settings->SetVisualDistanceState({});
 					if (OwnedServer) RetiringServer = std::move(OwnedServer);
 					App.ReturnToMenu();
 					AppPublisher.RequestFullResync();
@@ -650,6 +667,8 @@ namespace gargantuan::host {
 				AppIncrement.Viewports.reset();
 			}
 			if (Graphics) FrameTiming.PresentationWaitNanoseconds = Graphics->GetMetrics().LastPresentationWaitNanoseconds;
+			if (Session && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving())
+				Session->PollSourcePreparation();
 			const auto Receipt = App.Gui.GetApplicationFrame();
 			if ((!Graphics || Graphics->GetSubmittedFrames() != Submitted) && App.Gui.AcknowledgeApplicationFrame(Receipt)) {
 				if (Receipt != Displayed) DisplayedSince = SDL_GetTicksNS();

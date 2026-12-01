@@ -1,4 +1,5 @@
 #include "gargantuan/physics/PhysicsBackend.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 
 #include <stdexcept>
 #include <utility>
@@ -24,6 +25,18 @@ namespace gargantuan {
 	}
 	PhysicsBodyId PhysicsWorld::CreateBody(const PhysicsBodyDesc &Description) {
 		return Backend ? Backend->CreateBody(Description) : PhysicsBodyId{};
+	}
+	std::expected<std::shared_ptr<PhysicsMeshPreparation>, PhysicsOperationResult>
+	PhysicsWorld::ReserveMeshPreparation(std::span<const PhysicsMeshPreparationSize> Sizes) {
+		AssertAuthoritativeMutation("[Physics:ReserveMeshPreparation]");
+		if (!Backend) return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::BackendFailure, "Physics backend is unavailable"});
+		return Backend->ReserveMeshPreparation(Sizes);
+	}
+	std::expected<std::unique_ptr<PhysicsMeshAdoption>, PhysicsOperationResult>
+	PhysicsWorld::AdmitMeshPreparation(const std::shared_ptr<PhysicsMeshPreparation> &Preparation) {
+		AssertAuthoritativeMutation("[Physics:AdmitMeshPreparation]");
+		if (!Backend) return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::BackendFailure, "Physics backend is unavailable"});
+		return Backend->AdmitMeshPreparation(Preparation);
 	}
 	PhysicsOperationResult PhysicsWorld::UpdateBody(PhysicsBodyId Body, const PhysicsBodyDesc &Description) {
 		return Backend ? Backend->UpdateBody(Body, Description)

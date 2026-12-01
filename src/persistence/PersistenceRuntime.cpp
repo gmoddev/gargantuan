@@ -76,6 +76,9 @@ namespace gargantuan {
 		};
 		std::vector<UncertainWrite> Uncertain;
 		std::optional<std::vector<std::shared_ptr<PersistenceHandle>>> Drain;
+		std::vector<std::shared_ptr<PersistenceWriteSource>> WriteSources;
+		std::size_t SourceCursor = 0;
+		bool FlushingSources = false;
 		bool Tracking = false;
 		std::string RequestPrefix;
 		std::uint64_t Sequence = 0;
@@ -190,16 +193,28 @@ namespace gargantuan {
 		Runtime->Tracking = true;
 	}
 
+	bool PersistenceRuntime::RegisterWriteSource(std::shared_ptr<PersistenceWriteSource> Source) {
+		RequireMain();
+		if (!Source || Runtime->Stopping || Runtime->Drain || Runtime->FlushingSources) return false;
+		std::erase_if(Runtime->WriteSources, [](const auto &Existing) {
+			return Existing.use_count() == 1 && Existing->CanRetire();
+		});
+		if (std::ranges::find(Runtime->WriteSources, Source) != Runtime->WriteSources.end()) return true;
+		const auto Identity = Source->GetWriteIdentity();
+		if (!Identity.empty() && std::ranges::any_of(Runtime->WriteSources, [&](const auto &Existing) {
+			return Existing->GetWriteIdentity() == Identity;
+		})) return false;
+		if (Runtime->WriteSources.size() >= 64) return false;
+		Runtime->WriteSources.push_back(std::move(Source));
+		return true;
+	}
+
 	PersistenceStatus PersistenceRuntime::PollWriteDrain(bool ExclusiveLocal) {
 		RequireMain();
-		if (!Runtime->Drain) Runtime->Drain = GetPendingWrites();
+		if (Runtime->FlushingSources) return PersistenceStatus::Pending;
 		Pump();
-		bool Failed = false;
-		for (const auto &Write : *Runtime->Drain) {
-			const auto Status = Write->Poll().Status;
-			if (Status == PersistenceStatus::Pending) return Status;
-			Failed |= Status != PersistenceStatus::Ok && Status != PersistenceStatus::UnknownOutcome;
-		}
+		// Resolve ordinary uncertain writes before native sources try to submit:
+		// Submit deliberately refuses mutations while such a receipt is unresolved.
 		while (ExclusiveLocal && !Runtime->Uncertain.empty()) {
 			auto &Entry = Runtime->Uncertain.back();
 			auto Provider = std::dynamic_pointer_cast<ILocalMutationReceipts>(Runtime->Provider);
@@ -222,6 +237,29 @@ namespace gargantuan {
 			}
 			Runtime->Uncertain.pop_back();
 		}
+		if (!Runtime->Uncertain.empty()) return PersistenceStatus::UnknownOutcome;
+		// Hosts suspend authored mutation while polling. Flush native owners before
+		// closing Submit's mutation gate and snapshotting remaining ordinary writes.
+		// Never report a successful leave while a source still has unsent content.
+		Runtime->FlushingSources = true;
+		struct SourceGuard {
+			bool &Active;
+			~SourceGuard() { Active = false; }
+		} Guard{Runtime->FlushingSources};
+		for (const auto &Source : Runtime->WriteSources) {
+			PersistenceStatus Status;
+			try { Status = Source->Flush(); }
+			catch (...) { return PersistenceStatus::Unavailable; }
+			if (Status != PersistenceStatus::Ok) return Status;
+		}
+		if (!Runtime->Drain) Runtime->Drain = GetPendingWrites();
+		Pump();
+		bool Failed = false;
+		for (const auto &Write : *Runtime->Drain) {
+			const auto Status = Write->Poll().Status;
+			if (Status == PersistenceStatus::Pending) return Status;
+			Failed |= Status != PersistenceStatus::Ok && Status != PersistenceStatus::UnknownOutcome;
+		}
 		Runtime->Drain.reset();
 		if (!Runtime->Uncertain.empty()) return PersistenceStatus::UnknownOutcome;
 		return Failed ? PersistenceStatus::Unavailable : PersistenceStatus::Ok;
@@ -229,7 +267,6 @@ namespace gargantuan {
 
 	void PersistenceRuntime::Pump() {
 		RequireMain();
-		if (Runtime->Entries.empty()) return;
 		runtime_detail::WorkScope Measure(runtime_detail::WorkPhase::PersistencePump);
 		const auto World = Runtime->World.lock();
 		for (auto& Entry : Runtime->Entries) {
@@ -250,6 +287,22 @@ namespace gargantuan {
 			++Published;
 			return true;
 		});
+		// Retired domains may retain unsent immutable parts/root work. Progress
+		// native owners during normal gameplay too, before a same-slot replacement
+		// is considered. Bound callbacks and mutate the registry only afterward.
+		if (!Runtime->Stopping && !Runtime->FlushingSources && !Runtime->WriteSources.empty()) {
+			Runtime->FlushingSources = true;
+			const auto Count = std::min(MaximumCompletionsPerStep, Runtime->WriteSources.size());
+			for (std::size_t Index = 0; Index < Count; ++Index) {
+				Runtime->SourceCursor %= Runtime->WriteSources.size();
+				try { (void)Runtime->WriteSources[Runtime->SourceCursor++]->Flush(); }
+				catch (...) { /* The explicit drain retains and reports failure. */ }
+			}
+			Runtime->FlushingSources = false;
+			std::erase_if(Runtime->WriteSources, [](const auto &Source) {
+				return Source.use_count() == 1 && Source->CanRetire();
+			});
+		}
 	}
 
 	void PersistenceRuntime::Shutdown() {

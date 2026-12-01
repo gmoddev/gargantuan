@@ -1380,6 +1380,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/DetachedVisualTileConversion.md",
+      "Purpose": "Detached hierarchy decode and conversion",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-01",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/DirectionalShadowReuse.md",
       "Purpose": "Directional shadow reuse",
       "LastMeaningfulUpdate": null,
@@ -2137,6 +2153,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/PackedVisualPublication.md",
+      "Purpose": "Cold visual mesh publication",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-01",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/PhysicalAgentCoordination.md",
       "Purpose": "Physical agent coordination ownership and migration",
       "LastMeaningfulUpdate": {
@@ -2690,6 +2722,22 @@
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
       "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/ProceduralThroughput.md",
+      "Purpose": "Source-backed preparation throughput",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-30",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
       "ObsoleteTermMentions": []
     },
     {
@@ -3832,6 +3880,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/SourceBackedTerrain.md",
+      "Purpose": "Source-backed Terrain foundation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/classes/Terrain.luau"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/SourceMount.md",
       "Purpose": "SourceMount and FileLink compatibility boundary",
       "LastMeaningfulUpdate": {
@@ -3850,6 +3911,22 @@
         "src/classes/FileLink.cpp",
         "src/filesystem/SourceMount.cpp",
         "src/services/AssetService.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/SourceVisualResidency.md",
+      "Purpose": "Bounded source Terrain visual residency",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-01",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -4123,6 +4200,32 @@
       ]
     },
     {
+      "Path": "devdocs/CurrentArchitecture/VisualMemoryPolicy.md",
+      "Purpose": "Explicit bounded world visual memory policy",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/VisualMeshCodec.md",
+      "Purpose": "Private lossless visual mesh storage",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/VpsPhysicalPreflight3L.md",
       "Purpose": "Foundation 3L existing VPS infrastructure preflight",
       "LastMeaningfulUpdate": {
@@ -4324,6 +4427,23 @@
       "ObsoleteTermMentions": [
         "InstanceClass"
       ]
+    },
+    {
+      "Path": "devdocs/FutureArchitecture/DetachedCollisionPreparation.md",
+      "Purpose": "Detached static collision preparation",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-30",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/core.c",
+        "src/mesh.c"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
     },
     {
       "Path": "devdocs/FutureArchitecture/Foundation3LEgressInvestigation.md",
@@ -4865,6 +4985,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/BlockGridVisualAggregationCandidate.md",
+      "Purpose": "Exact resident BlockGrid visual aggregation candidate",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/ConcreteClassPropertyDefaults.md",
       "Purpose": "Concrete-class property default qualification",
       "LastMeaningfulUpdate": null,
@@ -4964,6 +5097,19 @@
         "src/physics/Box3DPhysicsBackend.cpp",
         "tests/Box3DMeshChunkTests.cpp",
         "tests/PhysicsBackendTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/DynamicTerrainResidency.md",
+      "Purpose": "Dynamic Terrain residency correction",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -5147,6 +5293,77 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GroundworkRenderingContinuation.md",
+      "Purpose": "Groundwork rendering continuation — November 30, 2026",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
+    },
+    {
+      "Path": "devdocs/Validation/GroundworkStabilization.md",
+      "Purpose": "Focused Groundwork stabilization — November 30, 2026",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
+    },
+    {
+      "Path": "devdocs/Validation/GroundworkVisualFollowup.md",
+      "Purpose": "Groundwork visual follow-up — bounded evidence",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": [
+        "Filament"
+      ]
+    },
+    {
+      "Path": "devdocs/Validation/IdleSlopeSupportCandidate.md",
+      "Purpose": "Idle slope support candidate — November 30, 2026",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/runtime/DefaultLocomotion.luau"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/LargeWorldRenderCorrectness.md",
+      "Purpose": "Large-world rendering correctness candidate",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/OrdinaryPhysicsAblations.md",
       "Purpose": "Ordinary Workspace physics comparisons",
       "LastMeaningfulUpdate": null,
@@ -5223,6 +5440,19 @@
         "Date": "2026-10-30T00:25:11-04:00",
         "Subject": "Make PreRun deadline cancellation escape protected script calls"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/ProceduralThroughput.md",
+      "Purpose": "Procedural streaming throughput candidate — 2026-11-30",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],
@@ -5410,6 +5640,20 @@
         "tools/distribution/build_runtime_source.py",
         "tools/distribution/release_inventory.py",
         "tools/distribution/test_release_compliance.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/SourceBackedSpatialResidency.md",
+      "Purpose": "Source-backed spatial residency campaign",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/classes/Terrain.luau",
+        "src/content/docs/reference/classes/terrain.md"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -6080,6 +6324,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/WorldAntialiasingCandidate.md",
+      "Purpose": "World antialiasing candidate — November 30, 2026",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/gamedev/files/sdk/11/FXAA_WhitePaper.pdf"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/WorldScalability/ConstructionAcceptance.md",
       "Purpose": "Practical game construction latency acceptance",
       "LastMeaningfulUpdate": null,
@@ -6205,6 +6462,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/CharacterVerticalIntent.md",
+      "Purpose": "Bounded vertical and mode requests in the existing Character command",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-11-30",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/D01-pooled-service-curve.md",
       "Purpose": "D01 — POOLED_SERVICE is a rate-plus-bounded-deficit contract",
       "LastMeaningfulUpdate": {
@@ -6312,6 +6585,45 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/HierarchicalLogicalVisualSources.md",
+      "Purpose": "Hierarchical logical visual sources",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/LargeWorldVisualResidency.md",
+      "Purpose": "Creator-configurable visual residency for authored and procedural worlds",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/LogicalBlockGridInstances.md",
+      "Purpose": "Logical BlockGrid display identity",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/OptionalCreatorPlatformProvider.md",
       "Purpose": "Optional creator platform provider",
       "LastMeaningfulUpdate": null,
@@ -6354,6 +6666,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/SourceBackedSpatialResidency.md",
+      "Purpose": "Source-backed spatial residency foundation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/StandaloneLifecycle.md",
       "Purpose": "Standalone application and gameplay lifetime",
       "LastMeaningfulUpdate": null,
@@ -6380,8 +6705,36 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/TerrainMaterialBlending.md",
+      "Purpose": "Derived Terrain material blending",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": [
+        "OpenGL"
+      ]
+    },
+    {
       "Path": "docs/adr/TerrainNetworkBootstrap.md",
       "Purpose": "Multiplayer terrain delivery and collision admission",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/TerrainResidencySeparation.md",
+      "Purpose": "Terrain contents, derived residency and durable sources",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6591,6 +6944,19 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/protocols/Terrain-Source-GTS1.md",
+      "Purpose": "Terrain source envelope GTS1",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/terrain/RegionSource.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -9354,6 +9720,32 @@
         "Date": "2026-11-14T06:51:16-05:00",
         "Subject": "Add Foundation 5 spatial lighting shadows and guarded scalability"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "src/terrain/transitions/LICENSE",
+      "Purpose": "MIT License",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "src/terrain/transitions/README.md",
+      "Purpose": "Pinned Transvoxel lookup data",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],

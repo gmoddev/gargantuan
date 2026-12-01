@@ -14,6 +14,18 @@ EditorHost's authoring snapshot includes the current Terrain Instance so it can 
 
 ## Read API
 
+`GetResourceInfo()` returns a read-only local accounting snapshot. Authoritative
+Field counters and their actual byte/directory ceilings are available without
+a running Terrain runtime. Runtime counters are optional when unavailable;
+network clients receive only availability flags, with no server accounting.
+See [accounting semantics](TerrainResourceDiagnostics.md).
+
+`ClearRegion` remains an authoritative replacement with canonical air, not a
+nondestructive unload. A collision-ready receipt means replaced collision was
+installed/retired at the Main safe point. It does not mean that every immutable
+render consumer, snapshot or GPU allocation has released its copy. An empty
+source can retain live boundary metadata supplied by an occupied neighbor.
+
 `Workspace.Terrain:GetGridInfo()` returns readonly metadata for a live Terrain owned by the current VM's DataModel. `FieldAvailable` indicates whether the current runtime has authoritative local field access. `SampleSpacing` is in world units and `Revision` is an exact unsigned decimal string. Those fields remain private to the authoritative runtime during multiplayer. Studio can select sample spacing when creating a project. `MaximumSampleCoordinate` and `MaximumRegionSamples` describe the native read boundary. The qualified physics and renderer extent is narrower than the sample address range.
 
 `Workspace.Terrain:ReadRegion(Min, MaxExclusive)` takes two Vector3 lattice coordinates with finite integer components. The box is half-open on every axis, with at least one sample and at most 4,096 samples. It returns a newly allocated Luau buffer and the exact committed field revision. Samples are interleaved signed 16-bit density and unsigned 32-bit material in little-endian order, with X fastest, then Y, then Z. For empty authoritative locations the sample is density 32,767 and material 0. An unavailable field, stale world, capability denial, invalid coordinates or excess sample count fails before returning a buffer. Reads run in Main and require `ReadDataModel` and an exact live DataModel match. Network-client reads fail explicitly instead of synthesizing empty terrain from an unsynchronized field. The public read results describe the field and do not certify render or collision readiness.

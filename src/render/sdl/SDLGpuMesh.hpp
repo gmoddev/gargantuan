@@ -23,6 +23,11 @@ namespace gargantuan {
 		SDL_GPUTransferBuffer *TransferBuffer = nullptr;
 		SDLRendererMetrics *Metrics = nullptr;
 		std::optional<RenderBounds> ImmutablePositionBounds;
+		std::uint64_t TopologyRevision = 0;
+		std::uint64_t VertexRevision = 0;
+		std::shared_ptr<const RenderTerrainBlend> TerrainBlend;
+		SDL_GPUTexture *MaterialFieldTexture = nullptr;
+		SDL_GPUSampler *MaterialFieldSampler = nullptr;
 
 		explicit SDLGpuMesh(Mesh MeshData, SDLRendererMetrics *MetricsValue = nullptr);
 		explicit SDLGpuMesh(const RenderMeshCreate &MeshData, SDLRendererMetrics *MetricsValue = nullptr);

@@ -13,6 +13,16 @@ related_adrs: []
 
 # Native player settings candidate
 
+November30 stabilization adds closed `Fog = Authored | Light | Off` to the existing
+ApplicationService player settings. The native copied-frame overlay disables
+both geometry/sky fog for Off, doubles authored start/end for Light, and leaves
+Authored unchanged. It never changes saved Lighting or authoritative state.
+Groundwork persists PlayerFog using its existing bounded application preference
+CAS path and restores it on application startup. Session kit fog remains a
+separately labelled authored override. Fog does not request content or repair LOD
+coverage. Native setting validation and immutable overlay restoration are tested;
+installed physical appearance and restart remain owner confirmation.
+
 This development implementation extends the standalone lifecycle candidate.
 Source inspection, class generation, documentation integrity and the isolated
 native settings/cadence test are verified. An installed graphical package and
@@ -65,16 +75,54 @@ legacy, cascade and spot caster passes, binds initialized depth fallbacks and
 releases optional directional/local arrays. The baseline legacy allocation remains
 owned by the renderer and is not counted as released quality memory.
 
-RenderDistance is zero to preserve the authored camera or 16..100000 units.
+RenderDistance is zero for the world's default distance or 16..100000 units.
 ApplicationDisplay applies the override to its existing copied presentation
 frame, retaining the original LastWorldFrame. It clamps far/depth coefficients
 and recomputes view-projection while preserving authored lens/off-axis terms and
 never extending the authored far plane. Renderer clipping/culling uses that same
 displayed camera. It changes no authoritative camera, gameplay query, picking
-source graph, residency, spatial storage or collision partition. Changing back
+source graph, logical/physical residency, spatial storage or collision partition. Changing back
 to zero restores the authored frame, including during pause. Immutable local-light
 copies are reused while source/policy remain unchanged. Quality does not alter
 geometry/material publication or per-draw texture projection.
+
+The large-world candidate additionally forwards the accepted requested scalar
+from StandalonePlayer to `Engine::SetPlayerVisualDistance` before gameplay steps.
+This trusted Main-only host method rejects invalid/nonfinite/out-of-domain calls
+without mutation and exposes no Luau entry point or DataModel pointer. Draw
+creates a separate demand-camera copy for the owning view's
+`UpdateTerrainVisualDensity`: far distance is the minimum of the authored far
+plane, a nonzero player request, and an enabled owning-world visual policy's
+MaximumDistance. Zero follows the world default, still bounded by authored far.
+The authored Camera and published camera remain unchanged. The source/collision
+authority and protected movement coverage contracts do not change; a client
+preference cannot grant logical source admission.
+
+`GetPlayerSettings()` reports the accepted requested `RenderDistance` separately
+from the last completed view's `EffectiveRenderDistance` demand ceiling and
+`RenderDistanceMaximum` native policy ceiling (zero means no enabled native
+policy). `VisualDistanceAvailable` means an active view was observed.
+`VisualDistanceMode` is `Unavailable`, `CameraOnly`, or `NativeVisualDemand`;
+the latter identifies an enabled Terrain visual-demand route, not a promise that
+all geometry within the ceiling is resident. A no-policy fully resident game
+keeps camera-only behavior. Paused sessions retain the last completed view
+observation; retirement/menu return clears it without discarding the preference.
+
+`VisualTerrainDiagnosticsAvailable` comes from the native source visual facility's
+availability snapshot. Separate `VisualTargets`, `VisualReadyTargets`,
+`VisualLeaves`, `VisualJobs`, `VisualBytes`, `VisualFailures`,
+`VisualCapacityLimited` and `VisualPreparationUnsupported` copy actual bounded
+coordinator observations. Ready counts published nonempty mesh targets; explicit
+air can resolve without increasing it. Neither Ready/Targets nor a configured
+ceiling measures complete requested-radius coverage. These observational fields
+are read-only output and are rejected as setting input; applying a settings value
+cannot forge them. Existing application preferences persist only chosen requested
+settings, with no new store or service.
+
+Focused source tests cover request/policy/authored bounds, copied camera identity,
+float rounding, diagnostic separation and session reset. Native execution and
+installed graphical/game acceptance of this distance-demand integration remain
+separate qualification requirements.
 
 Window changes are asynchronous on some platforms. A successful request means
 accepted, not displayed. `Pending` compares the requested transition with the
@@ -87,6 +135,34 @@ The host never opens a modal error dialog. Calls after closing return WrongState
 Accepted settings are application lifetime state. Persist selected fields with
 the bounded application-profile preferences API and apply them during bootstrap.
 Do not write them into authoritative world DataStores or the installation tree.
+
+### World antialiasing candidate
+
+The large-world candidate adds closed `Antialiasing` choices `Off` (default) and
+`FXAA`. `Antialiasing` capability is true only for the SDL HDR scene/resolve path.
+Headless and non-HDR paths do not advertise it; requesting FXAA there returns
+UnsupportedSetting before display mutation. The disabled option remains valid.
+`EffectiveAntialiasing` comes from the renderer provider's applied graphics state,
+separately from the accepted requested setting. Accepted settings may precede the
+next host graphics application. This is not a presented-frame acknowledgement.
+Provider capability loss reports effective Off while retaining the accepted
+request; it must not claim that an unsupported path rendered AA.
+
+The shader performs bounded FXAA-style local contrast, edge orientation,
+four-step endpoint searches in each direction and subpixel filtering. It samples
+only world scene color before GUI composition. Individual HDR samples are tone
+mapped and perceptually encoded before interpolation, then decoded if the output
+target performs sRGB encoding. No extra target/history/pipeline or texture is
+allocated for this initial prototype. Worst-case work is45HDR texel reads plus
+tone mapping/encoding per filtered pixel, versus the unchanged single fetch when
+Off. This deliberate arithmetic cost needs actual GPU qualification; it is not
+advertised as free or an exact NVIDIA preset. Temporal stabilization and absence
+of vegetation shimmer are not claimed. MSAA and TAA alternatives and the required
+quality/cost checks are recorded in the campaign validation note.
+
+Persist the closed requested option using existing bounded application scalar
+preferences; do not persist transient effective state. Groundwork's isolated
+menu needs to add the option to its existing settings/preference allowlist.
 
 ## Simulation and presentation
 

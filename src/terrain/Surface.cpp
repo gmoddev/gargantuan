@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <map>
 #include <new>
 #include <numeric>
 #include <utility>
@@ -720,6 +721,11 @@ namespace gargantuan::terrain {
 						}
 					}
 				}
+				if (Input.CaptureMaterials && !Candidate.Vertices.empty()) {
+					Candidate.MaterialExtent = {Input.CellsX+3,Input.CellsY+3,Input.CellsZ+3};
+					Candidate.MaterialField.reserve(Input.Samples.size());
+					for (const auto Value:Input.Samples) Candidate.MaterialField.push_back(Value.Material);
+				}
 			} catch (const std::bad_alloc &) {
 				return SurfaceStatus::AllocationFailure;
 			}
@@ -730,7 +736,40 @@ namespace gargantuan::terrain {
 		return SurfaceStatus::Success;
 	}
 
+	SurfaceStatus CompactSurfaceMaterialField(SurfaceMesh &Mesh) {
+		if(Mesh.SharedMaterialField)return Mesh.MaterialField.empty()&&Mesh.SharedMaterialField->IsValid()?SurfaceStatus::Success:SurfaceStatus::InvalidInput;
+		if(Mesh.MaterialField.empty())return SurfaceStatus::Success;
+		const auto &E=Mesh.MaterialExtent;
+		if(std::ranges::any_of(E,[](auto V){return V<4||V>35;})||std::size_t(E[0])*E[1]*E[2]!=Mesh.MaterialField.size())return SurfaceStatus::InvalidInput;
+		try {
+			auto Field=std::make_shared<SurfaceMaterialField>();
+			Field->Indices.reserve(Mesh.MaterialField.size());
+			Field->Palette.reserve(std::min<std::size_t>(256,Mesh.MaterialField.size()));
+			std::map<MaterialId,std::uint8_t> Slots;
+			for(const auto Id:Mesh.MaterialField){
+				auto At=Slots.find(Id);
+				if(At==Slots.end()){
+					if(Slots.size()==256){
+						// Exact fallback shares the old32bit allocation. All throwing
+						// preparation is complete before moving the source vector.
+						std::vector<std::uint8_t>().swap(Field->Indices);std::vector<MaterialId>().swap(Field->Palette);
+						Field->Direct=std::move(Mesh.MaterialField);Mesh.SharedMaterialField=std::move(Field);return SurfaceStatus::Success;
+					}
+					const auto Slot=static_cast<std::uint8_t>(Slots.size());Field->Palette.push_back(Id);At=Slots.emplace(Id,Slot).first;
+				}
+				Field->Indices.push_back(At->second);
+			}
+			Mesh.SharedMaterialField=std::move(Field);std::vector<MaterialId>().swap(Mesh.MaterialField);return SurfaceStatus::Success;
+		}catch(const std::bad_alloc&){return SurfaceStatus::AllocationFailure;}
+	}
+
 	SurfaceStatus RefreshSurfaceMaterials(std::span<const Sample> Samples, SurfaceMesh &Mesh) {
+		if(Mesh.SharedMaterialField&&(!Mesh.MaterialField.empty()||!Mesh.SharedMaterialField->IsValid()))return SurfaceStatus::InvalidInput;
+		const auto FieldSize=GetSurfaceMaterialFieldSize(Mesh);
+		if (FieldSize) {
+			if(FieldSize!=Samples.size()) return SurfaceStatus::InvalidInput;
+			for (const auto Value:Samples) if(!IsValid(Value)) return SurfaceStatus::InvalidInput;
+		}
 		for (const auto &Vertex : Mesh.Vertices) {
 			if (Vertex.MaterialSample >= Samples.size())
 				return SurfaceStatus::InvalidInput;
@@ -738,8 +777,20 @@ namespace gargantuan::terrain {
 			if (!IsValid(Value) || Value.Density >= 0)
 				return SurfaceStatus::InvalidInput;
 		}
+		std::shared_ptr<const SurfaceMaterialField> PaintedField;
+		if(Mesh.SharedMaterialField){
+			try{
+				SurfaceMesh Painted;Painted.MaterialExtent=Mesh.MaterialExtent;Painted.MaterialField.reserve(Samples.size());
+				for(const auto &Value:Samples)Painted.MaterialField.push_back(Value.Material);
+				const auto Status=CompactSurfaceMaterialField(Painted);if(Status!=SurfaceStatus::Success)return Status;
+				PaintedField=std::move(Painted.SharedMaterialField);
+			}catch(const std::bad_alloc&){return SurfaceStatus::AllocationFailure;}
+		}
 		for (auto &Vertex : Mesh.Vertices)
 			Vertex.Material = Samples[Vertex.MaterialSample].Material;
+		if (!Mesh.MaterialField.empty()) for(std::size_t Index=0;Index<Samples.size();++Index)
+			Mesh.MaterialField[Index]=Samples[Index].Material;
+		if(PaintedField)Mesh.SharedMaterialField=std::move(PaintedField);
 		return SurfaceStatus::Success;
 	}
 

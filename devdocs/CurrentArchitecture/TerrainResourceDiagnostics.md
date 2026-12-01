@@ -5,6 +5,65 @@ owner: world-scalability campaign
 
 # Terrain resource admission diagnostics
 
+## Local accounting
+
+`Terrain:GetResourceInfo()` reports one Main-owned, read-only snapshot. Field
+bytes/pages/entries include committed owned storage; empty retained versions
+count as entries, never dense pages. Active chunks and resident geometry are
+coordinator ownership. Pending edits include running workers; prepared edit,
+field and geometry counters count **completed immutable worker results only**.
+They do not claim total in-flight allocations or snapshot-retained memory.
+The respective per-edit ceilings and concurrent-edit ceiling are separate.
+
+`PreparedRenderBytes` is the renderer-neutral conversion subset produced by a
+completed publication-preparation worker. It is included in
+`PreparedGeometryBytes`, not an independent additional allocation allowance.
+Conversion uses the existing per-cohort geometry slack after source/collision
+vectors, known physics input copies and conservative temporary conversion work.
+The existing Field snapshot leases/reservations and opaque physics permits retain
+their own accounting. In-flight, canceled and synchronous-fallback work must not
+be interpreted as completed render resources; the counter is not GPU memory.
+
+Render bytes are the current renderer-neutral admission charge, including any
+fine rollback floor; render chunks are current bindings. These are neither GPU
+bytes nor total retained immutable publication memory. `GpuRetirementObserved`
+is false. Collision chunks count installed owned bodies; unretired collision
+chunks report provider retirement failures, and `CollisionHealthy` preserves
+the existing quarantine distinction. All maximum counters come from actual
+admission configuration. Counters do not allocate resources or advance work.
+`RenderBlendChunks` counts current chunks carrying a typed derived blend payload;
+`RenderBlendPaletteLayers` is the largest referenced palette layer count. These
+renderer-neutral counts do not establish that GPU arrays or typed draws are
+ready. Viewport visual diagnostics report those separate stages.
+
+For continuous material reconstruction, the renderer-neutral blend payload also
+owns a bounded categorical byte field. Its bytes participate in mesh/publication
+admission and upload counters. SDL owns the corresponding nearest R8_UNORM3D
+texture and sampler under the existing mesh lifetime, including failure cleanup,
+removal, full resync and teardown. The `TerrainBlendPaletteBytes` readiness counter
+describes the shared five-channel palette arrays; it is not the total byte-field,
+transfer, driver allocation or VRAM residency charge. `GpuRetirementObserved`
+remains false: a native cleanup path is not an observed physical GPU fence.
+
+The material shader's `FrameProbe04`→`FrameProbe05` timing pair measures CPU
+submission and elapsed completion/readback separately. These values are not GPU
+execution timestamps, and callback elapsed time includes observer work. Geometry
+counts or completed palette arrays alone do not establish foreground smoothness,
+mixed-LOD material continuity or temporal antialiasing quality.
+`RuntimeAvailable` means an accounting owner is present, including quarantine;
+it does not promise editing or healthy collision. An unhealthy owner keeps its
+failure counts visible rather than disappearing behind an unavailable flag.
+
+`RetainedVersionEntries` are settled empty records needed by live boundary
+owners. `ReclaimableFieldEntries` exclude them and may await snapshot release
+or another bounded reclamation pass. Zero reclaimable entries is not a GPU
+fence. Field and runtime availability are explicit; unavailable counts are
+omitted rather than represented as zero. Network clients get availability
+flags only. A source-backed nondestructive unload is not added by this API;
+see the [residency decision](../../docs/adr/TerrainResidencySeparation.md).
+
+## Admission denials
+
 Terrain still admits bounded asynchronous edits and commits only after field,
 render and collision staging succeeds. The candidate preserves the public
 `Status == "LimitExceeded"` contract and adds an optional `Resource` category
@@ -64,5 +123,6 @@ unchanged384m replay before a capacity pass is claimed; see
 Focused regressions live in `TerrainFieldTests`, `TerrainCoordinatorTests`,
 `TerrainRenderTests` and `TerrainPhysicsStageTests`. The collision budget test
 checks distinct categories, unchanged public limit status, atomic pre-provider
-denial and smaller-cohort recovery. Native build/run qualification is pending
-at authoring.
+denial and smaller-cohort recovery. The
+[dynamic retirement qualification](../Validation/DynamicTerrainResidency.md)
+records subsequently executed focused native build and regression gates.

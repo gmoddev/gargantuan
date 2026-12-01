@@ -65,6 +65,7 @@ namespace gargantuan {
 			Property->PropertyName.starts_with("Probe") || Property->PropertyName.starts_with("Shadow") ||
 			Property->PropertyName == "FogEnabled" || Property->PropertyName == "FogColor" ||
 			Property->PropertyName == "FogStart" || Property->PropertyName == "FogEnd" ||
+			Property->PropertyName == "FogSkyEnabled" || Property->PropertyName == "FogHorizonAngle" ||
 			Property->PropertyName == "Enabled" || Property->PropertyName.starts_with("Skybox") ||
 			Property->PropertyName == "LightEnabled" || Property->PropertyName == "LightColor" ||
 			Property->PropertyName == "LightIntensity" || Property->PropertyName == "LightRange" ||

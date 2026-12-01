@@ -6,6 +6,13 @@ last_verified: 2026-11-28
 
 # Local application profiles and world management
 
+November30 input amendment: admitted active gameplay receives Escape before the
+outer application's pause binding, so a consuming innermost gameplay input context
+can close its modal. An unconsumed Escape reaches the application exactly once.
+Other event precedence, focus/stale-frame guards, debug holds, takeover and session
+retirement remain unchanged. The managed PlaySession and standalone host use the
+same rule; physical installed input remains separately qualified.
+
 ApplicationSession brokers profile operations on Main for the current application
 entry and registered menu controllers. The presentation remains alive before,
 during and after gameplay replacement. An unrelated gameplay VM, remote peer,

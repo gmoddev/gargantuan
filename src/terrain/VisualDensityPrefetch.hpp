@@ -30,10 +30,12 @@ namespace gargantuan::terrain {
         VisualDensityPrefetch(const VisualDensityPrefetch &) = delete;
         VisualDensityPrefetch &operator=(const VisualDensityPrefetch &) = delete;
 
-        [[nodiscard]] bool Advance(std::span<const VisualDensityInterest> Interests) noexcept;
+        [[nodiscard]] bool Advance(std::span<const VisualDensityInterest> Interests,
+            std::size_t CacheBudget = MaximumCachedBytes, std::size_t PreparationBudget = 0) noexcept;
         [[nodiscard]] std::shared_ptr<const SurfaceMesh> Select(ChunkKey Key,
             const std::shared_ptr<const SurfaceMesh> &CommittedFine, bool PreferReduced) const noexcept;
         [[nodiscard]] bool IsPreparing() const noexcept { return Active != nullptr; }
+        void Invalidate() noexcept;
         [[nodiscard]] std::size_t GetCachedBytes() const noexcept { return CachedBytes; }
 
     private:

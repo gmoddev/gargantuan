@@ -1379,6 +1379,39 @@ namespace {
 			ScrolledButton->GetPosition().Y.Offset == AuthoredPosition.Y.Offset,
 			"wheel scrolling commits a child transform while preserving authored Position");
 		const float BeforeDrag = Scroll->GetCanvasPosition().GetY();
+		// Layout coordinates, painted geometry and clipping must agree after
+		// incremental scroll refresh, including descendants of material cards.
+		auto CardName = std::make_shared<TextLabel>();
+		CardName->SetText("Honey oak");
+		CardName->SetPosition(UDim2::fromOffset(5, 3));
+		CardName->SetSize(UDim2::fromOffset(90, 24));
+		CardName->SetParent(ScrolledButton);
+		(void)Runtime.Reconcile();
+		for (const float Rotation : {0.0f, 17.0f}) {
+			ScrolledButton->SetRotation(Rotation);
+			for (const float Offset : {90.0f, 40.0f, 100.0f, 60.0f}) {
+				Scroll->SetCanvasPosition({0.0f, Offset});
+				(void)Runtime.Reconcile();
+				const auto Prior = *FindNode(Runtime.GetCommittedLayout(), CardName->GetObjectId());
+				const auto Point = Prior.Transform.Apply({Prior.Bounds.X, Prior.Bounds.Y});
+				const float AppliedBefore = FindNode(Runtime.GetCommittedLayout(), Scroll->GetObjectId())->ScrollOffset.GetY();
+				Scroll->SetCanvasPosition({0.0f, Offset + 5.0f});
+				(void)Runtime.Reconcile();
+				const auto *After = FindNode(Runtime.GetCommittedLayout(), CardName->GetObjectId());
+				const auto Moved = After->Transform.Apply({After->Bounds.X, After->Bounds.Y});
+				const float Delta = AppliedBefore - FindNode(Runtime.GetCommittedLayout(), Scroll->GetObjectId())->ScrollOffset.GetY();
+				if (std::abs(Moved.GetX() - Point.GetX()) >= 0.01f || std::abs(Moved.GetY() - Point.GetY() - Delta) >= 0.01f)
+					std::cerr << "[Gui:ScrollDiagnostic] Rotation=" << Rotation << " Offset=" << Offset
+						<< " Before=" << Point.GetX() << ',' << Point.GetY() << " After=" << Moved.GetX() << ',' << Moved.GetY()
+						<< " Delta=" << Delta << '\n';
+				Check(std::abs(Moved.GetX() - Point.GetX()) < 0.01f &&
+					std::abs(Moved.GetY() - Point.GetY() - Delta) < 0.01f,
+					"nested material text paint moves exactly once per scroll, with rotated parents");
+			}
+		}
+		ScrolledButton->SetRotation(0.0f);
+		Scroll->SetCanvasPosition({0.0f, BeforeDrag});
+		(void)Runtime.Reconcile();
 		(void)Runtime.ProcessPointer({17, Enums::GuiPointerType::Touch, Enums::GuiPointerButton::Primary,
 			GuiPointerAction::Down, {150, 100}});
 		(void)Runtime.ProcessPointer({17, Enums::GuiPointerType::Touch, Enums::GuiPointerButton::Primary,

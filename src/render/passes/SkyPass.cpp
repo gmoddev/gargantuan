@@ -24,6 +24,8 @@ namespace gargantuan {
 			glm::vec4 SceneFlags;
 			glm::vec4 LinearFaceFlags0;
 			glm::vec4 LinearFaceFlags1;
+			glm::vec4 FogColorEnabled;
+			glm::vec4 FogHorizon;
 		};
 
 		SkyPass(SDL_GPUDevice *Gpu, SDL_GPUTextureFormat SwapchainFormat, SDLRendererMetrics *Metrics)
@@ -123,6 +125,8 @@ namespace gargantuan {
 					Environment.ToneMapping == RenderToneMapping::Reinhard ? 1.0f : 0.0f),
 				.LinearFaceFlags0 = glm::vec4(LinearFaceFlags[0], LinearFaceFlags[1], LinearFaceFlags[2], LinearFaceFlags[3]),
 				.LinearFaceFlags1 = glm::vec4(LinearFaceFlags[4], LinearFaceFlags[5], 0.0f, 0.0f),
+				.FogColorEnabled = glm::vec4(Environment.Fog.Color, Environment.Fog.Enabled && Environment.Fog.SkyEnabled ? 1.0f : 0.0f),
+				.FogHorizon = glm::vec4(std::sin(glm::radians(Environment.Fog.HorizonAngle)), 0.0f, 0.0f, 0.0f),
 			};
 			SDL_PushGPUVertexUniformData(Context.Commands, 0, &SkyUniforms, sizeof(SkyUniforms));
 			SDL_PushGPUFragmentUniformData(Context.Commands, 0, &SkyUniforms, sizeof(SkyUniforms));

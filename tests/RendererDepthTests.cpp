@@ -6,6 +6,8 @@
 #include "gargantuan/render/PrimitiveMeshes.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
 #include "render/sdl/SDLGpuMesh.hpp"
+#include "render/sdl/SDLMeshCache.hpp"
+#include "render/RenderGeometrySelection.hpp"
 #include "render/sdl/SDLSceneDepth.hpp"
 #include "render/sdl/SDLPipelineBuilder.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -32,6 +34,12 @@
 #endif
 
 using namespace gargantuan;
+
+namespace gargantuan {
+	struct EditorViewportRendererTestAccess {
+		static SDLRendererMetrics Metrics(const EditorViewportRenderer &Renderer) { return Renderer.GetMetricsForTesting(); }
+	};
+}
 
 namespace {
 
@@ -151,6 +159,24 @@ void CheckPrimitivePartInstancing() {
 		if (Metrics.FramesSubmitted != 1 || Metrics.FullResyncs != 1 ||
 			Metrics.ContiguousInstancedDrawCalls < 1 || Metrics.InstancedObjects < Parts.size())
 			throw std::runtime_error(std::string(Names[ShapeIndex]) + " Parts did not form a native instance batch");
+		bool UnsupportedAaDenied = false;
+		try { SdrRenderer.SetPlayerGraphicsSettings({.Antialiasing = "FXAA"}); }
+		catch (const std::invalid_argument &) { UnsupportedAaDenied = true; }
+		if (!UnsupportedAaDenied || SdrRenderer.GetEffectivePlayerAntialiasing() != "Off" || SdrMetrics.WorldAntialiasingDraws != 0)
+			throw std::runtime_error("The no-HDR path silently enabled antialiasing without a resolve target");
+		if (Metrics.HdrSceneBytes > 0) {
+			Renderer.SetPlayerGraphicsSettings({.Antialiasing = "FXAA"});
+			auto Antialiased = std::make_shared<RenderPublication>(*Retained);
+			Renderer.Draw(Antialiased); Renderer.WaitForIdle();
+			if (Renderer.GetMetrics().WorldAntialiasingDraws != 1 || Renderer.GetEffectivePlayerAntialiasing() != "FXAA")
+				throw std::runtime_error("FXAA did not execute through the existing world resolve");
+			Renderer.SetPlayerGraphicsSettings({});
+			auto Disabled = std::make_shared<RenderPublication>(*Antialiased);
+			Disabled->BaseId = Antialiased->Id; Disabled->Id = Antialiased->Id + 1;
+			Renderer.Draw(Disabled); Renderer.WaitForIdle();
+			if (Renderer.GetMetrics().WorldAntialiasingDraws != 1 || Renderer.GetEffectivePlayerAntialiasing() != "Off")
+				throw std::runtime_error("FXAA continued executing after the explicit disabled option");
+		}
 		EditorViewportRenderer Candidate(800, 600, true, true, false, true);
 		EditorViewportRenderer Reference(800, 600);
 		auto PreviousPixels = Candidate.Capture(Publication).RgbPixels;
@@ -173,6 +199,97 @@ void CheckPrimitivePartInstancing() {
 			<< " objects=" << Metrics.InstancedObjects << '\n';
 		Game->Destroy();
 	}
+}
+
+void CheckFogHorizon() {
+	if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+	struct VideoGuard { ~VideoGuard() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } Video;
+	BootstrapNativeRuntimeSchema();
+	auto Game = std::make_shared<DataModel>();
+	auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+	auto PartValue = std::make_shared<Part>();
+	PartValue->SetAnchored(true); PartValue->SetCastShadow(false);
+	PartValue->SetSize({100,100,1}); PartValue->SetParent(World);
+	RenderPublisher Publisher;
+	const auto Base = Publisher.Publish(*World,
+		MakeLookAtRenderCameraInput({0,0,8},{0,0,0},{0,1,0},60),128,128);
+	EditorViewportRenderer Renderer(128,128);
+	if (!Renderer.UsesHdrScene()) throw std::runtime_error("Fog horizon test requires HDR scene support");
+	std::uint64_t Sequence = 0;
+	const auto Capture = [&](bool SkyFog, bool Geometry) {
+		auto Frame = std::make_shared<RenderPublication>(*Base);
+		Frame->Id = ++Sequence; Frame->BaseId = 0; Frame->FullResync = true;
+		if (!Geometry) Frame->Creates.clear();
+		auto &Environment = Frame->Frame.Environment;
+		Environment.EnvironmentColor = {.05f,.1f,.5f};
+		Environment.Fog = {.Enabled=true,.Color={.4f,.5f,.3f},.Start=0,.End=1,.SkyEnabled=SkyFog,.HorizonAngle=12};
+		return Renderer.Capture(Frame).RgbPixels;
+	};
+	const auto Blue = Capture(false,false), Haze = Capture(true,false), Ground = Capture(true,true);
+	std::size_t Changed = 0;
+	for (std::size_t I=0;I<Blue.size();++I) Changed += Blue[I]!=Haze[I];
+	if (!Changed) throw std::runtime_error("Sky fog changed no background pixels");
+	for (unsigned X : {16u,64u,112u}) for (unsigned C=0;C<3;++C) {
+		const auto Top=(16*128+X)*3+C, Bottom=(112*128+X)*3+C;
+		if (Blue[Top]!=Haze[Top]) throw std::runtime_error("Sky fog altered sky above its angular band");
+		if (std::abs(int(Haze[Bottom])-int(Ground[Bottom]))>1)
+			throw std::runtime_error("Fully fogged geometry and lower background do not match");
+	}
+	if (Capture(false,false)!=Blue) throw std::runtime_error("Disabling sky fog failed to restore the original background");
+	std::cout << "[Render:FogHorizon] GPU=" << Renderer.GetGpuBackend() << " changedBytes=" << Changed << '\n';
+}
+
+void CheckTransparentCameraContribution() {
+	if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+	struct VideoGuard { ~VideoGuard() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } Video;
+	BootstrapNativeRuntimeSchema();
+	auto Game = std::make_shared<DataModel>();
+	auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+	auto PartValue = std::make_shared<Part>();
+	PartValue->SetAnchored(true); PartValue->SetCastShadow(false);
+	PartValue->SetColor(Color3(1, 0, 0)); PartValue->SetParent(World);
+	RenderPublisher Publisher;
+	const auto Base = Publisher.Publish(*World,
+		MakeLookAtRenderCameraInput({0, 0, 8}, {0, 0, 0}, {0, 1, 0}), 128, 128);
+	if (Base->Creates.size() != 1) throw std::runtime_error("Transparency fixture object missing");
+	for (const bool Instancing : {false, true}) {
+		EditorViewportRenderer Renderer(128, 128, true, Instancing, false, Instancing);
+		std::uint64_t Sequence = 0;
+		const auto Capture = [&](std::optional<RenderObjectCreate> Object) {
+			auto Frame = std::make_shared<RenderPublication>(*Base);
+			Frame->Id = ++Sequence; Frame->BaseId = 0; Frame->FullResync = true;
+			Frame->Creates.clear(); if (Object) Frame->Creates.push_back(*Object);
+			return Renderer.Capture(Frame).RgbPixels;
+		};
+		const auto Empty = Capture({});
+		const auto Opaque = Capture(Base->Creates.front());
+		if (Empty.empty() || Empty == Opaque) throw std::runtime_error("Opaque transparency fixture is invisible");
+		for (const auto Mode : {RenderOpacityMode::Opaque, RenderOpacityMode::Masked, RenderOpacityMode::Transparent}) {
+			auto Hidden = Base->Creates.front();
+			Hidden.Item.Color.a = 0; Hidden.Material.BaseColorFactor.a = 0;
+			Hidden.Material.OpacityMode = Mode; Hidden.Material.AlphaCutoff = 0;
+			if (Capture(Hidden) != Empty) throw std::runtime_error("Fully transparent object changed camera pixels");
+		}
+		auto Partial = Base->Creates.front(); Partial.Item.Color.a = .5f;
+		Partial.Material.BaseColorFactor.a = .5f; Partial.Material.OpacityMode = RenderOpacityMode::Transparent;
+		const auto Blended = Capture(Partial);
+		const auto Difference = [](const auto &Left, const auto &Right) {
+			std::size_t Count = 0;
+			for (std::size_t Index = 0; Index < Left.size(); ++Index) Count += Left[Index] != Right[Index];
+			return Count;
+		};
+		const auto Center = (64 * 128 + 64) * 3;
+		std::cout << "[Render:Transparency] instancing=" << Instancing
+			<< " emptyOpaqueBytes=" << Difference(Empty, Opaque) << " emptyPartialBytes=" << Difference(Empty, Blended)
+			<< " opaquePartialBytes=" << Difference(Opaque, Blended) << " centerRGB="
+			<< unsigned(Empty[Center]) << ',' << unsigned(Empty[Center + 1]) << ',' << unsigned(Empty[Center + 2]) << '/'
+			<< unsigned(Opaque[Center]) << ',' << unsigned(Opaque[Center + 1]) << ',' << unsigned(Opaque[Center + 2]) << '/'
+			<< unsigned(Blended[Center]) << ',' << unsigned(Blended[Center + 1]) << ',' << unsigned(Blended[Center + 2]) << '\n';
+		if (Blended == Empty || Blended == Opaque) throw std::runtime_error("Intermediate transparency did not blend");
+		if (Capture(Base->Creates.front()) != Opaque) throw std::runtime_error("Opaque restoration changed camera pixels");
+	}
+	Game->Destroy();
+	std::cout << "[Render:Transparency] alpha zero, masked cutoff zero, intermediate alpha and restoration passed\n";
 }
 
 struct Box { glm::dvec3 Center; glm::dvec3 Size; };
@@ -224,6 +341,162 @@ void WriteFrame(const std::filesystem::path &Path, const EditorViewportFrame &Fr
 	File << "P6\n" << Frame.Width << ' ' << Frame.Height << "\n255\n";
 	File.write(reinterpret_cast<const char *>(Frame.RgbPixels.data()), Frame.RgbPixels.size());
 	if (!File) throw std::runtime_error("Could not write raw frame");
+}
+
+void CheckBlockGridLod(const std::filesystem::path &Output) {
+	using RenderBlockGridDraws = RenderTerrainDraws;
+	if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+	struct VideoGuard { ~VideoGuard() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } Video;
+	constexpr unsigned Size = 256;
+	constexpr RenderMeshIdentity Fine{801, 1, RenderMeshDomain::BlockGrid}, Reduced{802, 1, RenderMeshDomain::BlockGrid};
+	constexpr RenderTextureIdentity Texture{803, 1};
+	auto FineVertices = std::make_shared<std::vector<RenderVertex>>();
+	auto FineIndices = std::make_shared<std::vector<std::uint32_t>>();
+	const auto AppendQuad = [](auto &Vertices, auto &Indices, float Left, float Bottom, float Width, float Height,
+		float U, float V) {
+		const auto Base = static_cast<std::uint32_t>(Vertices.size());
+		Vertices.push_back({.Position = {Left, Bottom, 0}, .Normal = {0, 0, 1}, .TextureCoordinate = {0, 0}});
+		Vertices.push_back({.Position = {Left + Width, Bottom, 0}, .Normal = {0, 0, 1}, .TextureCoordinate = {U, 0}});
+		Vertices.push_back({.Position = {Left + Width, Bottom + Height, 0}, .Normal = {0, 0, 1}, .TextureCoordinate = {U, V}});
+		Vertices.push_back({.Position = {Left, Bottom + Height, 0}, .Normal = {0, 0, 1}, .TextureCoordinate = {0, V}});
+		for (const auto Index : {0u, 1u, 2u, 0u, 2u, 3u}) Indices.push_back(Base + Index);
+	};
+	for (int Y = 0; Y < 2; ++Y) for (int X = 0; X < 4; ++X)
+		AppendQuad(*FineVertices, *FineIndices, X - 2.f, Y - 1.f, 1, 1, 1, 1);
+	auto ReducedVertices = std::make_shared<std::vector<RenderVertex>>();
+	auto ReducedIndices = std::make_shared<std::vector<std::uint32_t>>();
+	AppendQuad(*ReducedVertices, *ReducedIndices, -2, -1, 4, 2, 4, 2);
+	const RenderBounds Bounds{{-2, -1, 0}, {2, 1, 0}};
+	const RenderMeshCreate FineMesh{Fine, 1, 1, FineVertices, FineIndices, Bounds};
+	const RenderMeshCreate ReducedMesh{Reduced, 1, 1, ReducedVertices, ReducedIndices, Bounds};
+	auto Pixels = std::make_shared<std::vector<std::uint8_t>>(8 * 8 * 4);
+	for (unsigned Y = 0; Y < 8; ++Y) for (unsigned X = 0; X < 8; ++X) {
+		const auto Index = (Y * 8 + X) * 4;
+		(*Pixels)[Index] = X < 4 ? 240 : 40;
+		(*Pixels)[Index + 1] = Y < 4 ? 170 : 50;
+		(*Pixels)[Index + 2] = ((X + Y) & 1) ? 200 : 30;
+		(*Pixels)[Index + 3] = 255;
+	}
+	RenderMaterialState Material;
+	Material.BaseColorTexture = Texture;
+	Material.TextureSamplers[0].MinFilter = RenderTextureMinFilter::Nearest;
+	Material.TextureSamplers[0].MagFilter = RenderTextureMagFilter::Nearest;
+	const auto FineRanges = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+		std::vector<RenderPrimitiveMaterialState>{{0, 48, Material}});
+	const auto ReducedRanges = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+		std::vector<RenderPrimitiveMaterialState>{{0, 6, Material}});
+	const auto Variants = std::make_shared<const std::vector<RenderGeometryVariant>>(
+		std::vector<RenderGeometryVariant>{{Reduced, 1, 1, ReducedRanges, 10, 8}});
+	const RenderObjectCreate Page{{.Object = {804, 1}, .CastShadow = false}, Fine, Material, true, FineRanges, Variants};
+	const auto Configuration = [](float Distance, bool Enabled) {
+		RenderFrameState Frame{.ViewportWidth = Size, .ViewportHeight = Size};
+		Frame.BoundedVisualPreparation = Enabled;
+		auto &Camera = Frame.Camera;
+		Camera.Position = {0, 0, Distance}; Camera.VerticalFieldOfView = 90; Camera.FarPlane = 128;
+		Camera.LookDirection = {0, 0, -1}; Camera.RightDirection = {1, 0, 0}; Camera.UpDirection = {0, 1, 0};
+		Camera.ViewMatrix = glm::lookAtRH(Camera.Position, glm::vec3(0), Camera.UpDirection);
+		Camera.ProjectionMatrix = glm::perspectiveRH_ZO(glm::radians(90.f), 1.f, Camera.NearPlane, Camera.FarPlane);
+		Camera.ViewProjectionMatrix = Camera.ProjectionMatrix * Camera.ViewMatrix;
+		Frame.Environment.AmbientColor = glm::vec3(.7f); Frame.Environment.SunIntensity = 0;
+		return Frame;
+	};
+	EditorViewportRenderer Candidate(Size, Size), Reference(Size, Size);
+	RenderPublicationId Sequence = 1, Accepted = 0;
+	const auto Packet = [&](float Distance, bool Enabled, bool Initial = false) {
+		auto Result = std::make_shared<RenderPublication>();
+		Result->Id = Sequence++; Result->BaseId = Accepted; Result->FullResync = Initial;
+		Result->Frame = Configuration(Distance, Enabled); Result->EnvironmentChanged = Initial;
+		if (Initial) {
+			Result->MeshCreates = {FineMesh, ReducedMesh};
+			Result->TextureCreates.push_back({Texture, 1, 8, 8, RenderTextureFormat::Rgba8Unorm, Pixels});
+			Result->BlockGridDraws = std::make_shared<const RenderBlockGridDraws>(RenderBlockGridDraws{Page});
+		}
+		return Result;
+	};
+	const auto Compare = [&](std::string_view Name, std::shared_ptr<RenderPublication> Input, bool VariantExpected) {
+		auto Control = std::make_shared<RenderPublication>(*Input);
+		if (Input->BlockGridDraws) {
+			auto Draws = std::make_shared<RenderBlockGridDraws>(*Input->BlockGridDraws);
+			for (auto &Draw : *Draws) Draw.GeometryVariants.reset();
+			Control->BlockGridDraws = Draws;
+		}
+		const auto Before = EditorViewportRendererTestAccess::Metrics(Candidate);
+		const auto Actual = Candidate.Capture(Input);
+		const auto Expected = Reference.Capture(Control);
+		const auto After = EditorViewportRendererTestAccess::Metrics(Candidate);
+		if (Actual.RgbPixels != Expected.RgbPixels) throw std::runtime_error("Repeat-textured BlockGrid variant changed camera pixels");
+		if ((After.GeometryVariantDrawCalls > Before.GeometryVariantDrawCalls) != VariantExpected)
+			throw std::runtime_error("Native BlockGrid variant consumer did not follow distance/disable policy");
+		if (!Output.empty()) {
+			WriteFrame(Output / (std::string(Name) + "-candidate.ppm"), Actual);
+			WriteFrame(Output / (std::string(Name) + "-fine-control.ppm"), Expected);
+		}
+		Accepted = Input->Id;
+		std::cout << "[Render:BlockGridLOD] " << Name << " imageParity=true variantDraws="
+			<< After.GeometryVariantDrawCalls - Before.GeometryVariantDrawCalls << '\n';
+		return Actual;
+	};
+	Compare("near", Packet(4, true, true), false);
+	const auto Far = Compare("far", Packet(16, true), true);
+	Compare("hysteresis", Packet(9, true), true);
+	Compare("return-near", Packet(7, true), false);
+	Compare("disabled-far", Packet(16, false), false);
+
+	// Incoherent associations are rejected before renderer mutation. Actual GPU
+	// resource readiness is checked separately below; no fault injection is added.
+	auto Bad = Packet(16, true);
+	auto Wrong = std::make_shared<std::vector<RenderGeometryVariant>>(*Variants);
+	Wrong->front().VertexRevision = 2;
+	auto BadPage = Page; BadPage.GeometryVariants = Wrong;
+	Bad->BlockGridDraws = std::make_shared<const RenderBlockGridDraws>(RenderBlockGridDraws{BadPage});
+	bool Denied = false;
+	try { (void)Candidate.Capture(Bad); } catch (const std::invalid_argument &) { Denied = true; }
+	if (!Denied) throw std::runtime_error("Mismatched BlockGrid association was admitted");
+	const auto Recovered = Compare("after-rejected-revision", Packet(16, true), true);
+	if (Recovered.RgbPixels != Far.RgbPixels) throw std::runtime_error("Revision rejection changed the last coherent far representation");
+
+	{
+		const std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> Gpu(
+			SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB,
+				false, nullptr), SDL_DestroyGPUDevice);
+		if (!Gpu) throw std::runtime_error(SDL_GetError());
+		struct CacheOwner {
+			SDLMeshCache Meshes;
+			explicit CacheOwner(SDL_GPUDevice *Device) : Meshes(Device) {}
+			~CacheOwner() { Meshes.Destroy(); }
+		} Cache(Gpu.get());
+		RenderPublication Resources; Resources.MeshCreates = {FineMesh, ReducedMesh};
+		Cache.Meshes.ApplyPublication(Resources);
+		RenderProjectedObject Object{Page.Item, Page.Mesh, Page.Material, true, Page.Primitives, Page.GeometryVariants};
+		RenderGeometrySelectionState State;
+		const auto Ready = [&](const RenderGeometryVariant &Value) {
+			const auto *Mesh = Cache.Meshes.Find(Value.Mesh);
+			return Mesh && Mesh->VertexBuffer && Mesh->IndexBuffer && Mesh->TopologyRevision == Value.TopologyRevision &&
+				Mesh->VertexRevision == Value.VertexRevision;
+		};
+		if (!SelectRenderGeometryVariant(Object, 1, 16, true, Ready, State)) throw std::runtime_error("Uploaded GPU variant was not ready");
+		Object.GeometryVariants = Wrong;
+		if (SelectRenderGeometryVariant(Object, 1, 16, true, Ready, State)) throw std::runtime_error("Wrong GPU vertex revision bypassed fine fallback");
+		Wrong = std::make_shared<std::vector<RenderGeometryVariant>>(*Variants); Wrong->front().TopologyRevision = 2;
+		Object.GeometryVariants = Wrong;
+		if (SelectRenderGeometryVariant(Object, 1, 16, true, Ready, State)) throw std::runtime_error("Wrong GPU topology revision bypassed fine fallback");
+		RenderPublication Remove; Remove.MeshRemoves = {{Fine}, {Reduced}};
+		Cache.Meshes.ApplyPublication(Remove);
+		if (Cache.Meshes.Find(Fine) || Cache.Meshes.Find(Reduced)) throw std::runtime_error("Removed GPU BlockGrid resources remain resident");
+	}
+	auto Remove = Packet(16, true);
+	Remove->BlockGridDraws = std::make_shared<const RenderBlockGridDraws>();
+	Remove->MeshRemoves = {{Fine}, {Reduced}}; Remove->TextureRemoves.push_back({Texture});
+	const auto Empty = Compare("retired", Remove, false);
+	auto EmptyPacket = std::make_shared<RenderPublication>();
+	EmptyPacket->Id = 1; EmptyPacket->FullResync = true; EmptyPacket->EnvironmentChanged = true;
+	EmptyPacket->Frame = Configuration(16, true);
+	EditorViewportRenderer EmptyRenderer(Size, Size);
+	if (Empty.RgbPixels != EmptyRenderer.Capture(EmptyPacket).RgbPixels || Empty.RgbPixels == Far.RgbPixels)
+		throw std::runtime_error("Retired BlockGrid geometry still contributes pixels or fixture was empty");
+	const auto Retired = EditorViewportRendererTestAccess::Metrics(Candidate);
+	if (Retired.MaterialViewBytes || Retired.MaterialSourceBytes) throw std::runtime_error("Retired grid material resources remain charged");
+	std::cout << "[Render:BlockGridLOD] GPU revision guards and resource retirement passed\n";
 }
 
 constexpr std::uint32_t ORDER_WIDTH = 640;
@@ -561,6 +834,50 @@ void CheckSceneEnvelopePixels(const std::filesystem::path &Output) {
 		<< " rebuilds=" << Rejected.EnvelopeRebuilds << " culled=" << Rejected.CameraCulledObjects << '\n';
 }
 
+void CheckLogicalTexturedInstancing(const std::filesystem::path &Output) {
+	EditorViewportRenderer Candidate(ORDER_WIDTH,ORDER_HEIGHT,true,true,false,true);
+	EditorViewportRenderer Reference(ORDER_WIDTH,ORDER_HEIGHT);
+	SDLRenderer Metrics({ORDER_WIDTH,ORDER_HEIGHT},{.Offscreen=true,.WaitForGpuCompletion=true,.DebugDevice=false,
+		.EnableInstancing=true,.UseContiguousInstancing=true});
+	RenderPublicationId Id=1;
+	const auto Scene=[&](bool Masked,bool Mixed,bool Coplanar,bool Physical) {
+		auto P=MakeInstanceScene(Id++,glm::translate(glm::mat4(1),glm::vec3(-.55f,0,0)),
+			glm::translate(glm::mat4(1),glm::vec3(Coplanar?-.55f:.55f,0,0)));
+		auto Vertices=std::make_shared<std::vector<RenderVertex>>(*P.MeshCreates.front().Vertices);
+		for(std::size_t I=0;I<Vertices->size();++I){(*Vertices)[I].Position*=40.f;(*Vertices)[I].TextureCoordinate={float(I==1||I==2),float(I>=2)};}
+		P.MeshCreates.front().Vertices=Vertices;P.MeshCreates.front().Bounds={{-.4f,-.4f,0},{.4f,.4f,0}};
+		P.MeshCreates.front().Mesh={100,1,RenderMeshDomain::BlockGrid};
+		RenderMaterialState M;M.ShadingModel=Physical?RenderShadingModel::MetallicRoughness:RenderShadingModel::Legacy;M.DoubleSided=true;
+		M.OpacityMode=Masked?RenderOpacityMode::Masked:RenderOpacityMode::Opaque;M.BaseColorFactor={.8f,.9f,.7f,1};
+		M.BaseColorTexture=RenderTextureIdentity{10,1};M.NormalTexture=RenderTextureIdentity{11,1};
+		M.MetallicRoughnessTexture=RenderTextureIdentity{12,1};M.EmissiveTexture=RenderTextureIdentity{13,1};M.OcclusionTexture=RenderTextureIdentity{14,1};
+		if(!Physical){M.NormalTexture.reset();M.MetallicRoughnessTexture.reset();M.EmissiveTexture.reset();M.OcclusionTexture.reset();}
+		M.EmissiveFactor={.1f,.05f,.03f};M.WorldTextureScale=0;
+		const std::array<std::array<std::uint8_t,4>,5> Colors{{{70,190,40,255},{128,128,255,255},{255,180,0,255},{40,60,80,255},{190,190,190,255}}};
+		for(unsigned Slot=0;Slot<5;++Slot){
+			auto Pixels=std::make_shared<std::vector<std::uint8_t>>();
+			for(unsigned I=0;I<4;++I){auto C=Colors[Slot];if(Slot==0&&I==0)C[3]=0;Pixels->insert(Pixels->end(),C.begin(),C.end());}
+			P.TextureCreates.push_back({{10+Slot,1},1,2,2,RenderTextureFormat::Rgba8Unorm,Pixels});
+		}
+		auto Draws=std::make_shared<RenderTerrainDraws>();
+		for(unsigned I=0;I<P.Creates.size();++I){auto D=P.Creates[I];D.Item.Object={20,1};D.Mesh=P.MeshCreates.front().Mesh;D.LogicalInstance=I+1;D.Material=M;
+			auto Ranges=std::make_shared<std::vector<RenderPrimitiveMaterialState>>(std::initializer_list<RenderPrimitiveMaterialState>{{0,3,M},{3,3,M}});
+			if(Mixed)(*Ranges)[1].Material.BaseColorFactor.x=.2f;D.Primitives=Ranges;Draws->push_back(D);}
+		P.Creates.clear();P.BlockGridDraws=Draws;P.Frame.Environment.SunIntensity=1;return P;
+	};
+	for(bool Physical:{false,true})for(bool Masked:{false,true})for(bool Mixed:{false,true})for(bool Coplanar:{false,true}){
+		auto P=std::make_shared<const RenderPublication>(Scene(Masked,Mixed,Coplanar,Physical));
+		const auto Actual=Candidate.Capture(P),Expected=Reference.Capture(P);
+		const auto Name=std::format("logical-{}-{}-{}-{}",Physical,Masked,Mixed,Coplanar);
+		if(!Output.empty()){WriteFrame(Output/(Name+"-instanced.ppm"),Actual);WriteFrame(Output/(Name+"-ordinary.ppm"),Expected);}
+		if(Actual.RgbPixels!=Expected.RgbPixels)throw std::runtime_error("Textured logical instancing changed pixels: "+Name);
+		const auto Before=Metrics.GetMetrics();Metrics.Draw(P);const auto After=Metrics.GetMetrics();
+		const auto Batches=After.InstancedDrawCalls-Before.InstancedDrawCalls;
+		if(Metrics.GetDriverName()=="vulkan"&&Batches!=unsigned(!Mixed))throw std::runtime_error("Logical textured fixture missed expected batching/fallback: "+Name);
+		std::cout<<"[Render:LogicalInstances] "<<Name<<" pixel-identical batches="<<Batches<<'\n';
+	}
+}
+
 void CheckContiguousInstancing(const std::filesystem::path &Output) {
 	EditorViewportRenderer Candidate(ORDER_WIDTH, ORDER_HEIGHT, true, true, false, true);
 	EditorViewportRenderer Reference(ORDER_WIDTH, ORDER_HEIGHT);
@@ -668,8 +985,10 @@ int main(int Argc, char **Argv) {
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 #endif
 	try {
+		bool LogicalInstances=false;
 		bool Observe = false, Extended = false, OpaqueOrdering = false, InstancingOrdering = false,
-			SceneEnvelopePixels = false, ContiguousInstancing = false, PrimitiveInstancing = false;
+			SceneEnvelopePixels = false, ContiguousInstancing = false, PrimitiveInstancing = false, TransparentContribution = false,
+			FogHorizon = false, BlockGridLod = false;
 		float Near = .1f, Far = 100000;
 		std::string Projection = "production";
 		std::filesystem::path Output;
@@ -681,7 +1000,11 @@ int main(int Argc, char **Argv) {
 			else if (Argument == "--instancing-ordering") InstancingOrdering = true;
 			else if (Argument == "--scene-envelope-pixels") SceneEnvelopePixels = true;
 			else if (Argument == "--contiguous-instancing") ContiguousInstancing = true;
+			else if (Argument == "--logical-instances") LogicalInstances=true;
 			else if (Argument == "--primitive-instancing") PrimitiveInstancing = true;
+			else if (Argument == "--transparent-contribution") TransparentContribution = true;
+			else if (Argument == "--fog-horizon") FogHorizon = true;
+			else if (Argument == "--blockgrid-lod") BlockGridLod = true;
 			else if (Argument.starts_with("--near=")) Near = std::stof(Argument.substr(7));
 			else if (Argument.starts_with("--far=")) Far = std::stof(Argument.substr(6));
 			else if (Argument.starts_with("--projection=")) Projection = Argument.substr(13);
@@ -690,6 +1013,10 @@ int main(int Argc, char **Argv) {
 		}
 		if (!Output.empty()) std::filesystem::create_directories(Output);
 		CheckPrimitivePositionBounds();
+		if (FogHorizon) { CheckFogHorizon(); return 0; }
+		if (BlockGridLod) { CheckBlockGridLod(Output); return 0; }
+		if (TransparentContribution) { CheckTransparentCameraContribution(); return 0; }
+		if (LogicalInstances) {CheckLogicalTexturedInstancing(Output);return 0;}
 		if (PrimitiveInstancing) {
 			CheckPrimitivePartInstancing();
 			return 0;

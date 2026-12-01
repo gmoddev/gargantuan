@@ -431,6 +431,18 @@ namespace gargantuan {
 		}
 	}
 
+	void PlaySession::PollSourcePreparation() {
+		if (State != PlaySessionState::Running || IsRootDebugPaused()) return;
+		if (Application) {
+			const auto *Menu = Application->Presentation.get();
+			if (Application->Child && Menu && !Menu->Sessions.IsPaused() && !Menu->Sessions.IsLeaving())
+				Application->Child->PollSourcePreparation();
+			return;
+		}
+		if (RuntimeEngine && (!DebugClock || !DebugClock->IsHeld(SimulationTimeline::Hold::Gameplay)))
+			RuntimeEngine->PollSourcePreparation();
+	}
+
 	void PlaySession::QueuePublication(RenderPublicationPtr Publication) {
 		if (Publication) {
 			if (AwaitingRenderFullResync && !Publication->FullResync) {
@@ -448,11 +460,19 @@ namespace gargantuan {
 		if (Application && State == PlaySessionState::Running) {
 			auto &App = *Application;
 			if (auto *Menu = App.Presentation.get()) {
+				const auto *Key=std::get_if<KeyEvent>(&Event);
+				const bool GameplayFirst=Key && Key->Logical==LogicalKey::Escape && App.Child &&
+					Menu->GameplayInputEnabled && !Menu->Sessions.IsPaused() && !Menu->Sessions.IsLeaving();
+				if(GameplayFirst) {
+					const auto Result=App.Child->ProcessEvent(Event);
+					if(Result.Consumed || Result.Command) return Result;
+				}
 				const bool Consumed = Menu->ProcessEvent(Event, App.Displayed);
 				auto TextInput = Menu->Gui.SynchronizeTextInput();
 				if (Consumed || TextInput || !Menu->GameplayInputEnabled ||
 					Menu->Sessions.IsPaused() || Menu->Sessions.IsLeaving())
 					return {Consumed || TextInput.has_value(), std::move(TextInput)};
+				if(GameplayFirst) return {};
 			}
 			return App.Child ? App.Child->ProcessEvent(Event) : HostEventResult{};
 		}

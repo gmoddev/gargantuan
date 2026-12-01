@@ -20,7 +20,7 @@ return c({
 		SubmitMoveIntent = {
 			description = "Submits bounded semantic movement intent for the trusted local Character.",
 			asLuau = true,
-			luauSignature = "(self: CharacterControlService, MoveIntent: Vector2, FacingYawRadians: number, JumpRequested: boolean) -> boolean",
+			luauSignature = "(self: CharacterControlService, MoveIntent: Vector2, FacingYawRadians: number, JumpRequested: boolean, VerticalIntent: number?, MovementMode: number?) -> boolean",
 		},
 		SubmitPossessionIntent = {
 			description = "Submits one bounded movement intent for the local Player's current possessed entity.",
@@ -45,7 +45,7 @@ return c({
 		SetMovementPolicy = {
 			description = "Installs the runtime-local command-to-motion policy used by authority or prediction.",
 			asLuau = true,
-			luauSignature = "(self: CharacterControlService, Callback: (Character, number, Vector2, number, boolean) -> (Vector3, Vector3, number)) -> ()",
+			luauSignature = "(self: CharacterControlService, Callback: (Character, number, Vector2, number, boolean, number, number) -> (Vector3, Vector3, number)) -> ()",
 		},
 		SetActionPolicy = {
 			description = "Installs server gameplay admission policy for registered semantic actions.",

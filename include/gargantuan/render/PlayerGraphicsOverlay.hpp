@@ -12,6 +12,9 @@ namespace gargantuan {
 	class PlayerGraphicsOverlay final {
 	  public:
 		bool Apply(RenderFrameState &Frame, const PlayerGraphicsSettings &Settings) {
+			auto &Fog=Frame.Environment.Fog;
+			if(Settings.Fog=="Off") { Fog.Enabled=false; Fog.SkyEnabled=false; }
+			else if(Settings.Fog=="Light" && Fog.Enabled) { Fog.Start*=2; Fog.End*=2; }
 			auto &Camera = Frame.Camera;
 			if (Settings.RenderDistance > 0 && Settings.RenderDistance < Camera.FarPlane) {
 				const auto Far = std::max(std::nextafter(Camera.NearPlane, std::numeric_limits<float>::infinity()), static_cast<float>(Settings.RenderDistance));
@@ -26,6 +29,15 @@ namespace gargantuan {
 					Camera.ViewProjectionMatrix = Camera.ProjectionMatrix * Camera.ViewMatrix;
 				}
 			}
+			if (Fog.Enabled && std::isfinite(Frame.VisualDistanceLimit) && Frame.VisualDistanceLimit > 0 && std::isfinite(Camera.FarPlane)) {
+				const auto Distance = std::min(Frame.VisualDistanceLimit, double(Camera.FarPlane));
+				const auto Scale = float(Distance / Frame.VisualDistanceLimit);
+				Fog.Start *= Scale; Fog.End *= Scale;
+				Fog.End = std::min(Fog.End, float(Distance * .95));
+				Fog.Start = std::min(Fog.Start, Fog.End * (Settings.Fog == "Light" ? .9f : .7f));
+			}
+			const bool FogChanged=!LastFog || *LastFog!=Fog;
+			LastFog=Fog;
 			const auto Quality = GetEffectivePlayerShadowQuality(Settings);
 			auto &Shadows = Frame.Environment.DirectionalShadows;
 			if (Quality == "Low" || Quality == "Medium" || Quality == "High") {
@@ -47,13 +59,14 @@ namespace gargantuan {
 				}
 			}
 			Frame.Environment.LocalLights = EffectiveLights;
-			const bool Changed = !LastShadows || *LastShadows != Shadows || PreviousEffectiveLights != EffectiveLights;
+			const bool Changed = FogChanged || !LastShadows || *LastShadows != Shadows || PreviousEffectiveLights != EffectiveLights;
 			LastShadows = Shadows; PreviousEffectiveLights = EffectiveLights;
 			return Changed;
 		}
 	  private:
 		std::shared_ptr<const std::vector<RenderLocalLightState>> LastLights, EffectiveLights, PreviousEffectiveLights;
 		std::optional<RenderDirectionalShadowSettings> LastShadows;
+		std::optional<RenderFogState> LastFog;
 		unsigned LastBudget = 0;
 		bool LastLocalShadows = true;
 	};

@@ -115,7 +115,7 @@
       "Name": "ApplicationService",
       "Kind": "Service",
       "Source": "assets/services/ApplicationService.luau",
-      "SourceSha256": "892d0ad79bf2c28ec36f9829d7a63d83cf3c17a38b8ed56140ca76fe8dd8735c",
+      "SourceSha256": "2ecba9ed3bb17097d490629aff4d09d9d51e4786ea578a739c8bc69385361b36",
       "Description": "Controls the enclosing standalone application.",
       "Extends": "Instance",
       "Abstract": false,
@@ -155,13 +155,13 @@
           "Name": "GetPlayerSettings",
           "AsLuau": true,
           "Description": "Returns effective native window settings, profile audio controls, frame cap and previous host opportunity timings. GPU work is not inferred from CPU clocks.",
-          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}, Timing: {FrameIntervalNanoseconds: number, CpuWorkNanoseconds: number, SimulationNanoseconds: number, PresentationWaitNanoseconds: number, PacingWaitNanoseconds: number, SimulationSteps: number, GpuMeasurementAvailable: boolean}} | {Ok: false, Code: string, Message: string}"
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}, Timing: {FrameIntervalNanoseconds: number, CpuWorkNanoseconds: number, SimulationNanoseconds: number, PresentationWaitNanoseconds: number, PacingWaitNanoseconds: number, SimulationSteps: number, GpuMeasurementAvailable: boolean}} | {Ok: false, Code: string, Message: string}"
         },
         {
           "Name": "GetPlayerSettingsCapabilities",
           "AsLuau": true,
           "Description": "Returns native display and presentation capabilities and bounded display information for the local application.",
-          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {Available: boolean, Windowed: boolean, Borderless: boolean, Exclusive: boolean, VSync: boolean, Immediate: boolean, Mailbox: boolean, ShadowQuality: boolean, RenderDistance: boolean, RenderQuality: boolean, Displays: {{Id: number, Name: string, Width: number, Height: number, RefreshRate: number}}}} | {Ok: false, Code: string, Message: string}"
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {Available: boolean, Windowed: boolean, Borderless: boolean, Exclusive: boolean, VSync: boolean, Immediate: boolean, Mailbox: boolean, ShadowQuality: boolean, RenderDistance: boolean, RenderQuality: boolean, Antialiasing: boolean, Fog: boolean, Displays: {{Id: number, Name: string, Width: number, Height: number, RefreshRate: number}}}} | {Ok: false, Code: string, Message: string}"
         },
         {
           "Name": "GetPreferences",
@@ -218,7 +218,7 @@
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
           "Description": "Applies bounded local player options. Unknown or unsupported options fail explicitly. Effective state is returned even after a partial native platform failure; Pending reports asynchronous window transitions. Persist accepted preferences through the application preference store.",
-          "LuauSignature": "(self: ApplicationService, Options: {WindowMode: (\"Windowed\" | \"Borderless\" | \"Exclusive\")?, Width: number?, Height: number?, DisplayId: number?, PresentationMode: (\"VSync\" | \"Immediate\" | \"Mailbox\")?, FrameRateLimit: number?, MasterVolume: number?, MenuMusicVolume: number?, GameplayMusicVolume: number?, EffectsVolume: number?, RenderQuality: (\"Low\" | \"Medium\" | \"High\")?, ShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\")?, RenderDistance: number?}) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}} | {Ok: false, Code: string, Message: string, Effective: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number}?}"
+          "LuauSignature": "(self: ApplicationService, Options: {WindowMode: (\"Windowed\" | \"Borderless\" | \"Exclusive\")?, Width: number?, Height: number?, DisplayId: number?, PresentationMode: (\"VSync\" | \"Immediate\" | \"Mailbox\")?, FrameRateLimit: number?, MasterVolume: number?, MenuMusicVolume: number?, GameplayMusicVolume: number?, EffectsVolume: number?, RenderQuality: (\"Low\" | \"Medium\" | \"High\")?, ShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\")?, RenderDistance: number?, Antialiasing: (\"Off\" | \"FXAA\")?, Fog: (\"Authored\" | \"Light\" | \"Off\")?}) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}} | {Ok: false, Code: string, Message: string, Effective: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}?}"
         },
         {
           "Name": "SetPreferences",
@@ -784,7 +784,7 @@
       "Name": "BlockGrid",
       "Kind": "Class",
       "Source": "assets/classes/BlockGrid.luau",
-      "SourceSha256": "75fe2253f2a65a80d3e76d55a46e7322d99af198c2dc9ef68b2808c6a4149133",
+      "SourceSha256": "c072c68e90903f7a9e100a08927e84050018a33f729af462f3e6d2c208ef63db",
       "Description": "A discrete construction grid with native, automatically partitioned cells.",
       "Extends": "Instance",
       "Abstract": false,
@@ -905,6 +905,20 @@
           "RequiredCapability": "MutateDataModel"
         },
         {
+          "Name": "CompleteVisualRequest",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Token: string, Result: {Features: {{Min: Vector3, MaxExclusive: Vector3, Definition: string?, Orientation: { Up: string, Front: string }?, Clear: boolean?}}, Bindings: {[string]: string}, More: boolean?}) -> (boolean, string?)",
+          "Description": "'Completes a versioned logical visual tile with at most4096 ordered fill/clear boxes per batch. More continues atomically without publishing an incomplete recipe. Stale results are rejected.'",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "ConfigureVisualSource",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Configuration: {Kind: \"Authored\" | \"Procedural\", Version: string, Seed: string?, Configuration: string?, SourceGrid: BlockGrid?, MinY: number?, MaxExclusiveY: number?}) -> ()",
+          "Description": "'Binds a render-only source. Optional paired cell-space Y bounds permit bounded finer scenery tiles. Authored captures SourceGrid; procedural uses requests. Offline server only.'",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
           "Name": "DefineBlock",
           "AsLuau": true,
           "LuauSignature": "(self: BlockGrid, Key: string, Spec: { Shape: (\"Cube\" | \"Slab\" | \"Wedge\" | \"Stairs\" | \"Mesh\")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: (\"Shape\" | \"None\" | \"Asset\")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }) -> string",
@@ -923,6 +937,13 @@
           "AsLuau": true,
           "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Expected: string) -> BlockGrid",
           "Description": "Transfers up to 4096 cells into a new static sibling and preserves world positions and channel values.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "FailVisualRequest",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Token: string) -> boolean",
+          "Description": "'Marks only the current logical scenery request failed; missing content never becomes air.'",
           "RequiredCapability": "MutateDataModel"
         },
         {
@@ -989,6 +1010,27 @@
           "RequiredCapability": "ReadDataModel"
         },
         {
+          "Name": "GetVisualSourceInfo",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid) -> {Configured: boolean, Requested: number, Generating: number, Preparing: number, PreparationBytes: number, GlobalPreparationJobs: number, GlobalPreparationBytes: number, Ready: number, Failed: number, Bytes: number, Visible: number, Revision: number, LastFailure: string, CapacityLimited: boolean, VariantPending: number, VariantPreparing: number, VariantReady: number, VariantBytes: number, ExactFeatures: number, DisplayFeatures: number, RequiredTiles: number, RequiredReady: number, RequiredPending: number, OptionalTiles: number, AuthoredRawFeatures: number, AuthoredExactFeatures: number}",
+          "Description": "'Reports source preparation, retained work, required versus prefetched content and derived recipe counts. Source readiness grants no renderer, physical or query coverage.'",
+          "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "InvalidateVisualRegion",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ()",
+          "Description": "'Withdraws only source tiles intersecting an acknowledged half-open cell-space edit. Unrelated tile identities, callbacks and native preparation remain valid. Offline server only.'",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "InvalidateVisualSource",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid) -> ()",
+          "Description": "'Withdraws derived scenery after an acknowledged logical edit; old source results cannot return.'",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
           "Name": "IsRegionAvailable",
           "AsLuau": true,
           "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> boolean",
@@ -1022,6 +1064,13 @@
           "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Selector: { Definitions: {string}?, Where: { Channel: string, Equals: boolean | number }? }?) -> { Revision: string, Cells: {{ Position: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } } }} }",
           "Description": "Returns matching occupied cells in Z, Y, X order with X varying fastest.",
           "RequiredCapability": "ReadDataModel"
+        },
+        {
+          "Name": "RegisterVisualResident",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Grid: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ()",
+          "Description": "'Registers ready exact near-region coverage including air. Derived boxes are clipped at these native generation-bound bounds.'",
+          "RequiredCapability": "MutateDataModel"
         },
         {
           "Name": "RemoveBlock",
@@ -1063,6 +1112,20 @@
           "AsLuau": true,
           "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Expected: string) -> BlockGrid",
           "Description": "Splits a moving convex grid into two nonempty moving siblings with inherited rigid-body velocities.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "TakeVisualRequest",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid) -> {Token: string, Min: Vector3, MaxExclusive: Vector3, Level: number, Stride: number, Batch: number, Version: string, Seed: string, Configuration: string}?",
+          "Description": "'Takes one bounded logical scenery request from native visual demand. Batch is zero-based. No collision or authoritative cells are admitted.'",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "UnregisterVisualResident",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Grid: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ()",
+          "Description": "'Withdraws one exact near-region association; grid retirement also invalidates every association for its lifetime.'",
           "RequiredCapability": "MutateDataModel"
         },
         {
@@ -1250,7 +1313,7 @@
       "Name": "CharacterControlService",
       "Kind": "Service",
       "Source": "assets/services/CharacterControlService.luau",
-      "SourceSha256": "80e9fd6597f9d83dca389e7802e04339c283b3d2311b1ea885e9a4651cf937a4",
+      "SourceSha256": "1a8ceb87a6e3366564c5eba6aa1e97df3800444c84d513b6f5dda981d90ae261",
       "Description": "A narrow runtime bridge between replaceable Character policy and native network authority.",
       "Extends": "Instance",
       "Abstract": false,
@@ -1294,7 +1357,7 @@
           "Name": "SetMovementPolicy",
           "Description": "Installs the runtime-local command-to-motion policy used by authority or prediction.",
           "AsLuau": true,
-          "LuauSignature": "(self: CharacterControlService, Callback: (Character, number, Vector2, number, boolean) -> (Vector3, Vector3, number)) -> ()"
+          "LuauSignature": "(self: CharacterControlService, Callback: (Character, number, Vector2, number, boolean, number, number) -> (Vector3, Vector3, number)) -> ()"
         },
         {
           "Name": "SetPredictionEnabled",
@@ -1306,7 +1369,7 @@
           "Name": "SubmitMoveIntent",
           "Description": "Submits bounded semantic movement intent for the trusted local Character.",
           "AsLuau": true,
-          "LuauSignature": "(self: CharacterControlService, MoveIntent: Vector2, FacingYawRadians: number, JumpRequested: boolean) -> boolean"
+          "LuauSignature": "(self: CharacterControlService, MoveIntent: Vector2, FacingYawRadians: number, JumpRequested: boolean, VerticalIntent: number?, MovementMode: number?) -> boolean"
         },
         {
           "Name": "SubmitPossessionIntent",
@@ -3151,7 +3214,7 @@
       "Name": "Lighting",
       "Kind": "Service",
       "Source": "assets/services/Lighting.luau",
-      "SourceSha256": "15acaa8d7df947f6fe1db32b3e70c87619c27d6916f8b7da848e1829c2869c94",
+      "SourceSha256": "75c85ebc542fff9a13fec6b34d3326fc1264975338d0ecb69a7a90bd8905a74f",
       "Description": "Owns the authored global environment and lighting semantics for one DataModel.",
       "Extends": "Instance",
       "Abstract": false,
@@ -3269,6 +3332,25 @@
           "Replicated": true,
           "Category": "Fog",
           "Range": "{ minimum = 0, maximum = 100000 }"
+        },
+        {
+          "Name": "FogHorizonAngle",
+          "Description": "Angular width in degrees above the horizon over which sky fog smoothly fades out. The lower hemisphere fully approaches FogColor.",
+          "Type": "t.Float",
+          "Unmodified": "12.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fog",
+          "Range": "{ minimum = 1, maximum = 45 }"
+        },
+        {
+          "Name": "FogSkyEnabled",
+          "Description": "Blends the background at and below the horizon into FogColor when fog is enabled. Does not change terrain availability or collision.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fog"
         },
         {
           "Name": "FogStart",
@@ -5158,7 +5240,7 @@
       "Name": "Terrain",
       "Kind": "Class",
       "Source": "assets/classes/Terrain.luau",
-      "SourceSha256": "2c55b832b44d7fd169e6ca01764c7ce094c9696a1c4cc3b2fd86b0f816c1028a",
+      "SourceSha256": "77f97b39e67266b6d9bd7393c79c066a479ad73fc7af42b414600f69b6c6a94c",
       "Description": "The protected volumetric terrain of the Workspace.",
       "Extends": "Instance",
       "Abstract": true,
@@ -5177,10 +5259,31 @@
         },
         {
           "Name": "ClearRegion",
-          "Description": "Admits the replacement of a bounded lattice region with air.",
+          "Description": "Admits a semantic replacement of a bounded lattice region with canonical air. This changes world contents; it is not a nondestructive unload. Collision-ready completion retires replaced collision, while boundary version metadata and immutable render consumers may outlive the edit. GetResourceInfo reports local accounting.",
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
           "LuauSignature": "(self: Terrain, Min: Vector3, MaxExclusive: Vector3) -> string"
+        },
+        {
+          "Name": "CompleteSourceRequest",
+          "Description": "Copies a bounded packed result for native validation and preparation. Acceptance is not collision readiness. Stale, canceled, foreign-execution and oversized results are rejected. Observe readiness through the existing collision-area request.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Token: string, Samples: buffer) -> (boolean, string?)"
+        },
+        {
+          "Name": "ConfigureSource",
+          "Description": "Configures one authoritative offline logical source with separate automatic demand policy. Authored captures the current small warm Field; larger authored maps use offline export-authored-source. Procedural requires an empty Field and a server Luau request loop. Requires a configured host key/value provider; provider acknowledgements do not upgrade an explicitly disposable provider to disk durability. Slot is unique across the world; incompatible saved bindings are rejected. ClearRegion remains a semantic edit.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Configuration: { Kind: string, Slot: string, Version: string, Seed: string?, Configuration: string?, AutomaticDemand: boolean? }) -> ()"
+        },
+        {
+          "Name": "FailSourceRequest",
+          "Description": "Marks this execution's pending request failed, never successful air. Read, query and movement coverage remains closed.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Token: string) -> boolean"
         },
         {
           "Name": "FillBall",
@@ -5209,6 +5312,24 @@
           "LuauSignature": "(self: Terrain) -> { SampleSpacing: number?, Revision: string?, FieldAvailable: boolean, EditingAvailable: boolean, MaximumSampleCoordinate: number, MaximumRegionSamples: number }"
         },
         {
+          "Name": "GetResourceInfo",
+          "Description": "Returns a read-only local Terrain accounting snapshot and actual admission ceilings. Prepared bytes count completed worker results only; retained version entries are live boundary metadata, not pending reclamation. Render bytes are renderer-neutral admission bytes, not GPU memory or process memory. Network clients receive availability flags only.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain) -> { FieldAvailable: boolean, RuntimeAvailable: boolean, GpuRetirementObserved: boolean, FieldBytes: number?, FieldEntries: number?, FieldPages: number?, MaximumFieldBytes: number?, MaximumFieldEntries: number?, ActiveChunks: number?, PendingEdits: number?, PreparedEdits: number?, PreparedFieldBytes: number?, PreparedGeometryBytes: number?, ResidentGeometryBytes: number?, RetainedVersionEntries: number?, ReclaimableFieldEntries: number?, MaximumActiveChunks: number?, MaximumPendingEdits: number?, MaximumPreparedFieldBytesPerEdit: number?, MaximumPreparedGeometryBytesPerEdit: number?, MaximumResidentGeometryBytes: number?, RenderBytes: number?, RenderChunks: number?, MaximumRenderBytes: number?, MaximumRenderChunks: number?, CollisionChunks: number?, MaximumCollisionChunks: number?, UnretiredCollisionChunks: number?, CollisionHealthy: boolean? }"
+        },
+        {
+          "Name": "GetSourceInfo",
+          "Description": "Returns local source availability, logical and durable revisions, bounded provider state and failure counters. Activity never increments logical Revision. Dirty or uncertain overrides retain eviction demand; durability failure is distinct from collision readiness. Network clients receive SourceAvailable false.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain) -> { SourceAvailable: boolean, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, VisualTargets: number?, VisualLeaves: number?, VisualReady: number?, VisualBytes: number?, VisualJobs: number?, VisualEmptyTargets: number?, VisualEffectiveDistance: number?, VisualPublications: number?, VisualRetirements: number?, VisualStaleResults: number?, VisualFailures: number?, AggregateSourcePreparationBytes: number?, VisualCapacityLimited: boolean?, VisualPreparationUnsupported: boolean?, VisualConfigured: boolean?, VisualAvailable: boolean?, VisualHierarchical: boolean?, VisualCollarUnavailable: boolean?, VisualCollarTargets: number?, VisualCollarReady: number?, VisualProofTerminals: number?, VisualProofBytes: number?, VisualCoveredTiles: number?, VisualCoverageRoots: number?, VisualCoveredRoots: number? }"
+        },
+        {
+          "Name": "IsAreaReady",
+          "Description": "Returns whether a finite world-space axis-aligned area has installed source content and dependency coverage. Unknown, failed and nonresident source contents return false. Fully resident offline Terrain preserves its existing complete-content behavior. This is Terrain coverage only; use RequestCollisionArea for a combined Terrain/BlockGrid collision proof.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain, Minimum: Vector3, Maximum: Vector3) -> boolean"
+        },
+        {
           "Name": "PaintBall",
           "Description": "Admits an asynchronous material brush and returns a ticket.",
           "AsLuau": true,
@@ -5229,11 +5350,25 @@
           "LuauSignature": "(self: Terrain, Center: Vector3, Radius: number) -> string"
         },
         {
+          "Name": "RetrySourceFailures",
+          "Description": "Explicitly retries currently demanded source failures with fresh activity tokens. Does not overwrite or retry uncertain durable writes.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain) -> number"
+        },
+        {
           "Name": "SmoothRegion",
           "Description": "Admits one bounded signed-field smoothing pass at the given strength.",
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
           "LuauSignature": "(self: Terrain, Min: Vector3, MaxExclusive: Vector3, Strength: number) -> string"
+        },
+        {
+          "Name": "TakeSourceRequest",
+          "Description": "Claims one bounded procedural request for this server Script execution. Generate on the normal Luau thread and complete before the 30-second deadline. Nil means backpressure or no work. Result coordinates are half-open lattice samples, X fastest, six bytes per sample as WriteRegion. No worker executes creator Luau.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain) -> { Token: string, Min: Vector3, MaxExclusive: Vector3, Version: string, Seed: string, Configuration: string }?"
         },
         {
           "Name": "WriteRegion",
@@ -5925,7 +6060,7 @@
       "Name": "WorldRoot",
       "Kind": "Class",
       "Source": "assets/classes/WorldRoot.luau",
-      "SourceSha256": "8e246ff69adc3571b5a9fc55955dbf59cfa7004c616373ff4e329b64989a8383",
+      "SourceSha256": "6042ff16c92be9dbb85b778b5ee1d299fab48d12bd6df5ab40ee423cf2738eb6",
       "Description": "Abstract class for a physical 3D world.",
       "Extends": "Instance",
       "Abstract": true,
@@ -5953,6 +6088,12 @@
           "Description": "Sweeps a capsule along Direction. Height includes both caps; the local axis is Y.",
           "AsLuau": true,
           "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+        },
+        {
+          "Name": "ConfigureVisuals",
+          "Description": "Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-128MiB and prepared1-32MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.",
+          "AsLuau": true,
+          "LuauSignature": "(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()"
         },
         {
           "Name": "GetDeformableInfo",
@@ -6391,6 +6532,35 @@
       ]
     },
     {
+      "Path": "include/gargantuan/blockgrid/VisualAggregation.hpp",
+      "Types": [
+        "VisualAggregationOptions",
+        "VisualAggregationResult"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/VisualRecipe.hpp",
+      "Types": []
+    },
+    {
+      "Path": "include/gargantuan/blockgrid/VisualSource.hpp",
+      "Types": [
+        "Life",
+        "Record",
+        "VisualFeature",
+        "VisualProtectedBox",
+        "VisualSource",
+        "VisualSourceConfiguration",
+        "VisualSourceInfo",
+        "VisualSourcePlan",
+        "VisualSourceRequest",
+        "VisualSourceResult",
+        "VisualSourceTile",
+        "VisualVariantView",
+        "Work"
+      ]
+    },
+    {
       "Path": "include/gargantuan/classes/Animator.hpp",
       "Types": [
         "AnimationRuntime",
@@ -6423,7 +6593,11 @@
         "AssetService",
         "BlockGrid",
         "BlockGridTransferStamp",
-        "MutationGateway"
+        "BlockGridVisualSourceCommand",
+        "MutationGateway",
+        "RenderCameraInput",
+        "VisualResident",
+        "VisualTileKey"
       ]
     },
     {
@@ -6757,6 +6931,8 @@
       "Path": "include/gargantuan/classes/Terrain.hpp",
       "Types": [
         "Field",
+        "RegionSource",
+        "SourceDurability",
         "Terrain",
         "Workspace",
         "WorldRoot"
@@ -6838,10 +7014,15 @@
         "GridCollisionInfo",
         "LocalLight",
         "OverlapResult",
+        "PersistenceRuntime",
         "PhysicsStage",
         "ReflectionProbe",
+        "RegionSource",
         "RenderCameraInput",
         "RenderState",
+        "SourceConfiguration",
+        "SourceResidency",
+        "SourceVisualInfo",
         "Terrain",
         "TerrainMaterialPalette",
         "TerrainMutation",
@@ -7044,6 +7225,7 @@
         "EditorViewportFrame",
         "EditorViewportPick",
         "EditorViewportRenderer",
+        "EditorViewportVisualDiagnostics",
         "SDLRendererMetrics",
         "WorldRoot"
       ]
@@ -7792,6 +7974,7 @@
         "PersistenceHandle",
         "PersistenceResultBudget",
         "PersistenceRuntime",
+        "PersistenceWriteSource",
         "Script",
         "State"
       ]
@@ -7801,6 +7984,14 @@
       "Types": [
         "IPhysicsBackend",
         "PhysicsWorld"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/physics/PhysicsMeshPreparation.hpp",
+      "Types": [
+        "PhysicsMeshAdoption",
+        "PhysicsMeshPreparation",
+        "PhysicsMeshPreparationSize"
       ]
     },
     {
@@ -8069,10 +8260,14 @@
         "AttachmentMesh",
         "Camera",
         "DataModel",
+        "LogicalDependencies",
+        "LogicalReuseState",
         "Page",
         "PublishedAssetMesh",
         "PublishedDeformable",
         "PublishedGrid",
+        "PublishedLogicalDescriptor",
+        "PublishedLogicalTile",
         "PublishedSky",
         "PublishedTexture",
         "RenderCameraInput",
@@ -8080,6 +8275,7 @@
         "RenderPublisher",
         "RenderPublisherProfile",
         "SemanticSpatialResolver",
+        "Source",
         "ViewportFrame",
         "VisualDependency",
         "WorldRoot"
@@ -8107,6 +8303,9 @@
         "RenderAnimationSkinningMode",
         "RenderBounds",
         "RenderFrameState",
+        "RenderGeometryVariant",
+        "RenderLogicalBlockGridCoverage",
+        "RenderLogicalBlockGridSourceCoverage",
         "RenderMaterialState",
         "RenderMaterialTextureSlot",
         "RenderMeshCreate",
@@ -8126,6 +8325,10 @@
         "RenderSkeletonIdentity",
         "RenderSkinInfluence",
         "RenderSkinPalette",
+        "RenderTerrainBlend",
+        "RenderTerrainBlendLayer",
+        "RenderTerrainBlendPalette",
+        "RenderTerrainBlendRange",
         "RenderTextureCreate",
         "RenderTextureFormat",
         "RenderTextureMagFilter",
@@ -8331,7 +8534,11 @@
       "Path": "include/gargantuan/runtime/MutationGateway.hpp",
       "Types": [
         "AddTagCommand",
+        "BlockGridVisualSourceCommand",
         "CancelTerrainEditCommand",
+        "CompleteTerrainSourceCommand",
+        "ConfigureTerrainSourceCommand",
+        "ConfigureWorldVisualsCommand",
         "CreateObjectCommand",
         "DestroyObjectCommand",
         "DuplicateObjectCommand",
@@ -8343,6 +8550,7 @@
         "MutationGateway",
         "MutationResult",
         "MutationStatus",
+        "Operation",
         "PendingMutation",
         "RemoveTagCommand",
         "ReparentObjectCommand",
@@ -8378,8 +8586,14 @@
         "PlayerSettings",
         "PlayerSettingsCapabilities",
         "PlayerSettingsRuntime",
-        "PlayerSimulationCadence"
+        "PlayerSimulationCadence",
+        "PlayerVisualDistanceMode",
+        "PlayerVisualDistanceState"
       ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/PlayerVisualDistance.hpp",
+      "Types": []
     },
     {
       "Path": "include/gargantuan/runtime/ProtocolInput.hpp",
@@ -8519,6 +8733,13 @@
       ]
     },
     {
+      "Path": "include/gargantuan/runtime/VisualTile.hpp",
+      "Types": [
+        "VisualTileKey",
+        "VisualTilePlan"
+      ]
+    },
+    {
       "Path": "include/gargantuan/runtime/WireCodec.hpp",
       "Types": [
         "RuntimeSchemaRegistry",
@@ -8567,6 +8788,12 @@
         "WorldMigrationConfiguration",
         "WorldMigrationPlan",
         "WorldMigrationResult"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/WorldVisualPolicy.hpp",
+      "Types": [
+        "WorldVisualPolicy"
       ]
     },
     {
@@ -8930,12 +9157,24 @@
       ]
     },
     {
+      "Path": "include/gargantuan/terrain/RegionSource.hpp",
+      "Types": [
+        "PreparedSourceOverrides",
+        "RegionSource",
+        "RegionSourceDefinition",
+        "RegionSourceError",
+        "RegionSourceKind",
+        "SourceRegion"
+      ]
+    },
+    {
       "Path": "include/gargantuan/terrain/Surface.hpp",
       "Types": [
         "CollisionSurfaceMesh",
         "CollisionSurfacePolicy",
         "SurfaceInput",
         "SurfaceLimits",
+        "SurfaceMaterialField",
         "SurfaceMesh",
         "SurfacePoint",
         "SurfaceStatus",

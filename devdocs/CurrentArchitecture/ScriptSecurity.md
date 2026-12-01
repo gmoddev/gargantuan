@@ -14,6 +14,11 @@ related_adrs: []
 
 # Script execution domains and capabilities
 
+The large-world candidate adds [isolated buffer computation](ComputeRuntime.md)
+under the [accepted campaign decision](../../docs/adr/IsolatedBufferCompute.md).
+Its worker states receive explicit zero capabilities and no gameplay VM,
+DataModel or native Engine userdata. Native qualification remains pending.
+
 ## Implemented now
 
 Gargantuan represents five script execution contexts: `Core`, `PreRun`,

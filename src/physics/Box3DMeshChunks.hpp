@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -17,6 +18,7 @@
 #include <new>
 #include <span>
 #include <string>
+#include <stop_token>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -65,9 +67,12 @@ namespace gargantuan::physics_detail {
 	// AvailableNativeBytes at once. The caller owns all other world accounting.
 	[[nodiscard]] inline std::expected<Box3DMeshChunkSet, std::string> BuildBox3DMeshChunks(
 		std::span<b3Vec3> Vertices, std::span<std::int32_t> Indices,
-		std::size_t AvailableNativeBytes
+		std::size_t AvailableNativeBytes, std::stop_token Stop = {},
+		std::chrono::steady_clock::time_point Deadline = std::chrono::steady_clock::time_point::max()
 	) {
 		try {
+			const auto Canceled = [&] { return Stop.stop_requested() || std::chrono::steady_clock::now() >= Deadline; };
+			if (Canceled()) return std::unexpected("Mesh preparation canceled");
 			if (Vertices.size() < 3 || Vertices.size() > 262144 || Indices.empty() ||
 				Indices.size() > 1048575 || Indices.size() % 3 != 0)
 				return std::unexpected("Mesh chunk input exceeds geometry limits");
@@ -76,6 +81,7 @@ namespace gargantuan::physics_detail {
 				if (!std::isfinite(Vertex.x) || !std::isfinite(Vertex.y) || !std::isfinite(Vertex.z))
 					return std::unexpected("Mesh chunk input has non-finite vertices");
 			for (std::size_t Triangle = 0; Triangle < TriangleCount; ++Triangle) {
+				if ((Triangle & 255) == 0 && Canceled()) return std::unexpected("Mesh preparation canceled");
 				const auto A = Indices[3 * Triangle], B = Indices[3 * Triangle + 1],
 					C = Indices[3 * Triangle + 2];
 				if (A < 0 || B < 0 || C < 0 || static_cast<std::size_t>(A) >= Vertices.size() ||
@@ -100,6 +106,7 @@ namespace gargantuan::physics_detail {
 			GlobalDefinition.triangleCount = static_cast<int>(TriangleCount);
 			GlobalDefinition.identifyEdges = true;
 			OwnedBox3DMesh Global(b3CreateMesh(&GlobalDefinition, nullptr, 0));
+			if (Canceled()) return std::unexpected("Mesh preparation canceled");
 			if (!Global || Global->byteCount <= 0 ||
 				Global->triangleCount != static_cast<int>(TriangleCount) ||
 				static_cast<std::size_t>(Global->byteCount) > GlobalUpperBound)
@@ -126,6 +133,7 @@ namespace gargantuan::physics_detail {
 			Result.Chunks.reserve(ChunkCount);
 			std::size_t StagingBytes = GlobalBytes;
 			for (std::size_t Base = 0; Base < TriangleCount; Base += MaximumBox3DMeshChunkTriangles) {
+				if (Canceled()) return std::unexpected("Mesh preparation canceled");
 				const auto Count = std::min(MaximumBox3DMeshChunkTriangles, TriangleCount - Base);
 				std::vector<b3Vec3> LocalVertices;
 				std::vector<std::int32_t> LocalIndices;

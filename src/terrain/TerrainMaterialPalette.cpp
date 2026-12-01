@@ -7,8 +7,16 @@
 #include "serialization/JsonCodec.hpp"
 
 #include <cmath>
+#include <bit>
 
 namespace gargantuan::terrain {
+    AssetContentId GetDefaultTerrainMaterialContract() {
+        static const auto Value = [] {
+            constexpr std::string_view Name = "GargantuanTerrainTintSchema1";
+            return AssetContentId::Hash(std::span(reinterpret_cast<const std::uint8_t *>(Name.data()), Name.size()));
+        }();
+        return Value;
+    }
     std::expected<std::shared_ptr<const TerrainMaterialPalette>, EditStatus> TerrainMaterialPalette::Resolve(
         AssetService &Assets, std::span<const TerrainMaterialBinding> Bindings) {
         if (Bindings.size() > MaximumBindings) return std::unexpected(EditStatus::LimitExceeded);
@@ -25,6 +33,15 @@ namespace gargantuan::terrain {
 
             auto Palette = std::make_shared<TerrainMaterialPalette>();
             Palette->Entries.reserve(Ordered.size());
+            std::vector<std::uint8_t> ContractBytes;
+            bool ContractAvailable = true;
+            const auto AddText = [&](const std::string &Text) {
+                ContractBytes.insert(ContractBytes.end(), Text.begin(), Text.end()); ContractBytes.push_back(0);
+            };
+            const auto Add32 = [&](std::uint32_t Value) {
+                for (unsigned Byte = 0; Byte < 4; ++Byte) ContractBytes.push_back(static_cast<std::uint8_t>(Value >> (8 * Byte)));
+            };
+            AddText("GargantuanTerrainMaterialSchema1");
             for (const auto &Binding : Ordered) {
                 const auto Record = Assets.GetAsset(AssetReference::FromAssetId(Binding.Asset).Value);
                 if (!Record || Record->BuiltIn || !Record->Asset || Record->ContentRevision == 0 ||
@@ -35,6 +52,18 @@ namespace gargantuan::terrain {
                 const auto *Source = std::get_if<ImportedMaterial>(Record->Asset.get());
                 if (!Source || Record->Kind != AssetKind::Material || Source->AlphaMode != AssetMaterialAlphaMode::Opaque)
                     return std::unexpected(EditStatus::InvalidInput);
+                Add32(Binding.Id); AddText(Binding.Asset.ToString()); AddText(Record->ContentId.ToString());
+                Add32(std::bit_cast<std::uint32_t>(Binding.TextureScale == 0.f ? 0.f : Binding.TextureScale));
+                auto Dependencies = Record->Dependencies;
+                if (Dependencies.size() > 64) { ContractAvailable = false; Dependencies.clear(); }
+                std::ranges::sort(Dependencies);
+                Dependencies.erase(std::unique(Dependencies.begin(), Dependencies.end()), Dependencies.end());
+                Add32(static_cast<std::uint32_t>(Dependencies.size()));
+                for (const auto Dependency : Dependencies) {
+                    const auto Input = Assets.GetAsset(AssetReference::FromAssetId(Dependency).Value);
+                    if (!Input || !Input->ContentId.IsValid()) ContractAvailable = false;
+                    else { AddText(Dependency.ToString()); AddText(Input->ContentId.ToString()); }
+                }
 
                 // Legacy bindings retain the factor/tint profile. Explicit
                 // TextureScale opts into renderer-owned world projection.
@@ -58,6 +87,7 @@ namespace gargantuan::terrain {
                 Palette->Entries.push_back({Binding.Id, Value, {
                     Channel(Value.BaseColorFactor.r), Channel(Value.BaseColorFactor.g), Channel(Value.BaseColorFactor.b), 255}});
             }
+            if (ContractAvailable) Palette->Contract = AssetContentId::Hash(ContractBytes);
             return Palette;
         } catch (const std::bad_alloc &) {
             return std::unexpected(EditStatus::LimitExceeded);

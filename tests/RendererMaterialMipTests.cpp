@@ -1,4 +1,5 @@
 #include "render/sdl/SDLMaterialMips.hpp"
+#include "render/sdl/SDLVisualUploadBudget.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -54,6 +55,38 @@ namespace {
 		const std::array<std::uint8_t, 3> Truncated{};
 		Check(!BuildMaterialMipPixels(Output, Truncated, *Layout, true), "truncated input must fail before copying bytes");
 	}
+
+	void CheckIncrementalPreparation() {
+		for (const auto Extent : {std::array{512u, 256u}, std::array{513u, 129u}, std::array{1u, 257u}}) {
+			const auto Layout = GetMaterialMipLayout(Extent[0], Extent[1], 8u * 1024 * 1024);
+			Check(Layout.has_value(), "incremental fixture must fit the existing material limit");
+			std::vector<std::uint8_t> Source(Extent[0] * Extent[1] * 4);
+			for (std::size_t Index = 0; Index < Source.size(); ++Index) Source[Index] = static_cast<std::uint8_t>(Index * 31 + Index / 19);
+			for (const auto Srgb : {false, true}) {
+				std::vector<std::uint8_t> Whole(Layout->Bytes), Pieces(Layout->Bytes, 0xcd);
+				Check(BuildMaterialMipPixels(Whole, Source, *Layout, Srgb), "complete reference mip chain must build");
+				std::uint32_t Cursor = 0;
+				while (Cursor < Layout->Bytes / 4) {
+					const auto Count = std::min(137u, Layout->Bytes / 4 - Cursor);
+					Check(BuildMaterialMipPixels(Pieces, Source, *Layout, Srgb, Cursor, Count), "ordered bounded mip work must build");
+					Cursor += Count;
+					Check(std::ranges::equal(std::span(Pieces).subspan((Cursor - Count) * 4, Count * 4),
+						std::span(Whole).subspan((Cursor - Count) * 4, Count * 4)),
+						"each prepared prefix must equal the original filter, including boundaries within rows and mip levels");
+				}
+				Check(Pieces == Whole, "incremental preparation must preserve all original color/data/alpha bytes");
+			}
+		}
+		SDLVisualUploadBudget Budget;
+		Budget.Reset(true);
+		Check(!Budget.Claim(SDLVisualUploadBudget::MaximumBytes + 1), "oversized work must not consume the budget");
+		Check(Budget.Claim(SDLVisualUploadBudget::MaximumBytes, 1, SDLVisualUploadBudget::MaximumMipPixels),
+			"independent byte, resource and CPU texel ceilings may be consumed exactly");
+		Check(!Budget.Claim(1) && !Budget.Claim(0, 0, 1) && Budget.Claim(0, 1) && !Budget.Claim(0, 1),
+			"all consumers must share the same remaining opportunity budget");
+		Budget.Reset(false);
+		Check(Budget.Claim(UINT64_MAX, UINT32_MAX, UINT32_MAX), "ordinary compatibility mode must retain its separate legacy limits");
+	}
 }
 
 int main() {
@@ -61,6 +94,7 @@ int main() {
 		CheckColorAndData();
 		CheckOddExtent();
 		CheckBounds();
+		CheckIncrementalPreparation();
 		std::cout << "[Renderer:MaterialMips] Color, data, alpha, odd extents and allocation limits passed\n";
 		return 0;
 	} catch (const std::exception &Error) {

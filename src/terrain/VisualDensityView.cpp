@@ -56,7 +56,7 @@ namespace gargantuan::terrain {
 
     std::expected<VisualDensityViewReceipt, EditStatus> VisualDensityView::Advance(GridSpec Grid,
         const std::optional<VisualDensityCamera> &Camera, std::span<const VisualDensityInterest> Visible,
-        Revision Publication) {
+        Revision Publication, const WorldVisualPolicy *Policy, std::size_t AggregateAdmissionLimit) {
         G_PROFILE("Terrain::VisualDensityView");
         if (!Grid.IsValid() || Visible.size() > MaximumCandidates || (BoundGrid && *BoundGrid != Grid))
             return std::unexpected(EditStatus::InvalidInput);
@@ -73,13 +73,23 @@ namespace gargantuan::terrain {
         struct ScoredInterest {
             const VisualDensityInterest *Input;
             double Pixels;
+            bool Prefetch{}, Enter{}, Exit{};
         };
         std::array<ScoredInterest, MaximumCandidates> Scores{};
         const auto Before = Render.Capture();
         auto CurrentScores = std::span(Scores).first(Visible.size());
-        for (std::size_t I = 0; I < Visible.size(); ++I)
-            CurrentScores[I] = {&Visible[I], Camera ? GetVisualDensityPixelBound(Grid, Visible[I].Key, *Camera) :
-                std::numeric_limits<double>::infinity()};
+        for (std::size_t I = 0; I < Visible.size(); ++I) {
+            const auto Pixels = Camera ? GetVisualDensityPixelBound(Grid, Visible[I].Key, *Camera) : std::numeric_limits<double>::infinity();
+            const auto Span = ChunkSide * Grid.GetSpacing();
+            const auto Key = Visible[I].Key;
+            const auto Distance = Camera ? Length({(Key.X + .5) * Span - Camera->Position.X,
+                (Key.Y + .5) * Span - Camera->Position.Y, (Key.Z + .5) * Span - Camera->Position.Z}) : 0;
+            const bool DistanceMode = Policy && Policy->Enabled && Policy->TerrainLod;
+            CurrentScores[I] = {&Visible[I], Pixels,
+                DistanceMode ? Camera && Distance >= Policy->LodExitDistance && Distance <= Policy->MaximumDistance : Pixels <= PrefetchPixels,
+                DistanceMode ? Camera && Distance >= Policy->LodEnterDistance && Distance <= Policy->MaximumDistance : Pixels <= EnterPixels,
+                DistanceMode ? !Camera || Distance < Policy->LodExitDistance || Distance > Policy->MaximumDistance : Pixels > ExitPixels};
+        }
         std::ranges::sort(CurrentScores, [](const auto &A, const auto &B) {
             if (A.Pixels != B.Pixels) return A.Pixels < B.Pixels;
             return A.Input->Key < B.Input->Key;
@@ -105,7 +115,7 @@ namespace gargantuan::terrain {
                 } else if (!Camera) {
                     Changes[ChangeCount++] = {Key, Pair.Fine.Resource.Mesh, RenderVisualAction::Evict};
                     Receipt.Restored += Reduced;
-                } else if (Reduced && (Score == CurrentScores.end() || Score->Pixels > ExitPixels)) {
+                } else if (Reduced && (Score == CurrentScores.end() || Score->Exit)) {
                     Changes[ChangeCount++] = {Key, Pair.Fine.Resource.Mesh, RenderVisualAction::Fine};
                     ++Receipt.Restored;
                 } else if (Reduced) {
@@ -118,7 +128,7 @@ namespace gargantuan::terrain {
         std::size_t WorkCount = 0;
         if (Before) {
             for (const auto &Score : CurrentScores) {
-                if (Score.Pixels > PrefetchPixels) break;
+                if (!Score.Prefetch) continue;
                 const auto &Input = *Score.Input;
                 const auto Draw = Before->Chunks.find(Input.Key);
                 if (Draw == Before->Chunks.end()) continue;
@@ -128,10 +138,14 @@ namespace gargantuan::terrain {
                     Work[WorkCount++] = Input;
             }
         }
-        const bool Prepared = Prefetch.Advance(std::span(Work).first(WorkCount));
+        const auto OptionalBudget = Policy ? Policy->GetTerrainResidentGeometryBudget() : 0;
+        const auto CacheBudget = Policy ? std::min(VisualDensityPrefetch::MaximumCachedBytes, OptionalBudget / 2) : VisualDensityPrefetch::MaximumCachedBytes;
+        const bool Prepared = Prefetch.Advance(std::span(Work).first(WorkCount), CacheBudget,
+            Policy ? Policy->GetTerrainPreparedGeometryBudget() : 0);
         if (Before && ChangeCount == 0 && FineCount == 0) {
             for (const auto &Score : CurrentScores) {
-                if (Score.Pixels > EnterPixels || Receipt.Promoted == MaximumPromotions) break;
+                if (Receipt.Promoted == MaximumPromotions) break;
+                if (!Score.Enter) continue;
                 const auto &Input = *Score.Input;
                 const auto Pair = Before->VisualVariants.find(Input.Key);
                 if (Pair == Before->VisualVariants.end() ||
@@ -147,7 +161,8 @@ namespace gargantuan::terrain {
 
         if (Prepared && Before && ChangeCount == 0 && FineCount == 0) {
             auto RemainingSlots = RenderStage::MaximumVisualVariants - Before->VisualVariants.size();
-            auto RemainingBytes = RenderStage::MaximumVisualVariantBytes - Before->VisualVariantBytes;
+            const auto VariantBudget = Policy ? std::min(RenderStage::MaximumVisualVariantBytes, OptionalBudget - CacheBudget) : RenderStage::MaximumVisualVariantBytes;
+            auto RemainingBytes = VariantBudget - std::min(VariantBudget, Before->VisualVariantBytes);
             auto WarmBytes = RenderStage::MaximumWarmBytes;
             for (const auto &Input : std::span(Work).first(WorkCount)) {
                 const auto Reduced = Prefetch.Select(Input.Key, Input.CommittedFine, true);
@@ -161,7 +176,7 @@ namespace gargantuan::terrain {
                     // outside them can release its separate cache charge.
                     for (const auto &[Key, Pair] : Before->VisualVariants) {
                         const auto Score = FindScore(Key);
-                        if ((Score != CurrentScores.end() && Score->Pixels <= PrefetchPixels) ||
+                        if ((Score != CurrentScores.end() && Score->Prefetch) ||
                             Before->Chunks.at(Key).Resource.Mesh != Pair.Fine.Resource.Mesh)
                             continue;
                         Changes[ChangeCount++] = {Key, Pair.Fine.Resource.Mesh, RenderVisualAction::Evict};
@@ -181,7 +196,7 @@ namespace gargantuan::terrain {
         if (ChangeCount || FineCount) {
             auto Changed = std::span(Changes).first(ChangeCount);
             std::ranges::sort(Changed, {}, &RenderVisualChange::Key);
-            auto Candidate = Render.StageVisualDensity(Grid, std::span(FineChanges).first(FineCount), Changed);
+            auto Candidate = Render.StageVisualDensity(Grid, std::span(FineChanges).first(FineCount), Changed, AggregateAdmissionLimit);
             if (!Candidate) return std::unexpected(Candidate.error());
             (*Candidate)->Install(Publication);
             if (!(*Candidate)->IsInstalled()) return std::unexpected(EditStatus::Unavailable);

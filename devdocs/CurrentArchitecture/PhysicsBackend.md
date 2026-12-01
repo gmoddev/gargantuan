@@ -33,6 +33,16 @@ The expansion contracts are [body controls and groups](PhysicsFoundationBodyCont
 Their tests and exact campaign qualification evidence determine platform coverage;
 API presence alone is not a qualification receipt.
 
+Source-backed Terrain additionally has an implementation candidate for
+[bounded detached static mesh preparation](../FutureArchitecture/DetachedCollisionPreparation.md).
+Main reserves aggregate canonical/native/scratch capacity before dispatch to the
+existing Terrain workers. Workers produce immutable native mesh blobs without a
+world pointer; Main revalidates and adopts them into the existing cache before
+the unchanged atomic live-body Stage/Install block. Custom providers default to
+the synchronous path. This is a C++ backend boundary, not a public Luau worker
+facility. Its linked record separates source review from pending native and
+foreground qualification.
+
 ```text
 BasePart / Constraint semantics
         -> WorldRoot coordination and safe points

@@ -30,10 +30,12 @@ namespace gargantuan {
 	class SignalConnection;
 	class TweenRuntime;
 	class ApplicationPresentation;
+	class ComputeRuntime;
 
 	int OpenLibBase(lua_State *L);
 	int OpenLibRequire(lua_State *L);
 	int OpenLibTask(lua_State *L);
+	int OpenLibCompute(lua_State *L);
 
 	int OpenLibAxes(lua_State *L);
 	int OpenLibCFrame(lua_State *L);
@@ -98,6 +100,7 @@ namespace gargantuan {
 		void CompleteManagedScriptThreadResume(lua_State *Thread, int Status, int PreResumeStatus);
 		void ShutdownRuntime();
 		void ConfigurePersistence(std::shared_ptr<IPersistenceProvider> Provider);
+		std::shared_ptr<ComputeRuntime> GetComputeRuntime();
 		std::shared_ptr<PersistenceRuntime> GetPersistenceRuntime() const { return Persistence; }
 		TweenRuntime &GetTweenRuntime();
 		void StepTweens(float DeltaTime);
@@ -120,6 +123,7 @@ namespace gargantuan {
 		std::unordered_map<lua_State *, std::weak_ptr<Script>> ManagedScriptThreads;
 		std::shared_ptr<TweenRuntime> Tweens;
 		std::shared_ptr<PersistenceRuntime> Persistence;
+		std::shared_ptr<ComputeRuntime> Compute;
 		std::function<void(const Script &, int, std::string)> ObserveScriptFailure;
 		struct RootDebugState {
 			std::weak_ptr<Script> Target;

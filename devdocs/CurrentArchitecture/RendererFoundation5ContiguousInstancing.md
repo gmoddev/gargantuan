@@ -1,6 +1,35 @@
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `736ce8a79a94e97324050f51a23cd2665700485b141c5cddac608ded383cc59d`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `8fa3d98dd3d52d72216678315fbbba3ac0b2827bbb0be6b074311a0d14919a60`.
 
 # Renderer Foundation 5 contiguous instancing experiment
+
+## Logical source instances — implementation candidate
+
+Render-only logical BlockGrid draws can share descriptor meshes while preserving
+their distinct publication IDs. The optional SDL instance cache uses separate
+logical/ObjectId maps within the same65,536record pool. Ordinary creates preempt
+logical slots at capacity; those source draws use ordinary drawing instead.
+Retained logical closures refill released slots without requiring a redundant
+source publication. Replacement/removal/full-resync and dirty upload semantics
+remain explicit; logical IDs never become semantic or picking authority.
+
+Adjacent logical draws with identical descriptor and uniform material may batch.
+All authored primitive ranges must share that material; mixed ranges, transparent
+materials, variants and unsupported geometry retain ordinary drawing. Five PBR
+textures, MASK cutoff, native sRGB views, sampler/mipmap policy and world projection
+use the same values as ordinary draw recording through a128byte batch uniform.
+Per-instance transforms remain in existing records. No per-cell GPU object is
+created and the common visible-index ceiling remains65,536.
+
+The Vulkan strict-order and proof controls remain: contiguous mode preserves
+source sequence; proof mode additionally requires bounded screen coverage proof.
+Other backends retain ordinary logical drawing. No global instancing default is
+changed. `RendererDepthTests --logical-instances` compares textured opaque/MASK,
+coincident/separated and mixed-range fallback pixels plus actual draw counts.
+Record-cache tests cover namespace separation, updates, removal, full resync,
+ordinary priority and later refill. Native execution is owned by the campaign;
+implementation presence alone does not claim GPU or performance qualification.
+
+## Historical ordinary-part experiment
 
 `--sdl-instancing-order=proof|contiguous` selects same-binary admission controls when
 `--sdl-instancing=on`. The default is `proof`; both native instancing and contiguous

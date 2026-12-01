@@ -136,6 +136,7 @@ namespace gargantuan::blockgrid {
 		throw std::invalid_argument("[BlockGrid:Definition] Unknown block definition");
 	}
 	std::size_t Field::GetDefinitionCount() const noexcept { return Definitions?Definitions->Entries.size():0; }
+	Field Field::CaptureDefinitions()const {Field Result;Result.Definitions=Definitions;Result.PublicRevision=PublicRevision;Result.Revision=Revision;Result.GeometryRevision=GeometryRevision;return Result;}
 	bool AdmitsAssetPins(const Field &Field, const SharedAssetPins *Shared) {
 		if (!Field.HasAssetBindings()) return true;
 		if (!Shared || Shared->empty()) return false;

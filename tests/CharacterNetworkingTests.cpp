@@ -269,6 +269,21 @@ namespace {
 		}
 
 		auto Input = EncodeCharacterMessage(Messages[2]);
+		auto Extended=std::get<CharacterInputCommand>(Messages[2]);
+		Extended.VerticalIntent=-1; Extended.MovementMode=255;
+		auto ExtendedBytes=EncodeCharacterMessage(CharacterMessage(Extended));
+		auto ExtendedDecoded=ExtendedBytes ? DecodeCharacterMessage(*ExtendedBytes) : SerializationResult<CharacterMessage>{};
+		const auto *ExtendedValue=ExtendedDecoded ? std::get_if<CharacterInputCommand>(&*ExtendedDecoded) : nullptr;
+		Check(ExtendedValue && ExtendedValue->VerticalIntent==-1 && ExtendedValue->MovementMode==255,
+			"v5 bounded vertical and creator-defined mode round trip");
+		if(ExtendedBytes) {
+			for(std::size_t Boundary=0;Boundary<ExtendedBytes->size();++Boundary)
+				Check(!DecodeCharacterMessage(std::span<const std::byte>(*ExtendedBytes).first(Boundary)),"truncated extended input fails closed");
+			auto Reserved=*ExtendedBytes; Reserved.back()=std::byte{1};
+			Check(!DecodeCharacterMessage(Reserved),"extended input reserved bytes fail closed");
+		}
+		Extended.VerticalIntent=1.01f;
+		Check(!EncodeCharacterMessage(CharacterMessage(Extended)),"extended vertical intent cannot exceed normalized bounds");
 		Check(Input.has_value(), "malformed corpus input seed encodes");
 		if (Input) {
 			auto WrongMagic = *Input;
@@ -414,7 +429,8 @@ namespace {
 		std::uint64_t Tick = 1;
 
 		explicit Fixture(
-			SimulatedTransportConfiguration Configuration = {}, CharacterMovementPolicy ClientMovement = Movement
+			SimulatedTransportConfiguration Configuration = {}, CharacterMovementPolicy ClientMovement = Movement,
+			CharacterMovementPolicy ServerMovement = Movement
 		) {
 			Network = SimulatedNetwork::Create(Configuration);
 			ServerTransport = Network->CreateTransport();
@@ -442,7 +458,7 @@ namespace {
 			Server = std::make_unique<AuthoritativeCharacterNetwork>(
 				*ServerScheduler,
 				Limits,
-				Movement,
+				std::move(ServerMovement),
 				[](ConnectionId, const CharacterActionRequest &Request) -> std::optional<std::uint32_t> {
 					return Request.RequestedActionToken == 2
 							   ? std::nullopt
@@ -509,6 +525,40 @@ namespace {
 			ServerWorld->StepPhysics(0.0, std::nullopt);
 		}
 	};
+
+	void TestExtendedMovementIntent() {
+		CharacterMovementPolicy Flight = [](const CharacterInputCommand &Command, const KinematicCharacter &) {
+			const auto Velocity = Command.MovementMode == 1 ? glm::vec3(Command.MoveIntent.x, Command.VerticalIntent,
+				Command.MoveIntent.y) * 3.0f : glm::vec3(0.0f);
+			return CharacterMotionRequest{.Translation=Velocity*Command.DeltaSeconds,.Velocity=Velocity};
+		};
+		Fixture Value({}, Flight, Flight);
+		const auto Start = Value.ClientCharacter->GetPosition();
+		Check(Value.Client->SubmitInput(Value.ClientConnection,*Value.ClientWorld,Value.Tick,1.0f/60.0f,{},0,false,1,1),
+			"extended semantic ascent enters bounded prediction");
+		Check(Value.ClientCharacter->GetPosition().y > Start.y,"flight predicts ascent before transport delivery");
+		Value.Cycle();
+		Check(Value.ServerCharacter->GetPosition().y > Start.y,"server policy accepts vertical flight intent");
+		Check(Value.Client->SubmitInput(Value.ClientConnection,*Value.ClientWorld,Value.Tick,1.0f/60.0f,{},0,false,-1,1),
+			"flight descent uses the same command stream");
+		Value.Cycle();
+		Check(Value.Client->SubmitInput(Value.ClientConnection,*Value.ClientWorld,Value.Tick,1.0f/60.0f,{},0,false,0,0),
+			"landing transition returns to legacy neutral command");
+		for(int Index=0;Index<12;++Index) Value.Cycle();
+		Check(Near(Value.ClientCharacter->GetPosition(),Value.ServerCharacter->GetPosition()),
+			"flight ascent descent and mode transition reconcile");
+		Fixture Denied({},Flight);
+		const auto AuthorityStart=Denied.ServerCharacter->GetPosition();
+		Check(Denied.Client->SubmitInput(Denied.ClientConnection,*Denied.ClientWorld,Denied.Tick,1.0f/60.0f,{},0,false,1,1),
+			"untrusted flight request may predict but cannot grant authority");
+		Denied.Cycle();
+		Check(Denied.ServerCharacter->GetPosition().y==AuthorityStart.y,"default authority never grants requested flight mode");
+		Check(Denied.Client->SubmitInput(Denied.ClientConnection,*Denied.ClientWorld,Denied.Tick,1.0f/60.0f,{},0,false),
+			"unauthorized flight can return to neutral");
+		for(int Index=0;Index<12;++Index) Denied.Cycle();
+		Check(Near(Denied.ClientCharacter->GetPosition(),Denied.ServerCharacter->GetPosition()),
+			"unauthorized flight prediction corrects to server state");
+	}
 
 	void TestPredictionAuthorityAndActions() {
 		Fixture Value;
@@ -1049,10 +1099,15 @@ namespace {
 	}
 
 	void TestLatestIntentFreshnessTimeout() {
-		Fixture Value;
+		float LastVertical=9; std::uint8_t LastMode=255;
+		CharacterMovementPolicy Observe=[&](const CharacterInputCommand &Command,const KinematicCharacter &CharacterValue) {
+			LastVertical=Command.VerticalIntent; LastMode=Command.MovementMode;
+			return Movement(Command,CharacterValue);
+		};
+		Fixture Value({},Movement,Observe);
 		Check(
 			Value.Client->SubmitInput(
-				Value.ClientConnection, *Value.ClientWorld, Value.Tick, 1.0f / 60.0f, {1.0f, 0.0f}, 0.0f, false
+				Value.ClientConnection, *Value.ClientWorld, Value.Tick, 1.0f / 60.0f, {1.0f, 0.0f}, 0.0f, false,1,7
 			),
 			"freshness fixture submits one bounded movement intent"
 		);
@@ -1066,6 +1121,7 @@ namespace {
 				Value.Server->GetMetrics().InputFreshnessTimeouts == 1,
 			"latest intent is reused continuously, then neutralized exactly once after the bounded freshness window"
 		);
+		Check(LastVertical==0 && LastMode==0,"freshness expiration clears ascent and movement mode with horizontal intent");
 	}
 
 	void TestPredictionBoundsAndContentMismatch() {
@@ -3179,6 +3235,7 @@ int main() {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
 		TestCodec();
+		TestExtendedMovementIntent();
 		TestPredictionAuthorityAndActions();
 		TestServerAuthoritativePredictionMode();
 		TestNonPredictableActionUsesAuthoritativeLifetime();

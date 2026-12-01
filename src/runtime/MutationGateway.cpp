@@ -19,13 +19,17 @@
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "../terrain/TerrainMutation.hpp"
+#include "../terrain/SourceResidency.hpp"
 #include "gargantuan/blockgrid/Edit.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "PreparedGridTransfer.hpp"
 
 #include <algorithm>
 #include <exception>
 #include <format>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -187,12 +191,15 @@ namespace gargantuan {
 	std::shared_ptr<MutationCompletion>
 	MutationGateway::Submit(MutationCommand command, MutationAuthorityContext Authority) {
 		auto completion = std::make_shared<MutationCompletion>();
-		if (std::holds_alternative<SubmitBlockGridEditCommand>(command)) {
+		if (std::holds_alternative<SubmitBlockGridEditCommand>(command)||std::holds_alternative<BlockGridVisualSourceCommand>(command)) {
 			completion->Complete({MutationStatus::Rejected, {}, "[BlockGrid:Admission] Grid edits require synchronous Main admission"});
 			return completion;
 		}
 		if (std::holds_alternative<SubmitTerrainEditCommand>(command) ||
-			std::holds_alternative<CancelTerrainEditCommand>(command)) {
+			std::holds_alternative<ConfigureWorldVisualsCommand>(command) ||
+			std::holds_alternative<CancelTerrainEditCommand>(command) ||
+			std::holds_alternative<ConfigureTerrainSourceCommand>(command) ||
+			std::holds_alternative<CompleteTerrainSourceCommand>(command)) {
 			completion->Complete({MutationStatus::Rejected, {}, "Terrain work must enter through Main admission"});
 			return completion;
 		}
@@ -311,7 +318,18 @@ namespace gargantuan {
 			return std::visit(
 				[&](auto &CommandValue) -> MutationResult {
 					using Command = std::decay_t<decltype(CommandValue)>;
-					if constexpr (std::is_same_v<Command, SubmitBlockGridEditCommand>) {
+					if constexpr (std::is_same_v<Command, BlockGridVisualSourceCommand>) {
+						if(Authority.GetOrigin()!=MutationCommandOrigin::LocalInternal||securityContext.Domain!=ScriptExecutionDomain::Server)
+							return {MutationStatus::Unauthorized,{},"[BlockGrid:VisualSource] Server authority required"};
+						const auto Grid=std::dynamic_pointer_cast<BlockGrid>(ObjectRegistry::Get().Lookup(CommandValue.Object));
+						if(!Grid||Grid->GetDestroyed()||Grid->IsDestroying()||Grid->GetReplicationScopeId()!=CommandValue.ExpectedScope)
+							return {MutationStatus::StaleObject,{},"[BlockGrid:VisualSource] Grid lifetime or scope changed"};
+						const auto Issuer=std::dynamic_pointer_cast<Script>(ObjectRegistry::Get().Lookup(securityContext.IssuingScript));
+						if(!Issuer||!Issuer->IsCurrentExecution(securityContext.ExecutionGeneration)||Issuer->GetDataModel()!=Grid->GetDataModel()||
+							SpatialRegion::FindAttachedWorld(*Issuer)!=Grid->GetDataModel())return {MutationStatus::Unauthorized,{},"[BlockGrid:VisualSource] Current same-world Script required"};
+						const auto Failure=Grid->ApplyVisualSourceCommand(CommandValue);
+						return {Failure.empty()?MutationStatus::Success:MutationStatus::Rejected,CommandValue.Object,Failure};
+					} else if constexpr (std::is_same_v<Command, SubmitBlockGridEditCommand>) {
 						const bool Gameplay = Authority.GetOrigin() == MutationCommandOrigin::LocalInternal &&
 							(securityContext.Domain == ScriptExecutionDomain::Server || securityContext.Domain == ScriptExecutionDomain::Core);
 						const bool Editor = Authority.GetOrigin() == MutationCommandOrigin::Studio &&
@@ -389,8 +407,24 @@ namespace gargantuan {
 								[History](const MutationResult&) -> TransactionChange { return History; });
 						} catch (const std::domain_error& E) { return {MutationStatus::Conflict,{},E.what()}; }
 						  catch (const std::length_error& E) { return {MutationStatus::ResourceLimit,{},E.what()}; }
+					} else if constexpr (std::is_same_v<Command, ConfigureWorldVisualsCommand>) {
+						if (Authority.GetOrigin() != MutationCommandOrigin::LocalInternal ||
+							securityContext.Domain != ScriptExecutionDomain::Server ||
+							!securityContext.HasCapability(ScriptCapability::MutateDataModel))
+							return {MutationStatus::Unauthorized, {}, "[World:Visuals] Server configuration authority is required"};
+						auto Target = std::dynamic_pointer_cast<WorldRoot>(ObjectRegistry::Get().Lookup(CommandValue.Object));
+						if (!Target || Target->GetDestroyed() || Target->IsDestroying())
+							return {MutationStatus::StaleObject, {}, "[World:Visuals] World identity is unavailable"};
+						if (!CommandValue.ExpectedScope.IsValid() || Target->GetReplicationScopeId() != CommandValue.ExpectedScope)
+							return {MutationStatus::Unauthorized, {}, "[World:Visuals] World scope changed"};
+						if (!CommandValue.Policy.IsValid())
+							return {MutationStatus::ValidationFailed, {}, "[World:Visuals] Invalid bounded visual policy"};
+						Target->AssertCanMutate();
+						const auto Failure = Target->ApplyVisualPolicy(CommandValue.Policy);
+						return {Failure.empty() ? MutationStatus::Success : MutationStatus::Rejected, CommandValue.Object, Failure};
 					} else if constexpr (std::is_same_v<Command, SubmitTerrainEditCommand> ||
-						std::is_same_v<Command, CancelTerrainEditCommand>) {
+						std::is_same_v<Command, CancelTerrainEditCommand> || std::is_same_v<Command, ConfigureTerrainSourceCommand> ||
+						std::is_same_v<Command, CompleteTerrainSourceCommand>) {
 						const bool Gameplay = Authority.GetOrigin() == MutationCommandOrigin::LocalInternal &&
 							securityContext.Domain == ScriptExecutionDomain::Server;
 						const bool Studio = Authority.GetOrigin() == MutationCommandOrigin::Studio &&
@@ -412,7 +446,22 @@ namespace gargantuan {
 							if (Authority.GetTransactionId() || Model->Transactions.GetOpenCount() != 0 || Model->HasDeferredRevision())
 								return {MutationStatus::Rejected, {}, "[Terrain:Edit] Close the object transaction before editing terrain"};
 						}
-						if constexpr (std::is_same_v<Command, CancelTerrainEditCommand>) {
+						if constexpr (std::is_same_v<Command, CompleteTerrainSourceCommand>) {
+							if (!Gameplay || !CommandValue.Result || !World->TerrainSourceValue ||
+								CommandValue.Result->Token.size() > 80 || CommandValue.Result->Samples.size() > terrain::SourceResult::MaximumPackedBytes)
+								return {MutationStatus::Rejected, {}, "[Terrain:Source] Source result is unavailable or exceeds its bound"};
+							const SpatialResidencyAudience Issuer{securityContext.IssuingScript, securityContext.ExecutionGeneration};
+							const auto &Result = *CommandValue.Result;
+							const auto Failure = Result.Failed
+								? (World->TerrainSourceValue->FailRequest(Result.Token, Issuer) ? std::string{} : "Stale")
+								: World->TerrainSourceValue->Complete(Result.Token, Issuer, Result.Samples);
+							return {Failure.empty() ? MutationStatus::Success : MutationStatus::Rejected, CommandValue.Object, Failure};
+						} else if constexpr (std::is_same_v<Command, ConfigureTerrainSourceCommand>) {
+							if (!Gameplay || !CommandValue.Configuration)
+								return {MutationStatus::Unauthorized, {}, "[Terrain:Source] Server gameplay configuration is required"};
+							const auto Failure = World->ConfigureTerrainSource(*Target, *CommandValue.Configuration);
+							return {Failure.empty() ? MutationStatus::Success : MutationStatus::Rejected, CommandValue.Object, Failure};
+						} else if constexpr (std::is_same_v<Command, CancelTerrainEditCommand>) {
 							if (World->CancelTerrainEdit(*Target, CommandValue.Ticket))
 								return {MutationStatus::Success, CommandValue.Object, {}};
 							return {MutationStatus::Rejected, {}, "[Terrain:Edit] Ticket is unavailable or no longer cancelable"};

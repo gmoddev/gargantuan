@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gargantuan/render/RenderPublication.hpp"
+#include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/render/RenderSnapshot.hpp"
 #include "render/sdl/SDLGpuMesh.hpp"
 
@@ -26,6 +27,17 @@ namespace gargantuan {
 		void Destroy();
 		[[nodiscard]] const SDLGpuMesh *Find(RenderGeometry Geometry) const;
 		[[nodiscard]] const SDLGpuMesh *Find(RenderMeshIdentity Mesh) const;
+		template<class Visitor> void VisitTerrainBlendPalettes(const RenderProjection &Projection, Visitor &&Visit) const {
+			// Reuse admitted mesh ownership; do not create a second palette-owner
+			// table. Removed/full-resync geometry stops renewing demand naturally.
+			const auto Inspect=[&](const RenderProjectedObject &Draw) {
+				if (!Draw.Visible || !Draw.Mesh) return;
+				const auto *Mesh=Find(*Draw.Mesh);
+				if (Mesh && Mesh->TerrainBlend && Mesh->TerrainBlend->Palette) Visit(Mesh->TerrainBlend->Palette);
+			};
+			for (const auto &Draw:Projection.GetTerrainDraws()) Inspect(Draw);
+			for (const auto &[Object,Draw]:Projection.GetObjects()) {static_cast<void>(Object);Inspect(Draw);}
+		}
 
 	  private:
 		SDL_GPUDevice *Gpu = nullptr;

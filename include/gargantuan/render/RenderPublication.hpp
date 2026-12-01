@@ -28,6 +28,11 @@ namespace gargantuan {
 		float DpiScale = 1.0f;
 		RenderCameraSnapshot Camera;
 		RenderEnvironmentState Environment;
+		// Opt-in creator visual preparation policy. It grants no simulation demand.
+		bool BoundedVisualPreparation = false;
+		// Copied native world policy ceiling, for presentation-only fog scaling.
+		// Zero preserves authored fog in worlds without a visual residency policy.
+		double VisualDistanceLimit = 0;
 	};
 
 	enum class RenderUpdateDomain : std::uint32_t {
@@ -148,6 +153,13 @@ namespace gargantuan {
 		RenderMaterialState Material;
 		bool operator==(const RenderPrimitiveMaterialState &) const = default;
 	};
+	struct RenderGeometryVariant {
+		RenderMeshIdentity Mesh;
+		std::uint64_t TopologyRevision{}, VertexRevision{};
+		std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+		float EnterDistance{}, ExitDistance{};
+	};
+	inline constexpr std::size_t MaximumRenderGeometryVariants = 2;
 
 	struct RenderObjectCreate {
 		RenderItem Item;
@@ -155,6 +167,9 @@ namespace gargantuan {
 		RenderMaterialState Material;
 		bool Visible = true;
 		std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+		std::shared_ptr<const std::vector<RenderGeometryVariant>> GeometryVariants;
+		// Derived render-only instance identity, never an ObjectRegistry identity.
+		std::uint64_t LogicalInstance{};
 	};
 	struct RenderObjectUpdate {
 		ObjectId Object;
@@ -164,6 +179,7 @@ namespace gargantuan {
 		RenderMaterialState Material;
 		bool Visible = true;
 		std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+		std::shared_ptr<const std::vector<RenderGeometryVariant>> GeometryVariants;
 	};
 	struct RenderObjectRemove { ObjectId Object; };
 
@@ -209,6 +225,33 @@ namespace gargantuan {
 		"The renderer-neutral skin palette must remain two tightly packed mat4 values");
 	inline constexpr std::uint32_t MaximumRenderSkinPaletteEntries = 256;
 
+	// Derived presentation data only. Terrain source samples retain their exact
+	// authored material IDs. A tuple range uses TextureCoordinate.xy as its first
+	// two normalized weights; Tint keeps its ordinary color meaning.
+	struct RenderTerrainBlendLayer {
+		std::uint32_t MaterialId = 0;
+		RenderMaterialState Material;
+	};
+	struct RenderTerrainBlendPalette {
+		static constexpr std::size_t MaximumLayers = 64;
+		std::vector<RenderTerrainBlendLayer> Layers;
+	};
+	struct RenderTerrainBlendRange {
+		std::uint32_t FirstIndex = 0;
+		std::uint32_t IndexCount = 0;
+		std::array<std::uint8_t, 3> Layers{};
+		std::uint8_t LayerCount = 0;
+	};
+	struct RenderTerrainBlend {
+		static constexpr std::size_t MaximumRanges = 256;
+		std::shared_ptr<const RenderTerrainBlendPalette> Palette;
+		std::vector<RenderTerrainBlendRange> Ranges;
+		// Optional X-fast categorical halo. Slots are exact palette indices;255 is air.
+		std::shared_ptr<const std::vector<std::uint8_t>> MaterialField;
+		glm::uvec3 MaterialExtent{};
+		float MaterialSpacing = 1.f;
+	};
+
 	struct RenderSkinPalette {
 		RenderSkeletonIdentity Skeleton;
 		std::shared_ptr<const std::vector<RenderSkinPaletteEntry>> Entries;
@@ -231,6 +274,7 @@ namespace gargantuan {
 		std::uint32_t SkeletonJointCount = 0;
 		// Exactly one index payload is present. Offsets/counts remain index units.
 		std::shared_ptr<const std::vector<std::uint16_t>> Indices16;
+		std::shared_ptr<const RenderTerrainBlend> TerrainBlend;
 		[[nodiscard]] bool HasIndexData() const noexcept { return bool(Indices) != bool(Indices16); }
 		[[nodiscard]] std::size_t GetIndexCount() const noexcept {
 			return Indices ? Indices->size() : Indices16 ? Indices16->size() : 0;
@@ -350,6 +394,22 @@ namespace gargantuan {
 	// mesh identity and remains outside the ordinary Instance projection.
 	using RenderTerrainDraws = std::vector<RenderObjectCreate>;
 	inline constexpr std::size_t MaximumRenderBlockGridPages = 4096;
+	inline constexpr std::size_t MaximumRenderLogicalBlockGridInstances = 65'536;
+	// Copied renderer observations, never source/physics readiness or authority.
+	struct RenderLogicalBlockGridSourceCoverage {
+		ObjectId Source;
+		std::uint64_t Lifetime{},Revision{};
+		bool Eligible{};
+		std::size_t Required{},Held{},Incomplete{},CapacityBlocked{};
+	};
+	struct RenderLogicalBlockGridCoverage {
+		ObjectId World;
+		std::uint64_t Activation{},PolicyRevision{};
+		bool Enabled{};
+		double MaximumDistance{};
+		std::size_t ResidentBudget{},PreparedBudget{},SourceCount{},OwnerCount{},Required{},Held{},Incomplete{},CapacityBlocked{};
+		std::array<RenderLogicalBlockGridSourceCoverage,4> Owners;
+	};
 
 	struct RenderPublication {
 		RenderPublicationId Id = InvalidRenderPublicationId;
@@ -386,6 +446,7 @@ namespace gargantuan {
 		std::shared_ptr<const RenderTerrainDraws> TerrainDraws;
 		// Private page draws share their canonical grid owner; no synthetic Instances.
 		std::shared_ptr<const std::vector<RenderObjectCreate>> BlockGridDraws;
+		std::optional<RenderLogicalBlockGridCoverage> LogicalBlockGridCoverage;
 		std::vector<RenderExtractionDiagnostic> Diagnostics;
 	};
 

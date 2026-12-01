@@ -24,6 +24,7 @@ namespace gargantuan {
 	class SDLInstanceGpuCache;
 	class SDLViewportRenderer;
 	struct SDLRendererMetrics;
+	struct SDLVisualUploadBudget;
 
 	struct SDLFrameContext {
 		bool EnableOpaqueGrouping = true;
@@ -34,6 +35,7 @@ namespace gargantuan {
 		bool UseContiguousInstancing = false;
 		bool UseSolidShadowDepth = true;
 		bool PlayerShadowsEnabled = true;
+		bool PlayerAntialiasing = false;
 		bool SolidShadowDepthAttempted = false;
 		bool SolidShadowDepthActive = false;
 		bool ClearPresentationColor = false;
@@ -50,6 +52,7 @@ namespace gargantuan {
 		SDLMeshCache &MeshResources;
 		SDLSkinPaletteCache &SkinPalettes;
 		SDLTextureCache *TextureResources = nullptr;
+		SDLVisualUploadBudget *VisualUploadBudget = nullptr;
 		SDLInstanceGpuCache *InstanceResources = nullptr;
 		SDLMaterialSamplers *MaterialSamplers = nullptr;
 		const SDLViewportRenderer *Viewports = nullptr;

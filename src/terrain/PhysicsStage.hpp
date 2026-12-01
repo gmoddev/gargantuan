@@ -29,14 +29,24 @@ namespace gargantuan::terrain {
 
 		[[nodiscard]] std::expected<std::unique_ptr<StagedPublication>, EditStatus>
 		Stage(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks) override;
+		class Preparation;
+		[[nodiscard]] std::expected<std::shared_ptr<PublicationPreparation>, EditStatus>
+		ReservePreparation(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks) override;
+		[[nodiscard]] std::expected<std::unique_ptr<StagedPublication>, EditStatus>
+		StagePrepared(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks,
+			const std::shared_ptr<PublicationPreparation> &Preparation) override;
 
 		[[nodiscard]] std::optional<ColliderOwner> FindOwner(PhysicsBodyId Body) const noexcept;
 		[[nodiscard]] std::size_t GetBodyCount() const noexcept;
+		[[nodiscard]] std::size_t GetUnretiredBodyCount() const noexcept;
+		[[nodiscard]] PhysicsStageLimits GetLimits() const noexcept;
 		[[nodiscard]] bool IsStaging() const noexcept;
 		[[nodiscard]] bool IsHealthy() const noexcept;
 		void AppendBodies(std::vector<PhysicsBodyId> &Output) const;
 
 	private:
+		[[nodiscard]] std::expected<std::unique_ptr<StagedPublication>, EditStatus>
+		StageImpl(GridSpec Grid, std::span<const ChunkPublicationCandidate> Chunks, const Preparation *Prepared);
 		struct Impl;
 		std::shared_ptr<Impl> State;
 	};

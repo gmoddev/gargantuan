@@ -4,6 +4,7 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "../scripting/DiagnosticText.hpp"
 
 #include <cstdlib>
@@ -196,6 +197,14 @@ namespace gargantuan {
 			return;
 		}
 		BytecodeCompileStatus = BytecodeCompileStatus::Error;
+	}
+
+	std::optional<std::string> LuaSourceContainer::CaptureCompiledBytecode(std::size_t MaximumBytes) const {
+		AssertAuthoritativeMutation("[Compute:ModuleSnapshot]");
+		if(BytecodeCompileStatus!=BytecodeCompileStatus::Success)return std::nullopt;
+		const auto &Code=RuntimeCode?RuntimeCode->Bytecode:Bytecode;
+		if(Code.empty()||Code.size()>MaximumBytes)return std::nullopt;
+		return Code;
 	}
 
 	std::optional<std::string> LuaSourceContainer::LoadBytecodeIntoState(lua_State *L, const char *SourceChunkName) {

@@ -103,6 +103,10 @@ Tests should enforce them where practical.
    capability authorizes more.
 6. Untrusted client, project, plugin, IPC, persistence, and network input is
    bounded and validated before it reaches authoritative state or privileged resources.
+7. Isolated computation receives immutable native module snapshots and copied
+   bounded data, never a live gameplay VM, DataModel or authority-bearing
+   userdata. Main revalidates owner lifetime and remains the sole admission
+   authority. Cancellation retains resource ownership until actual worker drain.
 
 ## Dynamic Instance state
 

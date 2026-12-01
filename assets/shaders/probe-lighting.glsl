@@ -12,7 +12,10 @@ struct ReflectionProbe {
     vec4 CaptureOffsetBox;
     vec4 PriorityLayer;
 };
-layout(std430, set = 2, binding = 15) readonly buffer ReflectionProbeBuffer {
+#ifndef REFLECTION_PROBE_BINDING
+#define REFLECTION_PROBE_BINDING 15
+#endif
+layout(std430, set = 2, binding = REFLECTION_PROBE_BINDING) readonly buffer ReflectionProbeBuffer {
     ReflectionProbe ReflectionProbes[];
 };
 

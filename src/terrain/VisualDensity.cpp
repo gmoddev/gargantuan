@@ -235,7 +235,7 @@ namespace gargantuan::terrain {
         };
 
         SurfaceStatus RunPass(const SurfaceMesh &Input, unsigned Cells, const PassResult &Previous,
-            PassResult &Result, std::stop_token Stop) {
+            PassResult &Result, double MaximumDisplacement, std::stop_token Stop) {
             auto Blocked = std::vector<std::uint8_t>(Input.Vertices.size());
             const auto Spacing = Input.Spacing;
             const auto Extent = Cells * Spacing;
@@ -249,7 +249,7 @@ namespace gargantuan::terrain {
             if (Status != SurfaceStatus::Success)
                 return Status;
 
-            const auto MaximumMove = MaximumVisualDensityMoveInSamples * Spacing;
+            const auto MaximumMove = std::min(MaximumVisualDensityMoveInSamples * Spacing,MaximumDisplacement);
             const auto AreaFloor = 1.0e-12 * Spacing * Spacing * Spacing * Spacing;
             std::vector<std::pair<double, Edge>> Candidates;
             Candidates.reserve(Connections.Edges.CountValues() / 2);
@@ -323,10 +323,15 @@ namespace gargantuan::terrain {
 
     SurfaceStatus BuildVisualDensity(const SurfaceMesh &Source, unsigned CellsPerAxis, unsigned Passes,
         SurfaceMesh &Output, VisualDensityMetrics &Metrics, std::stop_token Stop) {
+        return BuildCappedVisualDensity(Source,CellsPerAxis,Passes,std::numeric_limits<double>::infinity(),Output,Metrics,Stop);
+    }
+
+    SurfaceStatus BuildCappedVisualDensity(const SurfaceMesh &Source, unsigned CellsPerAxis, unsigned Passes,
+        double MaximumDisplacement,SurfaceMesh &Output,VisualDensityMetrics &Metrics,std::stop_token Stop) {
         G_PROFILE("Terrain::BuildVisualDensity");
         if (Stop.stop_requested())
             return SurfaceStatus::Canceled;
-        if (CellsPerAxis == 0 || CellsPerAxis > ChunkSide || Passes == 0 || Passes > MaximumPasses ||
+        if (!(MaximumDisplacement>0)||std::isnan(MaximumDisplacement)||CellsPerAxis == 0 || CellsPerAxis > ChunkSide || Passes == 0 || Passes > MaximumPasses ||
             (Source.Spacing != 0.5 && Source.Spacing != 1.0 && Source.Spacing != 2.0) || Source.Indices.size() % 3 != 0)
             return SurfaceStatus::InvalidInput;
         if (Source.Vertices.size() > MaximumVisualDensityVertices || Source.Indices.size() > MaximumVisualDensityIndices)
@@ -340,7 +345,7 @@ namespace gargantuan::terrain {
             for (unsigned Pass = 0; Pass < Passes; ++Pass) {
                 PassResult Candidate;
                 const auto &Input = Pass == 0 ? Source : Current.Mesh;
-                const auto Status = RunPass(Input, CellsPerAxis, Current, Candidate, Stop);
+                const auto Status = RunPass(Input, CellsPerAxis, Current, Candidate, MaximumDisplacement,Stop);
                 if (Status != SurfaceStatus::Success)
                     return Status;
                 if (Pass != 0 && Candidate.Metrics.Collapses == 0)
@@ -358,6 +363,9 @@ namespace gargantuan::terrain {
                     return Status;
             }
             Metrics = Current.Metrics;
+            Current.Mesh.MaterialField=Source.MaterialField;
+            Current.Mesh.SharedMaterialField=Source.SharedMaterialField;
+            Current.Mesh.MaterialExtent=Source.MaterialExtent;
             Output = std::move(Current.Mesh);
             return SurfaceStatus::Success;
         } catch (const std::bad_alloc &) {
@@ -396,6 +404,6 @@ namespace gargantuan::terrain {
 
     std::size_t VisualDensityVariant::GetOwnedBytes() const noexcept {
         return Reduced ? sizeof(SurfaceMesh) + Reduced->Vertices.capacity() * sizeof(SurfaceVertex) +
-            Reduced->Indices.capacity() * sizeof(std::uint32_t) : 0;
+            Reduced->Indices.capacity() * sizeof(std::uint32_t) + GetSurfaceMaterialFieldBytes(*Reduced) : 0;
     }
 }

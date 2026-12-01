@@ -204,6 +204,7 @@ namespace gargantuan::network {
 		return Character.IsValid() && ControlEpoch.IsValid() && InputSequence.IsValid() && SimulationTick != 0 &&
 			   std::isfinite(DeltaSeconds) && DeltaSeconds > 0.0f && DeltaSeconds <= MaximumCharacterCommandInterval &&
 			   IsFinite(MoveIntent) && glm::length(MoveIntent) <= MaximumCharacterMoveIntentMagnitude &&
+			   std::isfinite(VerticalIntent) && std::abs(VerticalIntent) <= 1.0f &&
 			   std::isfinite(FacingYawRadians) && std::abs(FacingYawRadians) <= 3.14159265358979323846f &&
 			   (Flags & ~ValidInputFlags) == 0;
 	}
@@ -285,10 +286,12 @@ namespace gargantuan::network {
 				return SerializationFailure(SerializationErrorCode::InvalidValue, "Character message is invalid");
 			const bool StateFrame = std::holds_alternative<CharacterStateFrame>(Message);
 			const bool Modern = StateFrame || std::holds_alternative<CharacterActionResult>(Message);
+			const auto *Command = std::get_if<CharacterInputCommand>(&Message);
+			const bool ExtendedInput = Command && (Command->VerticalIntent != 0 || Command->MovementMode != 0);
 			GameBinaryWriter Output(StateFrame ? MaximumCharacterStateFrameBytes : MaximumCharacterFrameBytes);
 			Output.Bytes.reserve(StateFrame ? MaximumCharacterStateFrameBytes : MaximumCharacterFrameBytes);
 			Output.Integer(CharacterMagic);
-			Output.Integer(Modern ? CharacterProtocolVersion : LegacyCharacterProtocolVersion);
+			Output.Integer(ExtendedInput ? ExtendedCharacterInputProtocolVersion : Modern ? CharacterProtocolVersion : LegacyCharacterProtocolVersion);
 			Output.Integer(static_cast<std::uint8_t>(GetCharacterMessageKind(Message)));
 			Output.Integer<std::uint8_t>(0);
 			std::visit(
@@ -317,6 +320,12 @@ namespace gargantuan::network {
 							Output.Integer(Value.Flags);
 							Output.Integer<std::uint8_t>(0);
 							Output.Integer<std::uint16_t>(0);
+							if (ExtendedInput) {
+								Output.Float(Value.VerticalIntent);
+								Output.Integer(Value.MovementMode);
+								Output.Integer<std::uint8_t>(0);
+								Output.Integer<std::uint16_t>(0);
+							}
 						} else if constexpr (std::is_same_v<Type, CharacterActionRequest>) {
 							Output.Integer(Value.ActionSequence.Value());
 							Output.Integer(Value.BasedOnInput.Value());
@@ -453,7 +462,9 @@ namespace gargantuan::network {
 			if (Version == CharacterProtocolVersion)
 				return SerializationFailure(SerializationErrorCode::InvalidValue, "Character v4 opcode is invalid");
 
-			if (Version != LegacyCharacterProtocolVersion)
+			if (Version == ExtendedCharacterInputProtocolVersion && KindValue != static_cast<std::uint8_t>(CharacterMessageKind::Input))
+				return SerializationFailure(SerializationErrorCode::InvalidValue, "Character v5 only carries extended input");
+			if (Version != LegacyCharacterProtocolVersion && Version != ExtendedCharacterInputProtocolVersion)
 				return SerializationFailure(
 					SerializationErrorCode::UnsupportedVersion, "Character protocol version is unsupported"
 				);
@@ -496,6 +507,13 @@ namespace gargantuan::network {
 				Value.InputSequence = CharacterInputSequence(Sequence);
 				Value.SimulationTick = Tick;
 				Value.Flags = Flags;
+				if (Version == ExtendedCharacterInputProtocolVersion) {
+					if (!Input.Float(Value.VerticalIntent) || !Input.Integer(Value.MovementMode) ||
+						!Input.Integer(Tail) || !Input.Integer(ReservedTail))
+						return SerializationFailure(SerializationErrorCode::TruncatedInput, Input.Error);
+					if (Tail != 0 || ReservedTail != 0)
+						return SerializationFailure(SerializationErrorCode::InvalidValue, "Extended input reserved bytes are nonzero");
+				}
 				Message = Value;
 			} else if (Kind == CharacterMessageKind::ActionRequest) {
 				std::uint64_t Sequence = 0, BasedOn = 0;

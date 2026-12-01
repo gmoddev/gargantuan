@@ -188,6 +188,39 @@ Camera distance at or above which world geometry is fully FogColor.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### Lighting.FogHorizonAngle
+
+Angular width in degrees above the horizon over which sky fog smoothly fades out. The lower hemisphere fully approaches FogColor.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "12.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fog",
+  "Range": "{ minimum = 1, maximum = 45 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.FogSkyEnabled
+
+Blends the background at and below the horizon into FogColor when fog is enabled. Does not change terrain availability or collision.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fog"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### Lighting.FogStart
 
 Camera distance at or below which no fog is applied.

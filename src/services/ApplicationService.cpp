@@ -37,7 +37,17 @@ namespace gargantuan {
 			NumberField(L, "MasterVolume", Value.MasterVolume); NumberField(L, "MenuMusicVolume", Value.MenuMusicVolume);
 			NumberField(L, "GameplayMusicVolume", Value.GameplayMusicVolume); NumberField(L, "EffectsVolume", Value.EffectsVolume);
 			StringField(L, "RenderQuality", Value.RenderQuality); StringField(L, "ShadowQuality", Value.ShadowQuality);
+			StringField(L, "Antialiasing", Value.Antialiasing); StringField(L, "EffectiveAntialiasing", Value.EffectiveAntialiasing);
+			StringField(L,"Fog",Value.Fog);
 			StringField(L, "EffectiveShadowQuality", GetEffectivePlayerShadowQuality(Value)); NumberField(L, "RenderDistance", Value.RenderDistance);
+			NumberField(L,"EffectiveRenderDistance",Value.EffectiveRenderDistance); NumberField(L,"RenderDistanceMaximum",Value.RenderDistanceMaximum);
+			BoolField(L,"VisualDistanceAvailable",Value.VisualDistanceAvailable);
+			StringField(L,"VisualDistanceMode",GetPlayerVisualDistanceModeName(Value.VisualDistanceMode));
+			BoolField(L,"VisualTerrainDiagnosticsAvailable",Value.VisualTerrainDiagnosticsAvailable);
+			BoolField(L,"VisualCapacityLimited",Value.VisualCapacityLimited); BoolField(L,"VisualPreparationUnsupported",Value.VisualPreparationUnsupported);
+			NumberField(L,"VisualTargets",Value.VisualTargets); NumberField(L,"VisualReadyTargets",Value.VisualReadyTargets);
+			NumberField(L,"VisualLeaves",Value.VisualLeaves); NumberField(L,"VisualJobs",Value.VisualJobs);
+			NumberField(L,"VisualBytes",Value.VisualBytes); NumberField(L,"VisualFailures",Value.VisualFailures);
 			lua_setreadonly(L, -1, true);
 		}
 		PlayerSettingsRuntime *GetSettingsRuntime(lua_State *L, Instance *Receiver) {
@@ -65,6 +75,8 @@ namespace gargantuan {
 		BoolField(L, "VSync", Value.VSync); BoolField(L, "Immediate", Value.Immediate); BoolField(L, "Mailbox", Value.Mailbox);
 		BoolField(L, "ShadowQuality", Value.ShadowQuality); BoolField(L, "RenderDistance", Value.RenderDistance);
 		BoolField(L, "RenderQuality", Value.RenderQuality);
+		BoolField(L, "Antialiasing", Value.Antialiasing);
+		BoolField(L,"Fog",Value.Fog);
 		lua_createtable(L, static_cast<int>(Value.Displays.size()), 0);
 		int Index = 0;
 		for (const auto &Display : Value.Displays) {
@@ -103,7 +115,7 @@ namespace gargantuan {
 		if (lua_type(L, 2) != LUA_TTABLE) return SettingsFailure(L, "InvalidOptions", Runtime);
 		if (LuauTableStorageSlots(lua_topointer(L, 2)) > 64) return SettingsFailure(L, "InvalidOptions", Runtime);
 		auto Value = Runtime->GetSettings();
-		constexpr std::array<std::string_view, 13> Names{"WindowMode", "Width", "Height", "DisplayId", "PresentationMode", "FrameRateLimit", "MasterVolume", "MenuMusicVolume", "GameplayMusicVolume", "EffectsVolume", "ShadowQuality", "RenderQuality", "RenderDistance"};
+		constexpr std::array<std::string_view, 15> Names{"WindowMode", "Width", "Height", "DisplayId", "PresentationMode", "FrameRateLimit", "MasterVolume", "MenuMusicVolume", "GameplayMusicVolume", "EffectsVolume", "ShadowQuality", "RenderQuality", "RenderDistance", "Antialiasing", "Fog"};
 		lua_pushnil(L);
 		while (lua_next(L, 2)) {
 			if (lua_type(L, -2) != LUA_TSTRING) { lua_pop(L, 2); return SettingsFailure(L, "UnknownOption", Runtime); }
@@ -111,11 +123,11 @@ namespace gargantuan {
 			const auto *KeyBytes = lua_tolstring(L, -2, &KeyLength);
 			const std::string_view Key(KeyBytes, KeyLength);
 			if (std::ranges::find(Names, Key) == Names.end()) { lua_pop(L, 2); return SettingsFailure(L, "UnknownOption", Runtime); }
-			if (Key == "WindowMode" || Key == "PresentationMode" || Key == "ShadowQuality" || Key == "RenderQuality") {
+			if (Key == "WindowMode" || Key == "PresentationMode" || Key == "ShadowQuality" || Key == "RenderQuality" || Key == "Antialiasing" || Key == "Fog") {
 				if (lua_type(L, -1) != LUA_TSTRING || lua_objlen(L, -1) > 16) { lua_pop(L, 2); return SettingsFailure(L, "InvalidOptions", Runtime); }
 				std::size_t Length = 0;
 				const auto *Bytes = lua_tolstring(L, -1, &Length);
-				auto &Target = Key == "WindowMode" ? Value.WindowMode : Key == "PresentationMode" ? Value.PresentationMode : Key == "ShadowQuality" ? Value.ShadowQuality : Value.RenderQuality;
+				auto &Target = Key == "WindowMode" ? Value.WindowMode : Key == "PresentationMode" ? Value.PresentationMode : Key == "ShadowQuality" ? Value.ShadowQuality : Key == "Antialiasing" ? Value.Antialiasing : Key == "Fog" ? Value.Fog : Value.RenderQuality;
 				Target.assign(Bytes, Length);
 			} else {
 				if (lua_type(L, -1) != LUA_TNUMBER) { lua_pop(L, 2); return SettingsFailure(L, "InvalidOptions", Runtime); }

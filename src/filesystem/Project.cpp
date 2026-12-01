@@ -8,6 +8,7 @@
 #include "gargantuan/services/Workspace.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
+#include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "serialization/JsonCodec.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
@@ -17,6 +18,7 @@
 #include "gargantuan/Profiler.hpp"
 #include "terrain/ScenePersistence.hpp"
 #include "terrain/TerrainProfile.hpp"
+#include "terrain/TerrainMaterialPalette.hpp"
 
 #include <SDL3/SDL.h>
 #include <algorithm>
@@ -110,17 +112,28 @@ namespace gargantuan {
 		}
 
 		terrain::TerrainArtifactReader GetProjectTerrainReader(BaseFilesystem &Filesystem) {
-			return [&Filesystem, Mount = std::optional<SourceMount>{}](const terrain::TerrainArtifactId &Id,
+			// Disk-backed sources own the confined reader beyond the Project's
+			// loading lifetime. Custom filesystem callers retain their established
+			// lifetime contract; source loading below requires an owning reader.
+			auto Owned = dynamic_cast<DiskFilesystem *>(&Filesystem)
+				? std::make_shared<DiskFilesystem>(Filesystem.Root) : std::shared_ptr<DiskFilesystem>{};
+			return [Owned, Backend = Owned ? static_cast<BaseFilesystem *>(Owned.get()) : &Filesystem,
+				Mount = std::optional<SourceMount>{}](const terrain::TerrainArtifactId &Id,
 				std::size_t Maximum) mutable ->
 				std::expected<std::vector<std::uint8_t>, terrain::TerrainPersistenceError> {
 				using enum terrain::TerrainPersistenceError;
 				const auto Path = terrain::GetTerrainArtifactPath(Id);
 				if (!Path) return std::unexpected(InvalidBinding);
-				if (!Mount) Mount.emplace(Filesystem);
+				if (!Mount) Mount.emplace(*Backend);
 				// The terrain manifest bounds the complete closure. SourceMount bounds and confines each read.
 				SourceMountBudget Budget;
 				const auto Bytes = Mount->ReadFile(*Path, Maximum, Budget);
-				if (Bytes) return std::vector<std::uint8_t>(Bytes->begin(), Bytes->end());
+				if (Bytes) {
+					std::vector<std::uint8_t> Result(Bytes->begin(), Bytes->end());
+					if (!Owned && terrain::RegionSource::IsEnvelope(Result))
+						return std::unexpected(UnsupportedVersion);
+					return Result;
+				}
 				switch (Bytes.error().Code) {
 					case SourceMountErrorCode::Missing: return std::unexpected(MissingArtifact);
 					case SourceMountErrorCode::FileSizeLimit: return std::unexpected(LimitExceeded);
@@ -370,7 +383,9 @@ namespace gargantuan {
 		return Origin;
 	}
 
-	Project::PreparedGame Project::PrepareGameLoad() const {
+	Project::PreparedGame Project::PrepareGameLoad() const { return PrepareGameLoadImpl(nullptr); }
+
+	Project::PreparedGame Project::PrepareGameLoadImpl(terrain::TerrainManifest *AuthoredBaseline) const {
 		if (InstanceFileFormat != InstanceFormat::Json)
 			throw std::runtime_error("Binary instance formats are not yet implemented");
 		PreparedGame Result;
@@ -392,15 +407,53 @@ namespace gargantuan {
 		});
 		Result.Manifest = *Manifest;
 		const auto Reader = terrain::BudgetDocumentTerrainReads(GetProjectTerrainReader(*Filesystem));
-		if (Result.Manifest)
-			Result.Terrain = terrain::LoadSceneTerrain(Identity, *Result.Manifest, Reader);
-		for (const auto &[Node, Digest] : Result.Bindings)
-			Result.DomainFields.emplace(Node, terrain::LoadDomainTerrain(Identity, Node, Digest, Reader));
+		if (AuthoredBaseline) {
+			if (!Result.Manifest || !dynamic_cast<DiskFilesystem *>(Filesystem))
+				throw std::invalid_argument("[Terrain:Source] Authored conversion requires an owning disk project with Workspace Terrain");
+			const auto Bytes = Reader({terrain::TerrainArtifactPurpose::Manifest, *Result.Manifest}, terrain::MaximumTerrainManifestBytes);
+			if (!Bytes || AssetContentId::Hash(*Bytes) != *Result.Manifest)
+				throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
+			const auto Manifest = terrain::DecodeTerrainManifest(*Bytes, Identity, terrain::GetTerrainDatasetId(Identity));
+			if (!Manifest) throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::InvalidBinding);
+			*AuthoredBaseline = *Manifest;
+			Result.Terrain = std::make_unique<terrain::Field>(Manifest->Grid);
+		} else if (Result.Manifest) {
+			auto State = terrain::LoadSceneTerrainState(Identity, *Result.Manifest, Reader);
+			Result.Terrain = std::move(State.Resident); Result.TerrainSource = std::move(State.Source);
+		}
+		for (const auto &[Node, Digest] : Result.Bindings) {
+			auto State = terrain::LoadDomainTerrainState(Identity, Node, Digest, Reader);
+			Result.DomainFields.emplace(Node, std::move(State.Resident));
+			Result.DomainSources.emplace(Node, std::move(State.Source));
+		}
 		return Result;
 	}
 
 	std::shared_ptr<DataModel> Project::DeserializeGame() {
 		return DeserializeGame(PrepareGameLoad());
+	}
+
+	std::shared_ptr<DataModel> Project::LoadAuthoredTerrainSource(std::string Slot, std::string Version) {
+		AssertAuthoritativeMutation("LoadAuthoredTerrainSource");
+		RequireFrozenRuntimeSchema("LoadAuthoredTerrainSource");
+		terrain::TerrainManifest Baseline;
+		auto World = DeserializeGame(PrepareGameLoadImpl(&Baseline));
+		try {
+			const auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
+			const auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
+			const auto Palette = terrain::ResolveTerrainMaterialBindings(*Space, *Assets);
+			if (!Palette) throw std::invalid_argument("[Terrain:Source] The authored material contract is unavailable");
+			const auto Contract = *Palette ? (*Palette)->GetContract() : terrain::GetDefaultTerrainMaterialContract();
+			auto Source = terrain::RegionSource::Create({terrain::RegionSourceKind::Authored, Baseline.Grid,
+				std::move(Slot), std::move(Version), {}, {}, Contract.ToString()}, std::move(Baseline), GetProjectTerrainReader(*Filesystem));
+			if (!Source) throw std::invalid_argument("[Terrain:Source] Authored source definition or closure exceeds its contract");
+			// Verification is bounded per leaf and does not build a complete Field.
+			for (const auto &Leaf : (*Source)->GetBaseline().Chunks)
+				if (!(*Source)->ReadAuthored(Leaf.Key))
+					throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
+			Space->RestoreAuthoringSource(std::move(*Source));
+			return World;
+		} catch (...) { World->Destroy(); throw; }
 	}
 
 	std::shared_ptr<DataModel> Project::DeserializeGame(PreparedGame Prepared) {
@@ -413,12 +466,12 @@ namespace gargantuan {
 					throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::InvalidBinding);
 				const auto Space = std::dynamic_pointer_cast<Workspace>(World.GetService("Workspace"));
 				if (!Space) throw std::runtime_error("[Terrain:Persistence] Expected a canonical Workspace");
-				Space->RestoreTerrainField(std::move(Prepared.Terrain));
+				Space->RestoreTerrainField(std::move(Prepared.Terrain), std::move(Prepared.TerrainSource));
 			}, [&](SpatialRegion &Region, std::uint32_t Node, const AssetContentId &Digest) {
 				const auto It = Prepared.DomainFields.find(Node);
 				if (It == Prepared.DomainFields.end() || !It->second || Prepared.Bindings.at(Node) != Digest)
 					throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::InvalidBinding);
-				Region.RestoreTerrainField(std::move(It->second));
+				Region.RestoreTerrainField(std::move(It->second), std::move(Prepared.DomainSources[Node]));
 			},&Prepared.GridSegments);
 		if (!deserialized.Ok) {
 			std::ostringstream err;
@@ -634,18 +687,31 @@ namespace gargantuan {
 		const TerrainArtifactId ManifestId{TerrainArtifactPurpose::Manifest, Capture.ManifestDigest};
 		const auto *ManifestArtifact = FindTerrainArtifact(Capture.Artifacts, ManifestId);
 		if (!ManifestArtifact || !ManifestArtifact->Bytes ||
-			ManifestArtifact->Bytes->size() > MaximumTerrainManifestBytes ||
+			ManifestArtifact->Bytes->size() > MaximumSourceEnvelopeBytes ||
 			AssetContentId::Hash(*ManifestArtifact->Bytes) != ManifestId.Digest)
 			throw TerrainPersistenceFailure(CorruptArtifact);
 		const auto Dataset = DomainNode ? GetDomainTerrainDatasetId(Identity, *DomainNode) : GetTerrainDatasetId(Identity);
-		const auto Manifest = DecodeTerrainManifest(*ManifestArtifact->Bytes, Identity, Dataset);
-		if (!Manifest) throw TerrainPersistenceFailure(InvalidBinding);
-		if (Manifest->Chunks.size() > MaximumStartupSourceChunks) throw TerrainPersistenceFailure(LimitExceeded);
-		std::size_t Bytes = ManifestArtifact->Bytes->size();
-		for (const auto &Ref : Manifest->Chunks) {
-			if (Ref.ByteCount > MaximumTerrainClosureBytes - Bytes)
-				throw TerrainPersistenceFailure(LimitExceeded);
-			Bytes += Ref.ByteCount;
+		std::map<TerrainArtifactId, std::size_t> Required;
+		if (RegionSource::IsEnvelope(*ManifestArtifact->Bytes)) {
+			auto Source = RegionSource::Load(Identity, Dataset, Capture.ManifestDigest,
+				[&](const TerrainArtifactId &Id, std::size_t Max) { return ReadCapturedTerrainArtifact(Capture.Artifacts, Id, Max); });
+			if (!Source) throw TerrainPersistenceFailure(Source.error());
+			// Capture traverses and verifies the entire authored closure, including
+			// nonresident leaves. It does not instantiate their Field pages.
+			auto Verified = (*Source)->Capture(Identity, Dataset);
+			if (!Verified) throw TerrainPersistenceFailure(Verified.error());
+			for (const auto &Artifact : Verified->Artifacts) Required.emplace(Artifact.Id, Artifact.Bytes->size());
+		} else {
+			const auto Manifest = DecodeTerrainManifest(*ManifestArtifact->Bytes, Identity, Dataset);
+			if (!Manifest) throw TerrainPersistenceFailure(InvalidBinding);
+			if (Manifest->Chunks.size() > MaximumStartupSourceChunks) throw TerrainPersistenceFailure(LimitExceeded);
+			std::size_t Bytes = ManifestArtifact->Bytes->size();
+			for (const auto &Ref : Manifest->Chunks) {
+				if (Ref.ByteCount > MaximumTerrainClosureBytes - Bytes)
+					throw TerrainPersistenceFailure(LimitExceeded);
+				Bytes += Ref.ByteCount;
+				Required.emplace(TerrainArtifactId{TerrainArtifactPurpose::Chunk, AssetContentId{Ref.Digest.Bytes}}, Ref.ByteCount);
+			}
 		}
 		std::filesystem::create_directories(Root);
 		const auto Configuration = ResolveProjectPreRunPath(Root).parent_path();
@@ -691,8 +757,7 @@ namespace gargantuan {
 				if (!Existing()) throw;
 			}
 		};
-		for (const auto &Ref : Manifest->Chunks)
-			Store({TerrainArtifactPurpose::Chunk, AssetContentId{Ref.Digest.Bytes}}, Ref.ByteCount);
+		for (const auto &[Id, Size] : Required) if (Id != ManifestId) Store(Id, Size);
 		Store(ManifestId, ManifestArtifact->Bytes->size());
 	}
 

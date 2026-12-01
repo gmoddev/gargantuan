@@ -1,0 +1,180 @@
+{
+  "Native01Tests": [
+    {
+      "Test": "terrainfieldtests",
+      "Exit": 1,
+      "Seconds": 0.1559999999590218,
+      "SHA256": "279ccb7f3c3a92dc0ae2ab6126061f4c64effeba682ce57acb57c3579f267f17"
+    },
+    {
+      "Test": "terraincoordinatortests",
+      "Exit": 0,
+      "Seconds": 1.3440000000409782,
+      "SHA256": "194fda31fcaf72a3ec80c0af863b3bb8cb41c30212cc16ff4ae567af8d9a94fa"
+    },
+    {
+      "Test": "terrainruntimetests",
+      "Exit": 0,
+      "Seconds": 0.6559999999590218,
+      "SHA256": "9dc099b81bb6711498205fb42cb860e7055109eb502cf94b8a0278ab7fbc09a8"
+    },
+    {
+      "Test": "terrainphysicsstagetests",
+      "Exit": 0,
+      "Seconds": 0.0470000000204891,
+      "SHA256": "9c5dd1f4d5c7259b636c8555b4a19c5162dbd783252ff64365efdfd563f3bbbb"
+    },
+    {
+      "Test": "terrainsurfacetests",
+      "Exit": 0,
+      "Seconds": 0.06299999984912574,
+      "SHA256": "92ce13adebbc5b52c69f76bcbeeb2bf263b76cfe573bf9d01a5c09a4c9eaf522"
+    },
+    {
+      "Test": "sourceresidencytests",
+      "Exit": 0,
+      "Seconds": 6.077999999979511,
+      "SHA256": "b35319edd67200fe192dc6ec31e5e3d92de594dcc56004f851d013c445e73bbc"
+    }
+  ],
+  "Native01FieldCorrected": [
+    {
+      "Test": "terrainfieldtests",
+      "Exit": 0,
+      "Seconds": 0.1559999999590218,
+      "SHA256": "16cd0d877dc7b5fcc855853f4beeeff90825c572abfe9f2b07fd4f76aa718a6c"
+    }
+  ],
+  "Native02Tests": [
+    {
+      "Test": "terrainfieldtests",
+      "Exit": 0,
+      "Seconds": 0.15600000019185245,
+      "SHA256": "231f896334bfb541513f42d136598c82e0dfd6c2f3fcdf8076b4757ecfc47cdd"
+    },
+    {
+      "Test": "terraincoordinatortests",
+      "Exit": 0,
+      "Seconds": 1.3129999998491257,
+      "SHA256": "1556120b45f2cd980de41db38737f4401b03fa3d0b1b88400c974133cd3e401e"
+    },
+    {
+      "Test": "terrainruntimetests",
+      "Exit": 0,
+      "Seconds": 0.6099999998696148,
+      "SHA256": "2362960cdd2e5a8213d923d2ef4ea6c9ef91bdaeae71cfdf77d441336467eaa6"
+    },
+    {
+      "Test": "terrainphysicsstagetests",
+      "Exit": 0,
+      "Seconds": 0.031999999890103936,
+      "SHA256": "5bedf77f11b5f51ddf02652c152560ffcb443f6c1248542a5a19d88e98d92b4c"
+    },
+    {
+      "Test": "terrainsurfacetests",
+      "Exit": 0,
+      "Seconds": 0.04699999978765845,
+      "SHA256": "104ab6954a86724cbacae73634f785b4ca2444e7b9d14fa15a312d201733c9d1"
+    },
+    {
+      "Test": "sourceresidencytests",
+      "Exit": 0,
+      "Seconds": 4.890000000130385,
+      "SHA256": "b6297764807e52ed7520613a46a07d49d982f2f2c0c0934ac7276c40f13e72cc"
+    }
+  ],
+  "Native03Tests": [
+    {
+      "Test": "sourcebindingtests",
+      "Exit": 0,
+      "Seconds": 14.890999999828637,
+      "SHA256": "7c2c987ae298b8d99f728a687bc353f11ad7198bc50eb61aa033e17c180c021b"
+    },
+    {
+      "Test": "sourceresidencytests",
+      "Exit": 0,
+      "Seconds": 4.938000000081956,
+      "SHA256": "d7ece84fe01a8162106a511038401b9a7d1fe444406aa4ccf2010cfd5f22dec8"
+    },
+    {
+      "Test": "terraincoordinatortests",
+      "Exit": 0,
+      "Seconds": 1.3119999999180436,
+      "SHA256": "8b4ea24b52f5fc3f2628a4a3872eeaa5bf8233c109cfffa2d4bf1802071d1d1d"
+    },
+    {
+      "Test": "terrainruntimetests",
+      "Exit": 0,
+      "Seconds": 0.625,
+      "SHA256": "ac13d34f5d2591c1c4365c7acc65712087d9b9fa23971840865d17d63ec19653"
+    }
+  ],
+  "Native04Tests": [
+    {
+      "Test": "sourcebindingtests",
+      "Exit": 0,
+      "Seconds": 14.890000000130385,
+      "SHA256": "997e41ef3ccfe4bc563bfd95c86504c4671e017061ffd7167dda10fb4aa79a7b"
+    },
+    {
+      "Test": "sourceresidencytests",
+      "Exit": 0,
+      "Seconds": 4.812000000150874,
+      "SHA256": "9a40269768a1aa6784281255205dbe11fc3d9379e16489929810a9b5ad46d9f5"
+    },
+    {
+      "Test": "terrain_throughput_trace_tests",
+      "Exit": 0,
+      "Seconds": 0.03100000019185245,
+      "SHA256": "ae1dfca281a201a876078a88a8c3fedb4724cc67243424ad7d6937db5be18867"
+    }
+  ],
+  "Native05Tests": [
+    {
+      "Test": "sourcebindingtests",
+      "Exit": 0,
+      "Seconds": 14.890999999828637,
+      "SHA256": "b63eb619af2dd0dfa0f311ba4569dbcb0b52b7e4192937e4fad50c9a2f5bd7b9"
+    },
+    {
+      "Test": "sourceresidencytests",
+      "Exit": 0,
+      "Seconds": 4.8899999998975545,
+      "SHA256": "46d161e3ad6118e03691c55ec1a35dbcec21f893a417459098898ecf276839a7"
+    },
+    {
+      "Test": "terraincoordinatortests",
+      "Exit": 0,
+      "Seconds": 1.3120000001508743,
+      "SHA256": "1075ad6a7bb7802c55ced438f8150275a14ad76a826afc8692f92efc6eb3f724"
+    },
+    {
+      "Test": "terrainruntimetests",
+      "Exit": 0,
+      "Seconds": 0.6410000000614673,
+      "SHA256": "7dfcef619d3b4f642a22f7195af42b44f8b6bb3874fa51585c7403534a1a2d6f"
+    }
+  ],
+  "Linux-Focused01": {
+    "ExitCode": 1,
+    "Seconds": 24.25,
+    "Sanitizers": [
+      "ASan",
+      "UBSan",
+      "LSan"
+    ],
+    "Jobs": 2,
+    "Scope": "Production Field, coordinator, source model, codecs and job primitives; excludes Engine/Luau/provider integration"
+  },
+  "Linux-Focused02": {
+    "ExitCode": 0,
+    "Seconds": 62.17200000002049,
+    "Sanitizers": [
+      "ASan",
+      "UBSan",
+      "LSan"
+    ],
+    "Jobs": 2,
+    "Scope": "Production Field, coordinator, source model, codecs and job primitives; excludes Engine/Luau/provider integration"
+  }
+}

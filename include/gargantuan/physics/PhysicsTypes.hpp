@@ -184,6 +184,12 @@ namespace gargantuan {
 		std::size_t ChunkTriangleLimit = 0;
 		// Peak charged native mesh blobs during building; excludes builder scratch.
 		std::size_t PeakBuildNativeBytes = 0;
+		// Detached preparation reservations, not measured allocator/GPU memory.
+		std::size_t MeshPreparationBatches = 0;
+		std::size_t PreparedCanonicalBytes = 0;
+		std::size_t PreparedNativeReservationBytes = 0;
+		std::size_t PreparedScratchReservationBytes = 0;
+		std::size_t PreparationScratchLimit = 0;
 		std::string LastAdmissionFailure;
 		// Box3D does not expose per-shape storage size.
 		bool NativeShapeBytesKnown = false;

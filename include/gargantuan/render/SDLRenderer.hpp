@@ -148,6 +148,7 @@ namespace gargantuan {
 		std::uint64_t VisibleIndexUploadBytes = 0;
 		std::uint64_t HdrSceneBytes = 0;
 		std::uint64_t SceneResolveDraws = 0;
+		std::uint64_t WorldAntialiasingDraws = 0;
 		std::uint64_t IblBuilds = 0;
 		std::uint64_t IblCacheHits = 0;
 		std::uint64_t IblPreprocessPasses = 0;
@@ -165,6 +166,15 @@ namespace gargantuan {
 		std::uint64_t LocalLightUploadBytes = 0;
 		std::uint64_t LastLocalLightGridNanoseconds = 0;
 		std::uint64_t MaterialViewBytes = 0;
+		std::uint64_t TerrainBlendDrawCalls = 0;
+		std::uint64_t GeometryVariantDrawCalls = 0;
+		std::uint64_t TerrainBlendPalettesReady = 0;
+		std::uint64_t TerrainBlendPaletteBytes = 0;
+		std::uint64_t TerrainBlendUnsupportedPalettes = 0;
+		std::uint64_t MaterialPreparationBytes = 0;
+		std::uint64_t LastOptionalVisualUploadBytes = 0;
+		std::uint64_t LastOptionalVisualResources = 0;
+		std::uint64_t LastOptionalVisualMipPixels = 0;
 		std::uint64_t MaterialSourceBytes = 0;
 		std::uint64_t MaterialViewFallbacks = 0;
 		std::uint64_t MaterialUploadStagingBytes = 0;
@@ -197,6 +207,7 @@ namespace gargantuan {
 		void Draw(RenderPublicationPtr Publication, bool Present);
 		[[nodiscard]] PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const override;
 		[[nodiscard]] PlayerDisplaySettings GetPlayerDisplaySettings() const override;
+		[[nodiscard]] std::string GetEffectivePlayerAntialiasing() const override;
 		std::string ApplyPlayerDisplaySettings(const PlayerDisplaySettings &Settings) override;
 		void SetPlayerGraphicsSettings(const PlayerGraphicsSettings &Settings);
 		void Resize(int WidthValue, int HeightValue) override;

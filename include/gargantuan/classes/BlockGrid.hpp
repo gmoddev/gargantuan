@@ -12,6 +12,10 @@
 namespace gargantuan {
 	class MutationGateway;
 	class AssetService;
+	namespace blockgrid {class VisualSource;struct VisualSourceTile;struct VisualSourceInfo;}
+	struct BlockGridVisualSourceCommand;
+	struct RenderCameraInput;
+	struct VisualTileKey;
 	struct BlockGridTransferStamp {
 		ObjectId Scope;
 		std::uint64_t WorldRevision{};
@@ -49,6 +53,15 @@ namespace gargantuan {
 		void InstallReplicaField(blockgrid::Field Value,std::shared_ptr<const blockgrid::ReplicaCoverage> Coverage={});
 		void RequireReplicaCoverage(blockgrid::Region Bounds) const;
 		void RetireReplicaContent();
+		[[nodiscard]] std::string ApplyVisualSourceCommand(const BlockGridVisualSourceCommand &Command);
+		void UpdateVisualSourceDemand(const RenderCameraInput &Camera, std::uint32_t Width=1920, std::uint32_t Height=1080) const;
+		[[nodiscard]] std::vector<std::shared_ptr<const blockgrid::VisualSourceTile>> CaptureVisualSource() const;
+		[[nodiscard]] std::vector<blockgrid::Region> CaptureVisualResidents() const;
+		[[nodiscard]] blockgrid::VisualSourceInfo InspectVisualSource() const;
+		[[nodiscard]] bool HasVisualSource()const noexcept{return LogicalVisualSource!=nullptr;}
+		[[nodiscard]] const blockgrid::Field &GetVisualDefinitions()const;
+		[[nodiscard]] bool OwnsVisualSourceTile(VisualTileKey Key,std::uint64_t Identity)const;
+		[[nodiscard]] std::vector<VisualTileKey> CaptureVisualSourceDemand()const;
 		[[nodiscard]] bool HasReplicaField() const { return ReplicaFieldAvailable; }
 		void SetAdmission(blockgrid::Field::Admission BeforeCommit);
 		void PushGridHit(lua_State* L, blockgrid::Cell Cell, glm::vec3 Position, glm::vec3 Normal) const;
@@ -59,6 +72,7 @@ namespace gargantuan {
 		friend class MutationGateway;
 		friend class PreparedGridTransfer;
 		friend class WorldRoot;
+		friend struct LogicalVisualPublicationTestAccess;
 		[[nodiscard]] std::string ApplyEdit(const blockgrid::EditRequest& Edit,const blockgrid::Patch* Prepared=nullptr);
 		[[nodiscard]] std::shared_ptr<const blockgrid::Patch> PlanMaterialEdit(const blockgrid::EditRequest& Edit) const;
 		[[nodiscard]] std::string RevisionToken(std::uint64_t SourceRevision) const;
@@ -86,5 +100,13 @@ namespace gargantuan {
 		mutable std::weak_ptr<AssetService> LastAssetService;
 		mutable std::uint64_t AssetSequence{},AssetPublicationRevision{};
 		mutable bool AssetsReady{};
+		std::shared_ptr<blockgrid::VisualSource> LogicalVisualSource;
+		mutable std::weak_ptr<BlockGrid> AuthoredVisualGrid;
+		mutable std::array<std::uint64_t,3> AuthoredVisualStamp{};
+		mutable std::array<std::uint64_t,5> VisualSourceContext{};
+		mutable std::uint64_t VisualContextSequence{1};
+		struct VisualResident {std::weak_ptr<BlockGrid> Grid;blockgrid::Region Bounds;std::uint64_t Membership{},Configuration{};};
+		using VisualResidentKey=std::pair<ObjectId,std::array<std::int32_t,6>>;
+		std::map<VisualResidentKey,VisualResident> VisualResidents;
 	};
 }

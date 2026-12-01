@@ -1,5 +1,10 @@
 # Current architecture
 
+- [Source-backed preparation throughput](ProceduralThroughput.md) describes the
+  isolated November 30 bounded cohort, exact preparation reuse, host publication
+  safe point and opt-in diagnostics candidate; its validation scope is separate
+  from source-residency correctness and released performance claims.
+
 Start with the [source-verified Engine overview](../../docs/src/content/docs/developing/engine-architecture.mdx)
 and [developer entry points](../../docs/src/content/docs/index.mdx). This directory
 contains current contracts **and historical receipts**. The

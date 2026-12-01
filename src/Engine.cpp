@@ -3,6 +3,8 @@
 #include "runtime/PublicationLatencyDiagnostics.hpp"
 #include "runtime/RuntimeWorkDiagnostics.hpp"
 #include "terrain/TerrainMaterialPalette.hpp"
+#include "terrain/SourceResidency.hpp"
+#include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/Profiler.hpp"
 #include "gargantuan/classes/Animator.hpp"
@@ -17,6 +19,7 @@
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
+#include "gargantuan/runtime/PlayerVisualDistance.hpp"
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/services/AudioMixService.hpp"
@@ -126,6 +129,7 @@ namespace gargantuan {
 		RenderPublishing.SetSpatialResolver(Spatial);
 		if (ProviderConfiguration.Mode != RuntimeMode::NetworkClient)
 			Script->ConfigurePersistence(std::move(ProviderConfiguration.Persistence));
+		WorldRoot->BindTerrainSource(Script->GetPersistenceRuntime());
 		if (ProviderConfiguration.Entitlements &&
 			!Entitlements->ConfigureProvider(std::move(ProviderConfiguration.Entitlements)))
 			LOG_WARN(
@@ -166,6 +170,7 @@ namespace gargantuan {
 				(void)Region->GetTerrain();
 				Region->InitializeTerrainRuntime(Mode, Mode != RuntimeMode::Offline && DataModel->SupportsNetworkSpatialContent(),
 					TerrainVisualDensity, TerrainPalette);
+				Region->BindTerrainSource(Script->GetPersistenceRuntime());
 			}
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
 				this->Script->ScriptQueue.insert(script);
@@ -250,6 +255,7 @@ namespace gargantuan {
 	void Engine::Destroy() {
 		if (Destroyed) return;
 		Destroyed = true;
+		PlayerVisualDistance={};
 		NetworkSpatialProfile.reset();
 		LOG_INFO(App, "Destroying engine");
 		if (DataModelDestroyingConnection) {
@@ -352,6 +358,12 @@ namespace gargantuan {
 		if (!Enabled) LastContentStepNanoseconds = 0;
 	}
 
+	bool Engine::SetPlayerVisualDistance(double Requested) noexcept {
+		if (GetCurrentExecutionDomain()!=ExecutionDomain::Main || Destroyed || !IsValidPlayerVisualDistance(Requested)) return false;
+		RequestedPlayerVisualDistance=Requested;
+		return true;
+	}
+
 	StreamingDiagnostics Engine::GetStreamingDiagnostics(ResidencyDiagnosticQuery Query) const {
 		if (Query.MaximumUnits > MaximumResidencyDiagnosticUnits ||
 			Query.MaximumTimingSamples > MaximumResidencyDiagnosticSamples || Query.StartIndex > MaximumPackageContentUnits)
@@ -378,6 +390,7 @@ namespace gargantuan {
 	}
 
 	void Engine::Step() {
+		terrain::trace::Scope FrameTrace("EngineStep");
 		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineStep);
 		if (Destroyed || !ProcessService->Alive) return;
 		// A server callback can destroy game during any Luau resume in this
@@ -458,7 +471,7 @@ namespace gargantuan {
 				if (CharacterControl) CharacterControl->SetPreSimulationActive(true);
 				try {
 					runtime_detail::MeasureWork(runtime_detail::WorkPhase::PreSimulation,
-						[&] { RunService->PreSimulation->Fire(deltaTime); });
+						[&] { terrain::trace::Scope PhaseTrace("PreSimulation"); RunService->PreSimulation->Fire(deltaTime); });
 				} catch (...) {
 					if (CharacterControl) CharacterControl->SetPreSimulationActive(false);
 					throw;
@@ -466,6 +479,7 @@ namespace gargantuan {
 				if (CharacterControl) CharacterControl->SetPreSimulationActive(false);
 				if (Destroyed) return;
 				runtime_detail::MeasureWork(runtime_detail::WorkPhase::Physics, [&] {
+					terrain::trace::Scope PhaseTrace("PhysicsStep");
 					WorldRoot->StepPhysics(deltaTime, std::nullopt);
 					if (Destroyed) return;
 					for (const auto &Region : DataModel->GetSpatialRegions()) {
@@ -592,7 +606,16 @@ namespace gargantuan {
 				const auto CameraInput = MakeRenderCameraInput(*camera);
 				const auto Selected = Workspace->GetCurrentSpatialRegion();
 				const std::shared_ptr<gargantuan::WorldRoot> ViewWorld = Selected ? *Selected : WorldRoot;
-				ViewWorld->UpdateTerrainVisualDensity(CameraInput, viewportWidth, viewportHeight);
+				PlayerVisualDistance=ResolvePlayerVisualDistance(RequestedPlayerVisualDistance,CameraInput.FarPlane,ViewWorld->GetVisualPolicy());
+				const auto DemandCamera=MakePlayerVisualDemandCamera(CameraInput,PlayerVisualDistance);
+				ViewWorld->UpdateTerrainVisualDensity(DemandCamera, viewportWidth, viewportHeight);
+				const auto VisualInfo=ViewWorld->GetTerrainVisualInfo();
+				PlayerVisualDistance.VisualTerrainDiagnosticsAvailable=VisualInfo.Available;
+				PlayerVisualDistance.VisualCapacityLimited=VisualInfo.CapacityLimited;
+				PlayerVisualDistance.VisualPreparationUnsupported=VisualInfo.PreparationUnsupported;
+				PlayerVisualDistance.VisualTargets=VisualInfo.Targets; PlayerVisualDistance.VisualReadyTargets=VisualInfo.Ready;
+				PlayerVisualDistance.VisualLeaves=VisualInfo.Leaves; PlayerVisualDistance.VisualJobs=VisualInfo.Jobs;
+				PlayerVisualDistance.VisualBytes=VisualInfo.Bytes; PlayerVisualDistance.VisualFailures=VisualInfo.Failures;
 				RenderPublishing.SetTerrainRenderState(ViewWorld->GetTerrainRenderState());
 				auto Publication = runtime_detail::MeasureWork(runtime_detail::WorkPhase::RenderPublication,
 					[&] { return RenderPublishing.Publish(
@@ -622,5 +645,17 @@ namespace gargantuan {
 		G_PROFILE_FRAME();
 
 		LastTick = CurrentTick;
+	}
+
+	void Engine::PollSourcePreparation() {
+		AssertAuthoritativeMutation("[Terrain:SourcePublication]");
+		if (Destroyed || !ProcessService->Alive) return;
+		// Hosted renderers present outside Engine::Step. Finished work can be
+		// consumed after that interval without waiting for another simulation
+		// tick. Never wait for a worker or rediscover/reset producer demand here.
+		if (WorldRoot->TerrainSourceValue) WorldRoot->PollTerrainWork(false);
+		for (const auto &Region : DataModel->GetSpatialRegions())
+			if (SpatialRegion::FindAttachedWorld(*Region) == DataModel && Region->TerrainSourceValue)
+				Region->PollTerrainWork(false);
 	}
 }

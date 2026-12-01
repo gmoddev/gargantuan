@@ -5,18 +5,28 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/AttributeValidation.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "assets/AssetImporter.hpp"
 #include "terrain/RenderStage.hpp"
 #include "terrain/TerrainMaterialPalette.hpp"
+#include "terrain/TerrainBlendGeometry.hpp"
+#include "terrain/VisualMeshStorage.hpp"
+#include "terrain/VisualMeshCodec.hpp"
 #include "TerrainMaterialProbe.hpp"
+#include "TerrainBlendProbe.hpp"
 
 #include <array>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <chrono>
 #include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
 
 using namespace gargantuan;
 using namespace gargantuan::terrain;
@@ -30,6 +40,180 @@ namespace {
 
     void Require(bool Condition, const char *Message) {
         if (!Condition) throw std::runtime_error(Message);
+    }
+
+    RenderPublication NewPublication(RenderPublicationId Id, RenderPublicationId Base);
+
+    void TestSeparableMaterialFieldWeights() {
+        // CPU semantic control for shader algebra. The native GPU field probe
+        // remains responsible for shader compilation, PBR and actual pixels.
+        std::array<bool,64> Covered{};
+        for(unsigned Pattern=0;Pattern<96;++Pattern) for(unsigned Point=0;Point<17;++Point) {
+            const glm::vec3 F(-.5f+Point/16.f,-.5f+((Point*7)%17)/16.f,-.5f+((Point*13)%17)/16.f);
+            std::array<float,64> Reference{},Candidate{};std::array<std::uint32_t,2> Active{};
+            float RefTotal{},NewTotal{};unsigned Tap{};
+            const auto Left=glm::vec3(.5f)-F,Right=glm::vec3(.5f)+F;
+            const auto Low=.5f*Left*Left,Mid=glm::vec3(.75f)-F*F,High=.5f*Right*Right;
+            const std::array<glm::vec3,3> Axis{glm::vec3(Low.x,Mid.x,High.x),glm::vec3(Low.y,Mid.y,High.y),glm::vec3(Low.z,Mid.z,High.z)};
+            for(int Z=0;Z<3;++Z)for(int Y=0;Y<3;++Y)for(int X=0;X<3;++X,++Tap) {
+                const auto Slot=Pattern==0?63u:Pattern==1?255u:(Pattern*13+Tap*7)%65;
+                if(Slot>=64)continue;Covered[Slot]=true;
+                const auto Delta=glm::abs(F-glm::vec3(X-1,Y-1,Z-1));glm::vec3 K;
+                for(unsigned A=0;A<3;++A)K[A]=Delta[A]<=.5f?.75f-Delta[A]*Delta[A]:.5f*std::pow(std::max(1.5f-Delta[A],0.f),2.f);
+                const auto R=K.x*K.y*K.z,W=Axis[0][X]*Axis[1][Y]*Axis[2][Z];
+                Reference[Slot]+=R;RefTotal+=R;
+                const auto Word=Slot>>5,Bit=1u<<(Slot&31);
+                if(!(Active[Word]&Bit)){Candidate[Slot]=W;Active[Word]|=Bit;}else Candidate[Slot]+=W;
+                NewTotal+=W;
+            }
+            if(RefTotal<1e-8f){Reference[0]=1;RefTotal=1;}
+            if(NewTotal<1e-8f){Candidate[0]=1;NewTotal=1;Active={1,0};}
+            for(unsigned I=0;I<64;++I){
+                const auto Value=(Active[I>>5]&(1u<<(I&31)))?Candidate[I]/NewTotal:0.f;
+                Require(std::abs(Reference[I]/RefTotal-Value)<2e-6f,"separable full64-ID reconstruction changed normalized quadratic weights");
+            }
+            if(Pattern==0)Require(Candidate[63]/NewTotal==1.f,"verified homogeneous neighborhood must reconstruct exactly one full-weight layer");
+        }
+        Require(std::ranges::all_of(Covered,[](bool V){return V;}),"quadratic reconstruction control failed to exercise all64 palette slots");
+    }
+
+    void TestContinuousTerrainMaterialField() {
+        std::vector<Sample> Samples;
+        for(int Z=-1;Z<=3;++Z) for(int Y=-1;Y<=3;++Y) for(int X=-1;X<=3;++X)
+            Samples.push_back(Y<=0 ? Sample{-128,X<1?1u:2u}:Sample{128,0});
+        SurfaceMesh Plain,Continuous;
+        Require(ExtractSurface({Samples,2,2,2,1.0},{},Plain)==SurfaceStatus::Success &&
+            ExtractSurface({Samples,2,2,2,1.0,true},{},Continuous)==SurfaceStatus::Success,
+            "continuous materials use the existing extractor and opt-in halo capture");
+        Require(Plain.MaterialField.empty() && Continuous.MaterialField.size()==125 &&
+            Plain.Vertices==Continuous.Vertices && Plain.Indices==Continuous.Indices,
+            "material field does not alter canonical geometry or allocate for ordinary Terrain");
+        auto Palette=std::make_shared<RenderTerrainBlendPalette>();
+        for(auto Id:{1u,2u}) {RenderMaterialState M;M.ShadingModel=RenderShadingModel::MetallicRoughness;Palette->Layers.push_back({Id,M});}
+        const auto Derived=MakeTerrainBlendGeometry(Continuous,Palette,65536);
+        Require(Derived && Derived->Blend->MaterialField && Derived->Blend->Ranges.size()==1 &&
+            Derived->Blend->MaterialExtent==glm::uvec3(5),"complete field avoids triangle tuple classification and retains exact extent");
+        for(std::size_t I=0;I<Samples.size();++I)
+            Require(Derived->Blend->MaterialField->at(I)==(Samples[I].Material?Samples[I].Material-1:255),
+                "categorical identity maps exactly to palette slot, with air separate");
+        Require(!MakeTerrainBlendGeometry(Continuous,Palette,Derived->Bytes-1),
+            "material field bytes participate in existing geometry admission");
+        auto Compact=Continuous;
+        Require(CompactSurfaceMaterialField(Compact)==SurfaceStatus::Success && Compact.MaterialField.empty() &&
+            Compact.SharedMaterialField && AreSurfaceMaterialFieldsEqual(Compact,Continuous),"derived compact halo must preserve every exact ID including air");
+        const auto Shared=Compact.SharedMaterialField;
+        auto Copy=Compact;
+        Require(Copy.SharedMaterialField==Shared && GetSurfaceMaterialFieldSize(Copy)==Samples.size(),"derived mesh copies must share immutable material storage");
+        auto CompactDerived=MakeTerrainBlendGeometry(Compact,Palette,Derived->Bytes);
+        Require(CompactDerived && *CompactDerived->Blend->MaterialField==*Derived->Blend->MaterialField &&
+            *CompactDerived->Indices==*Derived->Indices && CompactDerived->Bytes==Derived->Bytes,
+            "compact source must produce identical admitted GPU field bytes and geometry indices");
+        Require(!MakeTerrainBlendGeometry(Compact,Palette,Derived->Bytes-1),"compact sharing must not weaken GPU/publication byte denial");
+        auto BadShared=std::make_shared<SurfaceMaterialField>();BadShared->Palette={1};BadShared->Indices.assign(Samples.size(),2);
+        auto InvalidShared=Compact;InvalidShared.SharedMaterialField=BadShared;
+        Require(!MakeTerrainBlendGeometry(InvalidShared,Palette,Derived->Bytes),"malformed shared palette indices must reject before lookup");
+        auto PaintedSamples=Samples;PaintedSamples.front().Material=2;
+        Require(RefreshSurfaceMaterials(PaintedSamples,Copy)==SurfaceStatus::Success && Copy.SharedMaterialField!=Shared &&
+            GetSurfaceMaterial(Copy,0)==2 && GetSurfaceMaterial(Compact,0)==Samples.front().Material &&
+            !AreSurfaceMaterialFieldsEqual(Copy,Compact) && Copy.Vertices==Compact.Vertices,
+            "shared halo repaint must replace immutable ownership without altering prior snapshots or geometry");
+        SurfaceMesh LargeHalo;LargeHalo.MaterialExtent={35,35,35};LargeHalo.MaterialField.resize(35*35*35);
+        for(std::size_t I=0;I<LargeHalo.MaterialField.size();++I)LargeHalo.MaterialField[I]=I%65?MaterialId(1000+I%65):0;
+        const auto BeforeBytes=GetSurfaceMaterialFieldBytes(LargeHalo);
+        Require(CompactSurfaceMaterialField(LargeHalo)==SurfaceStatus::Success && GetSurfaceMaterialFieldBytes(LargeHalo)<BeforeBytes/3,
+            "default35cubed derived halo must actually shrink rather than only changing its counter");
+        SurfaceMesh Many;Many.MaterialExtent={7,7,7};Many.MaterialField.resize(343);
+        for(std::size_t I=0;I<Many.MaterialField.size();++I)Many.MaterialField[I]=1000+static_cast<MaterialId>(I);
+        const auto Direct=Many.MaterialField.data();
+        Require(CompactSurfaceMaterialField(Many)==SurfaceStatus::Success && Many.SharedMaterialField &&
+            Many.SharedMaterialField->Direct.data()==Direct && GetSurfaceMaterial(Many,342)==1342,
+            "morethan256 exact IDs must share the existing32bit allocation without truncation");
+        auto InvalidCompact=Continuous;InvalidCompact.MaterialExtent={35,35,35};
+        Require(CompactSurfaceMaterialField(InvalidCompact)==SurfaceStatus::InvalidInput &&
+            InvalidCompact.MaterialField==Continuous.MaterialField && !InvalidCompact.SharedMaterialField,
+            "invalid compact input must leave source ownership and contents intact");
+        auto Publication=NewPublication(1,0);
+        Publication.MeshCreates.push_back({{49,1,RenderMeshDomain::Terrain},1,1,Derived->Vertices,Derived->Indices,
+            {{0,0,0},{2,2,2}},{},{},0,{},Derived->Blend});
+        RenderProjection Projection;(void)Projection.Apply(Publication);
+        auto Invalid=Publication;Invalid.Id=2;Invalid.FullResync=true;
+        auto Bad=std::make_shared<RenderTerrainBlend>(*Derived->Blend);
+        auto BadField=std::make_shared<std::vector<std::uint8_t>>(*Bad->MaterialField);BadField->front()=254;
+        Bad->MaterialField=BadField;Invalid.MeshCreates.front().TerrainBlend=Bad;
+        bool Denied=false;
+        try{(void)Projection.Apply(Invalid);}catch(const std::invalid_argument &){Denied=true;}
+        Require(Denied && Projection.GetLastPublicationId()==1,
+            "untrusted field palette slots reject atomically at renderer projection");
+        const auto Original=Continuous.Vertices;
+        Samples.front().Material=2;
+        Require(RefreshSurfaceMaterials(Samples,Continuous)==SurfaceStatus::Success &&
+            Continuous.MaterialField.front()==2 && Continuous.Vertices==Original &&
+            Derived->Blend->MaterialField->front()==0,
+            "paint refresh updates even non-vertex halo influences without changing the prior immutable field");
+        Continuous.MaterialField.front()=77;
+        Require(!MakeTerrainBlendGeometry(Continuous,Palette,65536),"unbound halo material identities are never silently truncated");
+        Continuous.MaterialField.front()=1;
+        Continuous.MaterialExtent[0]=67;
+        Require(!MakeTerrainBlendGeometry(Continuous,Palette,65536),"malformed field extent rejects before allocation");
+    }
+
+    void TestDerivedTerrainBlend() {
+        auto Palette = std::make_shared<RenderTerrainBlendPalette>();
+        for (const auto Id : {1u, 2u, 0xffff'fffeu}) {
+            RenderMaterialState Material;
+            Material.ShadingModel = RenderShadingModel::MetallicRoughness;
+            Material.WorldTextureScale = .5f;
+            Palette->Layers.push_back({Id, Material});
+        }
+        SurfaceMesh Left, Right;
+        Left.Vertices = {{{-32, 0, -16}, {0, 1, 0}, 1}, {{-32, 0, 0}, {0, 1, 0}, 2},
+            {{-48, 0, -16}, {0, 1, 0}, 0xffff'fffeu}};
+        Right.Vertices = {Left.Vertices[1], Left.Vertices[0], {{-16, 0, 0}, {0, 1, 0}, 1}};
+        Left.Indices = Right.Indices = {0, 1, 2};
+        const auto Original = Left.Vertices;
+        const auto A = MakeTerrainBlendGeometry(Left, Palette, 4096);
+        const auto B = MakeTerrainBlendGeometry(Right, Palette, 4096);
+        Require(A && B && A->Blend->Ranges.size() == 1 && B->Blend->Ranges.size() == 1,
+            "neighboring mixed-material triangles derive bounded tuple ranges");
+        const auto Decode = [&](const TerrainBlendGeometry &Geometry, std::size_t Corner) {
+            std::array<float, 3> Values{};
+            const auto &Range = Geometry.Blend->Ranges.front();
+            const auto Weight = Geometry.Vertices->at(Geometry.Indices->at(Corner)).TextureCoordinate;
+            const std::array Components{Weight.x, Weight.y, 1.f - Weight.x - Weight.y};
+            for (unsigned Index = 0; Index < Range.LayerCount; ++Index) Values[Range.Layers[Index]] += Components[Index];
+            return Values;
+        };
+        Require(Decode(*A, 0) == Decode(*B, 1) && Decode(*A, 1) == Decode(*B, 0),
+            "shared negative-coordinate edge weights agree despite different triangle tuples and winding");
+        Require(Left.Vertices == Original && Left.Indices == std::vector<std::uint32_t>({0, 1, 2}),
+            "derived blending preserves original semantic surface materials, halo references and topology");
+        const auto Repeat = MakeTerrainBlendGeometry(Left, Palette, 4096);
+        Require(Repeat && *A->Indices == *Repeat->Indices && A->Bytes == Repeat->Bytes,
+            "tuple derivation is deterministic");
+        Left.Vertices[2].Material = 2;
+        const auto Repaint = MakeTerrainBlendGeometry(Left, Palette, 4096);
+        Require(Repaint && Repaint->Blend->Ranges.front().LayerCount == 2 && A->Blend->Ranges.front().LayerCount == 3,
+            "repaint regenerates derived tuples while the previous immutable view stays unchanged");
+        Require(!MakeTerrainBlendGeometry(Left, Palette, 32), "derived duplicate geometry obeys byte denial");
+        Left.Vertices[2].Material = 17;
+        Require(!MakeTerrainBlendGeometry(Left, Palette, 4096), "unbound source IDs cannot silently acquire another material");
+
+        auto Publication = NewPublication(1, 0);
+        Publication.Frame.BoundedVisualPreparation = true;
+        Publication.MeshCreates.push_back({{19, 1, RenderMeshDomain::Terrain}, 1, 1, A->Vertices, A->Indices,
+            {{-48, 0, -16}, {-32, 0, 0}}, {}, {}, 0, {}, A->Blend});
+        RenderProjection Projection;
+        (void)Projection.Apply(Publication);
+        Require(Projection.GetFrame().BoundedVisualPreparation && Projection.BuildCompatibilitySnapshot()->BoundedVisualPreparation,
+            "opt-in upload policy survives native projection and compatibility snapshot capture");
+        auto Invalid = Publication;
+        Invalid.Id = 2; Invalid.FullResync = true;
+        auto Bad = std::make_shared<RenderTerrainBlend>(*A->Blend);
+        Bad->Ranges.front().LayerCount = 0;
+        Invalid.MeshCreates.front().TerrainBlend = Bad;
+        bool Denied = false;
+        try { (void)Projection.Apply(Invalid); } catch (const std::invalid_argument &) { Denied = true; }
+        Require(Denied && Projection.GetLastPublicationId() == 1, "malformed typed blend payload rejects atomically");
     }
 
     std::vector<std::uint32_t> ExpandedIndices(const RenderMeshCreate &Mesh) {
@@ -111,9 +295,506 @@ namespace {
         Assets.LoadRuntimeAssetSnapshot(Snapshot);
     }
 
+    void TestAggregateVisualAdmission() {
+        RenderStage First({31,1}), Second({31,1});
+        const std::array A{ChunkPublicationCandidate{{0,0,0},MakeTriangle({1,1,1}),{},false}};
+        auto Initial=First.Stage({},A); Require(bool(Initial),"aggregate budget fixture"); (*Initial)->Install(1);
+        const auto Charge=First.Capture()->AdmissionBytes;
+        const auto Before=First.Capture();
+        const auto Denied=First.StageVisualDensity({},A,{},Charge-1);
+        Require(!Denied && Denied.error()==EditStatus::RenderBytesExceeded && First.Capture()==Before,
+            "aggregate byte denial preserves prior publication before install");
+        const auto CountDenied=Second.StageVisualDensity({},A,{},RenderStage::MaximumBytes,MaximumRenderTerrainChunks);
+        Require(!CountDenied && CountDenied.error()==EditStatus::RenderChunksExceeded && !Second.Capture(),
+            "shared chunk count denied before optional stage install");
+        Require(!First.SetModeIfEmpty(TerrainMaterialRenderMode::PrimitivePbr),"material mode cannot mutate a populated stage");
+        Require(Second.SetModeIfEmpty(TerrainMaterialRenderMode::PrimitivePbr),"empty initialized stage can select initial mode");
+    }
+    void TestVisualPublicationPreparation() {
+        RenderStage Stage({34,1});
+        const auto Mesh=MakeTriangle({1,1,1});
+        const std::array One{VisualTilePublicationCandidate{{0,0,0,0},Mesh}};
+        const std::array Two{One[0],VisualTilePublicationCandidate{{1,0,0,0},Mesh}};
+        const auto Tiny=Stage.StageVisualTiles({},One,RenderStage::MaximumBytes,0,1);
+        Require(!Tiny&&Tiny.error()==EditStatus::CohortGeometryBytesExceeded&&!Stage.Capture(),"bounded visual preparation denies before replacing current publication");
+        std::size_t Low=1,High=4*1024*1024;
+        while(Low<High){const auto Middle=Low+(High-Low)/2;auto Prepared=Stage.StageVisualTiles({},One,RenderStage::MaximumBytes,0,Middle);if(Prepared)High=Middle;else Low=Middle+1;}
+        auto Single=Stage.StageVisualTiles({},One,RenderStage::MaximumBytes,0,High);
+        Require(bool(Single),"bounded single visual conversion admitted");Single->reset();
+        const auto Aggregate=Stage.StageVisualTiles({},Two,RenderStage::MaximumBytes,0,High);
+        Require(!Aggregate&&Aggregate.error()==EditStatus::CohortGeometryBytesExceeded&&!Stage.Capture(),"new converted buffers and shadow metadata share one aggregate preparation reservation");
+        auto Complete=Stage.StageVisualTiles({},Two,RenderStage::MaximumBytes,0,4*1024*1024);
+        Require(bool(Complete),"bounded complete visual cohort admitted");(*Complete)->Install(1);
+        const auto Before=Stage.Capture();Require(Before&&Before->VisualTiles.size()==2,"bounded visual cohort installed atomically");
+        const auto Denied=Stage.StageVisualTiles({},One,Before->AdmissionBytes-1,0,4*1024*1024);
+        Require(!Denied&&Denied.error()==EditStatus::RenderBytesExceeded&&Stage.Capture()==Before,"resident final byte denial preserves previous compatible visual cohort");
+        SurfaceMesh Pattern;
+        Pattern.Vertices.reserve(4095);Pattern.Indices.reserve(4095);
+        for(unsigned I=0;I<1365;++I){const auto First=std::uint32_t(Pattern.Vertices.size());
+            Pattern.Vertices.insert(Pattern.Vertices.end(),Mesh->Vertices.begin(),Mesh->Vertices.end());Pattern.Indices.insert(Pattern.Indices.end(),{First,First+1,First+2});}
+        const auto Fits=[&](std::size_t Budget,bool Incremental){
+            RenderStage Probe({35,1});std::array Inputs{VisualTilePublicationCandidate{{0,0,0,0},std::make_shared<SurfaceMesh>(Pattern)},VisualTilePublicationCandidate{{1,0,0,0},std::make_shared<SurfaceMesh>(Pattern)}};
+            const auto Bytes=Inputs[0].Visual->Vertices.capacity()*sizeof(SurfaceVertex)+Inputs[0].Visual->Indices.capacity()*sizeof(std::uint32_t);
+            VisualPublicationTransfer Transfer{Bytes*2};
+            if(Incremental)Transfer.Consume=[&](std::size_t I){Inputs[I].Visual.reset();return Bytes;};
+            return bool(Probe.StageVisualTiles({},Inputs,RenderStage::MaximumBytes,0,Budget,&Transfer));
+        };
+        const auto Minimum=[&](bool Incremental){std::size_t A=1,B=4*1024*1024;Require(Fits(B,Incremental),"large converted fixture fits original preparation partition");
+            while(A<B){const auto M=A+(B-A)/2;if(Fits(M,Incremental))B=M;else A=M+1;}return A;};
+        const auto Held=Minimum(false),Incremental=Minimum(true);
+        Require(Incremental<Held&&Fits(Incremental,true)&&!Fits(Incremental,false),"actual prefix conversion releases source buffers without requiring their mutually exclusive full sum");
+        std::array Broken{VisualTilePublicationCandidate{{2,0,0,0},std::make_shared<SurfaceMesh>(Pattern)},VisualTilePublicationCandidate{{3,0,0,0},std::make_shared<SurfaceMesh>(Pattern)}};
+        auto Invalid=std::make_shared<SurfaceMesh>(Pattern);Invalid->Spacing=2;Broken[1].Visual=Invalid;
+        const auto InputBytes=Broken[0].Visual->Vertices.capacity()*sizeof(SurfaceVertex)+Broken[0].Visual->Indices.capacity()*sizeof(std::uint32_t);
+        std::size_t Consumed{};VisualPublicationTransfer Transfer{InputBytes*2};Transfer.Consume=[&](std::size_t I){Broken[I].Visual.reset();++Consumed;return InputBytes;};
+        const auto Failed=Stage.StageVisualTiles({},Broken,RenderStage::MaximumBytes,0,4*1024*1024,&Transfer);
+        Require(!Failed&&Failed.error()==EditStatus::InvalidInput&&Consumed==1&&!Broken[0].Visual&&Broken[1].Visual&&Stage.Capture()==Before,"failed incremental conversion preserves exact prior draw cohort while consumed cache explicitly requires regeneration");
+        RenderStage SmallMaps({36,1});std::vector<VisualTilePublicationCandidate> Many;
+        for(int I=0;I<100;++I)Many.push_back({{I,0,0,0},Mesh});
+        auto ManyPrepared=SmallMaps.StageVisualTiles({},Many,RenderStage::MaximumBytes,0,4*1024*1024);
+        Require(bool(ManyPrepared),"many-small visual map preparation admitted");(*ManyPrepared)->Install(1);
+        Require(SmallMaps.Capture()->Draws->size()==100&&SmallMaps.Capture()->Draws->capacity()==100,"visual draw list reserves complete exact map count without growth overlap");
+    }
     std::shared_ptr<const TerrainMaterialPalette> MakeProbePalette(AssetService &Assets) {
         const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset}, TerrainMaterialBinding{Copper, CopperAsset}};
         return TerrainMaterialPalette::Resolve(Assets, Bindings).value();
+    }
+
+    void TestExactVisualPresentationCompaction(AssetService &Assets){
+        const auto Seed=MakeTriangle({Copper,Slate,Copper});
+        const auto VertexKey=[](const RenderVertex&V){return std::array<std::uint32_t,13>{
+            std::bit_cast<std::uint32_t>(V.Position.x),std::bit_cast<std::uint32_t>(V.Position.y),std::bit_cast<std::uint32_t>(V.Position.z),
+            std::bit_cast<std::uint32_t>(V.Normal.x),std::bit_cast<std::uint32_t>(V.Normal.y),std::bit_cast<std::uint32_t>(V.Normal.z),
+            std::bit_cast<std::uint32_t>(V.Tangent.x),std::bit_cast<std::uint32_t>(V.Tangent.y),std::bit_cast<std::uint32_t>(V.Tangent.z),std::bit_cast<std::uint32_t>(V.Tangent.w),
+            std::bit_cast<std::uint32_t>(V.TextureCoordinate.x),std::bit_cast<std::uint32_t>(V.TextureCoordinate.y),std::bit_cast<std::uint32_t>(V.Tint)};};
+        for(const bool Field:{false,true}){
+            auto Original=std::make_shared<SurfaceMesh>();
+            for(unsigned Copy=0;Copy<32;++Copy){const auto First=static_cast<std::uint32_t>(Original->Vertices.size());
+                for(auto V:Seed->Vertices){V.MaterialSample=Copy;V.EdgeAxis=static_cast<std::uint8_t>(Copy%4);V.EdgeStart=static_cast<std::uint8_t>(Copy);Original->Vertices.push_back(V);}
+                if(Copy==30)Original->Vertices[First].Material=Slate;
+                if(Copy==31)Original->Vertices[First+1].Normal.X=-0.0f;
+                for(const auto I:Seed->Indices)Original->Indices.push_back(First+I);
+            }
+            if(Field){Original->MaterialField.assign(125,Slate);Original->MaterialExtent={5,5,5};Require(CompactSurfaceMaterialField(*Original)==SurfaceStatus::Success,"compact immutable material fixture");}
+            auto Compact=std::make_shared<SurfaceMesh>(*Original);const auto Saved=*Original;
+            Require(CompactVisualPresentationVertices(*Compact)==SurfaceStatus::Success&&Compact->Vertices.size()==5,"exact derived duplicate compaction preserves distinct material IDs and signed-zero normal bits");
+            Require(Original->Vertices==Saved.Vertices&&Original->Indices==Saved.Indices&&AreSurfaceMaterialFieldsEqual(*Original,*Compact)&&Original->Spacing==Compact->Spacing&&
+                Original->SharedMaterialField==Compact->SharedMaterialField,"compaction preserves immutable canonical metadata and exact material halo pins");
+            for(const auto Mode:{TerrainMaterialRenderMode::Tint,TerrainMaterialRenderMode::PrimitivePbr,TerrainMaterialRenderMode::BlendedPbr}){
+                RenderStage A({80,1},MakeProbePalette(Assets),Mode),B({81,1},MakeProbePalette(Assets),Mode);
+                const std::array Left{VisualTilePublicationCandidate{{0,0,0,0},Original}},Right{VisualTilePublicationCandidate{{0,0,0,0},Compact}};
+                auto PA=A.StageVisualTiles({},Left,RenderStage::MaximumBytes,0,4*1024*1024),PB=B.StageVisualTiles({},Right,RenderStage::MaximumBytes,0,4*1024*1024);
+                Require(PA&&PB,"all material modes accept exact presentation compaction");(*PA)->Install(1);(*PB)->Install(1);
+                const auto&X=A.Capture()->VisualTiles.begin()->second;const auto&Y=B.Capture()->VisualTiles.begin()->second;
+                Require(X.Resource.GetIndexCount()==Y.Resource.GetIndexCount()&&Y.Bytes<X.Bytes,"compaction retains every triangle and reduces actual converted admission");
+                for(std::size_t I=0;I<X.Resource.GetIndexCount();++I)Require(VertexKey(X.Resource.Vertices->at(X.Resource.GetIndex(I)))==VertexKey(Y.Resource.Vertices->at(Y.Resource.GetIndex(I))),
+                    "exact expanded converted position normal tangent UV tint and winding differ after compaction");
+                Require(bool(X.Draw.Primitives)==bool(Y.Draw.Primitives)&&bool(X.Resource.TerrainBlend)==bool(Y.Resource.TerrainBlend),"compaction changes no material selection path");
+                if(X.Draw.Primitives){Require(X.Draw.Primitives->size()==Y.Draw.Primitives->size(),"primitive range count preserved");for(std::size_t I=0;I<X.Draw.Primitives->size();++I){const auto&P=X.Draw.Primitives->at(I);const auto&Q=Y.Draw.Primitives->at(I);Require(P.FirstIndex==Q.FirstIndex&&P.IndexCount==Q.IndexCount&&P.Material==Q.Material,"exact primitive material ranges preserved");}}
+                if(X.Resource.TerrainBlend){const auto&P=*X.Resource.TerrainBlend;const auto&Q=*Y.Resource.TerrainBlend;
+                    Require(P.Ranges.size()==Q.Ranges.size()&&std::equal(P.Ranges.begin(),P.Ranges.end(),Q.Ranges.begin(),[](const auto&U,const auto&V){return U.FirstIndex==V.FirstIndex&&U.IndexCount==V.IndexCount&&U.Layers==V.Layers&&U.LayerCount==V.LayerCount;})&&
+                        P.MaterialExtent==Q.MaterialExtent&&P.MaterialSpacing==Q.MaterialSpacing&&bool(P.MaterialField)==bool(Q.MaterialField),"exact blended ranges and field transforms preserved");
+                    if(P.MaterialField)Require(*P.MaterialField==*Q.MaterialField,"exact reconstructed blended material field preserved");}
+            }
+            auto Broken=Saved;Broken.Indices.front()=static_cast<std::uint32_t>(Broken.Vertices.size());const auto BrokenCopy=Broken;
+            Require(CompactVisualPresentationVertices(Broken)==SurfaceStatus::InvalidInput&&Broken.Vertices==BrokenCopy.Vertices&&Broken.Indices==BrokenCopy.Indices,"malformed compaction preserves input");
+            auto Limited=Saved;
+            Require(CompactVisualPresentationVertices(Limited,{},0)==SurfaceStatus::WorkLimit&&Limited.Vertices==Saved.Vertices&&Limited.Indices==Saved.Indices,"compaction scratch denial preserves all input before allocating");
+            auto Canceled=Saved;std::stop_source Stop;Stop.request_stop();
+            Require(CompactVisualPresentationVertices(Canceled,Stop.get_token())==SurfaceStatus::Canceled&&Canceled.Vertices==Saved.Vertices&&Canceled.Indices==Saved.Indices,"canceled compaction preserves input");
+        }
+    }
+
+    void TestPackedVisualPublication(AssetService &Assets) {
+        auto Raw=std::make_shared<SurfaceMesh>(*MakeTriangle({Copper,Slate,Copper}));
+        Raw->MaterialField.assign(125,Slate);Raw->MaterialExtent={5,5,5};
+        Require(CompactSurfaceMaterialField(*Raw)==SurfaceStatus::Success,"packed publication material fixture");
+        auto Packed=PackVisualMesh(*Raw,MaximumPackedVisualMeshBytes);
+        Require(bool(Packed),"pack visual publication fixture");
+        for(const auto Mode:{TerrainMaterialRenderMode::Tint,TerrainMaterialRenderMode::PrimitivePbr,TerrainMaterialRenderMode::BlendedPbr}){
+            RenderStage Plain({91,1},MakeProbePalette(Assets),Mode),Cold({92,1},MakeProbePalette(Assets),Mode);
+            const std::array Left{VisualTilePublicationCandidate{{0,0,0,0},Raw}},Right{VisualTilePublicationCandidate{{0,0,0,0},{},*Packed}};
+            auto A=Plain.StageVisualTiles({},Left,RenderStage::MaximumBytes);
+            auto B=Cold.StageVisualTiles({},Right,RenderStage::MaximumBytes,0,4*1024*1024);
+            Require(A&&B,"cold publication accepts all unchanged material paths");(*A)->Install(1);(*B)->Install(1);
+            const auto&X=Plain.Capture()->VisualTiles.begin()->second;const auto&Y=Cold.Capture()->VisualTiles.begin()->second;
+            Require(X.Resource.GetIndexCount()==Y.Resource.GetIndexCount()&&X.AdmissionBytes==Y.AdmissionBytes&&Y.Source.expired(),"cold decode does not retain weak source wrapper or alter converted admission");
+            for(std::size_t I=0;I<X.Resource.GetIndexCount();++I){
+                const auto&P=X.Resource.Vertices->at(X.Resource.GetIndex(I));const auto&Q=Y.Resource.Vertices->at(Y.Resource.GetIndex(I));
+                Require(P.Position==Q.Position&&P.Normal==Q.Normal&&P.Tangent==Q.Tangent&&P.TextureCoordinate==Q.TextureCoordinate&&P.Tint==Q.Tint,"packed conversion changes expanded rendered attributes");
+            }
+            Require(bool(X.Resource.TerrainBlend)==bool(Y.Resource.TerrainBlend)&&bool(X.Draw.Primitives)==bool(Y.Draw.Primitives),"packed conversion changes material selection");
+            if(X.Resource.TerrainBlend)Require(*X.Resource.TerrainBlend->MaterialField==*Y.Resource.TerrainBlend->MaterialField,"packed conversion changes material halo values");
+            const auto Before=Cold.Capture();
+            auto Broken=std::make_shared<PackedVisualMesh>(**Packed);Broken->Bytes.clear();
+            const std::array Bad{VisualTilePublicationCandidate{{1,0,0,0},{},Broken}};
+            Require(!Cold.StageVisualTiles({},Bad,RenderStage::MaximumBytes,0,4*1024*1024)&&Cold.Capture()==Before,"bad packed input preserves complete old publication");
+            const std::array Ambiguous{VisualTilePublicationCandidate{{1,0,0,0},Raw,*Packed}};
+            Require(!Cold.StageVisualTiles({},Ambiguous,RenderStage::MaximumBytes,0,4*1024*1024)&&Cold.Capture()==Before,"ambiguous packed/raw input rejected before mutation");
+            Require(!Cold.StageVisualTiles({},Right,X.AdmissionBytes,0,1)&&Cold.Capture()==Before,"decoded scratch cannot borrow unavailable resident headroom");
+        }
+        auto Large=std::make_shared<SurfaceMesh>();
+        for(unsigned I=0;I<1024;++I){const auto First=std::uint32_t(Large->Vertices.size());for(const auto&V:Raw->Vertices)Large->Vertices.push_back(V);for(const auto Index:Raw->Indices)Large->Indices.push_back(First+Index);}
+        auto ColdMesh=PackVisualMesh(*Large,MaximumPackedVisualMeshBytes);Require(bool(ColdMesh),"large repeated packed fixture");
+        RenderStage Many({93,1});std::vector<VisualTilePublicationCandidate> Tiles;
+        for(int I=0;I<32;++I)Tiles.push_back({{I,0,0,0},{},*ColdMesh});
+        auto All=Many.StageVisualTiles({},Tiles,16*1024*1024,0,4*1024*1024);
+        Require(bool(All),"sequential cold conversion uses genuinely free resident space rather than retaining all decoded meshes");(*All)->Install(1);
+        Require(Many.Capture()->AdmissionBytes>4*1024*1024&&Many.Capture()->VisualTiles.size()==32,"cold whole cohort exceeds preparation alone while fitting unchanged resident bound");
+        const auto Before=Many.Capture();
+        VisualPublicationTransfer Transfer;std::size_t Consumed{};
+        for(auto&T:Tiles){T.PackedVisual=std::make_shared<PackedVisualMesh>(**ColdMesh);Transfer.SourceBytes+=GetPackedVisualMeshBytes(*T.PackedVisual);}
+        Transfer.Consume=[&](std::size_t I){const auto Bytes=GetPackedVisualMeshBytes(*Tiles[I].PackedVisual);Tiles[I].PackedVisual.reset();++Consumed;return Bytes;};
+        auto Partial=Many.StageVisualTiles({},Tiles,Before->AdmissionBytes,0,4*1024*1024,&Transfer);
+        Require(!Partial&&Consumed>0&&Consumed<Tiles.size()&&Many.Capture()==Before,"partially consumed cold replacement keeps old whole cohort and cannot credit its resident resources before install");
+    }
+
+    void TestExplicitVisualTileCapacity() {
+        constexpr std::size_t MiB=1024*1024,Limit=64*MiB,PreparationBudget=32*MiB;
+        static_assert(RenderStage::MaximumBytes==32*MiB);
+        static_assert(RenderStage::MaximumVisualTileBytes==128*MiB);
+        const auto Triangle=MakeTriangle({Copper,Slate,Copper});
+        auto Large=std::make_shared<SurfaceMesh>();
+        Large->Vertices.reserve(6144);Large->Indices.reserve(6144);
+        for(unsigned I=0;I<2048;++I){
+            const auto First=static_cast<std::uint32_t>(Large->Vertices.size());
+            Large->Vertices.insert(Large->Vertices.end(),Triangle->Vertices.begin(),Triangle->Vertices.end());
+            Large->Indices.insert(Large->Indices.end(),{First,First+1,First+2});
+        }
+        auto Packed=PackVisualMesh(*Large,MaximumPackedVisualMeshBytes);
+        Require(bool(Packed),"wide optional capacity fixture packs within unchanged per-tile geometry bounds");
+        std::vector<VisualTilePublicationCandidate> Tiles;
+        for(std::int64_t X=0;X<128;++X)Tiles.push_back({{X,0,0,0},{},*Packed});
+        RenderStage Wide({170,1});
+        auto Seed=Wide.StageVisualTiles({},Tiles,Limit,0,PreparationBudget);
+        Require(bool(Seed),"explicit 64MiB synchronous optional cohort admitted");(*Seed)->Install(1);
+        const auto Before=Wide.Capture();const auto Bytes=Before->AdmissionBytes;
+        Require(Bytes>RenderStage::MaximumBytes&&Bytes<Limit&&Before->VisualTiles.size()==Tiles.size()&&Before->Draws->size()==Tiles.size(),
+            "actual converted optional bytes exceed32MiB with complete bounded tile/draw inventory");
+        {
+            RenderStage Exact({171,1});
+            const auto Below=Exact.StageVisualTiles({},Tiles,Bytes-1,0,PreparationBudget);
+            Require(!Below&&Below.error()==EditStatus::RenderBytesExceeded&&!Exact.Capture(),
+                "one-byte-short optional resident limit denies whole candidate without publication");
+            auto At=Exact.StageVisualTiles({},Tiles,Bytes,0,PreparationBudget);
+            Require(bool(At),"exact optional converted resident boundary accepted");
+        }
+        {
+            RenderStage Detached({172,1});
+            auto Permit=Detached.ReserveVisualTiles({},Tiles,Limit,0,PreparationBudget);
+            Require(Permit&&*Permit&&(*Permit)->Prepare({})==EditStatus::Committed,
+                "detached conversion prepares greater-than32MiB optional output under explicit64MiB selection");
+            const auto Info=RenderStage::GetVisualPreparationInfo(*Permit);
+            Require(Info.PreparedRenderBytes==Bytes&&Info.PeakPreparationBytes<=Info.ReservedPreparationBytes,
+                "wide detached output retains complete old/input/new-prefix reservation accounting");
+            const auto Lowered=Detached.StagePreparedVisualTiles({},Tiles,32*MiB,0,PreparationBudget,*Permit);
+            Require(!Lowered&&Lowered.error()==EditStatus::Stale&&!Detached.Capture(),
+                "64-to32MiB changed admission invalidates prepared output before any install");
+            auto Ready=Detached.StagePreparedVisualTiles({},Tiles,Limit,0,PreparationBudget,*Permit);
+            Require(bool(Ready),"unchanged explicit limit admits same detached output");(*Ready)->Install(1);
+            Require(Detached.Capture()->AdmissionBytes==Bytes&&Detached.Capture()->VisualTiles.size()==Tiles.size(),
+                "wide detached and synchronous conversion retain identical bytes and complete tile count");
+        }
+        {
+            const std::array Sparse{Tiles.front()};
+            auto Permit=Wide.ReserveVisualTiles({},Sparse,Limit,0,PreparationBudget);
+            Require(Permit&&*Permit&&RenderStage::GetVisualPreparationInfo(*Permit).RetainedOldRenderBytes==Bytes&&
+                (*Permit)->Prepare({})==EditStatus::Committed,
+                "greater-than32MiB old snapshot remains explicitly charged during sparse replacement");
+            const auto Changed=Wide.StagePreparedVisualTiles({},Sparse,32*MiB,0,PreparationBudget,*Permit);
+            Require(!Changed&&Changed.error()==EditStatus::Stale&&Wide.Capture()==Before,
+                "lowered selected limit cannot reuse an old wide-snapshot permit");
+        }
+        const std::array FineInput{ChunkPublicationCandidate{{0,0,0},Triangle,{},false}};
+        const auto Mixed=Wide.Stage({},FineInput);
+        Require(!Mixed&&Mixed.error()==EditStatus::RenderBytesExceeded&&Wide.Capture()==Before,
+            "legacy fine stage rejects a wide optional snapshot before subtracting its32MiB budget");
+        Require(!Wide.StageVisualDensity({}, {}, {},Limit)&&Wide.Capture()==Before,
+            "explicit legacy aggregate override cannot widen fine admission");
+        RenderStage Fine({173,1});
+        auto Reserved=FineInput;Reserved[0].RenderBytesFloor=RenderStage::MaximumBytes;
+        auto FineReady=Fine.Stage({},Reserved);Require(bool(FineReady),"unchanged fine32MiB exact admission boundary");(*FineReady)->Install(1);
+        auto Extra=FineInput;Extra[0].Key={1,0,0};
+        const auto FineDenied=Fine.Stage({},Extra);
+        Require(!FineDenied&&FineDenied.error()==EditStatus::RenderBytesExceeded&&Fine.Capture()->AdmissionBytes==RenderStage::MaximumBytes,
+            "optional ceiling does not increase critical fine capacity");
+        {
+            RenderStage Check({174,1});const std::array One{Tiles.front()};
+            Require(!Check.StageVisualTiles({},One,RenderStage::MaximumVisualTileBytes+1)&&
+                !Check.ReserveVisualTiles({},One,RenderStage::MaximumVisualTileBytes+1,0,PreparationBudget)&&
+                !Check.ReserveVisualTiles({},One,Limit,0,PreparationBudget+1)&&
+                !Check.StageVisualTiles({},One,Limit,0,PreparationBudget+1),
+                "optional128MiB resident and separate32MiB preparation ceilings remain closed");
+            const auto Count=Check.StageVisualTiles({},One,Limit,MaximumRenderTerrainChunks,PreparationBudget);
+            Require(!Count&&Count.error()==EditStatus::RenderChunksExceeded&&!Check.Capture(),
+                "wider optional bytes retain aggregate tile/object count denial");
+        }
+        {
+            RenderStage A({175,1}),B({176,1}),C({177,1});const std::array One{Tiles.front()};
+            auto First=A.ReserveVisualTiles({},One,128*MiB,0,PreparationBudget);
+            auto Second=B.ReserveVisualTiles({},One,64*MiB,0,PreparationBudget);
+            Require(First&&*First&&Second&&*Second&&
+                RenderStage::GetVisualPreparationInfo(*First).ReservedPreparationBytes+
+                RenderStage::GetVisualPreparationInfo(*Second).ReservedPreparationBytes==256*MiB,
+                "wide reservations fit the unchanged process-local256MiB transient ceiling exactly");
+            const auto Third=C.ReserveVisualTiles({},One,32*MiB,0,PreparationBudget);
+            Require(!Third&&Third.error()==EditStatus::Unavailable,
+                "aggregate transient byte occupancy is temporary unavailability before four-permit count exhaustion");
+            First->reset();
+            auto Recovered=C.ReserveVisualTiles({},One,32*MiB,0,PreparationBudget);
+            Require(Recovered&&*Recovered&&!C.Capture(),
+                "other-owner byte retirement restores availability without local content or configuration changes");
+        }
+        {
+            RenderStage Local({178,1});const std::array One{Tiles.front()};
+            const auto TooSmall=Local.ReserveVisualTiles({},One,0,0,1);
+            Require(!TooSmall&&TooSmall.error()==EditStatus::CohortGeometryBytesExceeded,
+                "local immutable-input reservation insufficiency remains deterministic cohort denial");
+            auto Worker=Local.ReserveVisualTiles({},One,MiB,0,0);
+            Require(Worker&&*Worker&&(*Worker)->Prepare({})==EditStatus::CohortGeometryBytesExceeded&&!Local.Capture(),
+                "local decoder/prefix working allowance remains deterministic cohort denial without partial publication");
+        }
+    }
+
+    void TestInitialBlendSelection(AssetService &Assets) {
+        const auto Palette = MakeProbePalette(Assets);
+        RenderStage Stage({32, 1}, Palette, TerrainMaterialRenderMode::PrimitivePbr);
+        Require(Stage.SetModeIfEmpty(TerrainMaterialRenderMode::BlendedPbr), "empty initialized runtime can select blending");
+        const std::array Chunks{ChunkPublicationCandidate{{0, 0, 0}, MakeTriangle({Copper, Slate, Copper}), {}, false}};
+        auto Prepared = Stage.Stage({}, Chunks);
+        Require(bool(Prepared), "initial blend selection prepares a normal Terrain cohort");
+        (*Prepared)->Install(1);
+        const auto State = Stage.Capture();
+        const auto &Mesh = State->Chunks.begin()->second.Resource;
+        Require(Mesh.TerrainBlend && Mesh.TerrainBlend->Palette && Mesh.TerrainBlend->Palette->Layers.size() == 2 &&
+            Mesh.TerrainBlend->Ranges.front().LayerCount == 2,
+            "initial policy selection must capture typed palette and mixed tuples instead of silently falling back to tint");
+        Require(!Stage.SetModeIfEmpty(TerrainMaterialRenderMode::PrimitivePbr) && Stage.Capture() == State,
+            "materialized policy changes preserve the accepted immutable blend publication");
+    }
+
+    void TestDetachedRenderPreparation(AssetService &Assets) {
+        const auto Palette=MakeProbePalette(Assets);
+        RenderStage Detached({71,1},Palette,TerrainMaterialRenderMode::BlendedPbr);
+        RenderStage Synchronous({72,1},Palette,TerrainMaterialRenderMode::BlendedPbr);
+        const std::array Chunks{ChunkPublicationCandidate{{0,0,0},MakeTriangle({Copper,Slate,Copper}),{},false}};
+        auto Reserved=Detached.ReservePreparation({},Chunks);
+        Require(Reserved && *Reserved,"blended source conversion reserves a bounded immutable preparation");
+        Require(!Detached.StagePrepared({},Chunks,*Reserved),"incomplete worker results never stage a publication");
+        EditStatus Status=EditStatus::PreparationFailed;
+        std::jthread Worker([&]{Status=(*Reserved)->Prepare({});});Worker.join();
+        Require(Status==EditStatus::Committed && (*Reserved)->GetPreparedRenderBytes()>0,
+            "detached conversion completes and accounts actual renderer-neutral bytes");
+        auto Changed=Chunks;Changed[0].Visual=std::make_shared<SurfaceMesh>(*Chunks[0].Visual);
+        Require(!Detached.StagePrepared({},Changed,*Reserved) && !Synchronous.StagePrepared({},Chunks,*Reserved) &&
+            !Detached.StagePrepared({1},Chunks,*Reserved),"source ownership, provider namespace and grid changes reject stale prepared geometry");
+        auto A=Detached.StagePrepared({},Chunks,*Reserved);auto B=Synchronous.Stage({},Chunks);
+        Require(A && B,"prepared and synchronous paths accept the same semantic render cohort");
+        (*A)->Install(1);(*B)->Install(1);
+        const auto &Left=Detached.Capture()->Chunks.begin()->second.Resource;
+        const auto &Right=Synchronous.Capture()->Chunks.begin()->second.Resource;
+        Require(*Left.Indices==*Right.Indices && std::ranges::equal(*Left.Vertices,*Right.Vertices,[](const auto &X,const auto &Y){
+            return X.Position==Y.Position && X.Normal==Y.Normal && X.TextureCoordinate==Y.TextureCoordinate && X.Tint==Y.Tint;
+        }) && Detached.Capture()->AdmissionBytes==Synchronous.Capture()->AdmissionBytes,
+            "worker conversion preserves exact geometry, weights, tint and Main admission charges");
+        RenderStage Budget({73,1},Palette,TerrainMaterialRenderMode::BlendedPbr);
+        std::vector<std::shared_ptr<PublicationPreparation>> Held;
+        for(std::size_t I=0;I<EditCoordinator::MaximumOutstanding;++I) {
+            auto P=Budget.ReservePreparation({},Chunks);Require(P && *P,"existing outstanding edit count admits worker permit");Held.push_back(*P);
+        }
+        Require(!Budget.ReservePreparation({},Chunks),"retained preparation owners cannot exceed existing outstanding edit count");
+        Held.pop_back();auto Again=Budget.ReservePreparation({},Chunks);Require(Again && *Again,"retirement restores the exact preparation permit");
+        std::stop_source Stop;Stop.request_stop();
+        Require((*Again)->Prepare(Stop.get_token())==EditStatus::Canceled && !Budget.StagePrepared({},Chunks,*Again),
+            "canceled preparation cannot become installed geometry");
+        Held.clear();Again->reset();
+        auto Large=std::make_shared<SurfaceMesh>(*Chunks[0].Visual);
+        Large->Indices.reserve(EditCoordinator::MaximumCohortGeometryBytes/sizeof(std::uint32_t));
+        const std::array Overreserved{ChunkPublicationCandidate{{0,0,0},Large,{},false}};
+        auto Fallback=Budget.ReservePreparation({},Overreserved);Require(Fallback && *Fallback,"existing renderable input keeps its reservation behavior");
+        Require((*Fallback)->Prepare({})==EditStatus::Committed && (*Fallback)->GetPreparedRenderBytes()==0,
+            "no geometry slack drops detached output and explicitly retains synchronous conversion");
+        auto Accepted=Budget.StagePrepared({},Overreserved,*Fallback);Require(bool(Accepted),"bounded fallback does not introduce a new render admission failure");
+    }
+
+    void TestDetachedVisualTileConversion(AssetService &Assets) {
+        constexpr auto Limit = RenderStage::MaximumBytes;
+        constexpr std::size_t PreparationBudget = 4 * 1024 * 1024;
+        auto Raw = std::make_shared<SurfaceMesh>(*MakeTriangle({Copper, Slate, Copper}));
+        Raw->MaterialField.assign(125, Slate); Raw->MaterialExtent = {5,5,5};
+        Require(CompactSurfaceMaterialField(*Raw) == SurfaceStatus::Success, "detached hierarchy material fixture");
+        const auto Cold = PackVisualMesh(*Raw, MaximumPackedVisualMeshBytes).value();
+        const std::array Changes{VisualTilePublicationCandidate{{0,0,0,0}, {}, Cold},
+            VisualTilePublicationCandidate{{1,0,0,0}, {}, Cold}};
+        for (const auto Mode : {TerrainMaterialRenderMode::Tint, TerrainMaterialRenderMode::PrimitivePbr, TerrainMaterialRenderMode::BlendedPbr}) {
+            const auto Palette = MakeProbePalette(Assets);
+            RenderStage Detached({101,1}, Palette, Mode), Control({102,1}, Palette, Mode);
+            auto Permit = Detached.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+            Require(Permit && *Permit, "hierarchy conversion reserves immutable candidates and output headroom");
+            const auto Reserved = RenderStage::GetVisualPreparationInfo(*Permit);
+            Require(Reserved.RetainedInputBytes == GetPackedVisualMeshBytes(*Cold) &&
+                Reserved.ReservedPreparationBytes >= Reserved.RetainedInputBytes && !Reserved.Complete &&
+                Reserved.MetadataBytes > 0 && Reserved.CapturedCurrent,
+                "aliased immutable inputs are counted once separately from reserved transient envelope");
+            Require(!Detached.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget) &&
+                !Detached.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Permit) && !Detached.Capture(),
+                "one active preparation and no incomplete publication");
+            EditStatus Status = EditStatus::PreparationFailed;
+            std::jthread Worker([&] { ExecutionDomainScope Domain(ExecutionDomain::Worker); Status = (*Permit)->Prepare({}); });
+            Worker.join();
+            const auto Prepared = RenderStage::GetVisualPreparationInfo(*Permit);
+            Require(Status == EditStatus::Committed && Prepared.Complete && Prepared.PreparedRenderBytes > 0 &&
+                Prepared.PreparedRenderBytes == (*Permit)->GetPreparedRenderBytes() &&
+                Prepared.PeakPreparationBytes <= Prepared.ReservedPreparationBytes && !Detached.Capture(),
+                "worker completion reports bounded actual converted bytes without replacing visible state");
+            auto Changed = Changes; Changed[0].PackedVisual = std::make_shared<PackedVisualMesh>(*Cold);
+            Require(!Detached.StagePreparedVisualTiles({}, Changed, Limit, 0, PreparationBudget, *Permit) &&
+                !Control.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Permit) &&
+                !Detached.StagePreparedVisualTiles({1}, Changes, Limit, 0, PreparationBudget, *Permit) &&
+                !Detached.StagePreparedVisualTiles({}, Changes, Limit - 1, 0, PreparationBudget, *Permit) &&
+                !Detached.StagePreparedVisualTiles({}, Changes, Limit, 1, PreparationBudget, *Permit),
+                "owner, exact immutable input, lattice and admission changes reject detached hierarchy candidates");
+            auto Installed = Detached.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Permit);
+            auto Plain = Control.StageVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+            Require(Installed && Plain, "detached and existing synchronous paths accept matched hierarchy");
+            (*Installed)->Install(1); (*Plain)->Install(1);
+            const auto A = Detached.Capture(), B = Control.Capture();
+            Require(A->AdmissionBytes == B->AdmissionBytes && A->VisualTiles.size() == B->VisualTiles.size(),
+                "detached conversion preserves complete aggregate admission");
+            for (const auto &[Key, Left] : A->VisualTiles) {
+                const auto &Right = B->VisualTiles.at(Key);
+                Require(Left.Source.expired() && Right.Source.expired() &&
+                    Left.Resource.GetIndexCount() == Right.Resource.GetIndexCount() && Left.Draw.Item.ModelMatrix == Right.Draw.Item.ModelMatrix,
+                    "detached packed output retains no decoded source and preserves spatial placement");
+                for (std::size_t I = 0; I < Left.Resource.GetIndexCount(); ++I) {
+                    const auto &X = Left.Resource.Vertices->at(Left.Resource.GetIndex(I));
+                    const auto &Y = Right.Resource.Vertices->at(Right.Resource.GetIndex(I));
+                    Require(X.Position == Y.Position && X.Normal == Y.Normal && X.Tangent == Y.Tangent &&
+                        X.TextureCoordinate == Y.TextureCoordinate && X.Tint == Y.Tint,
+                        "detached conversion preserves exact expanded contours, normals, material weights and tint");
+                }
+                Require(bool(Left.Resource.TerrainBlend) == bool(Right.Resource.TerrainBlend) &&
+                    bool(Left.Draw.Primitives) == bool(Right.Draw.Primitives), "detached conversion preserves material path");
+                if (Left.Resource.TerrainBlend) Require(*Left.Resource.TerrainBlend->MaterialField == *Right.Resource.TerrainBlend->MaterialField,
+                    "detached conversion preserves exact discrete material field");
+            }
+            Require(!Detached.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Permit),
+                "detached hierarchy result is admitted once");
+            Permit->reset();
+            const auto Before = Detached.Capture();
+            auto Rollback = Detached.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+            Require(Rollback && *Rollback && (*Rollback)->Prepare({}) == EditStatus::Committed, "detached rollback fixture");
+            { auto Token = Detached.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Rollback); Require(bool(Token), "prepared rollback staged"); }
+            Require(Detached.Capture() == Before, "discarded detached candidate preserves exact prior atomic cohort");
+        }
+        RenderStage Stage({103,1});
+        Require(!Stage.ReserveVisualTiles({}, Changes, 0, 0, 1), "tiny transient reservation denies before dispatch");
+        auto Canceled = Stage.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+        Require(Canceled && *Canceled, "queued cancel fixture");
+        std::stop_source Stop; Stop.request_stop();
+        Require((*Canceled)->Prepare(Stop.get_token()) == EditStatus::Canceled && !Stage.Capture() &&
+            !Stage.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Canceled),
+            "canceled detached hierarchy cannot publish partial output");
+        Require(!Stage.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget), "canceled permit remains owned until actual drain");
+        Canceled->reset();
+        auto Stale = Stage.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+        Require(Stale && *Stale && (*Stale)->Prepare({}) == EditStatus::Committed, "stale current fixture");
+        Stage.StageVisualTiles({}, Changes, Limit, 0, PreparationBudget).value()->Install(1);
+        const auto Current = Stage.Capture();
+        Require(!Stage.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *Stale) && Stage.Capture() == Current,
+            "changed old publication denies completed hierarchy result without replacing newer coverage");
+        Require(!RenderStage::GetVisualPreparationInfo(*Stale).CapturedCurrent, "old snapshot retention is distinct from current stage ownership");
+        Stale->reset();
+        auto Dead = std::make_unique<RenderStage>(ObjectId{104,1});
+        auto Orphan = Dead->ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget); Require(Orphan && *Orphan, "dead owner fixture");
+        Dead.reset(); Require((*Orphan)->Prepare({}) == EditStatus::Canceled, "retired owner cancels work without dereferencing live state");
+        Orphan->reset();
+        RenderStage Mode({105,1});
+        auto ModeChanged = Mode.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+        Require(ModeChanged && *ModeChanged && Mode.SetModeIfEmpty(TerrainMaterialRenderMode::PrimitivePbr) &&
+            (*ModeChanged)->Prepare({}) == EditStatus::Committed &&
+            !Mode.StagePreparedVisualTiles({}, Changes, Limit, 0, PreparationBudget, *ModeChanged),
+            "mode generation change rejects stale immutable conversion even on empty owner");
+        ModeChanged->reset();
+        auto Invalid = std::make_shared<PackedVisualMesh>(*Cold); Invalid->Bytes.clear();
+        const std::array Bad{Changes[0], VisualTilePublicationCandidate{{2,0,0,0}, {}, Invalid}};
+        auto Failed = Stage.ReserveVisualTiles({}, Bad, Limit, 0, PreparationBudget);
+        Require(Failed && *Failed && (*Failed)->Prepare({}) != EditStatus::Committed &&
+            !Stage.StagePreparedVisualTiles({}, Bad, Limit, 0, PreparationBudget, *Failed) && Stage.Capture() == Current,
+            "late decode failure discards entire private converted prefix with no visible partial install");
+        Failed->reset();
+        std::vector<std::unique_ptr<RenderStage>> Owners;
+        std::vector<std::shared_ptr<PublicationPreparation>> Held;
+        for (unsigned I = 0; I < 4; ++I) {
+            Owners.push_back(std::make_unique<RenderStage>(ObjectId{110+I,1}));
+            auto P = Owners.back()->ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+            Require(P && *P, "bounded global visual conversion permit"); Held.push_back(*P);
+        }
+        RenderStage Fifth({120,1});
+        const auto CountBusy=Fifth.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+        Require(!CountBusy&&CountBusy.error()==EditStatus::Unavailable, "global detached conversion count is temporary unavailability before worker dispatch");
+        std::atomic<bool> Release{};
+        std::jthread PendingWorker([Keep = Held.front(), &Release] {
+            ExecutionDomainScope Domain(ExecutionDomain::Worker);
+            const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+            while (!Release.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < Deadline) std::this_thread::yield();
+            std::stop_source Stop; Stop.request_stop(); static_cast<void>(Keep->Prepare(Stop.get_token()));
+        });
+        Held.front().reset();
+        const auto BeforeDrain = Fifth.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget);
+        Release.store(true, std::memory_order_release); PendingWorker.join();
+        Require(!BeforeDrain&&BeforeDrain.error()==EditStatus::Unavailable&&bool(Fifth.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget)),
+            "Main abandonment keeps reservation until final queued worker ownership actually drains");
+        Held.clear();
+        Require(bool(Fifth.ReserveVisualTiles({}, Changes, Limit, 0, PreparationBudget)), "abandoned permits return process-local count and byte reservations");
+    }
+
+    void TestDetachedSnapshotRetention() {
+        constexpr auto Limit=RenderStage::MaximumBytes;
+        constexpr std::size_t PreparationBudget=4*1024*1024;
+        const auto Cold=PackVisualMesh(*MakeTriangle({Copper,Slate,Copper}),MaximumPackedVisualMeshBytes).value();
+        std::vector<VisualTilePublicationCandidate> Many;
+        for(std::int64_t X=0;X<384;++X)Many.push_back({{X,0,0,0},{},Cold});
+        const std::array Sparse{Many.front()};
+        RenderStage Stage({140,1});
+        auto Seed=Stage.StageVisualTiles({},Many,Limit,0,PreparationBudget);
+        Require(bool(Seed),"large old snapshot fixture stages");(*Seed)->Install(1);
+        auto Before=Stage.Capture();const auto OldPayload=Before->AdmissionBytes+Before->VisualVariantBytes;
+        const auto DrawBytes=Before->Draws->capacity()*sizeof(RenderObjectCreate);
+        auto Permit=Stage.ReserveVisualTiles({},Sparse,Limit,0,PreparationBudget);
+        Require(Permit&&*Permit,"sparse replacement reserves large old snapshot");
+        const auto Info=RenderStage::GetVisualPreparationInfo(*Permit);
+        const auto MinimumOldMetadata=sizeof(RenderState)+sizeof(RenderTerrainDraws)+DrawBytes+
+            Before->VisualTiles.size()*(sizeof(VisualTileKey)+3*sizeof(void*));
+        Require(Info.RetainedOldRenderBytes==OldPayload&&Info.OldSnapshotMetadataBytes>=MinimumOldMetadata&&
+            Info.OldSnapshotMetadataBytes>64*Info.RetainedInputBytes&&
+            Info.ReservedPreparationBytes==OldPayload+Info.OldSnapshotMetadataBytes+PreparationBudget+(Limit-OldPayload),
+            "captured large old map/draw metadata has its own reservation without changing payload headroom");
+        Require((*Permit)->Prepare({})==EditStatus::Committed&&RenderStage::GetVisualPreparationInfo(*Permit).PeakPreparationBytes<=Info.ReservedPreparationBytes,
+            "sparse conversion peak includes captured old metadata within reserved envelope");
+        const auto Old=std::weak_ptr<const RenderState>(Before);Before.reset();
+        auto Newer=Stage.StageVisualTiles({},Sparse,Limit,0,PreparationBudget);Require(bool(Newer),"newer current snapshot fixture");(*Newer)->Install(2);
+        const auto Retired=RenderStage::GetVisualPreparationInfo(*Permit);
+        Require(!Old.expired()&&!Retired.CapturedCurrent&&Retired.OldSnapshotMetadataBytes==Info.OldSnapshotMetadataBytes&&
+            !Stage.StagePreparedVisualTiles({},Sparse,Limit,0,PreparationBudget,*Permit),"retired old snapshot retains its explicit metadata charge and rejects stale install");
+        Permit->reset();Require(Old.expired(),"old snapshot and metadata release when preparation ownership drains");
+
+        std::vector<std::unique_ptr<RenderStage>> Owners;
+        std::vector<std::unique_ptr<StagedPublication>> Tokens;
+        for(unsigned I=0;I<4;++I){
+            Owners.push_back(std::make_unique<RenderStage>(ObjectId{150+I,1}));
+            auto P=Owners.back()->ReserveVisualTiles({},Sparse,Limit,0,PreparationBudget);
+            Require(P&&*P&&(*P)->Prepare({})==EditStatus::Committed,"uninstalled token lease fixture prepares");
+            auto Token=Owners.back()->StagePreparedVisualTiles({},Sparse,Limit,0,PreparationBudget,*P);
+            Require(bool(Token),"uninstalled detached token stages");Tokens.push_back(std::move(*Token));P->reset();
+        }
+        RenderStage Fifth({160,1});
+        Require(!Fifth.ReserveVisualTiles({},Sparse,Limit,0,PreparationBudget),"dropping preparations cannot release permits still owned by uninstalled output tokens");
+        Tokens[0]->Install(1);
+        Require(Owners[0]->Capture()&&bool(Fifth.ReserveVisualTiles({},Sparse,Limit,0,PreparationBudget)),"successful install transfers output to resident ownership and releases token permit");
+        Tokens[1].reset();
+        Require(!Owners[1]->Capture()&&bool(Fifth.ReserveVisualTiles({},Sparse,Limit,0,PreparationBudget)),"discard frees uninstalled output before its permit becomes reusable");
+        Tokens.clear();
     }
 
     void TestTerrainMaterialBindings(AssetService &Assets) {
@@ -488,6 +1169,9 @@ namespace {
 
 int main(int Argc, char **Argv) try {
     TestOwnedProjection();
+    TestDerivedTerrainBlend();
+    TestContinuousTerrainMaterialField();
+    TestSeparableMaterialFieldWeights();
     BootstrapNativeRuntimeSchema();
     AssetService Assets;
     LoadProbeAssets(Assets);
@@ -497,7 +1181,17 @@ int main(int Argc, char **Argv) try {
     TestMixedTerrainTextureBindings(Assets);
     TestTerrainTextureResidency(Assets);
     TestIndexWidths();
+    TestAggregateVisualAdmission();
+    TestVisualPublicationPreparation();
+    TestExactVisualPresentationCompaction(Assets);
+    TestPackedVisualPublication(Assets);
+    TestExplicitVisualTileCapacity();
+    TestInitialBlendSelection(Assets);
+    TestDetachedRenderPreparation(Assets);
+    TestDetachedVisualTileConversion(Assets);
+    TestDetachedSnapshotRetention();
     TestCompactAdmission();
+    if (Argc == 3 && std::string_view(Argv[1]) == "--blend-probe") gargantuan::terrain::test::RunTerrainBlendProbe(Argv[2]);
     if (Argc == 3 && std::string_view(Argv[1]) == "--material-probe") {
         const std::array Bindings{TerrainMaterialBinding{1, CopperAsset}, TerrainMaterialBinding{2, SlateAsset}};
         gargantuan::terrain::test::RunTerrainMaterialProbe(Argv[2], TerrainMaterialPalette::Resolve(Assets, Bindings).value());

@@ -33,7 +33,7 @@ namespace gargantuan {
 		bool Available = false;
 		bool Windowed = false, Borderless = false, Exclusive = false;
 		bool VSync = false, Immediate = false, Mailbox = false;
-		bool ShadowQuality = false, RenderDistance = false, RenderQuality = false;
+		bool ShadowQuality = false, RenderDistance = false, RenderQuality = false, Antialiasing = false, Fog = false;
 		std::vector<PlayerDisplayInfo> Displays;
 	};
 	// Native host interface. No platform handle, monitor serial, filesystem path,
@@ -43,12 +43,15 @@ namespace gargantuan {
 		virtual ~PlayerDisplayProvider() = default;
 		[[nodiscard]] virtual PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const = 0;
 		[[nodiscard]] virtual PlayerDisplaySettings GetPlayerDisplaySettings() const = 0;
+		[[nodiscard]] virtual std::string GetEffectivePlayerAntialiasing() const { return "Off"; }
 		// An empty string means accepted. The caller must still query effective
 		// settings because window-system transitions can be asynchronous.
 		virtual std::string ApplyPlayerDisplaySettings(const PlayerDisplaySettings &Settings) = 0;
 	};
 	struct PlayerGraphicsSettings {
 		std::string RenderQuality = "High", ShadowQuality = "Authored";
+		std::string Antialiasing = "Off";
+		std::string Fog = "Authored";
 		double RenderDistance = 0; // zero preserves the authored camera far plane
 		bool operator==(const PlayerGraphicsSettings &) const = default;
 	};
@@ -58,7 +61,28 @@ namespace gargantuan {
 		if (Settings.RenderQuality == "Medium" && (Settings.ShadowQuality == "Authored" || Settings.ShadowQuality == "High")) return "Medium";
 		return Settings.ShadowQuality;
 	}
-	struct PlayerSettings : PlayerDisplaySettings, PlayerGraphicsSettings {
+	enum class PlayerVisualDistanceMode : std::uint8_t { Unavailable, CameraOnly, NativeVisualDemand };
+	[[nodiscard]] inline const char *GetPlayerVisualDistanceModeName(PlayerVisualDistanceMode Mode) {
+		switch (Mode) {
+		case PlayerVisualDistanceMode::CameraOnly: return "CameraOnly";
+		case PlayerVisualDistanceMode::NativeVisualDemand: return "NativeVisualDemand";
+		default: return "Unavailable";
+		}
+	}
+	// Last completed view observation, copied by the trusted host. The effective
+	// ceiling is a demand bound, not a promise of ready geometry at every distance.
+	struct PlayerVisualDistanceState {
+		bool VisualDistanceAvailable{},VisualTerrainDiagnosticsAvailable{};
+		bool VisualCapacityLimited{},VisualPreparationUnsupported{};
+		PlayerVisualDistanceMode VisualDistanceMode{PlayerVisualDistanceMode::Unavailable};
+		double EffectiveRenderDistance{},RenderDistanceMaximum{};
+		std::uint64_t VisualTargets{},VisualReadyTargets{},VisualLeaves{},VisualJobs{},VisualBytes{},VisualFailures{};
+	};
+	[[nodiscard]] inline bool IsValidPlayerVisualDistance(double Value) {
+		return std::isfinite(Value) && (Value==0 || (Value>=16 && Value<=100000));
+	}
+	struct PlayerSettings : PlayerDisplaySettings, PlayerGraphicsSettings, PlayerVisualDistanceState {
+		std::string EffectiveAntialiasing = "Off";
 		std::uint32_t FrameRateLimit = 0; // zero = no explicit presentation cap
 		double MasterVolume = 1, MenuMusicVolume = 1, GameplayMusicVolume = 1, EffectsVolume = 1;
 	};
@@ -76,13 +100,18 @@ namespace gargantuan {
 	  public:
 		explicit PlayerSettingsRuntime(PlayerDisplayProvider *Provider = nullptr) : Provider(Provider) {}
 		[[nodiscard]] PlayerSettingsCapabilities GetCapabilities() const {
-			return Provider ? Provider->GetPlayerSettingsCapabilities() : PlayerSettingsCapabilities{};
+			auto Result=Provider ? Provider->GetPlayerSettingsCapabilities() : PlayerSettingsCapabilities{};
+			Result.Fog=Result.Available;
+			return Result;
 		}
 		[[nodiscard]] PlayerSettings GetSettings() const {
 			auto Result = Settings;
 			if (Provider) static_cast<PlayerDisplaySettings &>(Result) = Provider->GetPlayerDisplaySettings();
+			Result.EffectiveAntialiasing = Provider ? Provider->GetEffectivePlayerAntialiasing() : "Off";
+			static_cast<PlayerVisualDistanceState &>(Result)=VisualDistance;
 			return Result;
 		}
+		void SetVisualDistanceState(PlayerVisualDistanceState Value) { VisualDistance=Value; }
 		[[nodiscard]] std::string Apply(const PlayerSettings &Value) {
 			if (Value.FrameRateLimit != 0 && (Value.FrameRateLimit < 15 || Value.FrameRateLimit > 1000)) return "InvalidFrameRateLimit";
 			for (const auto Gain : {Value.MasterVolume, Value.MenuMusicVolume, Value.GameplayMusicVolume, Value.EffectsVolume})
@@ -91,11 +120,14 @@ namespace gargantuan {
 			if (Value.WindowMode != "Windowed" && Value.WindowMode != "Borderless" && Value.WindowMode != "Exclusive") return "InvalidWindowMode";
 			if (Value.PresentationMode != "VSync" && Value.PresentationMode != "Immediate" && Value.PresentationMode != "Mailbox") return "InvalidPresentationMode";
 			if (Value.RenderQuality != "Low" && Value.RenderQuality != "Medium" && Value.RenderQuality != "High") return "InvalidRenderQuality";
+			if (Value.Antialiasing != "Off" && Value.Antialiasing != "FXAA") return "InvalidAntialiasing";
+			if (Value.Fog != "Authored" && Value.Fog != "Light" && Value.Fog != "Off") return "InvalidFog";
 			if (Value.ShadowQuality != "Authored" && Value.ShadowQuality != "Off" && Value.ShadowQuality != "Low" && Value.ShadowQuality != "Medium" && Value.ShadowQuality != "High") return "InvalidShadowQuality";
-			if (!std::isfinite(Value.RenderDistance) || (Value.RenderDistance != 0 && (Value.RenderDistance < 16 || Value.RenderDistance > 100000))) return "InvalidRenderDistance";
+			if (!IsValidPlayerVisualDistance(Value.RenderDistance)) return "InvalidRenderDistance";
 			if (!Provider) return "Unavailable";
 			const auto Capabilities = Provider->GetPlayerSettingsCapabilities();
-			if ((!Capabilities.RenderQuality && Value.RenderQuality != Settings.RenderQuality) ||
+			if ((!Capabilities.Antialiasing && Value.Antialiasing != "Off") ||
+				(!Capabilities.RenderQuality && Value.RenderQuality != Settings.RenderQuality) ||
 				(!Capabilities.ShadowQuality && Value.ShadowQuality != Settings.ShadowQuality) ||
 				(!Capabilities.RenderDistance && Value.RenderDistance != Settings.RenderDistance)) return "UnsupportedSetting";
 			const auto Current = Provider->GetPlayerDisplaySettings();
@@ -110,6 +142,7 @@ namespace gargantuan {
 	  private:
 		PlayerDisplayProvider *Provider;
 		PlayerSettings Settings;
+		PlayerVisualDistanceState VisualDistance;
 	};
 
 	// Simulation cadence is independent from presentation requests. The host

@@ -85,6 +85,8 @@ namespace gargantuan {
 			SubmitAttempted = true;
 			if (!SDL_SubmitGPUCommandBuffer(Commands))
 				throw std::runtime_error(std::format("Failed to submit dynamic mesh upload: {}", SDL_GetError()));
+			for (const auto &Update : Publication.MeshVertexUpdates)
+				DynamicMeshes.at(Update.Mesh)->VertexRevision = Update.VertexRevision;
 		} catch (...) {
 			if (CopyPassOpen) SDL_EndGPUCopyPass(CopyPass);
 			if (!SubmitAttempted) SDL_CancelGPUCommandBuffer(Commands);

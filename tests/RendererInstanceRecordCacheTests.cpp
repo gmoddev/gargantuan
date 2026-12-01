@@ -124,6 +124,41 @@ int main() {
 	Check(Cache.Apply(OneRange) && Cache.Find({101, 1}) &&
 		Cache.Get(*Cache.Find({101, 1}))->Color == Range.Material.BaseColorFactor,
 		"one-range draw uses the authored primitive material");
+	SDLInstanceRecordCache LogicalCache(1.f);
+	RenderPublication LogicalFull{.Id=100,.FullResync=true,.Frame=Frame()};
+	auto Logical=Create(1);Logical.LogicalInstance=1;Logical.Item.ModelMatrix[3].x=12;
+	LogicalFull.Creates.push_back(Create(1));
+	// Keep the existing sparse-upload threshold meaningful: one dirty record in
+	// a two-record closure intentionally selects the ordinary full-upload path.
+	for (std::uint32_t Slot=2;Slot<=7;++Slot) LogicalFull.Creates.push_back(Create(Slot));
+	LogicalFull.BlockGridDraws=std::make_shared<const std::vector<RenderObjectCreate>>(std::initializer_list{Logical});
+	Check(LogicalCache.Apply(LogicalFull) && LogicalCache.Find({1,1}) && LogicalCache.FindLogical(1) &&
+		LogicalCache.Find({1,1})!=LogicalCache.FindLogical(1),"logical identity never aliases ordinary ObjectId slots");
+	LogicalCache.MarkUploaded();
+	RenderPublication LogicalUpdate{.Id=101,.BaseId=100,.Frame=Frame()};
+	Logical.Item.ModelMatrix[3].x=14;
+	LogicalUpdate.BlockGridDraws=std::make_shared<const std::vector<RenderObjectCreate>>(std::initializer_list{Logical});
+	const auto LogicalSlot=LogicalCache.FindLogical(1);
+	Check(LogicalCache.Apply(LogicalUpdate) && LogicalCache.FindLogical(1)==LogicalSlot &&
+		LogicalCache.Get(*LogicalSlot)->ModelMatrix[3].x==14 && LogicalCache.PlanUpload().Bytes==sizeof(SDLInstanceRecord),
+		"logical replacement updates its stable slot with bounded dirty upload");
+	RenderPublication LogicalRemove{.Id=102,.BaseId=101,.Frame=Frame()};
+	LogicalRemove.BlockGridDraws=std::make_shared<const std::vector<RenderObjectCreate>>();
+	Check(LogicalCache.Apply(LogicalRemove) && !LogicalCache.FindLogical(1) && LogicalCache.Find({1,1}),
+		"empty logical closure retires only logical slots");
+	Check(LogicalCache.Apply(LogicalFull) && LogicalCache.FindLogical(1),"full resync restores the exact logical closure");
+	RenderPublication Priority{.Id=103,.FullResync=true,.Frame=Frame()};
+	for(std::uint32_t I=1;I<SDLInstanceRecordCache::MaximumRecords;++I) Priority.Creates.push_back(Create(I));
+	Priority.BlockGridDraws=LogicalFull.BlockGridDraws;
+	Check(LogicalCache.Apply(Priority) && LogicalCache.ActiveCount()==SDLInstanceRecordCache::MaximumRecords &&
+		LogicalCache.FindLogical(1),"logical and ordinary slots share one fixed record ceiling");
+	RenderPublication Preempt{.Id=104,.BaseId=103,.Frame=Frame()};Preempt.Creates.push_back(Create(SDLInstanceRecordCache::MaximumRecords));
+	Check(LogicalCache.Apply(Preempt) && LogicalCache.Find({SDLInstanceRecordCache::MaximumRecords,1}) &&
+		!LogicalCache.FindLogical(1) && LogicalCache.IsAvailable(),"ordinary publication preempts optional logical slot instead of disabling cache");
+	RenderPublication Free{.Id=105,.BaseId=104,.Frame=Frame()};Free.Removes.push_back({{1,1}});
+	Check(LogicalCache.Apply(Free) && LogicalCache.FindLogical(1) && LogicalCache.ActiveCount()==SDLInstanceRecordCache::MaximumRecords,
+		"retained logical closure refills freed capacity without a redundant source publication");
+	Check(LogicalCache.Apply(Full) && !LogicalCache.FindLogical(1),"ordinary-only full resync withdraws prior logical closure");
 	if (Failures) return 1;
 	std::cout << "[Renderer:InstanceRecordTest] PASS\n";
 }

@@ -12,6 +12,7 @@
 #include "gargantuan/runtime/RuntimeMode.hpp"
 #include "gargantuan/runtime/SpatialDestination.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
+#include "gargantuan/runtime/WorldVisualPolicy.hpp"
 #include <span>
 
 #include <cstdint>
@@ -33,6 +34,7 @@ namespace gargantuan {
 	class LocalLight;
 	class ReflectionProbe;
 	class Terrain;
+	class PersistenceRuntime;
 	struct RenderCameraInput;
 	struct WorldRootTestAccess;
 
@@ -46,9 +48,13 @@ namespace gargantuan {
 		class PhysicsStage;
 		class TerrainMaterialPalette;
 		class TerrainRuntime;
+		class RegionSource;
+		class SourceResidency;
 		struct ChunkPublicationCandidate;
 		struct TerrainMutation;
+		struct SourceConfiguration;
 		struct RenderState;
+        struct SourceVisualInfo;
 	}
 
 	struct WorldRaycastResult {
@@ -175,6 +181,10 @@ namespace gargantuan {
 		std::map<ObjectId, std::weak_ptr<LocalLight>> LocalLights;
 		std::map<ObjectId, std::weak_ptr<ReflectionProbe>> ReflectionProbes;
 		void ForEachBlockGrid(const std::function<void(const BlockGrid &)> &Visit) const;
+		void NoteLogicalVisualSource() noexcept {HasLogicalVisualSourceParticipants=true;}
+		[[nodiscard]] bool QueueSourceVisualWork(std::function<void()> Work);
+		[[nodiscard]] bool HasPendingPhysicalSourceWork()const;
+		bool HasLogicalVisualSourceParticipants{};
 		[[nodiscard]] bool HasBlockGrids() const { return BlockGridState != nullptr; }
 		[[nodiscard]] std::size_t GetRegisteredBlockGridCount() const;
 		struct GridCollisionInfo {
@@ -209,11 +219,17 @@ namespace gargantuan {
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<LocalLight>> &GetLocalLights() const { return LocalLights; }
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<ReflectionProbe>> &GetReflectionProbes() const { return ReflectionProbes; }
 		[[nodiscard]] std::shared_ptr<Terrain> GetOwnedTerrain() const;
-		void RestoreTerrainField(std::unique_ptr<terrain::Field> Restored);
+		void RestoreTerrainField(std::unique_ptr<terrain::Field> Restored, std::shared_ptr<terrain::RegionSource> Source = {});
 		[[nodiscard]] std::shared_ptr<const terrain::RenderState> GetTerrainRenderState() const noexcept;
+        [[nodiscard]] terrain::SourceVisualInfo GetTerrainVisualInfo() const;
 		[[nodiscard]] bool IsTerrainCollisionReady() const noexcept { return HasTerrainRuntime(); }
+		[[nodiscard]] const WorldVisualPolicy *GetVisualPolicy() const noexcept { return VisualPolicy.get(); }
+		[[nodiscard]] std::uint64_t GetVisualPolicyRevision() const noexcept { return VisualPolicyRevision; }
 
 	  private:
+		std::unique_ptr<const WorldVisualPolicy> VisualPolicy;
+        [[nodiscard]] std::string ApplyVisualPolicy(const WorldVisualPolicy &Policy);
+		std::uint64_t VisualPolicyRevision = 0;
 		[[nodiscard]] static bool FindEffectiveWorld(
 			const Instance &Member, std::shared_ptr<WorldRoot> &World, const Instance *RequiredAncestor = nullptr);
 		[[nodiscard]] bool ResolveLocalSpatialWorld(std::shared_ptr<WorldRoot> &World) const override;
@@ -239,6 +255,8 @@ namespace gargantuan {
 		PhysicsOperationStatus VisitBlockOverlap(PhysicsBodyId Body,const PhysicsQueryShape& Query,std::size_t& Work,
 			const std::function<bool(glm::ivec3)>& Emit) const;
 		friend class EditorHost;
+		friend class Project;
+		void RestoreAuthoringSource(std::shared_ptr<terrain::RegionSource> Source);
 		friend class MutationGateway;
 		friend class Terrain;
 		friend class Workspace;
@@ -257,6 +275,7 @@ namespace gargantuan {
 		std::weak_ptr<const TerrainMotionGuard> TerrainMotionAdmission;
 		bool TerrainReplicaCoverageRequired{};
 		[[nodiscard]] bool HasTerrainQueryCoverage(glm::vec3 Origin, glm::vec3 Destination, glm::vec3 Extents) const;
+		[[nodiscard]] bool HasTerrainSourceCoverage(const SpatialDestinationBounds &Bounds) const;
 		[[nodiscard]] bool InstallTerrainReplica(std::unique_ptr<terrain::Field> Field,
 			std::vector<terrain::ChunkPublicationCandidate> Chunks, std::uint64_t Publication, bool BindDatasetSpacing = false);
 		void InvalidateTerrainReplica() noexcept;
@@ -307,7 +326,14 @@ namespace gargantuan {
 
 		void InitializeTerrainRuntime(RuntimeMode Mode, bool AdmitNetworkTerrain = false,
 			bool ExperimentalVisualDensity = false, std::shared_ptr<const terrain::TerrainMaterialPalette> Palette = {});
-		void PollTerrainWork();
+		void PollTerrainWork(bool DiscoverDemand = true);
+		void BindTerrainSource(const std::shared_ptr<PersistenceRuntime> &Persistence);
+		[[nodiscard]] std::string ConfigureTerrainSource(const Terrain &Owner, const terrain::SourceConfiguration &Configuration);
+		void UpdateTerrainSourceDemand();
+		void CollectSpatialCollisionDemand(std::vector<SpatialDestinationBounds> &Areas);
+		[[nodiscard]] bool IsTerrainSimulationCovered() const;
+		[[nodiscard]] std::vector<SpatialDestinationBounds> GetTerrainCharacterDemand() const;
+		RuntimeMode TerrainMode{RuntimeMode::Offline};
 		void RetireDomainRuntime();
 		[[nodiscard]] bool IsSpatiallyAvailable() const;
 		std::uint64_t SpatialActivation{1};
@@ -331,6 +357,8 @@ namespace gargantuan {
 
 		[[nodiscard]] const terrain::PhysicsStage *GetTerrainPhysics() const noexcept;
 		std::unique_ptr<terrain::TerrainRuntime> TerrainRuntimeValue;
+		std::unique_ptr<terrain::SourceResidency> TerrainSourceValue;
+		std::weak_ptr<PersistenceRuntime> TerrainPersistenceRuntime;
 		struct TerrainTickets;
 		std::unique_ptr<TerrainTickets> TerrainEditTickets;
 	};

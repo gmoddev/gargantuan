@@ -14,6 +14,8 @@ namespace gargantuan {
 
 	namespace terrain {
 		class Field;
+		class RegionSource;
+		class SourceDurability;
 	}
 
 	class Terrain final : public Instance {
@@ -21,6 +23,8 @@ namespace gargantuan {
 
 		~Terrain() override;
 		[[nodiscard]] const terrain::Field &GetField() const;
+		[[nodiscard]] std::shared_ptr<const terrain::RegionSource> GetRegionSource() const { return Source; }
+		[[nodiscard]] std::uint64_t GetContentRevision() const;
 
 	  private:
 		friend class Instance;
@@ -31,5 +35,7 @@ namespace gargantuan {
 		void RetireField() noexcept;
 
 		std::unique_ptr<terrain::Field> Field;
+		std::shared_ptr<terrain::RegionSource> Source;
+		std::shared_ptr<terrain::SourceDurability> SourcePersistence;
 	};
 }

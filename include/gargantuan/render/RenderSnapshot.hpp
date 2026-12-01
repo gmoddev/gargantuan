@@ -78,6 +78,7 @@ namespace gargantuan {
 		RenderEnvironmentState Environment;
 		std::vector<RenderItem> Items;
 		std::vector<RenderExtractionDiagnostic> Diagnostics;
+		bool BoundedVisualPreparation = false;
 	};
 
 	using RenderSnapshotPtr = std::shared_ptr<const RenderSnapshot>;

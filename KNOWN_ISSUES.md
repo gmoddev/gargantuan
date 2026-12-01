@@ -1,6 +1,110 @@
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `e7e90783e3ade288e0ac7d6a6401955acca72cc82a023a4c58b11c3f6152607b`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `0f101a4e734602d26ee0b60570ad05631e17f3c39dbac1741b75cb2809ebab88`.
 
 # Known issues
+
+## Continuous Terrain material reconstruction candidate (2026-12-01)
+
+Immutable categorical halos and fragment reconstruction now correct the reproduced
+triangulation-dependent path material boundary at seed string871904. The exact
+junction(-137.24507,29.744005,-96.67523) has a continuous boundary in the new
+matched LOD-off capture, with density/geometry fixed. This closes that reproduced
+material mechanism, not every historical035geometric protrusion or mixed-LOD
+appearance report. `QueuedBlendAfter05` passes native rolling/cave, five-channel
+PBR, negative-boundary, repaint and superseded texture-revision assertions.
+Default-off capture preserves ordinary Terrain's allocation path; density,
+collision and saved samples do not change.
+
+The first continuous shader had a measured rendering-path cost regression.
+The exact27tap/all64-ID optimization passes the focused GPU probe and matched
+full-game96m near-only `FrameProbe05`. Compared with `FrameProbe04`, CPU-observed
+submission p95 is11.395→10.166ms and fence/readback elapsed p95 is39.653→11.682ms;
+EngineStep p95 is10.560→10.041ms. These are not GPU timestamps or a hitch-free
+foreground claim. Both the original regression and residual timing tails remain
+retained. Mixed coarse/fine material appearance and physical foreground motion
+remain separately unqualified.
+See [the material decision](docs/adr/TerrainMaterialBlending.md#continuous-categorical-reconstruction--december-1-2026).
+
+## Queued Terrain texture preparation and visibility continuation (2026-11-30)
+
+Managed Hybrid exposed a confirmed integration defect: typed CPU blend meshes
+could remain on fallback forever because multiple publications between draws
+aged out their still-needed palette preparation. Both SDL rendering paths now
+renew demand from visible immutable projected meshes before texture preparation.
+The failing queued-publication GPU reproduction and corrected rolling/cave,
+repaint and texture-revision results are retained. Final managed gameplay confirms
+completed palettes and typed draws. Earlier full-game captures labelled blended
+established the configured policy, not completed GPU array readiness; their
+timings and images retain that fallback limitation.
+
+Bounded known-surface frontier discovery fixes a separate ray-only blind spot,
+but fixed-camera distance captures still show sparse coverage. Path material
+wedges, complete distant Terrain/BlockGrid sources and residual loading hitches
+remain open. See [continuation evidence](devdocs/Validation/GroundworkRenderingContinuation.md).
+
+## Groundwork visual follow-up (2026-11-30)
+
+The real-library canopy reproduction is corrected by targeted game foliage
+MASK/two-sided materials; native culling remains unchanged. Seed871904 path wedges
+are reproduced as categorical material-boundary artifacts, not proven geometry
+spikes at that junction, and remain open. Source-preview extraction no longer
+borrows the reducer's tighter allowance, successful empty targets release slots,
+and fine previews may fill nonresident inner-radius gaps. Focused native tests
+pass, but actual512/1024m captures remain sparse. No complete distant-scenery claim.
+Further blend conversion CPU reduction is measured with higher observed memory;
+hitches remain. See [scoped results and concrete distant-source handoff](devdocs/Validation/GroundworkVisualFollowup.md).
+
+## Groundwork stabilization limits (2026-11-30)
+
+Vertical/mode requests now use the ordinary authority/prediction command path;
+spatial-content sessions still deliberately disable prediction. Groundwork's
+infinite package remains managed singleplayer. No infinite multiplayer claim.
+Native scroll translation and blend-conversion corrections have focused evidence.
+Loading interruptions remain despite lower measured preparation/publication cost.
+Inside opaque noncolliding canopies, exposed wood/foliage and Terrain path artifacts
+remain unresolved owner observations. Complete distant scenery/source residency
+and coordinated Terrain/BlockGrid publication remain architectural handoffs.
+See devdocs/Validation/GroundworkStabilization.md for scoped evidence and limitations.
+
+## Large-world visual candidate qualification (2026-11-30)
+
+Native distance policy, sparse source-only Terrain previews, resident BlockGrid
+aggregation, derived PBR blending, world FXAA and coherent sky fog are opt-in.
+They do not establish a complete distant ring, nonresident BlockGrid source,
+radius-complete readiness, temporal antialiasing or measured GPU frame-time wins.
+See `devdocs/CurrentArchitecture/SourceVisualResidency.md`,
+`devdocs/Validation/BlockGridVisualAggregationCandidate.md` and
+`docs/adr/TerrainMaterialBlending.md` for exact caps and qualification boundaries.
+
+GW-CREATOR-017's latest wood/Terrain overlap and035 surface bands remain
+unresolved observations. Earlier foliage tests and the alpha-zero camera guard
+do not close these separate reproductions. Foreground/motion acceptance is
+currently disabled by owner instruction; offscreen/native results retain their
+own scope. Both initial intermediate-alpha GPU failures remain recorded.
+The affected alpha/blend/LOD GPU reruns and focused Windows CPU regressions now
+pass. Matched managed Hybrid Main publication p95 improves25.25→13.50ms, but
+new grouped mesh/material preparation costs13.26ms p95 and loading hitches remain.
+GPU duration, final foreground/motion and sanitizer coverage remain unqualified.
+
+Detached collision cooking retains the pinned Box3D builder's nonpreemptible
+single-call boundary and pre-existing native allocation-failure limitations.
+It is not hard wall-clock cancellation or allocator-failure recovery. Optional
+GPU material work has bounded per-opportunity budgets; required base texture and
+fine mesh publication are separate paths. A higher average throughput is not
+proof of smooth loading frames. Preserve unresolved measured hitch findings.
+
+## Idle walkable slope support candidate
+
+GW-CREATOR-033's continued idle drift has a source-backed causal path: the shipped
+offline Luau controller requests world-down gravity each idle tick, and the
+neutral capsule mover projects it along the floor. The large-world candidate
+uses a normal support load only for already-grounded, no-input walkable support,
+retaining native movement authority and ordinary gravity in air/steep/moving/jump
+cases. Focused native displacement/support-loss regressions pass; the actual
+Hybrid offline Walking module also measured zero displacement on native Terrain
+over five simulated seconds at30/60/120Hz. This is not a released or complete
+foreground locomotion qualification. Network policy, moving-support carry and
+full installed input/flight transitions remain separately scoped. See the
+PlayerRuntime contract.
 
 The isolated [World Scalability campaign](devdocs/Validation/WorldScalabilityCampaign.md)
 tracks the Groundwork spatial/rendering findings and their implementation and
@@ -29,6 +133,35 @@ are candidate results, not a published resolution. See the
 
 ## Terrain campaign development entries
 
+The isolated [procedural throughput candidate](devdocs/Validation/ProceduralThroughput.md)
+reduces repeated halo/surface/collision work and per-packet frame waits, with
+ordinary creator limits unchanged. Its improved hosted travel is not an installed
+foreground smoothness certification. Main-thread collision publication hitches,
+distant source visuals and coordinated BlockGrid source residency remain explicit
+gaps; consult exact runtime/configuration receipts before carrying any result.
+
+The source-backed Terrain foundation is an isolated candidate, described in
+[Source-backed Terrain](devdocs/CurrentArchitecture/SourceBackedTerrain.md).
+Native source retirement preserves logical contents and durable overrides, but
+general BlockGrid source storage, authenticated network streaming, custom deferred
+filesystem readers and crash-orphan storage reclamation remain explicit gaps.
+The new candidate's test and workload receipts must be consulted separately from
+the accepted adjacent-clearing evidence below.
+
+GW-CREATOR-037's exact adjacent canonical-air clear fails at published main
+`2d6a87917e1d`: empty Field version reclamation outruns a live derived boundary
+owner. The isolated correction retains only that owner's version metadata,
+reclaims it after owner retirement, and adds creator accounting without raising
+limits. The unchanged public reproduction, nine focused Windows gates, four
+Linux ASan/UBSan gates and the 8.192 km cumulative native reuse workload pass.
+Compact and Balanced GWI1 EditorHost travel/revisit and fresh Compact durable
+reopen pass. Installed-player gameplay remains unqualified after bounded
+automatic-launch fixture failures; see the
+[executed correction record](devdocs/Validation/DynamicTerrainResidency.md). Historical failed
+receipts remain valid. Correct semantic clearing does not implement large
+authored nondestructive streaming; see the
+[source/residency decision](docs/adr/TerrainResidencySeparation.md).
+
 The authenticated spatial packaging correction admits complete Terrain closures
 only for trusted managed Dedicated Server spatial packages in Development or
 Release, including exact Workspace manifest/spacing agreement. Distributed
@@ -39,10 +172,17 @@ Installed authenticated Release loopback passed spatial/material, reconnect,
 durable replay and natural process-tree retirement. The first physical attempt
 exposed private snapshot MAX_PATH handling, followed by a child-working-directory
 limit. Both are corrected and covered by native admission/owned-launch tests
-beyond 300 characters. Subsequent physical hosting reaches readiness/Publish,
-but the guest times out. Counters restricted to the owned listener and peer pair
-observe TCP/IP Inspection drops and no outbound packets. No firewall policy was
-changed; physical non-loopback acceptance remains open.
+beyond 300 characters. Initial physical guests timed out while counters restricted
+to the owned listener and peer pair observed TCP/IP Inspection drops and no
+outbound packets. Two subsequent explicitly approved, peer/port/interface-scoped
+temporary firewall experiments passed every native host/guest spatial assertion,
+including reconnect, private disclosure denial and durable replay. Both native
+jobs retired naturally and both temporary rules/tasks were removed. Their aggregate
+controllers still failed at SSH retirement: the second records guest exit 0 and
+SSH exit 3221225477. Actual SSH dummy qualification reproduces the buffered-reader
+failure and verifies an explicit terminal-frame/reader-join correction, including
+premature-frame denial. Full physical controller acceptance awaits confirmation;
+no internet or Steam-broker session is established by these observations.
 
 Optional Steam creator provider source adds real SDK-backed lobby discovery,
 membership and bounded data-only Workshop queries/download/read. Steam browser
@@ -66,9 +206,14 @@ independent from capped presentation. Native quality and render-distance overrid
 layer closed light/shadow budgets and a camera-depth clamp onto copied presentation
 state. Native settings/cadence, immutable quality and actual GPU checks passed.
 The installed private-desktop journey passed with exclusive fullscreen explicitly
-excluded after a reported transition denial. Actual rendered stereo PCM passed
-gain, silence, pause, resume and retirement checks; physical speaker output,
-exclusive fullscreen and foreground presentation timing remain unmeasured. See
+excluded after a reported transition denial. A separate observed-foreground native
+fixture subsequently passed both normal process exits, exclusive/borderless/windowed
+transitions, preference restart and independent simulation cadence. Its outer
+wrapper failed a post-native ownership check without recording the exact member;
+the native results and that aggregate failure remain separate. Presented display
+FPS and GPU duration were not measured. Actual rendered stereo PCM passed gain,
+silence, pause, resume and retirement checks; physical speaker output remains
+unmeasured. See
 [candidate architecture and verification scope](devdocs/CurrentArchitecture/NativePlayerSettings.md).
 
 | Issue | Disposition |

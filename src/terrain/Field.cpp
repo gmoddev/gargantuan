@@ -267,6 +267,27 @@ namespace gargantuan::terrain {
         return ReadPage(Entry->Data, At);
     }
 
+    std::expected<void, FieldError> Snapshot::ReadRow(SamplePoint Origin, std::span<Sample> Output) const noexcept {
+        if (Output.empty() || Output.size() > ChunkSide + 3 || !terrain::IsValid(Origin) ||
+            Origin.X + static_cast<std::int64_t>(Output.size()) - 1 > MaximumSampleCoordinate)
+            return std::unexpected(FieldError::InvalidCoordinate);
+        std::size_t Written{};
+        const Entry *Page{};
+        ChunkKey Previous{};
+        while (Written < Output.size()) {
+            auto At = GetAddress({Origin.X + static_cast<std::int64_t>(Written), Origin.Y, Origin.Z});
+            if (!Page || At.Key != Previous) {
+                Page = Find(At.Key); Previous = At.Key;
+                if (!Page) return std::unexpected(FieldError::UncapturedDependency);
+            }
+            const auto Count = std::min(Output.size() - Written, BrickSide - At.SampleIndex % BrickSide);
+            for (std::size_t I = 0; I < Count; ++I, ++At.SampleIndex)
+                Output[Written + I] = ReadPage(Page->Data, At);
+            Written += Count;
+        }
+        return {};
+    }
+
     std::expected<ChunkVersion, FieldError> Snapshot::GetVersion(ChunkKey Key) const noexcept {
         if (!terrain::IsValid(Key)) return std::unexpected(FieldError::InvalidCoordinate);
         if (const auto *Entry = Find(Key)) return Entry->Version;
@@ -451,17 +472,26 @@ namespace gargantuan::terrain {
         });
     }
 
-    std::size_t Field::RetireEmptyEntries(std::size_t Maximum) noexcept {
+    std::size_t Field::RetireEmptyEntries(std::size_t Maximum, std::span<const ChunkKey> Retained) noexcept {
         if (Lease.use_count() != 1) return 0;
         const auto Count = std::min({Maximum, EmptyEntries.size(), std::size_t{128}});
+        auto At = EmptyRetirementCursor ? EmptyEntries.upper_bound(*EmptyRetirementCursor) : EmptyEntries.begin();
+        std::size_t Retired{};
         for (std::size_t I = 0; I < Count; ++I) {
-            const auto Key = EmptyEntries.begin();
-            Directory.erase(*Key);
-            EmptyEntries.erase(Key);
+            if (At == EmptyEntries.end()) At = EmptyEntries.begin();
+            const auto Key = *At;
+            EmptyRetirementCursor = Key;
+            if (std::ranges::find(Retained, Key) != Retained.end()) {
+                ++At;
+                continue;
+            }
+            Directory.erase(Key);
+            At = EmptyEntries.erase(At);
+            ++Retired;
         }
-        Stats.Entries -= Count;
-        Stats.OwnedBytes -= Count * (DirectoryRecordBytes + EmptyIndexBytes);
-        return Count;
+        Stats.Entries -= Retired;
+        Stats.OwnedBytes -= Retired * (DirectoryRecordBytes + EmptyIndexBytes);
+        return Retired;
     }
 
     std::expected<PreparedEdit, FieldError> Field::Prepare(Snapshot Base, std::span<const SampleWrite> Writes) {

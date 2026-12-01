@@ -107,6 +107,15 @@ frame numbers.
 
 ## Camera and resources
 
+The large-world correctness candidate excludes an object's camera draw when its
+extracted Part/Visual alpha is zero, including masked materials whose cutoff is
+zero. This is a camera-pass decision, not removal from the immutable projection:
+independently authored `CastShadow`, hierarchy, collision and queries are retained.
+Zero-factor transparent material primitives also skip camera submission. Opaque
+and masked material alpha semantics otherwise remain unchanged. Source and test
+scope are recorded in `devdocs/Validation/LargeWorldRenderCorrectness.md`; the
+owner's missing wood face beside Terrain is not identified by this correction.
+
 Runtime Camera Instances and EditorHost's plain camera state both become one
 `RenderCameraInput`. View, projection, and view-projection matrices are derived
 during extraction; passes never read a Camera Instance.

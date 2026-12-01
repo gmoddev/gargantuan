@@ -3,6 +3,7 @@
 
 #include "terrain/PhysicsStage.hpp"
 #include "terrain/TerrainMutation.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <atomic>
+#include <thread>
 
 namespace {
 	using namespace gargantuan;
@@ -260,6 +263,131 @@ namespace {
 		const auto Owner = Adapter.FindOwner(Hit.Candidates.front().Body);
 		Require(Owner && Owner->SurfaceRevision == 2, "tunnel fill publishes the replacement revision");
 	}
+
+	std::shared_ptr<const PhysicsTriangleMesh> CanonicalPlane(std::string Name) {
+		auto Mesh = std::make_shared<PhysicsTriangleMesh>();
+		Mesh->ResourceId = std::move(Name); Mesh->ContentRevision = 1;
+		Mesh->Positions = std::make_shared<const std::vector<glm::vec3>>(
+			std::initializer_list<glm::vec3>{{0,1,0},{32,1,0},{32,1,32},{0,1,32}});
+		Mesh->Indices = std::make_shared<const std::vector<std::uint32_t>>(
+			std::initializer_list<std::uint32_t>{0,2,1,0,3,2});
+		return Mesh;
+	}
+
+	void TestDetachedCookAndAtomicSwap() {
+		PhysicsWorld World(PhysicsWorldConfig{});
+		PhysicsStage Adapter(World);
+		const std::array Initial{MakePlane({0,0,0}, 1)};
+		auto Old = Adapter.Stage({}, Initial); Require(bool(Old), "initial detached-cook fixture"); (*Old)->Install(1);
+		const auto OldBody = Ground(World, 12).Body;
+		const std::array Changed{MakeTunnelChunk(0, true)};
+		auto Prepared = Adapter.ReservePreparation({}, Changed);
+		Require(Prepared && *Prepared, "native backend returns detached preparation");
+		const auto Reserved = World.GetCollisionResidency();
+		Require(Reserved.MeshPreparationBatches == 1 && Reserved.PreparedCanonicalBytes > 0 &&
+			Reserved.PreparedNativeReservationBytes > 0 && Reserved.PreparedScratchReservationBytes > 0 &&
+			Reserved.ActiveConsumers == 1 && Ground(World, 12).Body == OldBody,
+			"reservation cannot expose new collision or remove prior bodies");
+		std::atomic<bool> Finished{};
+		EditStatus Status{EditStatus::PreparationFailed};
+		std::jthread Worker([&] {
+			ExecutionDomainScope Domain(ExecutionDomain::Worker);
+			Status = (*Prepared)->Prepare({}); Finished.store(true, std::memory_order_release);
+		});
+		unsigned Queries{};
+		do { Require(Ground(World, 12).Body == OldBody, "queries retain old collision while detached worker cooks"); ++Queries; }
+		while (!Finished.load(std::memory_order_acquire) && Queries < 1000);
+		Worker.join(); Require(Status == EditStatus::Committed && Queries > 0, "detached cook completed off Main");
+		Require(World.GetCollisionResidency().ActiveConsumers == 1 && Ground(World, 12).Body == OldBody,
+			"completed immutable result is not collision readiness");
+		auto Wrong = Changed; Wrong[0].Collision.Positions[0].Y += .25f;
+		const auto Rejected = Adapter.StagePrepared({}, Wrong, *Prepared);
+		Require(!Rejected && Rejected.error() == EditStatus::Stale,
+			"same key with different geometry rejects cooked result");
+		auto Installed = Adapter.StagePrepared({}, Changed, *Prepared);
+		Require(bool(Installed), "prepared geometry stages in one Main safe point");
+		(*Installed)->Install(2); Require((*Installed)->IsInstalled(), "prepared cohort atomic install");
+		Require(World.GetCollisionResidency().MeshPreparationBatches == 0 &&
+			World.GetCollisionResidency().PreparedNativeReservationBytes == 0,
+			"adoption transfers and releases reservation exactly once");
+		const auto Passage = World.Raycast({{-1,8,10},{30,0,0},{}});
+		Require(Passage.Succeeded() && !Passage.HasHit(), "prepared tunnel preserves exact open passage query");
+		Require(!Adapter.StagePrepared({}, Changed, *Prepared), "prepared result cannot be admitted twice");
+		const auto OldInstalled = Adapter.GetBodyCount();
+		const std::array Replacement{MakePlane({0,0,0}, 3)};
+		auto Rollback = Adapter.ReservePreparation({}, Replacement);
+		Require(Rollback && *Rollback && (*Rollback)->Prepare({}) == EditStatus::Committed, "prepared rollback fixture");
+		{ auto Staged = Adapter.StagePrepared({}, Replacement, *Rollback); Require(bool(Staged), "prepared rollback stages"); }
+		Require(Adapter.GetBodyCount() == OldInstalled && !Adapter.IsStaging() &&
+			World.GetCollisionResidency().MeshPreparationBatches == 0 && !World.Raycast({{-1,8,10},{30,0,0},{}}).HasHit(),
+			"discard after prepared live staging retires additions and keeps old collision");
+	}
+
+	void TestDetachedCookBoundsAndLifetime() {
+		PhysicsWorldConfig Config; Config.CollisionResourceLimit = 2;
+		auto World = std::make_unique<PhysicsWorld>(Config);
+		const std::array Size{PhysicsMeshPreparationSize{4,6}};
+		auto First = World->ReserveMeshPreparation(Size); auto Second = World->ReserveMeshPreparation(Size);
+		Require(First && *First && Second && *Second && !World->ReserveMeshPreparation(Size),
+			"aggregate resource permits reserve before dispatch");
+		const auto Source = CanonicalPlane("cook/bounded");
+		PhysicsBodyDesc Body; Body.Anchored = true; Body.Shape = {PhysicsShapeKind::StaticTriangleMesh,glm::vec3(1),Source};
+		Require(!World->CreateBody(Body).IsValid(), "synchronous admissions cannot steal reserved resources");
+		Second->reset(); Require(World->GetCollisionResidency().MeshPreparationBatches == 1,
+			"abandoned permit returns all charges");
+		Require((*First)->SetSources(std::array{Source}).Succeeded(), "bind exact immutable canonical input");
+		Require(!(*First)->SetSources(std::array{Source}).Succeeded(), "source binding is one-shot");
+		std::stop_source Stop; Stop.request_stop();
+		Require(!(*First)->Run(Stop.get_token()).Succeeded() && World->GetCollisionResidency().MeshPreparationBatches == 0,
+			"canceled cook releases reservation without publication");
+		bool Denied{};
+		{ ExecutionDomainScope Domain(ExecutionDomain::Worker);
+			try { static_cast<void>(World->ReserveMeshPreparation(Size)); } catch (const std::logic_error &) { Denied = true; } }
+		Require(Denied, "worker cannot reserve from a live world");
+		auto Late = World->ReserveMeshPreparation(Size); Require(Late && *Late, "late result fixture");
+		Require((*Late)->SetSources(std::array{Source}).Succeeded(), "late fixture canonical binding");
+		World.reset(); Require(!(*Late)->Run({}).Succeeded(), "retired world invalidates detached work without dereferencing it");
+		Late->reset();
+
+		World = std::make_unique<PhysicsWorld>(PhysicsWorldConfig{});
+		auto Successful = World->ReserveMeshPreparation(Size); Require(Successful && *Successful, "adoption lifetime fixture");
+		Require((*Successful)->SetSources(std::array{Source}).Succeeded() && (*Successful)->Run({}).Succeeded(), "valid detached mesh cook");
+		PhysicsWorld Other(PhysicsWorldConfig{});
+		Require(!Other.AdmitMeshPreparation(*Successful), "different world cannot adopt a foreign permit");
+		auto Adopted = World->AdmitMeshPreparation(*Successful); Require(bool(Adopted), "Main adopts valid batch");
+		Require(World->CreateBody(Body).IsValid(), "adopted native mesh is reused by exact canonical identity");
+		World.reset(); Adopted->reset(); Successful->reset();
+
+		PhysicsWorld Scratch(PhysicsWorldConfig{});
+		const std::array LargeSize{PhysicsMeshPreparationSize{120000,3}};
+		std::vector<std::shared_ptr<PhysicsMeshPreparation>> Held;
+		for (int I = 0; I < 3; ++I) { auto P = Scratch.ReserveMeshPreparation(LargeSize); Require(P && *P, "scratch budget permits bounded batch"); Held.push_back(*P); }
+		Require(!Scratch.ReserveMeshPreparation(LargeSize) &&
+			Scratch.GetCollisionResidency().PreparedScratchReservationBytes <= Scratch.GetCollisionResidency().PreparationScratchLimit,
+			"aggregate scratch reservation denies before source allocation");
+		Held.clear(); Require(Scratch.GetCollisionResidency().MeshPreparationBatches == 0, "scratch permits retire cleanly");
+		Require(!Scratch.ReserveMeshPreparation(std::array{PhysicsMeshPreparationSize{2,3}}), "malformed count denied before dispatch");
+		auto Bad = Scratch.ReserveMeshPreparation(Size); Require(Bad && *Bad, "malformed canonical fixture");
+		auto Mutable = std::make_shared<PhysicsTriangleMesh>(*CanonicalPlane("cook/invalid"));
+		Mutable->Indices = std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{0,2,99,0,3,2});
+		const std::shared_ptr<const PhysicsTriangleMesh> Invalid = Mutable;
+		Require((*Bad)->SetSources(std::array{Invalid}).Succeeded() && !(*Bad)->Run({}).Succeeded() &&
+			Scratch.GetCollisionResidency().MeshPreparationBatches == 0, "invalid canonical input fails closed and returns permit");
+
+		std::array<std::shared_ptr<PhysicsMeshPreparation>, 2> Parallel;
+		std::array<PhysicsOperationResult, 2> Results;
+		for (std::size_t I = 0; I < Parallel.size(); ++I) {
+			auto Permit = Scratch.ReserveMeshPreparation(Size); Require(Permit && *Permit, "parallel fixture reserve");
+			Parallel[I] = *Permit;
+			Require(Parallel[I]->SetSources(std::array{CanonicalPlane("cook/parallel/" + std::to_string(I))}).Succeeded(), "parallel fixture bind");
+		}
+		std::atomic<unsigned> Arrived{};
+		std::jthread A([&] { ExecutionDomainScope Domain(ExecutionDomain::Worker); Arrived.fetch_add(1); while (Arrived.load() != 2) std::this_thread::yield(); Results[0] = Parallel[0]->Run({}); });
+		std::jthread B([&] { ExecutionDomainScope Domain(ExecutionDomain::Worker); Arrived.fetch_add(1); while (Arrived.load() != 2) std::this_thread::yield(); Results[1] = Parallel[1]->Run({}); });
+		A.join(); B.join();
+		Require(Results[0].Succeeded() && Results[1].Succeeded(), "independent detached native mesh cooks may execute concurrently");
+		Parallel = {}; Require(Scratch.GetCollisionResidency().MeshPreparationBatches == 0, "unadopted parallel results retire all charges");
+	}
 }
 
 int main() {
@@ -268,6 +396,8 @@ int main() {
 		TestConditionedCook();
 		TestBudgetDiagnostics();
 		TestTunnelFill();
+		TestDetachedCookAndAtomicSwap();
+		TestDetachedCookBoundsAndLifetime();
 		std::cout << "[Terrain:PhysicsStage] Native staging and conditioned cook checks passed\n";
 		return 0;
 	} catch (const std::exception &Error) {

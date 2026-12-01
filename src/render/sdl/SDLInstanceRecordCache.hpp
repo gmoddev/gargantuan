@@ -7,13 +7,14 @@
 #include <cstdint>
 #include <cstring>
 #include <optional>
+#include <map>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
 
 namespace gargantuan {
-	// Matches the untextured opaque vertex inputs. Native texture-view flags and
-	// sampler modes are deliberately absent from eligibility for this first path.
+	// Stable transforms and ordinary untextured material values. Logical batches
+	// resolve shared texture-view/sampler flags at draw time in the batch uniform.
 	struct alignas(16) SDLInstanceRecord {
 		glm::mat4 ModelMatrix{1.0f};
 		glm::mat4 NormalMatrix{1.0f};
@@ -49,7 +50,8 @@ namespace gargantuan {
 	};
 
 	// Disposable renderer-owned value cache. Its slots have no semantic authority;
-	// publication ObjectIds remain the only identity and picking source.
+	// ordinary ObjectIds and logical draw IDs occupy distinct lookup namespaces;
+	// neither a slot nor a logical ID grants picking or gameplay authority.
 	class SDLInstanceRecordCache final {
 	  public:
 		static constexpr std::size_t MaximumRecords = 65'536;
@@ -61,6 +63,8 @@ namespace gargantuan {
 			Slots.clear();
 			FreeSlots.clear();
 			ObjectSlots.clear();
+			LogicalSlots.clear();
+			LastLogicalDraws.reset();
 			DirtySlots.clear();
 			FullUpload = true;
 			Available = true;
@@ -71,15 +75,20 @@ namespace gargantuan {
 		[[nodiscard]] bool Apply(const RenderPublication &Publication) {
 			if (Publication.FullResync) Clear();
 			if (!Available) return false;
+			bool RefreshLogical=false;
 			for (const auto &Remove : Publication.Removes) {
 				const auto Existing = ObjectSlots.find(Remove.Object);
 				if (Existing == ObjectSlots.end()) continue;
 				Slots[Existing->second].Active = false;
 				FreeSlots.push_back(Existing->second);
 				ObjectSlots.erase(Existing);
+				RefreshLogical=true;
 			}
 			for (const auto &Create : Publication.Creates) {
 				if (ObjectSlots.contains(Create.Item.Object)) return Disable();
+				if (FreeSlots.empty() && Slots.size()==MaximumRecords && !LogicalSlots.empty()) {
+					const auto At=LogicalSlots.begin();Slots[At->second].Active=false;FreeSlots.push_back(At->second);LogicalSlots.erase(At);RefreshLogical=true;
+				}
 				if (FreeSlots.empty() && Slots.size() == MaximumRecords) return Disable();
 				std::uint32_t Slot;
 				if (!FreeSlots.empty()) {
@@ -101,7 +110,34 @@ namespace gargantuan {
 				Slots[Existing->second].Record = Packed;
 				DirtySlots.push_back(Existing->second);
 			}
+			const auto LogicalDraws=Publication.BlockGridDraws?Publication.BlockGridDraws:LastLogicalDraws;
+			if (LogicalDraws && (LogicalDraws!=LastLogicalDraws || RefreshLogical)) {
+				std::map<std::uint64_t,const RenderObjectCreate *> Wanted;
+				for (const auto &Draw:*LogicalDraws)
+					if (Draw.LogicalInstance) Wanted.emplace(Draw.LogicalInstance,&Draw);
+				for (auto At=LogicalSlots.begin();At!=LogicalSlots.end();) {
+					if (Wanted.contains(At->first)) {++At;continue;}
+					Slots[At->second].Active=false;FreeSlots.push_back(At->second);At=LogicalSlots.erase(At);
+				}
+				for (const auto &[Id,Draw]:Wanted) {
+					auto At=LogicalSlots.find(Id);
+					if (At==LogicalSlots.end()) {
+						if (FreeSlots.empty()&&Slots.size()==MaximumRecords) continue;
+						std::uint32_t Slot;
+						if (FreeSlots.empty()) {Slot=static_cast<std::uint32_t>(Slots.size());Slots.emplace_back();}
+						else {Slot=FreeSlots.back();FreeSlots.pop_back();}
+						At=LogicalSlots.emplace(Id,Slot).first;Slots[Slot].Active=true;
+					}
+					const auto Record=Pack(Draw->Item,SelectMaterial(Draw->Material,Draw->Primitives));
+					if (!SameRecord(Slots[At->second].Record,Record)) {Slots[At->second].Record=Record;DirtySlots.push_back(At->second);}
+				}
+				LastLogicalDraws=LogicalDraws;
+			}
 			return true;
+		}
+		[[nodiscard]] std::optional<std::uint32_t> FindLogical(std::uint64_t Identity)const {
+			if (!Available)return {};const auto At=LogicalSlots.find(Identity);
+			return At==LogicalSlots.end()?std::nullopt:std::optional(At->second);
 		}
 
 		[[nodiscard]] std::optional<std::uint32_t> Find(ObjectId Object) const {
@@ -115,7 +151,7 @@ namespace gargantuan {
 		}
 
 		[[nodiscard]] std::size_t SlotCount() const { return Slots.size(); }
-		[[nodiscard]] std::size_t ActiveCount() const { return ObjectSlots.size(); }
+		[[nodiscard]] std::size_t ActiveCount() const { return ObjectSlots.size()+LogicalSlots.size(); }
 		[[nodiscard]] bool IsAvailable() const { return Available; }
 
 		[[nodiscard]] SDLInstanceUploadPlan PlanUpload() const {
@@ -152,12 +188,15 @@ namespace gargantuan {
 		std::vector<SlotState> Slots;
 		std::vector<std::uint32_t> FreeSlots;
 		std::unordered_map<ObjectId, std::uint32_t> ObjectSlots;
+		std::unordered_map<std::uint64_t,std::uint32_t> LogicalSlots;
+		std::shared_ptr<const std::vector<RenderObjectCreate>> LastLogicalDraws;
 		std::vector<std::uint32_t> DirtySlots;
 		bool FullUpload = true;
 		bool Available = true;
 
 		[[nodiscard]] bool Disable() {
-			Slots.clear(); FreeSlots.clear(); ObjectSlots.clear(); DirtySlots.clear();
+			Slots.clear(); FreeSlots.clear(); ObjectSlots.clear(); LogicalSlots.clear(); DirtySlots.clear();
+			LastLogicalDraws.reset();
 			FullUpload = true; Available = false;
 			return false;
 		}

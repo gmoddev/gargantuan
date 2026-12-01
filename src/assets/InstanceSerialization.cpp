@@ -185,7 +185,7 @@ namespace gargantuan::InstanceSerialization {
 						Model->FindFirstChildOfClass("Workspace", false));
 					const auto TerrainValue = Space ? Space->GetTerrain() : nullptr;
 					if (TerrainValue && !IncludesTerrain &&
-						(TerrainValue->GetField().GetRevision() != 0 ||
+						(TerrainValue->GetRegionSource() || TerrainValue->GetField().GetRevision() != 0 ||
 							TerrainValue->GetField().GetGrid() != terrain::GridSpec{}))
 						throw std::runtime_error("[Terrain:Persistence] An edited scene requires its terrain manifest");
 				}
@@ -209,7 +209,7 @@ namespace gargantuan::InstanceSerialization {
 				if (!GatheringDomains) {
 					auto *Region = dynamic_cast<SpatialRegion *>(Node.get());
 					const auto Owner = Region ? Region->GetTerrain() : nullptr;
-					const bool Edited = Owner && (Owner->GetField().GetRevision() || Owner->GetField().GetGrid() != terrain::GridSpec{});
+					const bool Edited = Owner && (Owner->GetRegionSource() || Owner->GetField().GetRevision() || Owner->GetField().GetGrid() != terrain::GridSpec{});
 					const auto Bound = Domains && Domains->contains(Id);
 					if (Edited != Bound || (Bound && !Domains->at(Id).IsValid()))
 						throw std::invalid_argument("[Terrain:Persistence] Domain terrain requires its matching place binding");

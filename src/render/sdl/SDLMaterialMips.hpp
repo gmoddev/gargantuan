@@ -36,11 +36,17 @@ namespace gargantuan {
 	}
 
 	inline bool BuildMaterialMipPixels(std::span<std::uint8_t> Output, std::span<const std::uint8_t> Source,
-		const SDLMaterialMipLayout &Layout, bool Srgb) {
+		const SDLMaterialMipLayout &Layout, bool Srgb, std::uint32_t FirstPixel = 0,
+		std::uint32_t PixelCount = std::numeric_limits<std::uint32_t>::max()) {
 		const auto &Base = Layout.Levels.front();
 		if (!Layout.Count || Output.size() != Layout.Bytes ||
 			Source.size() != static_cast<std::uint64_t>(Base.Width) * Base.Height * 4u) return false;
-		std::ranges::copy(Source, Output.begin());
+		const auto EndPixel = static_cast<std::uint32_t>(std::min<std::uint64_t>(Layout.Bytes / 4,
+			static_cast<std::uint64_t>(FirstPixel) + PixelCount));
+		if (FirstPixel >= EndPixel) return FirstPixel <= Layout.Bytes / 4;
+		const auto BaseEnd = std::min(EndPixel, Base.Width * Base.Height);
+		if (FirstPixel < BaseEnd && Source.data() != Output.data())
+			std::ranges::copy(Source.subspan(FirstPixel * 4, (BaseEnd - FirstPixel) * 4), Output.begin() + FirstPixel * 4);
 		static const auto Color = [] {
 			struct Tables {
 				std::array<double, 256> Decode;
@@ -75,10 +81,16 @@ namespace gargantuan {
 		for (std::uint32_t Level = 1; Level < Layout.Count; ++Level) {
 			const auto Previous = Layout.Levels[Level - 1];
 			const auto Next = Layout.Levels[Level];
+			const auto LevelFirst = Next.Offset / 4;
+			if (EndPixel <= LevelFirst) break;
+			const auto Begin = FirstPixel > LevelFirst ? FirstPixel - LevelFirst : 0u;
+			const auto End = std::min(EndPixel - LevelFirst, Next.Width * Next.Height);
+			if (Begin >= End) continue;
 			if (Previous.Width == Next.Width * 2 && Previous.Height == Next.Height * 2) {
 				const auto RowStride = static_cast<std::size_t>(Previous.Width) * 4;
-				for (std::size_t Y = 0; Y < Next.Height; ++Y) {
-					for (std::size_t X = 0; X < Next.Width; ++X) {
+				for (std::size_t Y = Begin / Next.Width; Y <= (End - 1) / Next.Width; ++Y) {
+					for (std::size_t X = Y == Begin / Next.Width ? Begin % Next.Width : 0;
+						X < Next.Width && Y * Next.Width + X < End; ++X) {
 						const auto Pixel = Previous.Offset + Y * RowStride * 2 + X * 8;
 						const auto Destination = Next.Offset + (Y * Next.Width + X) * 4;
 						for (unsigned Channel = 0; Channel < 4; ++Channel) {
@@ -97,10 +109,11 @@ namespace gargantuan {
 			const double Weight = static_cast<double>(Previous.Width) * Previous.Height;
 			// Integrate the full source footprint even when an odd dimension shrinks.
 			// Integer overlap weights represent the fractional source texel coverage.
-			for (std::uint64_t Y = 0; Y < Next.Height; ++Y) {
+			for (std::uint64_t Y = Begin / Next.Width; Y <= (End - 1) / Next.Width; ++Y) {
 				const auto Top = Y * Previous.Height;
 				const auto Bottom = Top + Previous.Height;
-				for (std::uint64_t X = 0; X < Next.Width; ++X) {
+				for (std::uint64_t X = Y == Begin / Next.Width ? Begin % Next.Width : 0;
+					X < Next.Width && Y * Next.Width + X < End; ++X) {
 					const auto Left = X * Previous.Width;
 					const auto Right = Left + Previous.Width;
 					std::array<double, 4> Sum{};

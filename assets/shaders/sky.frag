@@ -13,6 +13,8 @@ layout(set = 3, binding = 0) uniform SkyUniforms {
     vec4 SceneFlags;
     vec4 LinearFaceFlags0;
     vec4 LinearFaceFlags1;
+    vec4 FogColorEnabled;
+    vec4 FogHorizon;
 } sky;
 
 layout(set = 2, binding = 0) uniform sampler2D PositiveX;
@@ -77,6 +79,10 @@ vec3 sampleSky(vec3 direction) {
 void main() {
     vec3 color = sky.EnvironmentColorHasSky.w > 0.5
         ? sampleSky(EnvironmentSampleDirection(normalize(ViewRay), sky.SceneFlags.yz)) : sky.EnvironmentColorHasSky.rgb;
+    if (sky.FogColorEnabled.w > 0.5) {
+        float haze = 1.0 - smoothstep(0.0, sky.FogHorizon.x, normalize(ViewRay).y);
+        color = mix(color, sky.FogColorEnabled.rgb, haze);
+    }
     if (sky.SceneFlags.x < 0.5) color = ToneMapScene(color, sky.LookExposure.w, sky.SceneFlags.w > 0.5);
     OutputColor = vec4(clamp(color, vec3(0.0), vec3(65504.0)), 1.0);
 }

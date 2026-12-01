@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "terrain/EditCoordinator.hpp"
 #include "terrain/TerrainProfile.hpp"
+#include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/Profiler.hpp"
 #include "gargantuan/runtime/JobSystem.hpp"
 #include "gargantuan/terrain/ActiveChunkRegistry.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <iterator>
 #include <limits>
@@ -15,11 +17,11 @@
 
 namespace gargantuan::terrain {
     namespace {
-        constexpr std::size_t MaximumOutstanding = 4;
+        constexpr auto MaximumOutstanding = EditCoordinator::MaximumOutstanding;
         constexpr std::size_t MaximumCohortChunks = 8;
-        constexpr std::size_t MaximumActiveChunks = 512;
-        constexpr std::size_t MaximumCohortGeometryBytes = 16 * 1024 * 1024;
-        constexpr std::size_t MaximumResidentVisualBytes = 64 * 1024 * 1024;
+        constexpr auto MaximumActiveChunks = EditCoordinator::MaximumActiveChunks;
+        constexpr auto MaximumCohortGeometryBytes = EditCoordinator::MaximumCohortGeometryBytes;
+        constexpr auto MaximumResidentVisualBytes = EditCoordinator::MaximumResidentVisualBytes;
         constexpr int SurfaceSampleSide = ChunkSide + 3;
         constexpr int SurfaceSampleCount = SurfaceSampleSide * SurfaceSampleSide * SurfaceSampleSide;
         constexpr SurfaceLimits MeshLimits{ChunkSide * ChunkSide * ChunkSide, 65'536, 262'143};
@@ -35,15 +37,21 @@ namespace gargantuan::terrain {
         };
 
         struct PendingEdit {
+            bool Semantic{true};
             PendingEdit(EditTicket Number, std::optional<Revision> ExpectedRevision)
                 : Number(Number), ExpectedRevision(ExpectedRevision) {}
             EditTicket Number;
             std::optional<Revision> ExpectedRevision;
+            std::optional<Revision> ExpectedLogical;
             std::stop_source Stop;
             std::vector<ChunkKey> Dependencies;
             std::vector<Target> Targets;
             std::expected<Cohort, EditStatus> Output{std::unexpected(EditStatus::PreparationFailed)};
             std::atomic<bool> Finished{false};
+            bool PreparationRequested{};
+            std::shared_ptr<PublicationPreparation> Preparation;
+            EditStatus PreparationStatus{EditStatus::Committed};
+            std::atomic<bool> PreparationFinished{false};
         };
 
         EditStatus Convert(FieldError Error) noexcept {
@@ -222,7 +230,7 @@ namespace gargantuan::terrain {
 
         std::size_t CountVisualBytes(const std::shared_ptr<const SurfaceMesh> &Mesh) noexcept {
             return Mesh ? sizeof(SurfaceMesh) + Mesh->Vertices.capacity() * sizeof(SurfaceVertex) +
-                Mesh->Indices.capacity() * sizeof(std::uint32_t) : 0;
+                Mesh->Indices.capacity() * sizeof(std::uint32_t) + GetSurfaceMaterialFieldBytes(*Mesh) : 0;
         }
 
         std::size_t CountGeometryBytes(const ChunkPublicationCandidate &Chunk) noexcept {
@@ -234,35 +242,57 @@ namespace gargantuan::terrain {
 
         std::expected<ChunkPublicationCandidate, EditStatus> PrepareChunk(const Snapshot &Source,
             ChunkKey Key, const SurfaceMesh *Previous, std::span<Sample> Samples, std::stop_token Stop = {},
-            bool NeedCollision = true) {
+            bool NeedCollision = true, const SurfaceMesh *Existing = nullptr, bool CaptureMaterials=false) {
             if (Stop.stop_requested()) return std::unexpected(EditStatus::Canceled);
             const auto [X, Y, Z] = GetOrigin(Key);
             std::size_t At = 0;
             bool ContainsSolid = false;
+            bool ContainsAir = false;
+            {
+            trace::Scope Trace("DensityHaloTraversal", 0, 0, Key.X, Key.Y, Key.Z, Samples.size());
             for (int K = -1; K <= ChunkSide + 1; ++K)
-                for (int J = -1; J <= ChunkSide + 1; ++J)
-                    for (int I = -1; I <= ChunkSide + 1; ++I) {
-                        const SamplePoint Point{X + I, Y + J, Z + K};
-                        if (!IsValid(Point)) {
-                            Samples[At++] = AirSample;
-                            continue;
-                        }
-                        const auto Value = Source.Read(Point);
-                        if (!Value) return std::unexpected(Convert(Value.error()));
-                        ContainsSolid |= Value->Density < 0;
-                        Samples[At++] = *Value;
+                for (int J = -1; J <= ChunkSide + 1; ++J) {
+                    auto Row = Samples.subspan(At, ChunkSide + 3); At += Row.size();
+                    if (Y + J < -MaximumSampleCoordinate || Y + J > MaximumSampleCoordinate ||
+                        Z + K < -MaximumSampleCoordinate || Z + K > MaximumSampleCoordinate) {
+                        std::ranges::fill(Row, AirSample); ContainsAir = true; continue;
                     }
+                    const auto Low = std::max(X - 1, -MaximumSampleCoordinate);
+                    const auto High = std::min(X + ChunkSide + 2, MaximumSampleCoordinate + 1);
+                    if (Low != X - 1 || High != X + ChunkSide + 2) std::ranges::fill(Row, AirSample);
+                    const auto Read = Source.ReadRow({Low, Y + J, Z + K},
+                        Row.subspan(static_cast<std::size_t>(Low - (X - 1)), static_cast<std::size_t>(High - Low)));
+                    if (!Read) return std::unexpected(Convert(Read.error()));
+                    ContainsSolid |= std::ranges::any_of(Row, [](Sample Value) { return Value.Density < 0; });
+                    ContainsAir |= std::ranges::any_of(Row, [](Sample Value) { return Value.Density >= 0; });
+                }
+            }
 
             ChunkPublicationCandidate Chunk{Key, {}, {}, Previous == nullptr};
-            if (!ContainsSolid) return Chunk;
+            if (!ContainsSolid || !ContainsAir) return Chunk;
             auto Visual = Previous ? std::make_shared<SurfaceMesh>(*Previous) : std::make_shared<SurfaceMesh>();
-            const auto Status = Previous
+            const auto Status = [&] {
+            trace::Scope Trace(Previous ? "MaterialRefresh" : "SurfaceExtraction", 0, 0, Key.X, Key.Y, Key.Z);
+            return Previous
                 ? RefreshSurfaceMaterials(Samples, *Visual)
-                : ExtractSurface({Samples, ChunkSide, ChunkSide, ChunkSide, Source.GetGrid().GetSpacing()},
+                : ExtractSurface({Samples, ChunkSide, ChunkSide, ChunkSide, Source.GetGrid().GetSpacing(),CaptureMaterials},
                     MeshLimits, *Visual, Stop);
+            }();
             if (Status != SurfaceStatus::Success) return std::unexpected(Convert(Status));
+            // Match the existing replica-publication reuse rule. Density can
+            // change inside a solid/air volume, or only alter surface normals
+            // and materials, without changing the conditioned collision mesh.
+            // Compare exact lattice-edge geometry; no quantization or welding.
+            if (Existing && Existing->Spacing == Visual->Spacing && Existing->Indices == Visual->Indices &&
+                std::ranges::equal(Existing->Vertices, Visual->Vertices, [](const auto &A, const auto &B) {
+                    return A.Position == B.Position && A.EdgeStart == B.EdgeStart && A.EdgeAxis == B.EdgeAxis;
+                })) {
+                Chunk.GeometryChanged = false;
+                trace::Event("CollisionGeometryReused", 0, 0, Key.X, Key.Y, Key.Z);
+            }
             if (!Visual->Indices.empty()) {
                 if (NeedCollision) {
+                    trace::Scope Trace("CollisionConditioning", 0, 0, Key.X, Key.Y, Key.Z);
                     const auto Conditioning = BuildCollisionSurface(*Visual, {}, Chunk.Collision, Stop);
                     if (Conditioning != SurfaceStatus::Success) return std::unexpected(Convert(Conditioning));
                 }
@@ -271,11 +301,14 @@ namespace gargantuan::terrain {
             return Chunk;
         }
 
-        std::expected<Cohort, EditStatus> Prepare(PendingEdit &Work, Snapshot Base, const EditRequest &Request) {
+        std::expected<Cohort, EditStatus> Prepare(PendingEdit &Work, Snapshot Base, const EditRequest &Request, bool CaptureMaterials) {
             G_PROFILE("Terrain::PrepareCohort");
+            trace::Scope CohortTrace("EditPreparation", Work.Number);
             const auto Stop = Work.Stop.get_token();
             if (Stop.stop_requested()) return std::unexpected(EditStatus::Canceled);
-            auto Candidate = std::visit([&](const auto &Typed) {
+            auto Candidate = [&] {
+            trace::Scope MaterializeTrace("FieldMaterialization");
+            return std::visit([&](const auto &Typed) {
                 using T = std::decay_t<decltype(Typed)>;
                 if constexpr (std::is_same_v<T, SmoothEdit>) {
                     return Field::PrepareSmooth(std::move(Base), Typed.Bounds, Typed.Strength);
@@ -283,6 +316,7 @@ namespace gargantuan::terrain {
                     return Field::Prepare(std::move(Base), Typed);
                 }
             }, Request);
+            }();
             if (!Candidate) return std::unexpected(Convert(Candidate.error()));
             Cohort Result{std::move(*Candidate), {}};
             const auto Changes = Result.Candidate.GetChanges();
@@ -296,8 +330,16 @@ namespace gargantuan::terrain {
             for (const auto &Target : Work.Targets) {
                 if (!Geometry && !Target.Previous) continue;
                 auto Chunk = PrepareChunk(Preview, Target.Activity.Key, Geometry ? nullptr : Target.Previous.get(),
-                    Samples, Stop);
+                    Samples, Stop, true, Target.Previous.get(),CaptureMaterials);
                 if (!Chunk) return std::unexpected(Chunk.error());
+                if ((!Chunk->Visual && !Target.Previous) ||
+                    (Chunk->Visual && Target.Previous && !Chunk->GeometryChanged &&
+                        Chunk->Visual->Vertices == Target.Previous->Vertices &&
+                        AreSurfaceMaterialFieldsEqual(*Chunk->Visual,*Target.Previous))) {
+                    trace::Event("SurfaceUnchanged", Work.Number, 0, Target.Activity.Key.X,
+                        Target.Activity.Key.Y, Target.Activity.Key.Z);
+                    continue;
+                }
                 const auto Bytes = CountGeometryBytes(*Chunk);
                 if (Bytes > MaximumCohortGeometryBytes - GeometryBytes)
                     return std::unexpected(EditStatus::CohortGeometryBytesExceeded);
@@ -313,7 +355,7 @@ namespace gargantuan::terrain {
         };
 
         std::expected<std::vector<ChunkPublicationCandidate>, EditStatus> PrepareStartupBatch(
-            std::span<const StartupSource> Sources, bool NeedCollision, std::stop_token Stop = {}) {
+            std::span<const StartupSource> Sources, bool NeedCollision, std::stop_token Stop = {},bool CaptureMaterials=false) {
             G_PROFILE("Terrain::PrepareStartup");
             std::vector<ChunkPublicationCandidate> Ready;
             Ready.reserve(Sources.size());
@@ -321,7 +363,7 @@ namespace gargantuan::terrain {
             std::size_t Bytes = 0;
             for (const auto &Source : Sources) {
                 if (Stop.stop_requested()) return std::unexpected(EditStatus::Canceled);
-                auto Chunk = PrepareChunk(Source.Samples, Source.Key, nullptr, Samples, Stop, NeedCollision);
+                auto Chunk = PrepareChunk(Source.Samples, Source.Key, nullptr, Samples, Stop, NeedCollision,nullptr,CaptureMaterials);
                 if (!Chunk) return std::unexpected(Chunk.error());
                 if (!Chunk->Visual) continue;
                 const auto ChunkBytes = CountGeometryBytes(*Chunk);
@@ -342,10 +384,12 @@ namespace gargantuan::terrain {
         std::map<ChunkKey, std::shared_ptr<const SurfaceMesh>> Resident;
         std::optional<ReopenFootprint> Footprint;
         std::size_t ResidentBytes{};
+        bool CaptureMaterials{};
+        std::size_t RetainedEmptyEntries{};
         EditTicket Next{1};
 
-        Impl(Field &Storage, JobSystem &Jobs)
-            : Storage(Storage), Jobs(Jobs), Active(MaximumActiveChunks, Storage.GetLifetime()) {
+        Impl(Field &Storage, JobSystem &Jobs,bool CaptureMaterials)
+            : Storage(Storage), Jobs(Jobs), Active(MaximumActiveChunks, Storage.GetLifetime()),CaptureMaterials(CaptureMaterials) {
             Pending.reserve(MaximumOutstanding);
         }
 
@@ -368,17 +412,43 @@ namespace gargantuan::terrain {
             }
         }
 
+        void RetireEmptyEntries() noexcept {
+            // A canonical-air source can still own a boundary surface supplied
+            // by its occupied neighbor. Its active identity must keep the same
+            // field version until that derived owner actually retires.
+            std::array<ChunkKey, MaximumActiveChunks> Retained;
+            RetainedEmptyEntries = 0;
+            const auto Count = Active.GetCount();
+            for (std::size_t I = 0; I < Count; ++I) {
+                const auto Key = Active.GetAt(I)->Key;
+                Retained[I] = Key;
+                if (!Storage.IsMaterialized(Key).value() && Storage.GetVersion(Key).value() != ChunkVersion{})
+                    ++RetainedEmptyEntries;
+            }
+            static_cast<void>(Storage.RetireEmptyEntries(64, std::span{Retained}.first(Count)));
+        }
+
         EditReceipt Publish(PendingEdit &Job, CohortPublisher &Publisher) {
             G_PROFILE("Terrain::PublishCohort");
+            trace::Scope Trace("NativePublication", Job.Number);
             const auto Fail = [&](EditStatus Status) { return EditReceipt{Job.Number, Status, 0}; };
             if (Job.Stop.stop_requested()) return Fail(EditStatus::Canceled);
+            if (Job.PreparationStatus != EditStatus::Committed) return Fail(Job.PreparationStatus);
             if (!Job.Output) return Fail(Job.Output.error());
             auto &Output = *Job.Output;
             const auto &Preview = Output.Candidate.GetPreview();
             if ((Job.ExpectedRevision && Storage.GetRevision() != *Job.ExpectedRevision) ||
+                (Job.ExpectedLogical && Publisher.GetContentRevision() != Job.ExpectedLogical) ||
                 !Storage.IsCurrent(Preview) || !std::ranges::all_of(Job.Targets, [&](const auto &Item) {
                 return Active.IsCurrent(Item.Activity);
             })) return Fail(EditStatus::Stale);
+
+            std::unique_ptr<ContentPublication> Content;
+            if (Job.Semantic && !Output.Candidate.GetChanges().empty()) {
+                auto Prepared = Publisher.PrepareContent(Output.Candidate);
+                if (!Prepared) return Fail(Prepared.error());
+                Content = std::move(*Prepared);
+            }
 
             auto FootprintPlan = Footprint->Prepare(Storage, Output.Candidate);
             if (!FootprintPlan) return Fail(FootprintPlan.error());
@@ -399,17 +469,23 @@ namespace gargantuan::terrain {
 
             std::unique_ptr<StagedPublication> Stage;
             if (!Output.Chunks.empty()) {
-                auto Prepared = Publisher.Stage(Preview.GetGrid(), Output.Chunks);
+                auto Prepared = Publisher.StagePrepared(Preview.GetGrid(), Output.Chunks, Job.Preparation);
                 if (!Prepared || !*Prepared) return Fail(Prepared ? EditStatus::PublicationDenied : Prepared.error());
                 Stage = std::move(*Prepared);
             }
-            const auto Commit = Storage.Commit(std::move(Output.Candidate));
+            if (Content && !Content->IsCurrent()) return Fail(EditStatus::Stale);
+            const auto Commit = [&] {
+                trace::Scope Trace("FieldCommit");
+                return Storage.Commit(std::move(Output.Candidate));
+            }();
             if (!Commit) return Fail(Convert(Commit.error()));
+            if (Content) Content->Install();
             Footprint->Install(std::move(*FootprintPlan));
             if (Stage) {
                 Stage->Install(Commit->CommittedRevision);
                 if (!Stage->IsInstalled())
-                    return {Job.Number, EditStatus::Unavailable, Commit->CommittedRevision};
+                    return {Job.Number, EditStatus::Unavailable, Commit->CommittedRevision,
+                        Job.Semantic ? Publisher.GetContentRevision() : std::nullopt};
             }
 
             for (const auto &Chunk : Output.Chunks) {
@@ -430,7 +506,8 @@ namespace gargantuan::terrain {
                     static_cast<void>(Active.Update(Change.Key, Version));
                 }
             }
-            return {Job.Number, EditStatus::Committed, Commit->CommittedRevision};
+            return {Job.Number, EditStatus::Committed, Commit->CommittedRevision,
+                Job.Semantic ? Publisher.GetContentRevision() : std::nullopt};
         }
     };
 
@@ -440,11 +517,20 @@ namespace gargantuan::terrain {
         return {};
     }
 
-    EditCoordinator::EditCoordinator(Field &Storage, JobSystem &Jobs) : State(std::make_unique<Impl>(Storage, Jobs)) {}
+    EditCoordinator::EditCoordinator(Field &Storage, JobSystem &Jobs,bool CaptureMaterials) : State(std::make_unique<Impl>(Storage, Jobs,CaptureMaterials)) {}
+
+    bool EditCoordinator::ConfigureMaterialCapture(bool Value) noexcept {
+        if(!CanConfigureMaterialCapture(Value)) return false;
+        State->CaptureMaterials=Value;return true;
+    }
+    bool EditCoordinator::CanConfigureMaterialCapture(bool Value) const noexcept {
+        return Value==State->CaptureMaterials || (State->Pending.empty() &&
+            std::ranges::all_of(State->Resident,[](const auto &Entry){return !Entry.second;}));
+    }
 
     template <class AdmitChunk>
     static std::expected<void, EditStatus> BuildInitialCohorts(const Field &Storage, JobSystem &Jobs,
-        CohortPublisher &Publisher, const ReopenFootprint &Footprint, bool NeedCollision, AdmitChunk Admit) {
+        CohortPublisher &Publisher, const ReopenFootprint &Footprint, bool NeedCollision, AdmitChunk Admit,bool CaptureMaterials=false) {
         G_PROFILE("Terrain::RestoreResidency");
         try {
             if (Footprint.Contour.empty()) return {};
@@ -466,8 +552,8 @@ namespace gargantuan::terrain {
                 using BatchResult = std::expected<std::vector<ChunkPublicationCandidate>, EditStatus>;
                 auto Result = std::make_shared<BatchResult>(std::unexpected(EditStatus::PreparationFailed));
                 auto Completed = std::make_shared<JobGroup>();
-                Jobs.Submit([Result, Sources, NeedCollision] {
-                    *Result = PrepareStartupBatch(*Sources, NeedCollision);
+                Jobs.Submit([Result, Sources, NeedCollision,CaptureMaterials] {
+                    *Result = PrepareStartupBatch(*Sources, NeedCollision,{},CaptureMaterials);
                 }, Completed);
                 Completed->Wait();
                 if (const auto Failure = Completed->GetFirstException()) std::rethrow_exception(Failure);
@@ -513,7 +599,7 @@ namespace gargantuan::terrain {
                 State->Resident.emplace(Chunk.Key, Chunk.Visual);
                 State->ResidentBytes += Bytes;
                 return {};
-            });
+            },State->CaptureMaterials);
     }
 
     std::map<ChunkKey, std::shared_ptr<const SurfaceMesh>> EditCoordinator::TakeResidentSurfaces() {
@@ -558,18 +644,46 @@ namespace gargantuan::terrain {
         }
     }
 
+    std::expected<SampleBox, FieldError> GetTerrainEditBounds(GridSpec Grid, const EditRequest &Request) {
+        return GetWriteBounds(Grid, Request);
+    }
+
     EditCoordinator::~EditCoordinator() {
         for (const auto &Job : State->Pending) Job->Stop.request_stop();
     }
 
     std::expected<EditTicket, EditStatus> EditCoordinator::Submit(EditRequest Request,
         std::optional<Revision> ExpectedRevision) {
+        return SubmitImpl(std::move(Request), ExpectedRevision, true);
+    }
+
+    std::expected<EditTicket, EditStatus> EditCoordinator::SubmitMaterialization(EditRequest Request) {
+        return SubmitImpl(std::move(Request), std::nullopt, false);
+    }
+
+    std::expected<EditTicket, EditStatus> EditCoordinator::SubmitSourceMaterialization(ChunkKey Key,
+        std::vector<SampleWrite> Writes) {
+        if (!IsValid(Key) || Writes.empty() || Writes.size() > ChunkSide * ChunkSide * ChunkSide ||
+            !std::ranges::all_of(Writes, [Key](const SampleWrite &Write) {
+                return IsValid(Write.Point) && GetChunkKey(Write.Point) == Key;
+            })) return std::unexpected(EditStatus::InvalidInput);
+        return SubmitImpl(std::move(Writes), {}, false, {}, true);
+    }
+
+    std::expected<EditTicket, EditStatus> EditCoordinator::SubmitLogical(EditRequest Request,
+        std::optional<Revision> ExpectedRevision) {
+        return SubmitImpl(std::move(Request), {}, true, ExpectedRevision);
+    }
+
+    std::expected<EditTicket, EditStatus> EditCoordinator::SubmitImpl(EditRequest Request,
+        std::optional<Revision> ExpectedRevision, bool Semantic, std::optional<Revision> ExpectedLogical, bool SourceLeaf) {
         G_PROFILE("Terrain::AdmitEdit");
+        trace::Scope AdmissionTrace("EditAdmission", State->Next);
         if (ExpectedRevision && State->Storage.GetRevision() != *ExpectedRevision)
             return std::unexpected(EditStatus::Stale);
         if (State->Pending.size() == MaximumOutstanding) return std::unexpected(EditStatus::OutstandingEditsExceeded);
         if (State->Next == std::numeric_limits<EditTicket>::max()) return std::unexpected(EditStatus::Unavailable);
-        if (State->Pending.empty()) static_cast<void>(State->Storage.RetireEmptyEntries());
+        if (State->Pending.empty()) State->RetireEmptyEntries();
         std::shared_ptr<PendingEdit> Work;
         try {
             if (const auto Ready = State->InitializeFootprint(); !Ready) return std::unexpected(Ready.error());
@@ -581,17 +695,25 @@ namespace gargantuan::terrain {
             if (!WriteKeys) return std::unexpected(Convert(WriteKeys.error()));
             const auto Keys = GetRegionChunks(ExpandWithinField(*Bounds, 2));
             if (!Keys) return std::unexpected(Convert(Keys.error()));
-            if (Keys->size() > MaximumCohortChunks) return std::unexpected(EditStatus::AffectedChunksExceeded);
+            if (Keys->size() > (SourceLeaf ? MaximumSourceCohortChunks : MaximumCohortChunks))
+                return std::unexpected(EditStatus::AffectedChunksExceeded);
             auto Dependencies = GetDependencies(*Keys);
             if (!Dependencies) return std::unexpected(Convert(Dependencies.error()));
             auto Base = State->Storage.Capture(*Dependencies);
             if (!Base) return std::unexpected(Convert(Base.error()));
 
             Work = std::make_shared<PendingEdit>(State->Next, ExpectedRevision);
+            Work->ExpectedLogical = ExpectedLogical;
+            Work->Semantic = Semantic;
             Work->Dependencies = std::move(*Dependencies);
             Work->Targets.reserve(Keys->size());
             for (const auto Key : *Keys) {
                 const bool AtCapacity = !State->Active.Capture(Key) && State->Active.GetCount() >= MaximumActiveChunks;
+                if (const auto Existing = State->Active.Capture(Key);
+                    Existing && Existing->Version != Base->GetVersion(Key).value()) {
+                    State->ReleaseTargets(Work->Targets);
+                    return std::unexpected(EditStatus::Stale);
+                }
                 const auto Activity = State->Active.Activate(Key, Base->GetVersion(Key).value());
                 if (!Activity) {
                     State->ReleaseTargets(Work->Targets);
@@ -601,15 +723,18 @@ namespace gargantuan::terrain {
                 Work->Targets.push_back({*Activity, Previous == State->Resident.end() ? nullptr : Previous->second});
             }
 
-            State->Jobs.Submit([Work, Base = std::move(*Base), Request = std::move(Request)]() mutable {
+            trace::Event("EditQueued", Work->Number, 0, 0, 0, 0, State->Pending.size());
+            State->Jobs.Submit([Work, Base = std::move(*Base), Request = std::move(Request),CaptureMaterials=State->CaptureMaterials]() mutable {
+                trace::Scope WorkerTrace("EditWorker", Work->Number);
                 try {
-                    Work->Output = Prepare(*Work, std::move(Base), Request);
+                    Work->Output = Prepare(*Work, std::move(Base), Request,CaptureMaterials);
                 } catch (const std::bad_alloc &) {
                     Work->Output = std::unexpected(EditStatus::LimitExceeded);
                 } catch (...) {
                     Work->Output = std::unexpected(EditStatus::PreparationFailed);
                 }
                 Work->Finished.store(true, std::memory_order_release);
+                trace::Event("EditWorkerFinished", Work->Number);
             });
             State->Pending.push_back(Work);
             return State->Next++;
@@ -632,7 +757,7 @@ namespace gargantuan::terrain {
         Ready.reserve(State->Pending.size());
         auto At = State->Pending.begin();
         while (At != State->Pending.end()) {
-            const auto &Job = **At;
+            auto &Job = **At;
             const bool Blocked = std::any_of(State->Pending.begin(), At, [&](const auto &Earlier) {
                 return Intersects(Earlier->Dependencies, Job.Dependencies);
             });
@@ -641,6 +766,36 @@ namespace gargantuan::terrain {
                 continue;
             }
             try {
+                if (Job.Output && !Job.Stop.stop_requested()) {
+                    if (!Job.PreparationRequested) {
+                        Job.PreparationRequested = true;
+                        const auto &Preview = Job.Output->Candidate.GetPreview();
+                        if ((Job.ExpectedRevision && State->Storage.GetRevision() != *Job.ExpectedRevision) ||
+                            (Job.ExpectedLogical && Publisher.GetContentRevision() != Job.ExpectedLogical) ||
+                            !State->Storage.IsCurrent(Preview) || !std::ranges::all_of(Job.Targets, [&](const auto &Target) {
+                                return State->Active.IsCurrent(Target.Activity);
+                            })) Job.PreparationStatus = EditStatus::Stale;
+                        else {
+                            auto Prepared = Publisher.ReservePreparation(Preview.GetGrid(), Job.Output->Chunks);
+                            if (!Prepared) Job.PreparationStatus = Prepared.error();
+                            else Job.Preparation = std::move(*Prepared);
+                        }
+                        if (Job.Preparation) {
+                            const auto Work = *At;
+                            State->Jobs.Submit([Work] {
+                                try { Work->PreparationStatus = Work->Preparation->Prepare(Work->Stop.get_token()); }
+                                catch (const std::bad_alloc &) { Work->PreparationStatus = EditStatus::LimitExceeded; }
+                                catch (...) { Work->PreparationStatus = EditStatus::PreparationFailed; }
+                                Work->PreparationFinished.store(true, std::memory_order_release);
+                            });
+                            ++At;
+                            continue;
+                        }
+                    }
+                    if (Job.Preparation && !Job.PreparationFinished.load(std::memory_order_acquire)) {
+                        ++At; continue;
+                    }
+                }
                 Ready.push_back(State->Publish(**At, Publisher));
             } catch (const std::bad_alloc &) {
                 Ready.push_back({Job.Number, EditStatus::LimitExceeded, 0});
@@ -651,17 +806,49 @@ namespace gargantuan::terrain {
             At = State->Pending.erase(At);
             State->ReleaseTargets(Finished->Targets);
         }
-        if (State->Pending.empty()) static_cast<void>(State->Storage.RetireEmptyEntries());
+        if (State->Pending.empty()) State->RetireEmptyEntries();
         return Ready;
     }
 
     bool EditCoordinator::NeedsPoll() const noexcept {
-        // An empty chunk retains its version while a reader holds a snapshot.
-        // Poll must keep attempting bounded retirement after the last edit completes.
+        // Reader leases can defer reclaimable records after the last edit.
+        // Empty records retained by live boundary owners are settled metadata,
+        // not pending work: do not keep an otherwise idle runtime polling.
         const auto Stats = State->Storage.GetStats();
-        return !State->Pending.empty() || Stats.Entries > Stats.MaterializedPages;
+        return !State->Pending.empty() || Stats.Entries > Stats.MaterializedPages + State->RetainedEmptyEntries;
     }
 
     std::size_t EditCoordinator::GetPendingCount() const noexcept { return State->Pending.size(); }
     std::size_t EditCoordinator::GetActiveCount() const noexcept { return State->Active.GetCount(); }
+
+    EditCoordinator::ResourceInfo EditCoordinator::GetResourceInfo() const noexcept {
+        ResourceInfo Info;
+        Info.PendingEdits = State->Pending.size();
+        Info.ResidentGeometryBytes = State->ResidentBytes;
+        Info.ActiveChunks = State->Active.GetCount();
+        // Observation may occur while edits are pending. Derive this from live
+        // bounded ownership, not the cache used by the idle-poll decision.
+        for (std::size_t I = 0; I < Info.ActiveChunks; ++I) {
+            const auto Key = State->Active.GetAt(I)->Key;
+            if (!State->Storage.IsMaterialized(Key).value() &&
+                State->Storage.GetVersion(Key).value() != ChunkVersion{}) ++Info.RetainedVersionEntries;
+        }
+        const auto Stats = State->Storage.GetStats();
+        const auto Empty = Stats.Entries - Stats.MaterializedPages;
+        Info.ReclaimableFieldEntries = Empty - std::min(Empty, Info.RetainedVersionEntries);
+        for (const auto &Job : State->Pending) {
+            // Workers publish immutable results through Finished. Never inspect
+            // a candidate still being prepared, or count unknown bytes as zero
+            // total memory: these are explicitly completed-result counters.
+            if (!Job->Finished.load(std::memory_order_acquire) || !Job->Output) continue;
+            ++Info.PreparedEdits;
+            Info.PreparedFieldBytes += Job->Output->Candidate.GetReservationBytes();
+            for (const auto &Chunk : Job->Output->Chunks) Info.PreparedGeometryBytes += CountGeometryBytes(Chunk);
+            if(Job->Preparation && Job->PreparationFinished.load(std::memory_order_acquire)) {
+                const auto RenderBytes=Job->Preparation->GetPreparedRenderBytes();
+                Info.PreparedRenderBytes+=RenderBytes;Info.PreparedGeometryBytes+=RenderBytes;
+            }
+        }
+        return Info;
+    }
 }

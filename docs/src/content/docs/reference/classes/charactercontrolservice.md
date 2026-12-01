@@ -102,7 +102,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Installs the runtime-local command-to-motion policy used by authority or prediction.
 
 ```text
-(self: CharacterControlService, Callback: (Character, number, Vector2, number, boolean) -> (Vector3, Vector3, number)) -> ()
+(self: CharacterControlService, Callback: (Character, number, Vector2, number, boolean, number, number) -> (Vector3, Vector3, number)) -> ()
 ```
 
 ```json
@@ -134,7 +134,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Submits bounded semantic movement intent for the trusted local Character.
 
 ```text
-(self: CharacterControlService, MoveIntent: Vector2, FacingYawRadians: number, JumpRequested: boolean) -> boolean
+(self: CharacterControlService, MoveIntent: Vector2, FacingYawRadians: number, JumpRequested: boolean, VerticalIntent: number?, MovementMode: number?) -> boolean
 ```
 
 ```json

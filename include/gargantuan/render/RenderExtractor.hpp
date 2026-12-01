@@ -9,12 +9,16 @@
 #include "gargantuan/render/RenderPublication.hpp"
 #include "gargantuan/render/RenderSnapshot.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
+#include "gargantuan/runtime/WorldVisualPolicy.hpp"
 
 #include <cstddef>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <map>
 #include <span>
+#include <set>
+#include <tuple>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,6 +37,7 @@ namespace gargantuan {
 	class WorldRoot;
 	namespace terrain { struct RenderState; }
 	namespace blockgrid { class Field; class Leaf; }
+	namespace blockgrid {struct VisualSourceTile;}
 
 	struct RenderCameraInput {
 		glm::vec3 Position{0.0f};
@@ -130,6 +135,7 @@ namespace gargantuan {
 
 	  private:
 		static constexpr std::size_t MaximumVisualAttachments = 1024;
+		friend struct LogicalVisualPublicationTestAccess;
 		static constexpr std::size_t MaximumVisualTraversal = 131072;
 		static constexpr std::size_t MaximumVisualAncestry = 64;
 		static constexpr std::size_t MaximumVisualAssetDependencies = 258;
@@ -160,6 +166,10 @@ namespace gargantuan {
 			struct Page {
 				RenderMeshCreate Resource;
 				std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
+				std::optional<RenderMeshCreate> LodResource;
+				std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> LodPrimitives;
+				std::shared_ptr<const std::vector<RenderGeometryVariant>> GeometryVariants;
+				bool LodAttempted{};
 			};
 			RenderMeshCreate Resource;
 			RenderItem Item;
@@ -171,10 +181,70 @@ namespace gargantuan {
 			std::shared_ptr<const blockgrid::Field> FieldSnapshot;
 			std::shared_ptr<const std::map<std::array<std::int32_t,3>,const blockgrid::Leaf *>> SourceLeaves;
 			std::shared_ptr<const std::map<std::array<std::int32_t,3>, Page>> Pages;
+			bool LodActive{};
+			bool LodEnabled{};
+			float LodEnterDistance{128.f},LodExitDistance{96.f};
+			ObjectId LodWorld;
+			std::uint64_t LodWorldActivation{};
+			std::size_t LodCacheBudget{},LodPreparationBudget{};
 		};
 		using GridMeshes = std::unordered_map<ObjectId, PublishedGrid>;
 		GridMeshes PublishedGrids;
+		using LogicalDescriptorKey=std::tuple<ObjectId,std::uint64_t,std::uint64_t,std::array<std::uint32_t,14>>;
+		struct PublishedLogicalTile {
+			std::uint64_t SourceIdentity{};
+			std::uint64_t SourceLifetime{},SourceRevision{};
+			bool Selected{};
+			bool Prepared{};
+			std::vector<std::array<std::int32_t,6>> Clips;
+			std::vector<RenderObjectCreate> Instances;
+			std::set<RenderMeshIdentity> DescriptorMeshes;
+			std::set<LogicalDescriptorKey> EmptyDescriptorProofs;
+			std::size_t Bytes{};
+		};
+		struct PublishedLogicalDescriptor {
+			RenderMeshCreate Resource;std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;std::size_t Bytes{};
+			bool Empty{};
+			std::array<std::uint64_t,5> OwnerStamp{}; // source life, world activation, membership, configuration, assets
+		};
+		using LogicalDescriptors=std::map<LogicalDescriptorKey,PublishedLogicalDescriptor>;
+		LogicalDescriptors PublishedLogicalDescriptors;
+		using LogicalTileIdentity=std::tuple<ObjectId,std::int64_t,std::int64_t,std::int64_t,std::uint8_t>;
+		using LogicalTiles=std::map<LogicalTileIdentity,PublishedLogicalTile>;
+		LogicalTiles PublishedLogicalTiles;
+		struct LogicalDependencies {
+			struct Source {
+				ObjectId Object;
+				std::array<std::uint64_t,8> Revisions{};
+				// Exact ownership witness aligned with the publisher's immutable
+				// per-source tile map (at most256), never an instance traversal.
+				std::array<std::uint64_t,4> Ownership{};
+				bool Eligible{};
+				std::vector<std::tuple<std::int64_t,std::int64_t,std::int64_t,std::uint8_t,std::uint64_t>> Tiles;
+				std::vector<std::tuple<std::int64_t,std::int64_t,std::int64_t,std::uint8_t>> Demand;
+				std::vector<std::array<std::int32_t,6>> Residents;
+				bool operator==(const Source &)const=default;
+			};
+			ObjectId World;
+			std::uint64_t Activation{},PolicyRevision{};
+			std::optional<WorldVisualPolicy> Policy;
+			std::size_t RetainedBudget{},PreparationBudget{};
+			std::vector<Source> Sources;
+			bool operator==(const LogicalDependencies &)const=default;
+		};
+		struct LogicalReuseState {
+			LogicalDependencies Dependencies;
+			bool Complete{},RetryWithoutChange{};
+			std::size_t BindingBytes{},RequiredPublicationBudget{},DenialCount{},DescriptorPreparations{};
+			std::array<RenderExtractionDiagnostic,8> Denials;
+			RenderLogicalBlockGridCoverage Coverage;
+		};
+		std::optional<LogicalReuseState> PublishedLogicalReuse;
+		std::shared_ptr<const RenderTerrainDraws> LastBlockGridDraws=std::make_shared<const RenderTerrainDraws>();
+		[[nodiscard]] static bool HasLogicalCapacityDenial(std::span<const RenderExtractionDiagnostic> Denials,ObjectId Owner);
+		[[nodiscard]] bool PrepareLogicalBlockGrids(const WorldRoot &World,const GridMeshes &Grids,RenderPublication &Result,std::size_t Budget,LogicalTiles &Next,LogicalDescriptors &Descriptors,LogicalReuseState &Reuse)const;
 		void PrepareBlockGrids(const WorldRoot &World, RenderPublication &Result, std::size_t Budget, GridMeshes &Next) const;
+		void PrepareBlockGridLods(RenderPublication &Result,std::size_t Budget,GridMeshes &Next) const;
 		struct PublishedTexture {
 			std::uint64_t Revision = 0;
 			std::uint32_t Width = 0;

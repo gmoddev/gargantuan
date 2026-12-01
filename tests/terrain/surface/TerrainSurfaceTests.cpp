@@ -420,6 +420,31 @@ namespace {
 
 int main(int Argc, char **Argv) {
 	try {
+		if(Argc==3 && std::string_view(Argv[1])=="--groundwork-samples") {
+			std::ifstream File(Argv[2],std::ios::binary);
+			std::vector<unsigned char> Bytes((std::istreambuf_iterator<char>(File)),{});
+			Require(Bytes.size()==35*35*35*6,"Expected exact Groundwork halo bytes");
+			std::vector<Sample> Samples;
+			for(std::size_t I=0;I<Bytes.size();I+=6) Samples.push_back({static_cast<std::int16_t>(Bytes[I]|(Bytes[I+1]<<8)),
+				std::uint32_t(Bytes[I+2])|(std::uint32_t(Bytes[I+3])<<8)|(std::uint32_t(Bytes[I+4])<<16)|(std::uint32_t(Bytes[I+5])<<24)});
+			SurfaceMesh Mesh;Require(ExtractSurface({Samples,32,32,32,1},{},Mesh)==SurfaceStatus::Success,"Actual Groundwork extraction failed");
+            SurfaceMesh Limited,Expanded;
+            const auto OldLimit=ExtractSurface({Samples,32,32,32,1},{32768,4096,12288},Limited);
+            const auto NewLimit=ExtractSurface({Samples,32,32,32,1},{32768,8192,24576},Expanded);
+            Require(NewLimit==SurfaceStatus::Success && Expanded.Vertices==Mesh.Vertices && Expanded.Indices==Mesh.Indices,
+                "bounded optional extraction must preserve exact full-resolution Groundwork geometry");
+            std::cout<<"[Terrain:GroundworkVisualBudget] oldStatus="<<int(OldLimit)<<" newStatus="<<int(NewLimit)<<'\n';
+			double Error=0;std::size_t Interior=0;
+			for(const auto &V:Mesh.Vertices)if(V.EdgeAxis==3) {
+				++Interior;const int X=int(std::floor(V.Position.X)),Y=int(std::floor(V.Position.Y)),Z=int(std::floor(V.Position.Z));
+				const double FX=V.Position.X-X,FY=V.Position.Y-Y,FZ=V.Position.Z-Z;double D=0;
+				for(int DZ=0;DZ<2;++DZ)for(int DY=0;DY<2;++DY)for(int DX=0;DX<2;++DX)
+					D+=Samples[((Z+DZ+1)*35+Y+DY+1)*35+X+DX+1].Density*(DX?FX:1-FX)*(DY?FY:1-FY)*(DZ?FZ:1-FZ);
+				Error=std::max(Error,std::abs(D)/256.0);
+			}
+			std::cout<<"[Terrain:GroundworkSurface] vertices="<<Mesh.Vertices.size()<<" triangles="<<Mesh.Indices.size()/3<<" interior="<<Interior<<" maximumInteriorDensityResidualMetres="<<Error<<'\n';
+			return 0;
+		}
 		TestCases();
 		TestSeams();
 		TestNormalsAndFailures();

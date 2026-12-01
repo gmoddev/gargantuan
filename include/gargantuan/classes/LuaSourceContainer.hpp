@@ -52,6 +52,9 @@ namespace gargantuan {
 		std::optional<std::string> BytecodeCompileError;
 
 		void CompileBytecode(lua_CompileOptions *Options = nullptr);
+		// Native Main-only immutable execution snapshot. Never reflected or
+		// exposed as source/bytecode to ordinary Luau.
+		[[nodiscard]] std::optional<std::string> CaptureCompiledBytecode(std::size_t MaximumBytes) const;
 		[[nodiscard]] std::optional<std::string> LoadBytecodeIntoState(lua_State *L, const char *SourceChunkName);
 		[[nodiscard]] std::optional<std::string> LoadIntoState(lua_State *L);
 	};

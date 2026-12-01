@@ -17,6 +17,7 @@
 #include <cstdint>
 
 namespace gargantuan {
+	namespace terrain { class RegionSource; }
 	class Project {
 	  public:
 		struct PersistenceSnapshot {
@@ -59,12 +60,18 @@ namespace gargantuan {
 			std::string Contents;
 			std::optional<AssetContentId> Manifest;
 			std::unique_ptr<terrain::Field> Terrain;
+			std::shared_ptr<terrain::RegionSource> TerrainSource;
 			terrain::DomainTerrainBindings Bindings;
 			std::map<std::uint32_t, std::unique_ptr<terrain::Field>> DomainFields;
+			std::map<std::uint32_t, std::shared_ptr<terrain::RegionSource>> DomainSources;
 			blockgrid::SegmentMap GridSegments;
 		};
 
 		[[nodiscard]] PreparedGame PrepareGameLoad() const;
+		// Offline creator conversion. The complete existing GTMF directory is
+		// verified/captured without instantiating its Field. ExportGasPlace can
+		// save this source-backed variant without replacing the original scene.
+		[[nodiscard]] std::shared_ptr<DataModel> LoadAuthoredTerrainSource(std::string Slot, std::string Version);
 		std::shared_ptr<DataModel> DeserializeGame();
 		[[nodiscard]] std::shared_ptr<DataModel> DeserializeGame(PreparedGame Prepared);
 		// Capture a place from a world owned by this project's filesystem.
@@ -96,6 +103,7 @@ namespace gargantuan {
 			std::string_view Source, const std::function<void()> &BeforeReplace = {}) const;
 
 	  private:
+		[[nodiscard]] PreparedGame PrepareGameLoadImpl(terrain::TerrainManifest *AuthoredBaseline) const;
 		struct DurableTerrainState;
 		void PersistGridSegments(std::string_view Scene,const blockgrid::SegmentMap& Segments) const;
 		BaseFilesystem *Filesystem;

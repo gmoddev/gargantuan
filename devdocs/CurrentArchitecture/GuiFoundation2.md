@@ -18,6 +18,18 @@ related_adrs: []
 
 # GUI Foundation 2
 
+## Incremental scroll translation correction — November 30, 2026
+
+Incremental scrolling moves logical Bounds and cached TransformedBounds once.
+The affine transform is conjugated by the same world translation,
+T(delta) * Transform * T(-delta). Adding delta directly to both Bounds and the
+transform's translation applied scrolling twice to painted descendants while
+clips moved once. Conjugation preserves rotation about the translated bounds.
+Nested text/rotated-parent tests check transformed points over repeated scrolls,
+reversals and clamping using the committed effective scroll offset. Focused Windows
+GUI tests passed. Installed material-name readability under load still requires
+owner confirmation; this is not a foreground graphical qualification.
+
 ## Scope and preserved architecture
 
 Foundation 2 extends, rather than replaces, the retained Foundation 1 pipeline:

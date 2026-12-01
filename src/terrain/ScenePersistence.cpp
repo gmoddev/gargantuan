@@ -8,9 +8,28 @@
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include <mutex>
 
 namespace gargantuan::terrain {
     namespace {
+        struct DocumentBudget {
+            TerrainArtifactReader Reader;
+            std::size_t Remaining{MaximumTerrainClosureBytes};
+            std::mutex Mutex;
+        };
+        struct BudgetReader {
+            std::shared_ptr<DocumentBudget> State;
+            std::expected<std::vector<std::uint8_t>, TerrainPersistenceError> operator()(
+                const TerrainArtifactId &Id, std::size_t Maximum) const {
+                std::lock_guard Lock(State->Mutex);
+                auto Bytes = State->Reader(Id, std::min(Maximum, State->Remaining));
+                if (Bytes) {
+                    if (Bytes->size() > State->Remaining) return std::unexpected(TerrainPersistenceError::LimitExceeded);
+                    State->Remaining -= Bytes->size();
+                }
+                return Bytes;
+            }
+        };
         void RequireReopenProfile(const Field &Storage) {
             const auto Profile = ValidateTerrainReopenProfile(Storage);
             if (Profile) return;
@@ -23,6 +42,11 @@ namespace gargantuan::terrain {
         std::optional<TerrainCapture> CaptureOwnerTerrain(const std::shared_ptr<Terrain> &Owner, ProjectId Identity,
             TerrainDatasetId Dataset, const TerrainCaptureIndex *PriorDurable) {
             if (!Owner) return std::nullopt;
+            if (const auto Source = Owner->GetRegionSource()) {
+                auto Capture = Source->Capture(Identity, Dataset);
+                if (!Capture) throw TerrainPersistenceFailure(Capture.error());
+                return std::move(*Capture);
+            }
             const auto &Field = Owner->GetField();
             if (Field.GetRevision() == 0 && Field.GetGrid() == GridSpec{}) return std::nullopt;
             RequireReopenProfile(Field);
@@ -39,6 +63,51 @@ namespace gargantuan::terrain {
             if (!Field) throw TerrainPersistenceFailure(Field.error());
             RequireReopenProfile(**Field);
             return std::move(*Field);
+        }
+
+        SceneTerrainState LoadOwnerState(ProjectId Identity, TerrainDatasetId Dataset,
+            const AssetContentId &Digest, const TerrainArtifactReader &Reader) {
+            const TerrainArtifactId RootId{TerrainArtifactPurpose::Manifest, Digest};
+            auto Root = Reader(RootId, MaximumSourceEnvelopeBytes);
+            if (!Root) throw TerrainPersistenceFailure(Root.error());
+            const auto RootBytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(*Root));
+            if (!RegionSource::IsEnvelope(*RootBytes)) {
+                // Root was already budgeted. Replay only that immutable read.
+                auto Replay = [Reader, RootId, RootBytes](const TerrainArtifactId &Id, std::size_t Max) {
+                    if (Id != RootId) return Reader(Id, Max);
+                    if (RootBytes->size() > Max)
+                        return std::expected<std::vector<std::uint8_t>, TerrainPersistenceError>(
+                            std::unexpected(TerrainPersistenceError::LimitExceeded));
+                    return std::expected<std::vector<std::uint8_t>, TerrainPersistenceError>(*RootBytes);
+                };
+                return {LoadOwnerTerrain(Identity, Dataset, Digest, Replay), {}};
+            }
+            // The source directory reserves its complete declared closure once.
+            // Subsequent regional retrieval is not a new document load and must
+            // not consume a lifetime cumulative byte allowance.
+            auto Raw = Reader;
+            const auto *Budget = Reader.target<BudgetReader>();
+            if (Budget) Raw = Budget->State->Reader;
+            const auto Mutex = std::make_shared<std::mutex>();
+            auto Persistent = [Raw = std::move(Raw), Mutex, RootId, RootBytes](const TerrainArtifactId &Id,
+                std::size_t Max) -> std::expected<std::vector<std::uint8_t>, TerrainPersistenceError> {
+                std::lock_guard Lock(*Mutex);
+                if (Id == RootId) {
+                    if (RootBytes->size() > Max) return std::unexpected(TerrainPersistenceError::LimitExceeded);
+                    return *RootBytes;
+                }
+                return Raw(Id, Max);
+            };
+            auto Source = RegionSource::Load(Identity, Dataset, Digest, Persistent);
+            if (!Source) throw TerrainPersistenceFailure(Source.error());
+            if (Budget) {
+                std::lock_guard Lock(Budget->State->Mutex);
+                const auto Additional = (*Source)->GetDeclaredClosureBytes() - RootBytes->size();
+                if (Additional > Budget->State->Remaining)
+                    throw TerrainPersistenceFailure(TerrainPersistenceError::LimitExceeded);
+                Budget->State->Remaining -= Additional;
+            }
+            return {std::make_unique<Field>((*Source)->GetDefinition().Grid), std::move(*Source)};
         }
     }
 
@@ -86,22 +155,16 @@ namespace gargantuan::terrain {
     }
 
     TerrainArtifactReader BudgetDocumentTerrainReads(TerrainArtifactReader Reader) {
-        auto Remaining = std::make_shared<std::size_t>(MaximumTerrainClosureBytes);
-        return [Reader = std::move(Reader), Remaining](const TerrainArtifactId &Id, std::size_t Maximum)
-            -> std::expected<std::vector<std::uint8_t>, TerrainPersistenceError> {
-            auto Bytes = Reader(Id, std::min(Maximum, *Remaining));
-            if (Bytes) {
-                if (Bytes->size() > *Remaining) return std::unexpected(TerrainPersistenceError::LimitExceeded);
-                *Remaining -= Bytes->size();
-            }
-            return Bytes;
-        };
+        auto State = std::make_shared<DocumentBudget>();
+        State->Reader = std::move(Reader);
+        return BudgetReader{std::move(State)};
     }
 
     InstanceSerialization::DomainTerrainAdmission GetDomainTerrainAdmission(ProjectId Identity,
         TerrainArtifactReader Reader) {
         return [Identity, Reader = std::move(Reader)](SpatialRegion &Region, std::uint32_t Node, const AssetContentId &Digest) {
-            Region.RestoreTerrainField(LoadDomainTerrain(Identity, Node, Digest, Reader));
+            auto State = LoadDomainTerrainState(Identity, Node, Digest, Reader);
+            Region.RestoreTerrainField(std::move(State.Resident), std::move(State.Source));
         };
     }
 
@@ -118,13 +181,22 @@ namespace gargantuan::terrain {
         return LoadOwnerTerrain(Identity, GetTerrainDatasetId(Identity), Digest, Reader);
     }
 
+    SceneTerrainState LoadSceneTerrainState(ProjectId Identity, const AssetContentId &Digest,
+        const TerrainArtifactReader &Reader) {
+        return LoadOwnerState(Identity, GetTerrainDatasetId(Identity), Digest, Reader);
+    }
+    SceneTerrainState LoadDomainTerrainState(ProjectId Identity, std::uint32_t Node,
+        const AssetContentId &Digest, const TerrainArtifactReader &Reader) {
+        return LoadOwnerState(Identity, GetDomainTerrainDatasetId(Identity, Node), Digest, Reader);
+    }
+
     InstanceSerialization::TerrainSceneAdmission GetSceneTerrainAdmission(ProjectId Identity,
         TerrainArtifactReader Reader) {
         return [Identity, Reader = std::move(Reader)](DataModel &World, const AssetContentId &Digest) {
-            auto Restored = LoadSceneTerrain(Identity, Digest, Reader);
+            auto Restored = LoadSceneTerrainState(Identity, Digest, Reader);
             const auto WorkspaceValue = std::dynamic_pointer_cast<Workspace>(World.GetService("Workspace"));
             if (!WorkspaceValue) throw std::runtime_error("[Terrain:Persistence] Expected a canonical Workspace");
-            WorkspaceValue->RestoreTerrainField(std::move(Restored));
+            WorkspaceValue->RestoreTerrainField(std::move(Restored.Resident), std::move(Restored.Source));
         };
     }
 

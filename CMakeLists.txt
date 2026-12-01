@@ -890,13 +890,19 @@ if(BUILD_TESTING)
 		"tests/terrain/TerrainCoordinatorTests.cpp"
 		"tests/terrain/TerrainRenderTests.cpp"
 		"tests/terrain/TerrainRuntimeTests.cpp"
+		"tests/terrain/TerrainResidencyTests.cpp"
+		"tests/terrain/SourceResidencyTests.cpp"
+		"tests/terrain/SourceBindingTests.cpp"
+		"tests/terrain/SourceAuthoringTests.cpp"
 		"tests/terrain/lod/TerrainVisualDensityRender.cpp"
 		"tests/terrain/storage/HeightColumnQualification.cpp"
 		"tests/terrain/surface/TerrainSurfaceTests.cpp"
 		"tests/terrain/physics/TerrainPhysicsStageTests.cpp"
 		"tests/terrain/metadata/ActiveChunkRegistryTests.cpp"
 		"tests/terrain/codec/ChunkCodecTests.cpp"
+		"tests/terrain/codec/VisualMeshCodecTests.cpp"
 		"tests/terrain/codec/TerrainManifestTests.cpp"
+		"tests/terrain/codec/RegionSourceTests.cpp"
 		"tests/terrain/codec/TerrainPersistenceTests.cpp")
 		get_filename_component(TerrainName "${TerrainTest}" NAME_WE)
 		string(TOLOWER "gargantuan_${TerrainName}" TerrainTarget)
@@ -906,6 +912,10 @@ if(BUILD_TESTING)
 		add_test(NAME "${TerrainTarget}" COMMAND "${TerrainTarget}")
 		set_tests_properties("${TerrainTarget}" PROPERTIES LABELS "terrain;headless" TIMEOUT 60)
 	endforeach()
+	add_test(NAME gargantuan_terrain_moving_residency COMMAND gargantuan_terrainresidencytests --moving-window)
+	target_link_libraries(gargantuan_regionsourcetests PRIVATE nlohmann_json)
+	add_dependencies(gargantuan_sourceauthoringtests gargantuan_packager)
+	set_tests_properties(gargantuan_terrain_moving_residency PROPERTIES LABELS "terrain;headless;residency" TIMEOUT 300)
 	add_executable(gargantuan_terrainlodqualification "tests/terrain/lod/TerrainLodQualification.cpp")
 	target_include_directories(gargantuan_terrainlodqualification PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 	target_link_libraries(gargantuan_terrainlodqualification PRIVATE gargantuan_core)
@@ -934,6 +944,10 @@ if(BUILD_TESTING)
 		add_executable(gargantuan_work_trace_tests "tests/RuntimeWorkTraceTests.cpp")
 		target_link_libraries(gargantuan_work_trace_tests PRIVATE gargantuan_core)
 		add_test(NAME gargantuan_work_trace COMMAND gargantuan_work_trace_tests)
+		add_executable(gargantuan_terrain_throughput_trace_tests "tests/terrain/TerrainThroughputTraceTests.cpp")
+		target_include_directories(gargantuan_terrain_throughput_trace_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_link_libraries(gargantuan_terrain_throughput_trace_tests PRIVATE gargantuan_core)
+		add_test(NAME gargantuan_terrain_throughput_trace COMMAND gargantuan_terrain_throughput_trace_tests)
 	endif()
 	add_test(NAME gargantuan_runtime_host_roles
 		COMMAND ${CMAKE_COMMAND}
@@ -1016,6 +1030,20 @@ if(BUILD_TESTING)
 	add_executable(gargantuan_blockgrid_render_edit_tests "tests/blockgrid/BlockGridRenderEditTests.cpp")
 	target_link_libraries(gargantuan_blockgrid_render_edit_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_blockgrid_render_edit COMMAND gargantuan_blockgrid_render_edit_tests)
+	add_executable(gargantuan_blockgrid_visual_aggregation_tests "tests/blockgrid/BlockGridVisualAggregationTests.cpp")
+	add_executable(gargantuan_logical_blockgrid_projection_tests "tests/blockgrid/LogicalBlockGridProjectionTests.cpp")
+	target_link_libraries(gargantuan_logical_blockgrid_projection_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_logical_blockgrid_projection COMMAND gargantuan_logical_blockgrid_projection_tests)
+	add_executable(gargantuan_logical_blockgrid_source_tests "tests/blockgrid/LogicalBlockGridSourceTests.cpp")
+	target_link_libraries(gargantuan_logical_blockgrid_source_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_logical_blockgrid_source COMMAND gargantuan_logical_blockgrid_source_tests)
+	add_executable(gargantuan_logical_visual_aggregation_tests "tests/blockgrid/LogicalVisualAggregationTests.cpp")
+	target_link_libraries(gargantuan_logical_visual_aggregation_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_logical_visual_aggregation COMMAND gargantuan_logical_visual_aggregation_tests)
+	target_include_directories(gargantuan_blockgrid_visual_aggregation_tests PRIVATE "src")
+	target_link_libraries(gargantuan_blockgrid_visual_aggregation_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_blockgrid_visual_aggregation COMMAND gargantuan_blockgrid_visual_aggregation_tests)
+	set_tests_properties(gargantuan_blockgrid_visual_aggregation PROPERTIES LABELS "blockgrid;render;lod")
 	add_executable(gargantuan_blockgrid_binding_tests "tests/blockgrid/BlockGridBindingTests.cpp")
 	target_compile_definitions(gargantuan_blockgrid_binding_tests PRIVATE GARGANTUAN_BLOCKGRID_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PoweredGate.luau")
 	target_link_libraries(gargantuan_blockgrid_binding_tests PRIVATE gargantuan_core)
@@ -1236,6 +1264,10 @@ if(BUILD_TESTING)
 	target_include_directories(gargantuan_player_settings_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 	target_compile_features(gargantuan_player_settings_tests PRIVATE cxx_std_20)
 	add_test(NAME gargantuan_player_settings COMMAND gargantuan_player_settings_tests)
+	add_executable(gargantuan_player_visual_distance_tests "tests/PlayerVisualDistanceTests.cpp")
+	target_link_libraries(gargantuan_player_visual_distance_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_player_visual_distance COMMAND gargantuan_player_visual_distance_tests)
+	set_tests_properties(gargantuan_player_visual_distance PROPERTIES LABELS "player;settings;visual;streaming")
 	add_executable(gargantuan_player_graphics_overlay_tests "tests/PlayerGraphicsOverlayTests.cpp")
 	target_include_directories(gargantuan_player_graphics_overlay_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 	target_link_libraries(gargantuan_player_graphics_overlay_tests PRIVATE glm::glm)
@@ -1691,6 +1723,10 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_remote_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_remote_luau_tests "tests/RemoteLuauTests.cpp")
 	target_link_libraries(gargantuan_remote_luau_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_compute_runtime_tests "tests/ComputeRuntimeTests.cpp")
+	target_link_libraries(gargantuan_compute_runtime_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_compute_runtime COMMAND gargantuan_compute_runtime_tests)
+	set_tests_properties(gargantuan_compute_runtime PROPERTIES LABELS "scripting;security;headless" TIMEOUT 30)
 	add_executable(gargantuan_runtime6_luau_mutation_benchmark "tests/Runtime6LuauMutationBenchmark.cpp")
 	target_link_libraries(gargantuan_runtime6_luau_mutation_benchmark PRIVATE gargantuan_core)
 	add_executable(gargantuan_character_networking_tests "tests/CharacterNetworkingTests.cpp")

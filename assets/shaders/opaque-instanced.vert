@@ -5,6 +5,10 @@
 #include "world-uniforms.glsl"
 #include "instance-record.glsl"
 
+layout(set = 1, binding = 1) uniform InstanceBatchMaterial {
+    vec4 Color, Values, Flags, Emissive, Controls, Samplers, Projection, Enabled;
+} batch;
+
 layout(location = 0) in vec3 VertexPosition;
 layout(location = 1) in vec3 VertexNormal;
 layout(location = 2) in vec4 VertexTangent;
@@ -18,7 +22,7 @@ layout(location = 1) out vec4 FragmentColor;
 layout(location = 2) out vec4 WorldPosition;
 layout(location = 3) out vec4 ShadowPosition;
 layout(location = 4) out vec2 FragmentUV;
-layout(location = 5) out vec4 FragmentMaterialValues;
+layout(location = 5) flat out vec4 FragmentMaterialValues;
 layout(location = 6) out vec4 FragmentTangent;
 layout(location = 7) flat out vec4 FragmentMaterialFlags;
 layout(location = 8) flat out vec4 FragmentEmissiveOcclusion;
@@ -46,4 +50,13 @@ void main() {
     FragmentMaterialControls = Part.MaterialControls;
     FragmentColorSamplerModes = Part.ColorSamplerModes;
     FragmentTextureProjection = vec4(0.0);
+    if (batch.Enabled.x > 0.5) {
+        FragmentColor = batch.Color * VertexTint;
+        FragmentMaterialValues = batch.Values;
+        FragmentMaterialFlags = batch.Flags;
+        FragmentEmissiveOcclusion = batch.Emissive;
+        FragmentMaterialControls = batch.Controls;
+        FragmentColorSamplerModes = batch.Samplers;
+        FragmentTextureProjection = batch.Projection;
+    }
 }

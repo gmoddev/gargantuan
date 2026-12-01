@@ -493,6 +493,10 @@ namespace {
 			Character->SetPosition({8, 8, 0}); Character->SetVelocity({0, 0, 0});
 			for (int Tick = 0; Tick < Rate * 2; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
 			Check(Character->GetGrounded(), "slope budget fixture starts with accepted floor contact");
+			const auto IdleStart = Character->GetPosition();
+			for (int Tick = 0; Tick < Rate * 5; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+			Check(glm::length(Character->GetPosition() - IdleStart) < .025f && Character->GetGrounded(),
+				"idle walkable slope keeps normal support without gravity-derived downhill travel at 30/60/120 Hz");
 			const auto Start = Character->GetPosition();
 			(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Pressed));
 			for (int Tick = 0; Tick < Rate; ++Tick) {
@@ -525,7 +529,61 @@ namespace {
 			for (int Tick = 0; Tick < Rate; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
 			Check(Character->GetGrounded() && Character->GetPosition().y > 0,
 				"native downhill traversal recovers accepted support without passing through the ramp");
+			const auto JumpStart = Character->GetPosition();
+			(void)Runtime.ProcessEvent(Key(LogicalKey::Space, ButtonState::Pressed));
+			Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+			(void)Runtime.ProcessEvent(Key(LogicalKey::Space, ButtonState::Released));
+			Check(Character->GetPosition().y > JumpStart.y + .1f && !Character->GetGrounded(),
+				"idle support policy preserves jumping off the walkable slope");
+			Check(glm::length(glm::vec2(Character->GetVelocity().x, Character->GetVelocity().z)) < .001f,
+				"jump does not inherit a horizontal normal-load impulse from idle support");
+			for (int Tick = 0; Tick < Rate * 3; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+			Check(Character->GetGrounded(), "jump returns to genuine native slope support");
+			const auto UnsupportedStart = Character->GetPosition();
+			Ramp->SetCanCollide(false);
+			for (int Tick = 0; Tick < Rate / 2; ++Tick) Runtime.RunService->PreSimulation->Fire(1.0f / Rate);
+			Check(!Character->GetGrounded() && Character->GetPosition().y < UnsupportedStart.y - .5f,
+				"removing support restores falling rather than retaining an idle position lock");
 			Check(Errors.empty(), "stock slope policy has no Luau runtime errors");
+			Runtime.Destroy();
+		}
+	}
+
+	void TestDefaultIdleSupportVariants() {
+		using namespace gargantuan;
+		for (const int Rate : {30, 60, 120}) for (const float Grade : {0.f, -.3f, 2.f}) {
+			auto Game = std::make_shared<DataModel>();
+			auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+			auto PlayersValue = std::dynamic_pointer_cast<Players>(Game->GetService("Players"));
+			PlayersValue->SetDefaultCameraEnabled(false);
+			auto Ramp = MakePart(World, "IdleSupportRamp", {0, 0, 0}, {160, 2, 32});
+			const float Angle = std::atan(Grade), Cosine = std::cos(Angle), Sine = std::sin(Angle);
+			Ramp->SetCFrame(CFrame({0, 0, 0}, glm::mat3(
+				glm::vec3(Cosine, Sine, 0), glm::vec3(-Sine, Cosine, 0), glm::vec3(0, 0, 1))));
+			std::vector<std::string> Errors;
+			HeadlessRenderer Renderer(Vector2(640, 480));
+			Engine Runtime(Game, &Renderer, [&](std::string Severity, std::string Message) {
+				if (Severity == "Error") Errors.push_back(std::move(Message));
+			});
+			Runtime.Script->Step(); Runtime.Script->Step();
+			auto Player = *Runtime.Players->GetLocalPlayer();
+			auto Character = Player->GetCharacter()
+				? std::dynamic_pointer_cast<KinematicCharacter>(*Player->GetCharacter()) : nullptr;
+			Check(Character != nullptr, "idle support variants assemble the shipped Character");
+			if (!Character) { Runtime.Destroy(); continue; }
+			Character->SetPosition({0, 8, 0}); Character->SetVelocity({0, 0, 0});
+			for (int Tick = 0; Tick < Rate * 2; ++Tick) Runtime.RunService->PreSimulation->Fire(1.f / Rate);
+			const auto Start = Character->GetPosition();
+			for (int Tick = 0; Tick < Rate * 5; ++Tick) Runtime.RunService->PreSimulation->Fire(1.f / Rate);
+			const auto Displacement = Character->GetPosition() - Start;
+			if (Grade == 2.f) {
+				Check(!Character->GetGrounded() && Displacement.y < -1.f,
+					"unwalkable steep support continues sliding or falling at 30/60/120 Hz");
+			} else {
+				Check(Character->GetGrounded() && glm::length(Displacement) < .025f,
+					"flat and opposite-grade idle support remain stable at 30/60/120 Hz");
+			}
+			Check(Errors.empty(), "idle support variants have no Luau runtime errors");
 			Runtime.Destroy();
 		}
 	}
@@ -1033,7 +1091,7 @@ Character:Move(Vector3.new(1, 0, 0))
 		Policy->SetRunContext(Enums::RunContext::Server);
 		Policy->SetSource(R"(
 local Calls = 0
-game:GetService("CharacterControlService"):SetMovementPolicy(function()
+game:GetService("CharacterControlService"):SetMovementPolicy(function(Character, Delta, Intent, Yaw, Jump, Vertical, Mode)
 	Calls += 1
 	if Calls == 1 then
 		return nil, Vector3.zero, 0
@@ -1042,7 +1100,9 @@ game:GetService("CharacterControlService"):SetMovementPolicy(function()
 	elseif Calls == 3 then
 		return Vector3.zero, Vector3.zero
 	end
-	return Vector3.xAxis, Vector3.zero, 0.25
+	if Calls == 4 then return Vector3.xAxis, Vector3.zero, 0.25 end
+	assert(Vertical == -1 and Mode == 7, "Extended semantic intent was not delivered")
+	return Vector3.new(0,Vertical,0), Vector3.zero, Yaw
 end)
 )");
 		Policy->SetParent(Game);
@@ -1064,6 +1124,10 @@ end)
 		Check(Motion.Translation == glm::vec3(1.0f, 0.0f, 0.0f) && Motion.Velocity == glm::vec3(0.0f) &&
 				Motion.YawRadians == 0.25f && lua_gettop(Main) == StackBase,
 			"a valid movement policy result is admitted after malformed results");
+		auto Extended=Command; Extended.VerticalIntent=-1; Extended.MovementMode=7;
+		const auto ExtendedMotion=Runtime.CharacterControl->EvaluateMovement(Extended,*CharacterValue);
+		Check(ExtendedMotion.Translation==glm::vec3(0,-1,0) && lua_gettop(Main)==StackBase,
+			"runtime-local Luau policy receives vertical and creator mode without native flight behavior");
 		Runtime.Destroy();
 	}
 
@@ -1381,6 +1445,7 @@ int main() {
 	TestCharacterSchema();
 	TestDefaultPlayerRuntime();
 	TestDefaultSlopeBudget();
+	TestDefaultIdleSupportVariants();
 	TestDefaultStepSupportBoundaries();
 	TestEngineReattachAfterShutdown();
 	TestCustomControllerPath();

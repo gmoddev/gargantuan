@@ -53,6 +53,9 @@ namespace gargantuan {
 		glm::vec3 Color{0.5f, 0.6f, 0.7f};
 		float Start = 0.0f;
 		float End = 1000.0f;
+		bool SkyEnabled = false;
+		float HorizonAngle = 12.0f;
+		bool operator==(const RenderFogState &) const = default;
 	};
 
 	inline constexpr std::size_t MaximumRenderLocalLights = 512;

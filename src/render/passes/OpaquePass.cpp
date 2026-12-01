@@ -2,6 +2,8 @@
 
 #include "gargantuan/Log.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
+#include "render/CameraContribution.hpp"
+#include "render/RenderGeometrySelection.hpp"
 #include "render/sdl/SDLMaterialSamplers.hpp"
 #include "render/sdl/SDLLocalLightGrid.hpp"
 #include "render/sdl/SDLInstanceGpuCache.hpp"
@@ -23,9 +25,11 @@
 #include <format>
 #include <limits>
 #include <memory>
+#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
+#include <unordered_map>
 
 namespace gargantuan {
 	namespace {
@@ -257,7 +261,19 @@ namespace gargantuan {
 			const SDLGpuMesh *Mesh;
 			const RenderAnimationPoseUpdate *Pose;
 			float Depth;
+			bool GeometryVariant = false;
 		};
+		struct alignas(16) TerrainLayerUniform {
+			glm::vec4 Base, Factors, Emissive, Controls, Presence;
+		};
+		struct alignas(16) TerrainBlendUniform {
+			glm::ivec4 Indices;
+			glm::mat4 WorldToField;
+			glm::vec4 FieldControls;
+			glm::ivec4 FieldExtent;
+			std::array<TerrainLayerUniform, 64> Layers;
+		};
+		static_assert(sizeof(TerrainBlendUniform) == 5232);
 		struct InstanceBatch {
 			const SDLGpuMesh *Mesh = nullptr;
 			std::uint32_t FirstIndex = 0;
@@ -265,7 +281,12 @@ namespace gargantuan {
 			std::uint32_t FirstInstance = 0;
 			std::uint32_t Count = 0;
 			bool DoubleSided = false;
+			const RenderMaterialState *LogicalMaterial = nullptr;
 		};
+		struct alignas(16) InstanceBatchMaterial {
+			glm::vec4 Color{},Values{},Flags{},Emissive{},Controls{},Samplers{},Projection{},Enabled{};
+		};
+		static_assert(sizeof(InstanceBatchMaterial)==128);
 
 		OpaquePass(SDL_GPUDevice *gpu, SDL_GPUTextureFormat swapchainFormat, SDLRendererMetrics *Metrics)
 			: LocalLights(gpu), VisibleInstances(gpu) {
@@ -317,6 +338,11 @@ namespace gargantuan {
 		};
 
 		void Destroy(SDL_GPUDevice *Gpu) override {
+			if (TerrainPipeline) SDL_ReleaseGPUGraphicsPipeline(Gpu, TerrainPipeline);
+			if (TerrainDoubleSidedPipeline) SDL_ReleaseGPUGraphicsPipeline(Gpu, TerrainDoubleSidedPipeline);
+			TerrainPipeline = nullptr;
+			TerrainDoubleSidedPipeline = nullptr;
+			TerrainShader.Destroy(Gpu);
 			LocalLights.Destroy();
 			VisibleInstances.Destroy();
 			if (InstancedPipeline) SDL_ReleaseGPUGraphicsPipeline(Gpu, InstancedPipeline);
@@ -337,6 +363,8 @@ namespace gargantuan {
 		void OnFrameAborted() override { VisibleInstances.OnFrameAborted(); }
 
 		SDL_GPURenderPass *Draw(SDL_GPUDevice *gpu, SDLFrameContext &context) override {
+			if (context.Projection.GetFrame().BoundedVisualPreparation && context.TextureResources->GetTerrainBlendReadyCount())
+				(void)EnsureTerrainPipeline(gpu, context.Metrics);
 			RejectSceneEnvelope = false;
 			if (context.EnableSceneEnvelope) {
 				const auto Result = context.Projection.GetSceneEnvelope();
@@ -389,10 +417,12 @@ namespace gargantuan {
 					InstancingDisabled = true;
 					InstanceActions.clear();
 					InstanceBatches.clear();
+					LogicalInstanceActions.clear();
 				}
 			} else {
 				InstanceActions.clear();
 				InstanceBatches.clear();
+				LogicalInstanceActions.clear();
 			}
 			auto *Pass = SDL_BeginGPURenderPass(context.Commands, &colorTarget, 1, &depthTarget);
 			if (!Pass) throw std::runtime_error("[Renderer:Material] Could not begin the world render pass");
@@ -409,13 +439,46 @@ namespace gargantuan {
 		}
 
 	  private:
+		bool EnsureTerrainPipeline(SDL_GPUDevice *Gpu, SDLRendererMetrics *Metrics) {
+			if (TerrainPipeline) return true;
+			if (TerrainPipelineFailed) return false;
+			try {
+				TerrainShader.VertexFilepath = GetSDLShaderPath("opaque.vert");
+				TerrainShader.VertexUniformBufferCount = 2;
+				TerrainShader.VertexStorageBufferCount = 1;
+				TerrainShader.FragmentFilepath = GetSDLShaderPath(ProbeArrayShader ? "terrain-blend.frag" : "terrain-blend-portable.frag");
+				TerrainShader.FragmentUniformBufferCount = 2;
+				TerrainShader.FragmentSamplerCount = 14;
+				TerrainShader.FragmentStorageBufferCount = 3;
+				TerrainShader.Init(Gpu, Metrics);
+				auto Builder = SDLPipelineBuilder().SetVertexShader(TerrainShader.VertexShader)
+					.SetFragmentShader(TerrainShader.FragmentShader).SetVertexTintEnabled(true).SetColorEnabled(true)
+					.SetColorFormat(InstanceColorFormat).SetBlendingEnabled(false).SetDepthEnabled(true).SetDepthFormat(SDLSceneDepthFormat);
+				TerrainPipeline = Builder.Build(Gpu, Metrics);
+				auto DoubleSided = Builder.BuildInfo();
+				DoubleSided.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+				TerrainDoubleSidedPipeline = SDL_CreateGPUGraphicsPipeline(Gpu, &DoubleSided);
+				if (TerrainDoubleSidedPipeline && Metrics) ++Metrics->PipelineCreations;
+				if (!TerrainPipeline || !TerrainDoubleSidedPipeline) throw std::runtime_error(SDL_GetError());
+				return true;
+			} catch (const std::exception &Error) {
+				if (TerrainPipeline) SDL_ReleaseGPUGraphicsPipeline(Gpu, TerrainPipeline);
+				if (TerrainDoubleSidedPipeline) SDL_ReleaseGPUGraphicsPipeline(Gpu, TerrainDoubleSidedPipeline);
+				TerrainPipeline = nullptr; TerrainDoubleSidedPipeline = nullptr;
+				TerrainShader.Destroy(Gpu);
+				TerrainPipelineFailed = true;
+				LOG_WARN(App, "[Render:TerrainBlend] Optional material pipeline unavailable; retaining supported fallback: %s", Error.what());
+				return false;
+			}
+		}
+
 		bool EnsureInstancedPipeline(SDL_GPUDevice *Gpu, SDLRendererMetrics *Metrics) {
 			if (InstancingDisabled) return false;
 			if (InstancedPipeline && InstancedDoubleSidedPipeline) return true;
 			if (InstancedPipelineFailed) return false;
 			try {
 				InstancedShader.VertexFilepath = GetSDLShaderPath("opaque-instanced.vert");
-				InstancedShader.VertexUniformBufferCount = 1;
+				InstancedShader.VertexUniformBufferCount = 2;
 				InstancedShader.VertexStorageBufferCount = 3;
 				InstancedShader.FragmentFilepath = GetSDLShaderPath(
 					ProbeArrayShader ? "opaque.frag" : "opaque-portable.frag");
@@ -511,7 +574,7 @@ namespace gargantuan {
 				const RenderProjectedObject &Projected, const RenderAnimationPoseUpdate *Pose,
 				const RenderBounds *MeshBounds, bool Sampled) {
 				if (Sampled) ++Context.Metrics->InstanceSampleObjects;
-				if (!Projected.Visible) { Flush(); return; }
+				if (!Projected.Visible || !HasCameraContribution(Projected.Item)) { Flush(); return; }
 				const auto &Item = Projected.Item;
 				const auto *Bounds = Projected.Mesh ? MeshBounds : &PrimitiveBounds;
 				const auto CullStart = Sampled ? Clock::now() : Clock::time_point{};
@@ -542,6 +605,7 @@ namespace gargantuan {
 				// Pose-bearing objects are excluded above. Static casters use the
 				// already-recorded shadow pass and have no GPU-skinned pose receipt.
 				const auto &Material = Projected.Primitives ? Projected.Primitives->front().Material : Projected.Material;
+				if (!HasCameraContribution(Material)) { Flush(); return; }
 				if (Material.OpacityMode != RenderOpacityMode::Opaque || Material.BaseColorTexture ||
 					Material.NormalTexture || Material.MetallicRoughnessTexture || Material.EmissiveTexture ||
 					Material.OcclusionTexture || Material.WorldTextureScale > 0.f) {
@@ -617,6 +681,49 @@ namespace gargantuan {
 				}
 			}
 			Flush();
+			// Logical source draws preserve their publication order. Only adjacent
+			// identical descriptor/material ranges coalesce; no opaque reorder proof
+			// or ObjectId alias is introduced for derived source instances.
+			LogicalInstanceActions.clear();
+			std::vector<std::pair<std::uint64_t,std::uint32_t>> LogicalPending;
+			const SDLGpuMesh *LogicalMesh=nullptr;
+			const RenderMaterialState *LogicalMaterial=nullptr;
+			const auto FlushLogical=[&] {
+				if(LogicalPending.size()>1 && VisibleInstances.Size()+LogicalPending.size()<=SDLInstanceRecordCache::MaximumRecords) {
+					const auto BatchIndex=static_cast<std::int32_t>(InstanceBatches.size());
+					const auto First=static_cast<std::uint32_t>(VisibleInstances.Size());
+					for(const auto &[Id,Slot]:LogicalPending){LogicalInstanceActions[Id]=-2;(void)VisibleInstances.Append(Slot);}
+					LogicalInstanceActions[LogicalPending.front().first]=BatchIndex;
+					InstanceBatches.push_back({LogicalMesh,0,LogicalMesh->IndexCount,First,
+						static_cast<std::uint32_t>(LogicalPending.size()),LogicalMaterial->DoubleSided,LogicalMaterial});
+				}
+				LogicalPending.clear();
+				InstanceCoverageGrid.Clear();
+			};
+			for(const auto &Draw:Context.Projection.GetBlockGridDraws()) {
+				if(!GroupingSupported || !Draw.LogicalInstance || !Draw.Visible || !Draw.Mesh ||
+					Draw.GeometryVariants || !HasCameraContribution(Draw.Item)) {FlushLogical();continue;}
+				const auto *Material=Draw.Primitives&&!Draw.Primitives->empty()?&Draw.Primitives->front().Material:&Draw.Material;
+				const bool Uniform=!Draw.Primitives||(!Draw.Primitives->empty()&&std::ranges::all_of(*Draw.Primitives,[&](const auto &P){return P.Material==*Material;}));
+				const auto *Mesh=Context.MeshResources.Find(*Draw.Mesh);
+				const auto Slot=Context.InstanceResources->FindLogical(Draw.LogicalInstance);
+				const auto *Bounds=Context.Projection.GetMeshBounds(*Draw.Mesh);
+				if(!Uniform || !Mesh || !Mesh->VertexBuffer || !Mesh->IndexBuffer || !Slot || !Bounds ||
+					Mesh->TerrainBlend || Material->OpacityMode==RenderOpacityMode::Transparent || !HasCameraContribution(*Material)) {FlushLogical();continue;}
+				if(OutsideView(Planes,Draw.Item.ModelMatrix,*Bounds)) {FlushLogical();LogicalInstanceActions[Draw.LogicalInstance]=CulledInstanceAction;continue;}
+				std::optional<OpaqueCoverage> Coverage;
+				if (!ContiguousOrder) {
+					if (!Projector || !Mesh->ImmutablePositionBounds) {FlushLogical();continue;}
+					Coverage=Projector->Project(Draw.Item.ModelMatrix,*Mesh->ImmutablePositionBounds);
+					if (!Coverage || Coverage->CellCount()>MAX_CELLS_PER_OBJECT) {FlushLogical();continue;}
+					if (!LogicalPending.empty() && InstanceCoverageGrid.Check(*Coverage,nullptr)!=OpaqueCoverageGrid::Admission::Safe) FlushLogical();
+				}
+				if(!LogicalPending.empty()&&(Mesh!=LogicalMesh||*Material!=*LogicalMaterial||LogicalPending.size()==MAX_OPAQUE_BATCH_OBJECTS)) FlushLogical();
+				if(LogicalPending.empty()){LogicalMesh=Mesh;LogicalMaterial=Material;}
+				if (!ContiguousOrder) InstanceCoverageGrid.Add(*Coverage,static_cast<std::uint16_t>(LogicalPending.size()));
+				LogicalPending.emplace_back(Draw.LogicalInstance,*Slot);
+			}
+			FlushLogical();
 			const auto UploadStart = Clock::now();
 			if (Context.Metrics) Context.Metrics->LastInstanceCandidateNanoseconds =
 				std::chrono::duration_cast<std::chrono::nanoseconds>(UploadStart - CandidateStart).count();
@@ -678,13 +785,16 @@ namespace gargantuan {
 					2u * (State.MagFilter == RenderTextureMagFilter::Nearest));
 			};
 			auto DrawPrimitive = [&](const WorldDraw &Draw, std::uint32_t FirstIndex, std::uint32_t IndexCount,
-				const RenderMaterialState &Material) {
+				const RenderMaterialState &Material, const RenderTerrainBlendRange *BlendRange = nullptr,
+				const SDLTerrainBlendBinding *BlendBinding = nullptr) {
+				if (!HasCameraContribution(Material)) return;
 				const auto RecordingStart = Detailed ? Clock::now() : Clock::time_point{};
 				const auto &Item = Draw.Object->Item;
 				const bool Transparent = Material.OpacityMode == RenderOpacityMode::Transparent;
 				auto *MaterialPipeline = Transparent
 					? (Material.DoubleSided ? BlendedDoubleSidedPipeline : BlendedPipeline)
 					: (Material.DoubleSided ? DoubleSidedPipeline : Pipeline);
+				if (BlendRange) MaterialPipeline = Material.DoubleSided ? TerrainDoubleSidedPipeline : TerrainPipeline;
 				if (MaterialPipeline != BoundPipeline) {
 					SDL_BindGPUGraphicsPipeline(Pass, MaterialPipeline);
 					const auto LightBuffers = LocalLights.GetBuffers();
@@ -730,7 +840,46 @@ namespace gargantuan {
 				}
 				// Grouped ranges often share the same immutable material. Its native
 				// views and sampler state stay fixed for the duration of this pass.
-				if (!ResolvedMaterial || (&Material != ResolvedMaterial && (ResolvedTextured ||
+				if (BlendRange && BlendBinding) {
+					std::array<SDL_GPUSampler *, 5> Samplers;
+					for (std::size_t Index = 0; Index < Samplers.size(); ++Index)
+						Samplers[Index] = Context.MaterialSamplers->Get(Gpu, BlendBinding->Samplers[Index], true);
+					const auto &Textures = BlendBinding->Textures;
+					if (Textures != BoundTextures || Samplers != BoundSamplers) {
+						const std::array<SDL_GPUTextureSamplerBinding, 13> Bindings{{
+							ShadowBinding, {Textures[0], Samplers[0]}, {Textures[1], Samplers[1]}, {Textures[2], Samplers[2]},
+							{Textures[3], Samplers[3]}, {Textures[4], Samplers[4]}, Context.EnvironmentLighting.Irradiance,
+							Context.EnvironmentLighting.Reflections, Context.EnvironmentLighting.BrdfLut,
+							{Context.CascadeShadowTexture, Context.ShadowSampler}, {Context.LocalShadowTexture, Context.ShadowSampler},
+							ProbeArrayShader ? Context.ReflectionProbes.Irradiance : Context.EnvironmentLighting.Irradiance,
+							ProbeArrayShader ? Context.ReflectionProbes.Reflections : Context.EnvironmentLighting.Reflections}};
+						SDL_BindGPUFragmentSamplers(Pass, 0, Bindings.data(), Bindings.size());
+						BoundTextures = Textures; BoundSamplers = Samplers;
+						if (Context.Metrics) ++Context.Metrics->WorldMaterialBindings;
+					}
+					TerrainBlendUniform BlendUniform{};
+					BlendUniform.Indices = {BlendRange->Layers[0], BlendRange->Layers[1], BlendRange->Layers[2], BlendRange->LayerCount};
+					const auto &Blend=*Draw.Mesh->TerrainBlend;
+					const SDL_GPUTextureSamplerBinding FieldBinding{Draw.Mesh->MaterialFieldTexture,Draw.Mesh->MaterialFieldSampler};
+					SDL_BindGPUFragmentSamplers(Pass,13,&FieldBinding,1);
+					const auto LayerCount=Blend.MaterialField ? Blend.Palette->Layers.size() : BlendRange->LayerCount;
+					if(Blend.MaterialField) {
+						BlendUniform.Indices.w=static_cast<int>(LayerCount);
+						BlendUniform.WorldToField=Item.InverseModelMatrix;
+						BlendUniform.FieldControls.x=Blend.MaterialSpacing;
+						BlendUniform.FieldExtent=glm::ivec4(Blend.MaterialExtent,1);
+					}
+					for (unsigned Index = 0; Index < LayerCount; ++Index) {
+						const auto &Layer = Blend.Palette->Layers[Blend.MaterialField ? Index : BlendRange->Layers[Index]].Material;
+						BlendUniform.Layers[Index] = {Layer.BaseColorFactor,
+							{Layer.Metallic, Layer.Roughness, Layer.OcclusionStrength, Layer.NormalScale},
+							glm::vec4(Layer.EmissiveFactor, Layer.EmissiveTexture ? 1.f : 0.f),
+							{Layer.WorldTextureScale, Layer.BaseColorTexture ? 1.f : 0.f, Layer.NormalTexture ? 1.f : 0.f,
+								Layer.MetallicRoughnessTexture ? 1.f : 0.f}, {Layer.OcclusionTexture ? 1.f : 0.f, 0.f, 0.f, 0.f}};
+					}
+					SDL_PushGPUFragmentUniformData(Context.Commands, 1, &BlendUniform, sizeof(BlendUniform));
+					ResolvedMaterial = nullptr;
+				} else if (!ResolvedMaterial || (&Material != ResolvedMaterial && (ResolvedTextured ||
 					Material.BaseColorTexture || Material.NormalTexture || Material.MetallicRoughnessTexture ||
 					Material.EmissiveTexture || Material.OcclusionTexture))) {
 					const std::array References{
@@ -794,6 +943,8 @@ namespace gargantuan {
 				SDL_DrawGPUIndexedPrimitives(Pass, IndexCount, 1, FirstIndex, 0, 0);
 				if (Context.Metrics) {
 					++Context.Metrics->DrawCalls;
+					if (BlendRange) ++Context.Metrics->TerrainBlendDrawCalls;
+					if (Draw.GeometryVariant) ++Context.Metrics->GeometryVariantDrawCalls;
 					if (Detailed) {
 						++Context.Metrics->WorldPrimitiveDraws;
 						Context.Metrics->LastWorldDrawRecordingNanoseconds += ElapsedNanoseconds(RecordingStart);
@@ -825,9 +976,31 @@ namespace gargantuan {
 				const std::array<SDL_GPUBuffer *, 3> Storage{
 					IdentityPalette.Buffer, Context.InstanceResources->GetBuffer(), VisibleInstances.GetBuffer()};
 				SDL_BindGPUVertexStorageBuffers(Pass, 0, Storage.data(), Storage.size());
+				std::array<SDL_GPUTexture *,5> Textures{White,White,White,White,White};
+				std::array<SDL_GPUSampler *,5> Samplers{DefaultSampler,DefaultSampler,DefaultSampler,DefaultSampler,DefaultSampler};
+				InstanceBatchMaterial Uniform{};
+				if(const auto *M=Batch.LogicalMaterial) {
+					std::array<bool,5> NativeSrgb{};
+					const bool Physical=M->ShadingModel==RenderShadingModel::MetallicRoughness;
+					const std::array References{M->BaseColorTexture,M->NormalTexture,M->MetallicRoughnessTexture,M->EmissiveTexture,M->OcclusionTexture};
+					for(unsigned Slot=0;Slot<5;++Slot) if(References[Slot]) {
+						const auto View=Context.TextureResources->FindMaterialTexture(*References[Slot],Physical&&(Slot==0||Slot==3));
+						if(!View.Texture) throw std::runtime_error("[Renderer:LogicalInstances] Required material texture unavailable");
+						Textures[Slot]=View.Texture;NativeSrgb[Slot]=View.NativeSrgb;
+						Samplers[Slot]=Context.MaterialSamplers->Get(Gpu,M->TextureSamplers[Slot],View.HasMipmaps && !(Slot==0&&M->OpacityMode==RenderOpacityMode::Masked));
+					}
+					const float Shading=M->MetallicRoughnessTexture?2.f:M->ShadingModel==RenderShadingModel::MetallicRoughness?1.f:0.f;
+					Uniform={M->BaseColorFactor,{M->AlphaCutoff,static_cast<float>(M->OpacityMode),M->Metallic,M->Roughness},
+						{Shading,M->BaseColorTexture?1.f:0.f,M->NormalTexture?1.f:0.f,OutputMode},
+						glm::vec4(M->EmissiveFactor,M->OcclusionTexture?M->OcclusionStrength:0.f),
+						{M->NormalScale,M->EmissiveTexture?1.f:0.f,NativeSrgb[0]?1.f:0.f,NativeSrgb[3]?1.f:0.f},
+						{WrapMode(M->TextureSamplers[0]),WrapMode(M->TextureSamplers[3]),FilterMode(M->TextureSamplers[0]),FilterMode(M->TextureSamplers[3])},
+						{M->WorldTextureScale,0,0,0},{1,0,0,0}};
+				}
+				SDL_PushGPUVertexUniformData(Context.Commands,1,&Uniform,sizeof(Uniform));
 				const std::array<SDL_GPUTextureSamplerBinding, 13> Bindings{{
-					ShadowBinding, {White, DefaultSampler}, {White, DefaultSampler}, {White, DefaultSampler},
-					{White, DefaultSampler}, {White, DefaultSampler}, Context.EnvironmentLighting.Irradiance,
+					ShadowBinding, {Textures[0],Samplers[0]}, {Textures[1],Samplers[1]}, {Textures[2],Samplers[2]},
+					{Textures[3],Samplers[3]}, {Textures[4],Samplers[4]}, Context.EnvironmentLighting.Irradiance,
 					Context.EnvironmentLighting.Reflections, Context.EnvironmentLighting.BrdfLut,
 					{Context.CascadeShadowTexture, Context.ShadowSampler},
 					{Context.LocalShadowTexture, Context.ShadowSampler},
@@ -929,7 +1102,7 @@ namespace gargantuan {
 
 			const auto TraversalStart = Detailed ? Clock::now() : Clock::time_point{};
 			const auto VisitObject = [&](std::size_t Position, ObjectId Object, const RenderProjectedObject &Projected,
-				const RenderAnimationPoseUpdate *CachedPose, const RenderBounds *CachedBounds, bool Cached) {
+				const RenderAnimationPoseUpdate *CachedPose, const RenderBounds *CachedBounds, bool Cached, bool Variant = false) {
 				if (Detailed) ++Context.Metrics->CameraVisitedObjects;
 				if (Position < InstanceActions.size() && InstanceActions[Position] != -1) {
 					if (InstanceActions[Position] == CulledInstanceAction) {
@@ -943,7 +1116,7 @@ namespace gargantuan {
 					}
 					return;
 				}
-				if (!Projected.Visible) {
+				if (!Projected.Visible || !HasCameraContribution(Projected.Item)) {
 					if (Detailed) ++Context.Metrics->CameraHiddenObjects;
 					return;
 				}
@@ -971,9 +1144,20 @@ namespace gargantuan {
 					return;
 				}
 
-				WorldDraw Draw{&Projected, Mesh, Pose, 0.0f};
+				WorldDraw Draw{&Projected, Mesh, Pose, 0.0f, Variant};
+				if (Mesh->TerrainBlend && Context.Projection.GetFrame().BoundedVisualPreparation) {
+					// Fallback draws are still live demand. Preparation must not be
+					// canceled while waiting for all channels and the typed pipeline.
+					const auto Binding = Context.TextureResources->FindTerrainBlendPalette(Mesh->TerrainBlend->Palette);
+					if (TerrainPipeline && Binding) {
+						FlushOpaque();
+						for (const auto &Range : Mesh->TerrainBlend->Ranges)
+							DrawPrimitive(Draw, Range.FirstIndex, Range.IndexCount, Projected.Material, &Range, &*Binding);
+						return;
+					}
+				}
 				const auto GroupingStart = Detailed ? Clock::now() : Clock::time_point{};
-				const bool Batched = TryBatchOpaque(Draw);
+				const bool Batched = !Mesh->TerrainBlend && TryBatchOpaque(Draw);
 				if (Detailed) Context.Metrics->LastOpaqueGroupingNanoseconds += ElapsedNanoseconds(GroupingStart);
 				if (Batched) return;
 				FlushOpaque();
@@ -1003,9 +1187,68 @@ namespace gargantuan {
 			for (const auto &Projected : Context.Projection.GetTerrainDraws())
 				VisitObject(InstanceActions.size(), Projected.Item.Object, Projected, nullptr,
 					Context.Projection.GetMeshBounds(*Projected.Mesh), true);
-			for (const auto &Projected : Context.Projection.GetBlockGridDraws())
-				VisitObject(InstanceActions.size(), Projected.Item.Object, Projected, nullptr,
-					Context.Projection.GetMeshBounds(*Projected.Mesh), true);
+			// The pass owns one view's bounded selection inventory. A resize or
+			// restarted publication lifetime cannot inherit hysteresis state.
+			const auto PublicationId = Context.Projection.GetLastPublicationId();
+			if (GeometryViewWidth != Context.Width || GeometryViewHeight != Context.Height || PublicationId < GeometryPublication) {
+				GeometrySelections.clear();
+				if (++GeometryViewLifetime == 0) GeometryViewLifetime = 1;
+				GeometryViewWidth = Context.Width; GeometryViewHeight = Context.Height;
+			}
+			GeometryPublication = PublicationId;
+			if (++GeometrySelectionEpoch == 0) { GeometrySelections.clear(); GeometrySelectionEpoch = 1; }
+			SelectedGeometryDraws.clear();
+			bool SelectGeometry = Frame.BoundedVisualPreparation;
+			if (!SelectGeometry) GeometrySelections.clear();
+			if (SelectGeometry && !Context.Projection.GetBlockGridDraws().empty() && SelectedGeometryDraws.capacity() < MaximumGeometrySelections) {
+				try { SelectedGeometryDraws.reserve(MaximumGeometrySelections); }
+				catch (const std::bad_alloc &) { SelectGeometry = false; GeometrySelections.clear(); }
+			}
+			for (const auto &Projected : Context.Projection.GetBlockGridDraws()) {
+				if(Projected.LogicalInstance) {
+					const auto At=LogicalInstanceActions.find(Projected.LogicalInstance);
+					if(At!=LogicalInstanceActions.end()) {
+						FlushOpaque();
+						if(At->second>=0) DrawInstanceBatch(InstanceBatches[static_cast<std::size_t>(At->second)]);
+						continue;
+					}
+				}
+				const auto *FineBounds = Projected.Mesh ? Context.Projection.GetMeshBounds(*Projected.Mesh) : nullptr;
+				const RenderGeometryVariant *Selected = nullptr;
+				if (SelectGeometry && Projected.Mesh && FineBounds && Projected.GeometryVariants) {
+					const auto Key = std::pair{Projected.Item.Object, *Projected.Mesh};
+					auto Found = GeometrySelections.find(Key);
+					if (Found == GeometrySelections.end() && GeometrySelections.size() < MaximumGeometrySelections) {
+						try { Found = GeometrySelections.try_emplace(Key).first; }
+						catch (const std::bad_alloc &) { /* Fine geometry remains the complete fallback. */ }
+					}
+					if (Found != GeometrySelections.end()) {
+						Found->second.Epoch = GeometrySelectionEpoch;
+						const auto Center = (FineBounds->Minimum + FineBounds->Maximum) * .5f;
+						const auto Extent = (FineBounds->Maximum - FineBounds->Minimum) * .5f;
+						const auto &Model = Projected.Item.ModelMatrix;
+						const auto WorldCenter = glm::vec3(Model * glm::vec4(Center, 1));
+						const auto WorldExtent = glm::abs(glm::vec3(Model[0])) * Extent.x +
+							glm::abs(glm::vec3(Model[1])) * Extent.y + glm::abs(glm::vec3(Model[2])) * Extent.z;
+						const auto Distance = glm::length(glm::max(glm::abs(Frame.Camera.Position - WorldCenter) - WorldExtent, glm::vec3(0)));
+						Selected = SelectRenderGeometryVariant(Projected, GeometryViewLifetime, Distance, true,
+							[&](const RenderGeometryVariant &Candidate) {
+								const auto *Mesh = Context.MeshResources.Find(Candidate.Mesh);
+								return Mesh && Mesh->VertexBuffer && Mesh->IndexBuffer &&
+									Mesh->TopologyRevision == Candidate.TopologyRevision && Mesh->VertexRevision == Candidate.VertexRevision;
+							}, Found->second.Selection);
+					}
+				}
+				if (Selected && SelectedGeometryDraws.size() < MaximumGeometrySelections) {
+					// Keep copies stable through deferred opaque/transparent recording.
+					// The immutable projection, query geometry and shadow binding stay fine.
+					auto &Draw = SelectedGeometryDraws.emplace_back(Projected);
+					Draw.Mesh = Selected->Mesh; Draw.Primitives = Selected->Primitives;
+					VisitObject(InstanceActions.size(), Draw.Item.Object, Draw, nullptr,
+						Context.Projection.GetMeshBounds(*Draw.Mesh), true, true);
+				} else VisitObject(InstanceActions.size(), Projected.Item.Object, Projected, nullptr, FineBounds, true);
+			}
+			std::erase_if(GeometrySelections, [&](const auto &Value) { return Value.second.Epoch != GeometrySelectionEpoch; });
 			FlushOpaque();
 			if (Detailed) Context.Metrics->LastCameraTraversalNanoseconds = ElapsedNanoseconds(TraversalStart);
 
@@ -1024,6 +1267,10 @@ namespace gargantuan {
 		}
 
 		SDL_GPUGraphicsPipeline *DoubleSidedPipeline = nullptr;
+		SDLFileShader TerrainShader;
+		SDL_GPUGraphicsPipeline *TerrainPipeline = nullptr;
+		SDL_GPUGraphicsPipeline *TerrainDoubleSidedPipeline = nullptr;
+		bool TerrainPipelineFailed = false;
 		SDL_GPUGraphicsPipeline *BlendedPipeline = nullptr;
 		SDL_GPUGraphicsPipeline *BlendedDoubleSidedPipeline = nullptr;
 		SDLFileShader InstancedShader;
@@ -1034,6 +1281,7 @@ namespace gargantuan {
 		bool RejectSceneEnvelope = false;
 		std::vector<std::int32_t> InstanceActions;
 		std::vector<InstanceBatch> InstanceBatches;
+		std::unordered_map<std::uint64_t,std::int32_t> LogicalInstanceActions;
 		OpaqueCoverageGrid InstanceCoverageGrid;
 		SDLVisibleInstanceBuffer VisibleInstances;
 		std::vector<WorldDraw> OpaqueBatch;
@@ -1043,6 +1291,13 @@ namespace gargantuan {
 		bool ProbeArrayShader = false;
 		SDL_GPUTextureFormat InstanceColorFormat = SDL_GPU_TEXTUREFORMAT_INVALID;
 		bool GroupingSupported = false;
+		static constexpr std::size_t MaximumGeometrySelections = 4096;
+		struct GeometrySelectionRecord { RenderGeometrySelectionState Selection; std::uint64_t Epoch = 0; };
+		std::map<std::pair<ObjectId, RenderMeshIdentity>, GeometrySelectionRecord> GeometrySelections;
+		std::vector<RenderProjectedObject> SelectedGeometryDraws;
+		std::uint64_t GeometryViewLifetime = 1, GeometrySelectionEpoch = 0;
+		RenderPublicationId GeometryPublication = 0;
+		std::uint32_t GeometryViewWidth = 0, GeometryViewHeight = 0;
 		SDLLocalLightGrid LocalLights;
 	};
 

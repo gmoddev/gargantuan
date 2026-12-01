@@ -57,7 +57,19 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 		local Velocity = Character.Velocity
 		local Speed = if ActionMap:IsDown("Run") then ReadSpeed(Character, "RunSpeed", 24)
 			else ReadSpeed(Character, "WalkSpeed", 16)
-		Velocity = Vector3.new(Direction.X * Speed, Velocity.Y - Workspace.Gravity * DeltaTime, Direction.Z * Speed)
+		local GravityStep = Vector3.new(0, -Workspace.Gravity * DeltaTime, 0)
+		local FloorNormal = Character.FloorNormal
+		if WasGrounded and not JumpRequested and Direction.Magnitude == 0 and Velocity.Y <= 0.001
+			and FloorNormal.Y >= WalkableFloorY and FloorNormal.Magnitude > 0 then
+			-- Static support supplies friction on a walkable floor. Applying world
+			-- down each idle tick makes the neutral mover project gravity into
+			-- downhill travel. Keep its normal contact load, not that tangent.
+			-- The actual move still detects lost/steep support; airborne gravity,
+			-- positive jump velocity and intentional travel keep their old policy.
+			local Normal = FloorNormal.Unit
+			GravityStep = Normal * GravityStep:Dot(Normal)
+		end
+		Velocity = Vector3.new(Direction.X * Speed, Velocity.Y, Direction.Z * Speed) + GravityStep
 		if JumpRequested and Character.Grounded then
 			Velocity = Vector3.new(Velocity.X, ReadSpeed(Character, "JumpSpeed", 50), Velocity.Z)
 			Character.Grounded = false
@@ -66,6 +78,21 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 		JumpRequested = false
 
 		local Translation = Velocity * DeltaTime
+		local MotionWorld = Character:GetMotionWorld()
+		if MotionWorld then
+			if MotionWorld.Terrain:GetSourceInfo().SourceAvailable then
+				-- Keep a fast fall's next sweep inside native actor demand. Retain
+				-- physical velocity while advancing through bounded covered steps.
+				local Limit = math.min(8, (MotionWorld.Terrain:GetGridInfo().SampleSpacing or 1) * 2)
+				if Translation.Magnitude > Limit then Translation = Translation.Unit * Limit end
+			end
+			local Position = Character.Position
+			local Extents = Vector3.new(Character.CapsuleRadius, Character.CapsuleHeight * .5 + StepHeight, Character.CapsuleRadius)
+			local End = Position + Translation
+			if not MotionWorld.Terrain:IsAreaReady(Position:Min(End) - Extents, Position:Max(End) + Extents) then
+				return -- Expected residency backpressure; native Move remains fail closed.
+			end
+		end
 		local Motion = Character:Move(Translation, Velocity)
 
 		-- Preview-only capsule queries keep step selection in Luau. Accepted

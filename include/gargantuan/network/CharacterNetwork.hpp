@@ -358,7 +358,9 @@ namespace gargantuan::network {
 			float DeltaSeconds,
 			glm::vec2 MoveIntent,
 			float FacingYawRadians,
-			bool JumpRequested
+			bool JumpRequested,
+			float VerticalIntent = 0.0f,
+			std::uint8_t MovementMode = 0
 		);
 		bool RequestAction(ConnectionId Connection, std::uint32_t ActionToken, std::uint64_t SimulationTick);
 		void SetPredictionEnabled(bool Enabled);

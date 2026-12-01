@@ -5,6 +5,15 @@ owner: Terrain Foundation 1
 
 # Terrain Foundation 1 implementation
 
+The [adjacent retirement decision](../../docs/adr/TerrainResidencySeparation.md)
+clarifies current semantic clearing versus proposed source-backed streaming.
+The later isolated [source-backed foundation](SourceBackedTerrain.md) implements
+the opt-in source path; this document retains the fully resident baseline scope.
+Live derived boundary owners retain empty Field version records after their
+dense pages disappear. Bounded rotating reclamation releases those records
+after active-owner retirement and snapshot-lease release. Settled retained
+versions do not cause perpetual polling. This changes no admission ceiling.
+
 This document describes the development branch based on remote Engine main
 `ff5cf28f8`. The earlier research and its source are retained separately at
 `040ee80ba`. The observation boundary is recorded in the

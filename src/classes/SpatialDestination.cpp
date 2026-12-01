@@ -115,7 +115,12 @@ namespace gargantuan {
 			return std::unexpected(BackendFailure);
 		const auto Center = glm::vec3((glm::dvec3(Bounds.Minimum) + glm::dvec3(Bounds.Maximum)) * .5);
 		const auto Extents = glm::vec3((glm::dvec3(Bounds.Maximum) - glm::dvec3(Bounds.Minimum)) * .5);
-		if (!HasTerrainQueryCoverage(Center, Center, Extents)) return std::unexpected(ResourceLimit);
+		// Source demand holds these exact bounds. Reconstructing them through
+		// float center/extents can cross a lattice plane and demand an unheld
+		// extra leaf forever (e.g. 64..95.99 becomes 63.999996..95.98999).
+		if (!HasTerrainSourceCoverage(Bounds) ||
+			(!Owner->GetRegionSource() && !HasTerrainQueryCoverage(Center, Center, Extents)))
+			return std::unexpected(ResourceLimit);
 		SpatialProviderReceipt TerrainProof{.Owner = Owner->GetObjectId(), .Provider = SpatialCollisionProvider::Terrain,
 			.Lifetime = Field.GetLifetime(), .ContentRevision = Field.GetRevision(),
 			.Size = glm::vec3(Field.GetGrid().GetSpacing()), .AuthoritativeEmpty = Empty && !TerrainReplicaCoverageRequired};

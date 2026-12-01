@@ -1,4 +1,5 @@
 #include "render/sdl/SDLGpuMesh.hpp"
+#include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/render/Mesh.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
 #include <cmath>
@@ -70,6 +71,12 @@ namespace gargantuan {
 
 	SDLGpuMesh::SDLGpuMesh(const RenderMeshCreate &MeshData, SDLRendererMetrics *MetricsValue)
 		: SDLGpuMesh(ConvertMesh(MeshData), MetricsValue) {
+		TopologyRevision = MeshData.TopologyRevision;
+		VertexRevision = MeshData.VertexRevision;
+		TerrainBlend = MeshData.TerrainBlend;
+		if(TerrainBlend && (TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1) >
+			std::numeric_limits<std::uint32_t>::max()-std::size_t(VertexBufferSize)-IndexBufferSize)
+			throw std::length_error("[Render:TerrainMaterialField] Combined mesh transfer exceeds SDL limits");
 		if (MeshData.Indices16) {
 			constexpr auto MaximumBufferSize = std::numeric_limits<std::uint32_t>::max();
 			const auto PayloadBytes = MeshData.GetIndexBytes();
@@ -122,7 +129,7 @@ namespace gargantuan {
 
 		SDL_GPUTransferBufferCreateInfo info = {
 			.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-			.size = VertexBufferSize + IndexBufferSize,
+			.size = VertexBufferSize + IndexBufferSize + static_cast<std::uint32_t>(TerrainBlend ? TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1 : 0),
 		};
 
 		TransferBuffer = SDL_CreateGPUTransferBuffer(gpu, &info);
@@ -142,6 +149,11 @@ namespace gargantuan {
 			CompactIndices ? static_cast<const void *>(CompactIndices->data()) : static_cast<const void *>(Indices.data()), IndexPayloadBytes);
 		if (IndexPayloadBytes < IndexBufferSize)
 			std::memset((uint8_t *)pointer + VertexBufferSize + IndexPayloadBytes, 0, IndexBufferSize - IndexPayloadBytes);
+		if(TerrainBlend) {
+			auto *Destination=static_cast<std::uint8_t *>(pointer)+VertexBufferSize+IndexBufferSize;
+			if(TerrainBlend->MaterialField) std::memcpy(Destination,TerrainBlend->MaterialField->data(),TerrainBlend->MaterialField->size());
+			else *Destination=255;
+		}
 		SDL_UnmapGPUTransferBuffer(gpu, TransferBuffer);
 
 		return TransferBuffer;
@@ -155,6 +167,8 @@ namespace gargantuan {
 	}
 
 	void SDLGpuMesh::Upload(SDL_GPUDevice *gpu, SDL_GPUCopyPass *copyPass) {
+		terrain::trace::Scope Trace("GpuMeshUploadSubmission", 0, 0, 0, 0, 0,
+			static_cast<std::uint64_t>(VertexBufferSize) + IndexBufferSize);
 		auto transferBuffer = CreateTransferBuffer(gpu);
 
 		SDL_GPUTransferBufferLocation vertexSource{.transfer_buffer = transferBuffer, .offset = 0};
@@ -164,6 +178,28 @@ namespace gargantuan {
 		SDL_GPUTransferBufferLocation indexSource{.transfer_buffer = transferBuffer, .offset = VertexBufferSize};
 		SDL_GPUBufferRegion indexDestination{.buffer = CreateIndexBuffer(gpu), .offset = 0, .size = IndexBufferSize};
 		SDL_UploadToGPUBuffer(copyPass, &indexSource, &indexDestination, false);
+		if(TerrainBlend) {
+			const auto E=TerrainBlend->MaterialField ? TerrainBlend->MaterialExtent : glm::uvec3(1);
+			if(!MaterialFieldTexture) {
+				// SDL GPU forbids sampler usage with integer texture formats. R8_UNORM
+				// retains every packed byte; the shader uses unfiltered texelFetch and
+				// rounds the normalized value back to its exact palette identity.
+				SDL_GPUTextureCreateInfo Info{.type=SDL_GPU_TEXTURETYPE_3D,.format=SDL_GPU_TEXTUREFORMAT_R8_UNORM,
+					.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER,.width=E.x,.height=E.y,.layer_count_or_depth=E.z,.num_levels=1};
+				MaterialFieldTexture=SDL_CreateGPUTexture(gpu,&Info);
+				if(!MaterialFieldTexture) throw std::runtime_error(std::format("[Render:TerrainMaterialField] Texture allocation failed: {}",SDL_GetError()));
+				SDL_GPUSamplerCreateInfo Sampler{.min_filter=SDL_GPU_FILTER_NEAREST,.mag_filter=SDL_GPU_FILTER_NEAREST,
+					.mipmap_mode=SDL_GPU_SAMPLERMIPMAPMODE_NEAREST,.address_mode_u=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,
+					.address_mode_v=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE,.address_mode_w=SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE};
+				MaterialFieldSampler=SDL_CreateGPUSampler(gpu,&Sampler);
+				if(!MaterialFieldSampler) throw std::runtime_error(std::format("[Render:TerrainMaterialField] Sampler allocation failed: {}",SDL_GetError()));
+			}
+			SDL_GPUTextureTransferInfo Source{.transfer_buffer=transferBuffer,.offset=VertexBufferSize+IndexBufferSize,
+				.pixels_per_row=E.x,.rows_per_layer=E.y};
+			SDL_GPUTextureRegion Destination{.texture=MaterialFieldTexture,.w=E.x,.h=E.y,.d=E.z};
+			SDL_UploadToGPUTexture(copyPass,&Source,&Destination,false);
+			if(Metrics) {++Metrics->UploadOperations;Metrics->UploadedBytes+=std::size_t(E.x)*E.y*E.z;}
+		}
 		if (Metrics) {
 			Metrics->UploadOperations += 2;
 			Metrics->UploadedBytes += static_cast<std::uint64_t>(VertexBufferSize) + IndexBufferSize;
@@ -217,6 +253,8 @@ namespace gargantuan {
 
 	void SDLGpuMesh::Destroy(SDL_GPUDevice *gpu) {
 		DestroyTransferBuffer(gpu);
+		if(MaterialFieldTexture) {SDL_ReleaseGPUTexture(gpu,MaterialFieldTexture);MaterialFieldTexture=nullptr;}
+		if(MaterialFieldSampler) {SDL_ReleaseGPUSampler(gpu,MaterialFieldSampler);MaterialFieldSampler=nullptr;}
 
 		if (VertexBuffer) {
 			SDL_ReleaseGPUBuffer(gpu, VertexBuffer);

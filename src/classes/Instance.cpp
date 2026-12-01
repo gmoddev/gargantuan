@@ -614,6 +614,10 @@ namespace gargantuan {
 		}
 
 		blockgrid::SegmentCapture GridSegments;
+		for (const auto &Source : SourceNodes)
+			if (const auto *Region = dynamic_cast<SpatialRegion *>(Source.get()))
+				if (const auto Owner = Region->GetTerrain(); Owner && Owner->GetRegionSource())
+					throw std::invalid_argument("[Spatial:Clone] Source-backed domains require an explicitly new logical source slot");
 		std::string Encoded = InstanceSerialization::SerializeClone(SourceRoot,&GridSegments);
 		if (Encoded.size() > MaximumProtocolDocumentBytes)
 			throw std::length_error(std::format("Cannot clone {}: semantic state exceeds its byte limit", GetClassName()));

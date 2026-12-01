@@ -126,6 +126,11 @@ them in scope rather than silently selecting one source.
   describes world-owned terrain, private active metadata, and development
   qualification boundaries. [Terrain ownership decision](../adr/TerrainFoundation1.md).
 
+- [Source-backed Terrain foundation](../../devdocs/CurrentArchitecture/SourceBackedTerrain.md)
+  separates logical authored/procedural sources from resident resources in the
+  isolated offline candidate; qualification and unsupported integration axes are
+  explicit. [Source ownership decision](../adr/SourceBackedSpatialResidency.md).
+
 - [Cross-foundation package spatial integration](../../devdocs/CurrentArchitecture/CrossFoundationPackageSpatialIntegration.md)
   records the accepted producer/consumer composition being implemented and
   qualified; its dependency ledger preserves exact geometry/streaming sources.

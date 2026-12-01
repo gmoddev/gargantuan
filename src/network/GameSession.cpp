@@ -754,6 +754,12 @@ namespace gargantuan::network {
 						Entity && Source.IsValid() && Replica.Resolve(Source) == Entity &&
 						ClientPossessionInput.Submit(Connection, Source, Tick, Move, Facing, Jump,
 							PeerIterator->second.Limits);
+				}, {}, {},
+				[this, Connection](std::uint64_t Tick, float DeltaSeconds, glm::vec2 Move, float Facing, bool Jump, float Vertical, std::uint8_t Mode) {
+					if (!IsTerrainMotionReleased(Connection)) return false;
+					const auto PlayerValue = Runtime->Players->GetLocalPlayer().value_or(nullptr);
+					if (PlayerValue && GenericPossession(*PlayerValue)) return false;
+					return Prediction->SubmitInput(Connection, *Runtime->WorldRoot, Tick, DeltaSeconds, Move, Facing, Jump, Vertical, Mode);
 				}
 			);
 			if (!ControlAttachment)

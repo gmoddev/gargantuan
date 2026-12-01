@@ -1644,6 +1644,7 @@ namespace gargantuan {
 			const auto Captured = ViewportCaptureForTesting
 				? ViewportCaptureForTesting(LastViewportPublication)
 				: ViewportRenderer->CaptureBgra(LastViewportPublication);
+			if (ActivePlaySession) ActivePlaySession->PollSourcePreparation();
 			if (ViewportPresentationCheckpointForTesting)
 				ViewportPresentationCheckpointForTesting("AfterCapture");
 			Metadata.RenderSubmission = Captured.RenderSubmission;
@@ -2993,7 +2994,26 @@ namespace gargantuan {
 					return SerializeBoundedResponse(ErrorResponse(
 						requestId, "MalformedRequest", "GetViewportPresentationState takes no parameters"
 					));
+				const auto Visual = ViewportRenderer ? ViewportRenderer->GetVisualDiagnostics() : EditorViewportVisualDiagnostics{};
+				const auto &Coverage=Visual.LogicalCoverage;Json Owners=Json::array();
+				for(std::size_t I=0;I<std::min(Coverage.OwnerCount,Coverage.Owners.size());++I){const auto &Owner=Coverage.Owners[I];
+					Owners.push_back({{"Source",JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Owner.Source))},{"Lifetime",Owner.Lifetime},{"Revision",Owner.Revision},{"Eligible",Owner.Eligible},
+						{"Required",Owner.Required},{"Held",Owner.Held},{"Incomplete",Owner.Incomplete},{"CapacityBlocked",Owner.CapacityBlocked}});
+				}
 				return SerializeBoundedResponse(SuccessResponse(requestId, {
+					{"VisualDiagnostics", {{"Version", 1}, {"BoundedPreparation", Visual.BoundedPreparation},
+						{"TerrainBlendPalettesReady", Visual.TerrainBlendPalettesReady},
+						{"TerrainBlendPaletteBytes", Visual.TerrainBlendPaletteBytes},
+						{"TerrainBlendUnsupportedPalettes", Visual.TerrainBlendUnsupportedPalettes},
+						{"TerrainBlendDrawCalls", Visual.TerrainBlendDrawCalls},
+						{"MaterialPreparationBytes", Visual.MaterialPreparationBytes},
+						{"TerrainDraws", Visual.TerrainDraws}, {"BlockGridDraws", Visual.BlockGridDraws},
+						{"LogicalBlockGridInstances", Visual.LogicalBlockGridInstances},
+						{"LogicalBlockGridMeshes", Visual.LogicalBlockGridMeshes}, {"UploadedBytes", Visual.UploadedBytes},
+						{"LogicalBlockGridRequired",Coverage.Required},{"LogicalBlockGridHeld",Coverage.Held},{"LogicalBlockGridIncomplete",Coverage.Incomplete},{"LogicalBlockGridCapacityBlocked",Coverage.CapacityBlocked},
+						{"LogicalBlockGridCoverage",{{"Version",1},{"World",Coverage.World.IsValid()?JsonCodec::EncodeObjectId(WireObjectId::FromObjectId(Coverage.World)):Json(nullptr)},
+							{"Activation",Coverage.Activation},{"PolicyRevision",Coverage.PolicyRevision},{"Enabled",Coverage.Enabled},{"MaximumDistance",Coverage.MaximumDistance},
+							{"ResidentBudget",Coverage.ResidentBudget},{"PreparedBudget",Coverage.PreparedBudget},{"SourceCount",Coverage.SourceCount},{"OwnerCount",Coverage.OwnerCount},{"Owners",std::move(Owners)}}}}},
 					{"Active", ViewportPresentationActive},
 					{"Generation", ViewportGeneration},
 					{"LatestSequence", ViewportLatestFrameMailbox ? ViewportLatestFrameMailbox->GetLatestSequence() : 0},
@@ -4847,6 +4867,10 @@ namespace gargantuan {
 					if (ViewportProjection.GetLastPublicationId() != LastViewportPublication->Id)
 						(void)ViewportProjection.Apply(*LastViewportPublication);
 					auto frame = ViewportRenderer->Capture(LastViewportPublication);
+					ViewportLastRenderSubmissionUs=static_cast<std::uint64_t>(frame.RenderSubmission.count());
+					ViewportLastGpuReadbackUs=static_cast<std::uint64_t>(frame.GpuReadbackWait.count());
+					ViewportLastCpuExtractionUs=static_cast<std::uint64_t>(frame.CpuExtraction.count());
+					if (ActivePlaySession) ActivePlaySession->PollSourcePreparation();
 					if (ActivePlaySession && PlayIdentity.is_string())
 						ActivePlaySession->AcknowledgePresentation(LastViewportPublication->Id);
 					if (ViewportFrameRing) {

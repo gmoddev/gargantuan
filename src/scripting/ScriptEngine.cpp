@@ -1,4 +1,5 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/scripting/ComputeRuntime.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
 #include "gargantuan/blockgrid/RuntimeHandles.hpp"
@@ -90,6 +91,7 @@ namespace gargantuan {
 		{"Base", OpenLibBase},
 		{"Require", OpenLibRequire},
 		{"Task", OpenLibTask},
+		{"Compute", OpenLibCompute},
 	};
 
 	ScriptEngine::ScriptEngine(
@@ -194,6 +196,8 @@ namespace gargantuan {
 	void ScriptEngine::ShutdownRuntime() {
 		if (Stopping) return;
 		Stopping = true;
+		if(Compute)Compute->Shutdown();
+		Compute.reset();
 		BlockGridHandles.reset();
 		RootDebug.reset();
 		if (Persistence) Persistence->Shutdown();
@@ -220,6 +224,12 @@ namespace gargantuan {
 		if (Stopping || Persistence || Mode == RuntimeMode::NetworkClient)
 			throw std::logic_error("[Persistence:Runtime] Invalid provider composition state");
 		Persistence = std::make_shared<PersistenceRuntime>(std::move(Provider), DataModel);
+	}
+	std::shared_ptr<ComputeRuntime> ScriptEngine::GetComputeRuntime() {
+		AssertAuthoritativeMutation("[Compute:Runtime]");
+		if(Stopping)return {};
+		if(!Compute)Compute=std::make_shared<ComputeRuntime>();
+		return Compute;
 	}
 
 	void ScriptEngine::TrackManagedScriptThread(lua_State *Thread, const std::shared_ptr<Script> &ScriptValue) {
@@ -480,6 +490,7 @@ namespace gargantuan {
 		}
 		if (Stopping || GetPausedRootLine()) return;
 		if (Persistence) Persistence->Pump();
+		if (Compute) Compute->Pump();
 		Threads.Step();
 		if (Stopping) return;
 		PruneExpiredManagedScripts();

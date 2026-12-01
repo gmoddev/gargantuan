@@ -248,6 +248,13 @@ namespace gargantuan {
 		}
 		return Result;
 	}
+	void WorldRoot::CollectSpatialCollisionDemand(std::vector<SpatialDestinationBounds> &Areas) {
+		if (!CollisionDemand) return;
+		CollisionDemand->Sweep(SpatialResidencyClock::now());
+		for (const auto &Weak : CollisionDemand->Holders)
+			if (const auto Holder = Weak.lock(); Holder && Holder->Request)
+				Areas.push_back(Holder->Request->Bounds);
+	}
 
 	SpatialCollisionWork
 	WorldRoot::PumpSpatialCollision(SpatialResidencyClock::time_point Now, std::size_t MaximumCaptures) {

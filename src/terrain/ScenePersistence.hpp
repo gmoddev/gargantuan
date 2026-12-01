@@ -4,6 +4,7 @@
 
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/terrain/Persistence.hpp"
+#include "gargantuan/terrain/RegionSource.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -11,6 +12,14 @@
 namespace gargantuan { class SpatialRegion; }
 
 namespace gargantuan::terrain {
+    struct SceneTerrainState {
+        std::unique_ptr<Field> Resident;
+        std::shared_ptr<RegionSource> Source;
+    };
+    [[nodiscard]] SceneTerrainState LoadSceneTerrainState(ProjectId Identity, const AssetContentId &Digest,
+        const TerrainArtifactReader &Reader);
+    [[nodiscard]] SceneTerrainState LoadDomainTerrainState(ProjectId Identity, std::uint32_t Node,
+        const AssetContentId &Digest, const TerrainArtifactReader &Reader);
     [[nodiscard]] DomainTerrainCaptures CaptureDocumentTerrain(const std::shared_ptr<DataModel> &World,
         ProjectId Identity, std::size_t WorkspaceClosureBytes);
     [[nodiscard]] DomainTerrainBindings GetDomainTerrainBindings(const DomainTerrainCaptures &Captures);

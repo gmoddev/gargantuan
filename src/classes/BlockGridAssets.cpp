@@ -116,6 +116,26 @@ namespace gargantuan::blockgrid {
 			View->FaceMaterials[I]=MaterialView(Service,Graph,Faces[I]->Id);
 			View->FullyOpaque=View->FullyOpaque && Opaque(*View->FaceMaterials[I]);
 		}
+		const auto Coverage=[&](const AssetRecord *Record,const RenderMaterialState &State) {
+			if (Opaque(State)) return true;
+			if (State.OpacityMode!=RenderOpacityMode::Masked || State.BaseColorFactor.a<=0.f || !Record) return false;
+			float MinimumAlpha=State.BaseColorFactor.a;
+			const auto MaterialValue=Service.ResolveMaterial(Record->Reference.Value);
+			if (!MaterialValue) return false;
+			if (const auto ImageId=MaterialValue->Value.BaseColorTexture) {
+				const auto Found=Graph.find(*ImageId);
+				if (Found==Graph.end() || !Found->second.Asset) return false;
+				const auto *Image=std::get_if<ImportedImage>(Found->second.Asset.get());
+				if (!Image || !Image->Pixels || Image->Pixels->empty() || Image->Pixels->size()%4) return false;
+				std::uint8_t Alpha=255;
+				for (std::size_t I=3;I<Image->Pixels->size();I+=4) Alpha=std::min(Alpha,(*Image->Pixels)[I]);
+				MinimumAlpha*=Alpha/255.f;
+			}
+			return MinimumAlpha>=State.AlphaCutoff;
+		};
+		for (unsigned I=0;I<6;++I)
+			View->FullPixelCoverage[I]=Coverage(Faces[I]?Faces[I]:Material,
+				View->FaceMaterials[I].value_or(View->Material.value_or(RenderMaterialState{})));
 		if (Mesh) {
 			const auto* V=std::get_if<ImportedMesh>(Mesh->Asset.get());
 			if (!V || V->Skeleton || V->SkinInfluences || !V->Vertices || V->Vertices->size()>MaximumMeshVertices ||

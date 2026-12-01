@@ -31,6 +31,7 @@
 #include <format>
 #include <glm/geometric.hpp>
 #include <limits>
+#include <set>
 #include <stdexcept>
 
 namespace gargantuan {
@@ -187,6 +188,7 @@ namespace gargantuan {
 		SDLShadowResources ShadowResources;
 		SDLSpotShadowAtlas SpotShadowAtlas;
 		SDLRendererMetrics Metrics;
+		SDLVisualUploadBudget VisualUploadBudget;
 		bool RequiresFullResync = false;
 		std::uint32_t RemainingPaletteUploadFailures = 0;
 		bool PostShadowFailure = false;
@@ -374,11 +376,15 @@ namespace gargantuan {
 			State->ShadowCache.ApplyPublication(State->Projection, *Publication);
 			State->SpotShadowAtlas.ApplyPublication(State->Projection, *Publication);
 			(void)State->Projection.Apply(*Publication);
+			State->VisualUploadBudget.Reset(State->Projection.GetFrame().BoundedVisualPreparation);
 			if (State->EnableInstancing && State->InstanceResources)
 				(void)State->InstanceResources->Apply(*Publication);
 			ApplyingNativeResources = true;
 			State->MeshResources->ApplyPublication(*Publication);
-			State->TextureResources->ApplyPublication(*Publication);
+			State->MeshResources->VisitTerrainBlendPalettes(State->Projection,[&](const auto &Palette) {
+				(void)State->TextureResources->FindTerrainBlendPalette(Palette);
+			});
+			State->TextureResources->ApplyPublication(*Publication, &State->VisualUploadBudget);
 			State->SkinPalettes->ApplyPublication(*Publication);
 		} catch (const std::invalid_argument &) {
 			// Neutral validation rejects before changing the last accepted projection.
@@ -419,6 +425,7 @@ namespace gargantuan {
 		Frame.ShadowMapTexture = State->ShadowMapTexture;
 		Frame.ShadowSampler = State->ShadowSampler;
 		Frame.TextureResources = State->TextureResources.get();
+		Frame.VisualUploadBudget = &State->VisualUploadBudget;
 		Frame.InstanceResources = State->InstanceResources.get();
 		Frame.EnableInstancing = State->EnableInstancing && State->InstanceResources &&
 			State->InstanceResources->GetRecords().IsAvailable();
@@ -526,6 +533,10 @@ namespace gargantuan {
 	EditorViewportFrame EditorViewportRenderer::Capture(RenderPublicationPtr Publication) {
 		const auto Captured = CaptureBgra(std::move(Publication));
 		EditorViewportFrame Result{.Width = Captured.Width, .Height = Captured.Height};
+		Result.RenderSubmission=Captured.RenderSubmission;
+		Result.GpuReadbackWait=Captured.GpuReadbackWait;
+		Result.CpuExtraction=Captured.CpuExtraction;
+		const auto ConversionStart=std::chrono::steady_clock::now();
 		Result.RgbPixels.resize(static_cast<std::size_t>(Captured.Width) * Captured.Height * 3);
 		for (std::size_t SourceIndex = 0, DestinationIndex = 0;
 			SourceIndex < Captured.BgraPixels.size(); SourceIndex += 4, DestinationIndex += 3) {
@@ -533,6 +544,7 @@ namespace gargantuan {
 			Result.RgbPixels[DestinationIndex + 1] = Captured.BgraPixels[SourceIndex + 1];
 			Result.RgbPixels[DestinationIndex + 2] = Captured.BgraPixels[SourceIndex];
 		}
+		Result.CpuExtraction+=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-ConversionStart);
 		return Result;
 	}
 
@@ -553,7 +565,39 @@ namespace gargantuan {
 	void EditorViewportRenderer::SetSolidShadowDepthExperimentForTesting(bool Enabled) {
 		if (State) State->UseSolidShadowDepth = Enabled;
 	}
+	EditorViewportVisualDiagnostics EditorViewportRenderer::GetVisualDiagnostics() const {
+		if (!State) return {};
+		std::uint64_t LogicalInstances=0;
+		std::set<RenderMeshIdentity> LogicalMeshes;
+		for (const auto &Draw:State->Projection.GetBlockGridDraws()) if (Draw.LogicalInstance) {
+			++LogicalInstances; if(Draw.Mesh) LogicalMeshes.insert(*Draw.Mesh);
+		}
+		return {
+			State->Projection.GetFrame().BoundedVisualPreparation,
+			State->TextureResources->GetTerrainBlendReadyCount(),
+			State->TextureResources->GetTerrainBlendBytes(),
+			State->TextureResources->GetTerrainBlendUnsupportedCount(),
+			State->Metrics.TerrainBlendDrawCalls,
+			State->TextureResources->GetMaterialPreparationBytes(),
+			State->Projection.GetTerrainDraws().size(), State->Projection.GetBlockGridDraws().size(),
+			LogicalInstances, LogicalMeshes.size(), State->Metrics.UploadedBytes,State->Projection.GetLogicalBlockGridCoverage(),
+		};
+	}
 	SDLRendererMetrics EditorViewportRenderer::GetMetricsForTesting() const {
-		return State ? State->Metrics : SDLRendererMetrics{};
+		if (!State) return {};
+		auto Result = State->Metrics;
+		Result.TerrainBlendPalettesReady = State->TextureResources->GetTerrainBlendReadyCount();
+		Result.TerrainBlendPaletteBytes = State->TextureResources->GetTerrainBlendBytes();
+		Result.TerrainBlendUnsupportedPalettes = State->TextureResources->GetTerrainBlendUnsupportedCount();
+		Result.MaterialPreparationBytes = State->TextureResources->GetMaterialPreparationBytes();
+		Result.MaterialSourceBytes = State->TextureResources->GetMaterialSourceBytes();
+		Result.MaterialViewBytes = State->TextureResources->GetMaterialViewBytes();
+		Result.MaterialViewFallbacks = State->TextureResources->GetMaterialViewFallbacks();
+		Result.MaterialViewEvictions = State->TextureResources->GetMaterialViewEvictions();
+		Result.DeferredMaterialViewUploads = State->TextureResources->GetDeferredMaterialViewUploads();
+		Result.LastOptionalVisualUploadBytes = State->VisualUploadBudget.Enabled ? SDLVisualUploadBudget::MaximumBytes - State->VisualUploadBudget.Bytes : 0;
+		Result.LastOptionalVisualResources = State->VisualUploadBudget.Enabled ? SDLVisualUploadBudget::MaximumResources - State->VisualUploadBudget.Resources : 0;
+		Result.LastOptionalVisualMipPixels = State->VisualUploadBudget.Enabled ? SDLVisualUploadBudget::MaximumMipPixels - State->VisualUploadBudget.MipPixels : 0;
+		return Result;
 	}
 }

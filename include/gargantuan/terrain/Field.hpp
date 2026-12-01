@@ -114,6 +114,10 @@ namespace gargantuan::terrain {
         [[nodiscard]] std::size_t GetChunkCount() const noexcept { return Entries.size(); }
         [[nodiscard]] std::optional<ChunkInfo> GetChunkAt(std::size_t Index) const noexcept;
         [[nodiscard]] std::expected<Sample, FieldError> Read(SamplePoint Point) const noexcept;
+        // Exact X-fast immutable row, at most one contour halo width. Batches
+        // directory/brick lookup without changing sample representation.
+        [[nodiscard]] std::expected<void, FieldError> ReadRow(SamplePoint Origin,
+            std::span<Sample> Output) const noexcept;
         [[nodiscard]] std::expected<ChunkVersion, FieldError> GetVersion(ChunkKey Key) const noexcept;
         [[nodiscard]] std::expected<bool, FieldError> IsMaterialized(ChunkKey Key) const noexcept;
         [[nodiscard]] std::expected<bool, FieldError> ContainsSolid(ChunkKey Key) const noexcept;
@@ -188,6 +192,7 @@ namespace gargantuan::terrain {
         [[nodiscard]] Revision GetRevision() const noexcept { return CurrentRevision; }
         [[nodiscard]] std::uint64_t GetLifetime() const noexcept { return Identity; }
         [[nodiscard]] FieldStats GetStats() const noexcept { return Stats; }
+        [[nodiscard]] FieldLimits GetLimits() const noexcept { return Limits; }
         [[nodiscard]] std::expected<Sample, FieldError> Read(SamplePoint Point) const noexcept;
         [[nodiscard]] std::expected<ChunkVersion, FieldError> GetVersion(ChunkKey Key) const noexcept;
         [[nodiscard]] std::expected<bool, FieldError> IsMaterialized(ChunkKey Key) const noexcept;
@@ -197,9 +202,12 @@ namespace gargantuan::terrain {
         [[nodiscard]] std::expected<std::vector<ChunkKey>, FieldError> GetMaterializedChunkKeys(std::size_t Maximum) const;
         [[nodiscard]] bool IsCurrent(const Snapshot &Base) const noexcept;
         [[nodiscard]] std::expected<CommitResult, FieldError> Commit(PreparedEdit &&Candidate);
-        // Version tombstones can be reclaimed only after captured work releases
-        // its leases. This visits the indexed empty keys under a fixed budget.
-        [[nodiscard]] std::size_t RetireEmptyEntries(std::size_t Maximum = 64) noexcept;
+        // Captured work and live derived owners both retain dependency versions.
+        // Retained keys keep only their version record, never a dense data page.
+        // A rotating cursor bounds visits and prevents retained keys starving
+        // unrelated reclamation. Main supplies the current derived-owner keys.
+        [[nodiscard]] std::size_t RetireEmptyEntries(std::size_t Maximum = 64,
+            std::span<const ChunkKey> Retained = {}) noexcept;
 
         [[nodiscard]] static std::expected<PreparedEdit, FieldError> Prepare(Snapshot Base,
             std::span<const SampleWrite> Writes);
@@ -221,5 +229,6 @@ namespace gargantuan::terrain {
         FieldStats Stats;
         std::map<ChunkKey, field_detail::Entry> Directory;
         std::set<ChunkKey> EmptyEntries;
+        std::optional<ChunkKey> EmptyRetirementCursor;
     };
 }

@@ -3,12 +3,24 @@
 #include "gargantuan/persistence/PersistenceProvider.hpp"
 
 #include <memory>
+#include <string_view>
 
 namespace gargantuan {
 	class DataModel;
 	class Script;
 	class PersistenceRuntime;
 	struct PersistenceResultBudget;
+
+	// Native owners can have committed content whose bounded write sequence has
+	// not yet reached Submit (e.g. immutable leaves before a CAS root). Host leave
+	// must flush those owners before snapshotting ordinary in-flight mutations.
+	class PersistenceWriteSource {
+	public:
+		virtual ~PersistenceWriteSource() = default;
+		[[nodiscard]] virtual PersistenceStatus Flush() = 0;
+		[[nodiscard]] virtual bool CanRetire() const noexcept { return false; }
+		[[nodiscard]] virtual std::string_view GetWriteIdentity() const noexcept { return {}; }
+	};
 
 	// Native Main-domain handle. A worker never publishes directly to a handle.
 	class PersistenceHandle final {
@@ -53,6 +65,9 @@ namespace gargantuan {
 		// may use a read-back of the requested postcondition for recovery.
 		[[nodiscard]] PersistenceStatus PollWriteDrain(bool ExclusiveLocal = false);
 		void TrackSessionWrites();
+		// Retain native owners until their unsent work can be flushed even if a
+		// Terrain/domain retires first. Owners must keep only a weak runtime link.
+		[[nodiscard]] bool RegisterWriteSource(std::shared_ptr<PersistenceWriteSource> Source);
 		void Shutdown();
 
 	private:

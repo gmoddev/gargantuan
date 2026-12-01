@@ -23,6 +23,11 @@ related_adrs:
 
 # Character networking foundation 3D
 
+November30 stabilization amendment: [bounded vertical/mode intent](../../docs/adr/CharacterVerticalIntent.md)
+extends the existing command/policy/replay path. Legacy commands and default
+callbacks retain their behavior; modes are requests, never native permission.
+Spatial-content prediction remains disabled. See the ADR for wire5 compatibility.
+
 ## Production session boundary
 
 `GameSession` is the one game-session coordinator. It composes an

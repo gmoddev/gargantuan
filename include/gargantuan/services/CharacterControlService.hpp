@@ -29,6 +29,7 @@ namespace gargantuan {
 		static constexpr std::size_t MaximumActionNameBytes = 64;
 
 		using ClientSubmitHandler = std::function<bool(std::uint64_t, float, glm::vec2, float, bool)>;
+		using ExtendedClientSubmitHandler = std::function<bool(std::uint64_t, float, glm::vec2, float, bool, float, std::uint8_t)>;
 		using ClientActionHandler = std::function<bool(std::uint32_t, std::uint64_t)>;
 		using ActionRegistrationHandler = std::function<bool(const network::CharacterActionDefinition &, bool)>;
 		using PredictionModeHandler = std::function<void(bool)>;
@@ -66,7 +67,8 @@ namespace gargantuan {
 			PredictionModeHandler Prediction,
 			PossessionSubmitHandler SubmitPossession = {},
 			PossessionInputHandler ReadPossession = {},
-			PossessionMotionHandler MovePossession = {}
+			PossessionMotionHandler MovePossession = {},
+			ExtendedClientSubmitHandler SubmitExtended = {}
 		);
 		void BeginSimulationFrame(std::uint64_t Tick, float DeltaSeconds);
 		void SetPreSimulationActive(bool Active) { PreSimulationActive = Active; }
@@ -93,6 +95,7 @@ namespace gargantuan {
 
 		RuntimeMode Mode = RuntimeMode::Offline;
 		ClientSubmitHandler ClientSubmit;
+		ExtendedClientSubmitHandler ExtendedClientSubmit;
 		ClientActionHandler ClientAction;
 		ActionRegistrationHandler ActionRegistration;
 		PredictionModeHandler PredictionMode;

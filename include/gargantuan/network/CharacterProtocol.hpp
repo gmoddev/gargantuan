@@ -17,6 +17,7 @@
 namespace gargantuan::network {
 	inline constexpr std::uint16_t LegacyCharacterProtocolVersion = 1;
 	inline constexpr std::uint16_t CharacterProtocolVersion = 4;
+	inline constexpr std::uint16_t ExtendedCharacterInputProtocolVersion = 5;
 	inline constexpr std::size_t MaximumCharacterFrameBytes = 256;
 	inline constexpr std::size_t MaximumCharacterStateFrameBytes = 1200;
 	inline constexpr std::size_t MaximumCharacterStatesPerFrame = 15;
@@ -67,6 +68,8 @@ namespace gargantuan::network {
 		glm::vec2 MoveIntent{0.0f};
 		float FacingYawRadians = 0.0f;
 		std::uint8_t Flags = 0;
+		float VerticalIntent = 0.0f;
+		std::uint8_t MovementMode = 0; // creator policy request, never an authority grant
 
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] bool JumpRequested() const {

@@ -7,6 +7,22 @@
 
 ## Implemented now
 
+Explicit `CaptureViewport` also updates the existing presentation-state
+`RenderSubmissionUs`, `GpuReadbackUs` and `CpuExtractionUs` fields. Previously
+these were only updated by continuous presentation and remained zero during
+explicit capture. Extraction includes RGB conversion. Submission and fence/readback
+elapsed time are CPU-observed stages, not GPU execution timestamps; transport and
+Base64 serialization are outside these three counters.
+
+`GetViewportPresentationState` additionally reports `VisualDiagnostics` version1:
+the actual copied-frame `BoundedPreparation` flag, Terrain blend palettes ready,
+palette bytes, unsupported palettes, cumulative typed blend draws and current
+material-preparation bytes. Values are scalar snapshots of the current viewport
+renderer; absent renderers report false/zero. They grant no resource handles,
+new authority or preparation controls. Counts reset with renderer recreation.
+Readiness and typed draw counts distinguish complete five-channel rendering from
+its tint fallback; neither is a GPU-duration or foreground-quality measurement.
+
 EditorHost owns an offscreen renderer whose current private implementation uses
 SDL GPU. `EditorViewport.hpp` exposes no SDL or GPU type, and Studio never
 receives a GPU handle or links against renderer internals. The viewport interface exposes six

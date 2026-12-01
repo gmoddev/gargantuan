@@ -23,6 +23,13 @@ namespace gargantuan::terrain {
     [[nodiscard]] SurfaceStatus BuildVisualDensity(const SurfaceMesh &Source, unsigned CellsPerAxis,
         unsigned Passes, SurfaceMesh &Output, VisualDensityMetrics &Metrics, std::stop_token Stop = {});
 
+    // Same accepted reducer and authored-spacing validation, with a stricter
+    // displacement ceiling in the input mesh's world units. Internal visual
+    // callers can cap error before applying their separate instance scale.
+    [[nodiscard]] SurfaceStatus BuildCappedVisualDensity(const SurfaceMesh &Source, unsigned CellsPerAxis,
+        unsigned Passes, double MaximumDisplacement, SurfaceMesh &Output, VisualDensityMetrics &Metrics,
+        std::stop_token Stop = {});
+
     // The coordinator's immutable fine mesh identifies the precise geometry,
     // paint and halo values used to build a renderer-only variant.
     class VisualDensityVariant final {

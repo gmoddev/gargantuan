@@ -5,7 +5,7 @@ layout(location = 1) in vec4 FragmentColor;
 layout(location = 2) in vec4 WorldPosition;
 layout(location = 3) in vec4 ShadowPosition;
 layout(location = 4) in vec2 FragmentUV;
-layout(location = 5) in vec4 FragmentMaterialValues;
+layout(location = 5) flat in vec4 FragmentMaterialValues;
 layout(location = 6) in vec4 FragmentTangent;
 layout(location = 7) flat in vec4 FragmentMaterialFlags;
 layout(location = 8) flat in vec4 FragmentEmissiveOcclusion;
@@ -19,11 +19,25 @@ layout(location = 0) out vec4 OutputColor;
 #include "world-uniforms.glsl"
 
 layout(set = 2, binding = 0) uniform sampler2DShadow ShadowMap;
+#ifdef GARGANTUAN_TERRAIN_BLEND
+layout(set = 2, binding = 1) uniform sampler2DArray BaseColorTexture;
+layout(set = 2, binding = 2) uniform sampler2DArray NormalTexture;
+layout(set = 2, binding = 3) uniform sampler2DArray MetallicRoughnessTexture;
+layout(set = 2, binding = 4) uniform sampler2DArray EmissiveTexture;
+layout(set = 2, binding = 5) uniform sampler2DArray OcclusionTexture;
+layout(set = 2, binding = 13) uniform sampler3D TerrainMaterialField;
+#define LOCAL_LIGHT_BINDING 14
+#define LIGHT_TILE_BINDING 15
+#define REFLECTION_PROBE_BINDING 16
+#else
+#define LOCAL_LIGHT_BINDING 13
+#define LIGHT_TILE_BINDING 14
 layout(set = 2, binding = 1) uniform sampler2D BaseColorTexture;
 layout(set = 2, binding = 2) uniform sampler2D NormalTexture;
 layout(set = 2, binding = 3) uniform sampler2D MetallicRoughnessTexture;
 layout(set = 2, binding = 4) uniform sampler2D EmissiveTexture;
 layout(set = 2, binding = 5) uniform sampler2D OcclusionTexture;
+#endif
 layout(set = 2, binding = 6) uniform samplerCube EnvironmentIrradiance;
 layout(set = 2, binding = 7) uniform samplerCube EnvironmentReflections;
 layout(set = 2, binding = 8) uniform sampler2D EnvironmentBrdf;
@@ -34,10 +48,10 @@ struct LocalLight {
     vec4 ColorIntensity;
     vec4 ShapeInner;
 };
-layout(std430, set = 2, binding = 13) readonly buffer LocalLightBuffer {
+layout(std430, set = 2, binding = LOCAL_LIGHT_BINDING) readonly buffer LocalLightBuffer {
     LocalLight LocalLights[];
 };
-layout(std430, set = 2, binding = 14) readonly buffer LightTileBuffer {
+layout(std430, set = 2, binding = LIGHT_TILE_BINDING) readonly buffer LightTileBuffer {
     uint TileWords[];
 };
 const uint TileLightLimit = 24u;
@@ -66,6 +80,7 @@ int AddressTexel(int Pixel, int Size, int Wrap) {
     return (Pixel % Size + Size) % Size;
 }
 
+#ifndef GARGANTUAN_TERRAIN_BLEND
 vec4 ReadColorTexel(sampler2D Map, ivec2 Pixel, ivec2 Dimensions, ivec2 Wrap) {
     ivec2 Address = ivec2(AddressTexel(Pixel.x, Dimensions.x, Wrap.x),
         AddressTexel(Pixel.y, Dimensions.y, Wrap.y));
@@ -95,6 +110,7 @@ vec4 SampleLinearColor(sampler2D Map, vec2 UV, bool NativeSrgb, int WrapMode, in
         mix(ReadColorTexel(Map, Lower + ivec2(0, 1), Dimensions, Wrap), ReadColorTexel(Map, Lower + 1, Dimensions, Wrap), Weight.x),
         Weight.y);
 }
+#endif
 
 vec3 SafeDirection(vec3 Value, vec3 Fallback) {
     float LengthSquared = dot(Value, Value);
@@ -120,6 +136,7 @@ vec2 ProjectionUV(int Axis) {
     return vec2(Point.x, Point.y * Signs.z);
 }
 
+#ifndef GARGANTUAN_TERRAIN_BLEND
 vec4 SampleMaterialMap(sampler2D Map) {
     if (FragmentTextureProjection.x <= 0.0) return texture(Map, FragmentUV);
     vec3 Weight = ProjectionWeights();
@@ -163,6 +180,137 @@ vec3 MaterialNormal(vec3 Normal) {
     }
     return gl_FrontFacing ? Normal : -Normal;
 }
+#else
+struct TerrainLayer {
+    vec4 Base;
+    vec4 Factors; // metallic, roughness, occlusion strength, normal scale
+    vec4 Emissive; // factor RGB, texture present
+    vec4 Controls; // projection scale, base/normal/MR texture presence
+    vec4 Presence; // occlusion texture present
+};
+layout(std140, set = 3, binding = 1) uniform TerrainBlendUniforms {
+    ivec4 Indices; // three constant array layers and tuple count
+    mat4 WorldToField;
+    vec4 FieldControls;
+    ivec4 FieldExtent; // xyz extent, w continuous-field enabled
+    TerrainLayer Layers[64];
+} terrainBlend;
+
+vec2 TerrainUV(int Axis, float Scale) {
+    vec3 Point = WorldPosition.xyz * Scale;
+    vec3 Signs = ProjectionSigns();
+    if (Axis == 0) return vec2(Point.y, Point.z * Signs.x);
+    if (Axis == 1) return vec2(Point.x, -Point.z * Signs.y);
+    return vec2(Point.x, Point.y * Signs.z);
+}
+vec4 TerrainMap(sampler2DArray Map, int Layer, float Scale) {
+    vec3 Weight = ProjectionWeights();
+    return texture(Map, vec3(TerrainUV(0, Scale), Layer)) * Weight.x +
+        texture(Map, vec3(TerrainUV(1, Scale), Layer)) * Weight.y +
+        texture(Map, vec3(TerrainUV(2, Scale), Layer)) * Weight.z;
+}
+vec3 TerrainNormal(vec3 Normal, int Layer, float Scale, float NormalScale) {
+    vec3 Weight = ProjectionWeights();
+    vec3 Signs = ProjectionSigns();
+    vec3 X = texture(NormalTexture, vec3(TerrainUV(0, Scale), Layer)).xyz * 2.0 - 1.0;
+    vec3 Y = texture(NormalTexture, vec3(TerrainUV(1, Scale), Layer)).xyz * 2.0 - 1.0;
+    vec3 Z = texture(NormalTexture, vec3(TerrainUV(2, Scale), Layer)).xyz * 2.0 - 1.0;
+    X.xy *= NormalScale; Y.xy *= NormalScale; Z.xy *= NormalScale;
+    vec3 DeltaX = vec3((X.z - 1.0) * Signs.x, X.x, X.y * Signs.x);
+    vec3 DeltaY = vec3(Y.x, (Y.z - 1.0) * Signs.y, -Y.y * Signs.y);
+    vec3 DeltaZ = vec3(Z.x, Z.y * Signs.z, (Z.z - 1.0) * Signs.z);
+    return SafeDirection(Normal + DeltaX * Weight.x + DeltaY * Weight.y + DeltaZ * Weight.z, Normal);
+}
+struct TerrainSurface {
+    vec4 Base;
+    vec3 Normal;
+    float Metallic;
+    float Roughness;
+    float Occlusion;
+    vec3 Emissive;
+};
+TerrainSurface SampleTerrainSurface(vec3 GeometricNormal) {
+    float Weights[64];
+    float Total=0.0;
+    bool Field=terrainBlend.FieldExtent.w!=0;
+    bool UniformField=false;
+    uvec2 Active=uvec2(0);
+    if(Field) {
+        // Quadratic cardinal B-spline reconstruction of exact categorical IDs.
+        // Fragment sampling, rather than vertex classification, makes the material
+        // boundary independent of the MC33 triangulation and neighboring tuples.
+        vec3 P=(terrainBlend.WorldToField*WorldPosition).xyz/terrainBlend.FieldControls.x;
+        ivec3 Center=ivec3(floor(P+vec3(0.5)));
+        ivec3 CenterTexel=Center+ivec3(1);
+        uint CenterSlot=255u;
+        if(all(greaterThanEqual(CenterTexel,ivec3(0))) && all(lessThan(CenterTexel,terrainBlend.FieldExtent.xyz)))
+            CenterSlot=uint(round(texelFetch(TerrainMaterialField,CenterTexel,0).r*255.0));
+        UniformField=CenterSlot<uint(terrainBlend.Indices.w);
+        // A homogeneous neighborhood reconstructs exactly one material with
+        // weight one. Verify every tap; the centre ID alone is not sufficient.
+        for(int Z=-1;Z<=1 && UniformField;++Z) for(int Y=-1;Y<=1 && UniformField;++Y) for(int X=-1;X<=1 && UniformField;++X) {
+            ivec3 T=Center+ivec3(X,Y,Z)+ivec3(1);
+            if(any(lessThan(T,ivec3(0))) || any(greaterThanEqual(T,terrainBlend.FieldExtent.xyz))) {UniformField=false;break;}
+            UniformField=uint(round(texelFetch(TerrainMaterialField,T,0).r*255.0))==CenterSlot;
+        }
+        if(UniformField) {
+            Active[CenterSlot>>5u]=1u<<(CenterSlot&31u);Total=1.0;
+        } else {
+        // Separable quadratic basis: each axis is evaluated once, without pow
+        // or repeated per-tap absolute-distance reconstruction.
+        vec3 F=P-vec3(Center);
+        vec3 Left=vec3(0.5)-F,Right=vec3(0.5)+F;
+        vec3 Low=0.5*Left*Left,Mid=vec3(0.75)-F*F,High=0.5*Right*Right;
+        vec3 WX=vec3(Low.x,Mid.x,High.x),WY=vec3(Low.y,Mid.y,High.y),WZ=vec3(Low.z,Mid.z,High.z);
+        for(int Z=0;Z<3;++Z) for(int Y=0;Y<3;++Y) for(int X=0;X<3;++X) {
+            ivec3 S=Center+ivec3(X-1,Y-1,Z-1);
+            ivec3 T=S+ivec3(1);
+            if(any(lessThan(T,ivec3(0))) || any(greaterThanEqual(T,terrainBlend.FieldExtent.xyz))) continue;
+            uint Slot=uint(round(texelFetch(TerrainMaterialField,T,0).r*255.0));
+            if(Slot>=uint(terrainBlend.Indices.w)) continue;
+            float W=WX[X]*WY[Y]*WZ[Z];
+            uint Word=Slot>>5u,Bit=1u<<(Slot&31u);
+            if((Active[Word]&Bit)==0u) {Weights[Slot]=W;Active[Word]|=Bit;}
+            else Weights[Slot]+=W;
+            Total+=W;
+        }
+        }
+    } else {
+        Weights[0]=0.0;Weights[1]=0.0;Weights[2]=0.0;
+        Weights[0]=max(FragmentUV.x,0.0);
+        if(terrainBlend.Indices.w>1) Weights[1]=max(FragmentUV.y,0.0);
+        if(terrainBlend.Indices.w>2) Weights[2]=max(1.0-FragmentUV.x-FragmentUV.y,0.0);
+        Total=Weights[0]+Weights[1]+Weights[2];
+    }
+    if(Total<1e-8) {Weights[0]=1.0;Total=1.0;if(Field){Active=uvec2(1,0);UniformField=true;}}
+    TerrainSurface Result = TerrainSurface(vec4(0), vec3(0), 0, 0, 0, vec3(0));
+    // Keep Index draw-uniform, as in the tuple path: implicit texture
+    // derivatives must not mix different layer projection scales in a quad.
+    for(int Index=0;Index<terrainBlend.Indices.w;++Index) {
+        if(Field && (Active[uint(Index)>>5u]&(1u<<(uint(Index)&31u)))==0u) continue;
+        float Weight = Field && UniformField ? 1.0 : Weights[Index]/Total;
+        if(Weight<=0.0) continue;
+        TerrainLayer Layer = terrainBlend.Layers[Index];
+        int Slot = Field ? Index : terrainBlend.Indices[Index];
+        vec4 Base = Layer.Base;
+        if (Layer.Controls.y > 0.5) Base *= TerrainMap(BaseColorTexture, Slot, Layer.Controls.x);
+        vec2 MR = Layer.Factors.xy;
+        if (Layer.Controls.w > 0.5) MR *= TerrainMap(MetallicRoughnessTexture, Slot, Layer.Controls.x).bg;
+        vec3 Normal = Layer.Controls.z > 0.5 ? TerrainNormal(GeometricNormal, Slot, Layer.Controls.x, Layer.Factors.w) : GeometricNormal;
+        float Occlusion = Layer.Presence.x > 0.5 ? mix(1.0, TerrainMap(OcclusionTexture, Slot, Layer.Controls.x).r, Layer.Factors.z) : 1.0;
+        vec3 Emissive = Layer.Emissive.rgb;
+        if (Layer.Emissive.w > 0.5) Emissive *= TerrainMap(EmissiveTexture, Slot, Layer.Controls.x).rgb;
+        Result.Base += Base * Weight;
+        Result.Normal += Normal * Weight;
+        Result.Metallic += MR.x * Weight; Result.Roughness += MR.y * Weight;
+        Result.Occlusion += Occlusion * Weight; Result.Emissive += Emissive * Weight;
+    }
+    Result.Normal = SafeDirection(Result.Normal, GeometricNormal);
+    if (!gl_FrontFacing) Result.Normal = -Result.Normal;
+    Result.Base.a = 1.0;
+    return Result;
+}
+#endif
 
 #include "probe-lighting.glsl"
 
@@ -246,6 +394,12 @@ float EvaluateShadow(float NormalDotLight) {
 }
 
 void main() {
+    vec3 GeometricNormal = SafeDirection(FragmentNormal, vec3(0.0, 1.0, 0.0));
+#ifdef GARGANTUAN_TERRAIN_BLEND
+    bool Physical = true;
+    TerrainSurface Surface = SampleTerrainSurface(GeometricNormal);
+    vec4 baseColor = Surface.Base;
+#else
     bool Physical = FragmentMaterialFlags.x > 0.5;
     vec4 baseColor = FragmentColor;
     if (FragmentMaterialFlags.y > 0.5) {
@@ -254,14 +408,19 @@ void main() {
     }
     if (FragmentMaterialValues.y == 1.0 && baseColor.a < FragmentMaterialValues.x) discard;
     if (FragmentMaterialValues.y != 2.0) baseColor.a = 1.0;
-    vec3 GeometricNormal = SafeDirection(FragmentNormal, vec3(0.0, 1.0, 0.0));
+#endif
     vec3 Light = SafeDirection(world.SunDirectionIntensity.xyz, vec3(0.0, 1.0, 0.0));
     float NormalDotLight = max(dot(GeometricNormal, Light), 0.0);
     vec3 Sun = world.SunColorFogEnabled.rgb * world.SunDirectionIntensity.w * EvaluateShadow(NormalDotLight);
     vec3 color;
     if (Physical) {
+#ifdef GARGANTUAN_TERRAIN_BLEND
+        vec3 Normal = Surface.Normal;
+        float Metallic = Surface.Metallic;
+        float Roughness = Surface.Roughness;
+        float Occlusion = Surface.Occlusion;
+#else
         vec3 Normal = MaterialNormal(GeometricNormal);
-        vec3 View = SafeDirection(world.CameraPositionFogEnd.xyz - WorldPosition.xyz, Normal);
         float Metallic = FragmentMaterialValues.z;
         float Roughness = FragmentMaterialValues.w;
         if (FragmentMaterialFlags.x > 1.5) {
@@ -269,15 +428,21 @@ void main() {
             Metallic *= RoughnessMetallic.y;
             Roughness *= RoughnessMetallic.x;
         }
-        vec3 Base = clamp(baseColor.rgb, 0.0, 1.0);
         float Occlusion = FragmentEmissiveOcclusion.w > 0.0 ?
             mix(1.0, SampleMaterialMap(OcclusionTexture).r, FragmentEmissiveOcclusion.w) : 1.0;
+#endif
+        vec3 View = SafeDirection(world.CameraPositionFogEnd.xyz - WorldPosition.xyz, Normal);
+        vec3 Base = clamp(baseColor.rgb, 0.0, 1.0);
         color = EvaluateEnvironment(Base, Normal, View, Metallic, Roughness) * Occlusion;
         color += Sun * EvaluateDirect(Base, Normal, Light, View, Metallic, Roughness);
         color += EvaluateLocalLights(Base, Normal, View, Metallic, Roughness, true);
+#ifdef GARGANTUAN_TERRAIN_BLEND
+        vec3 Emissive = Surface.Emissive;
+#else
         vec3 Emissive = FragmentEmissiveOcclusion.rgb;
         if (FragmentMaterialControls.y > 0.5) Emissive *= SampleMaterialColor(EmissiveTexture,
             FragmentMaterialControls.w > 0.5, int(FragmentColorSamplerModes.y), int(FragmentColorSamplerModes.w)).rgb;
+#endif
         color += Emissive;
     } else {
         color = baseColor.rgb * (world.AmbientExposure.rgb + Sun * NormalDotLight);

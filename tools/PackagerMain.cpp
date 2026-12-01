@@ -242,6 +242,34 @@ namespace {
 		}
 	}
 
+	int ExportAuthoredSource(int Argc, char *Argv[]) {
+		constexpr std::array<std::string_view, 4> Options{"--project", "--output", "--slot", "--version"};
+		std::set<std::string_view> Seen;
+		bool Valid = Argc == 10;
+		for (int Index = 2; Valid && Index + 1 < Argc; Index += 2) {
+			const std::string_view Name(Argv[Index]), Value(Argv[Index + 1]);
+			Valid = std::ranges::contains(Options, Name) && Seen.insert(Name).second && !Value.empty() && !Value.starts_with("--");
+		}
+		if (!Valid) {
+			std::cerr << "Usage: gargantuan-packager export-authored-source --project <root> --output <new.gasp> --slot <name> --version <version>\n";
+			return 2;
+		}
+		try {
+			const auto Root = AbsolutePath(*ValueAfter(Argc, Argv, "--project"));
+			BootstrapProjectRuntimeSchema(Root);
+			const auto PreRun = ReadProjectPreRunSource(Root);
+			DiskFilesystem Filesystem(Root);
+			auto ProjectValue = Project::fromExisting(&Filesystem);
+			ScopedProjectWorld Owner{ProjectValue.LoadAuthoredTerrainSource(
+				*ValueAfter(Argc, Argv, "--slot"), *ValueAfter(Argc, Argv, "--version"))};
+			ProjectValue.ExportGasPlace(Owner.World, AbsolutePath(*ValueAfter(Argc, Argv, "--output")), PreRun);
+			std::cout << "[Terrain:SourceAuthoring] Exported complete source-backed place; original project scene preserved\n";
+			return 0;
+		} catch (const std::exception &Error) {
+			std::cerr << "[Terrain:SourceAuthoring] " << Error.what() << '\n'; return 3;
+		}
+	}
+
 	int ExportGasPlace(int Argc, char *Argv[]) {
 		auto ProjectRoot = ValueAfter(Argc, Argv, "--project");
 		auto Output = ValueAfter(Argc, Argv, "--output");
@@ -362,12 +390,13 @@ static int RunPackager(int argc, char *argv[]) {
 		}
 	} Sdl;
 	if (argc < 2) {
-		std::cerr << "Usage: gargantuan-packager <build|export-gasp|restore-gasp|validate|inspect> ...\n";
+		std::cerr << "Usage: gargantuan-packager <build|export-gasp|export-authored-source|restore-gasp|validate|inspect> ...\n";
 		return 2;
 	}
 	const std::string_view Command(argv[1]);
 	if (Command == "build") return BuildPackage(argc, argv);
 	if (Command == "export-gasp") return ExportGasPlace(argc, argv);
+	if (Command == "export-authored-source") return ExportAuthoredSource(argc, argv);
 	if (Command == "restore-gasp") return RestoreGasPlace(argc, argv);
 	if (Command == "validate") return ValidatePackage(argc, argv);
 	if (Command == "inspect") return InspectPackage(argc, argv);

@@ -24,6 +24,7 @@ namespace gargantuan {
 		void Destroy();
 		[[nodiscard]] SDL_GPUBuffer *GetBuffer() const { return Buffer; }
 		[[nodiscard]] std::optional<std::uint32_t> Find(ObjectId Object) const { return Records.Find(Object); }
+		[[nodiscard]] std::optional<std::uint32_t> FindLogical(std::uint64_t Identity)const{return Records.FindLogical(Identity);}
 		[[nodiscard]] const SDLInstanceRecordCache &GetRecords() const { return Records; }
 
 	  private:

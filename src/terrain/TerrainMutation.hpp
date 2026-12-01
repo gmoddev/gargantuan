@@ -3,8 +3,22 @@
 #pragma once
 
 #include "terrain/EditCoordinator.hpp"
+#include "gargantuan/terrain/RegionSource.hpp"
 
 namespace gargantuan::terrain {
+	struct SourceConfiguration {
+		RegionSourceKind Kind{RegionSourceKind::Procedural};
+		std::string Slot, Version, Seed, Configuration;
+		bool AutomaticDemand{true};
+	};
+	struct SourceResult {
+		// The public transport admits the largest supported immutable visual
+		// halo. The owning live token still validates its exact dimensions.
+		static constexpr std::size_t MaximumPackedBytes = 35 * 35 * 35 * 6;
+		std::string Token;
+		std::vector<std::uint8_t> Samples;
+		bool Failed{};
+	};
 	struct TerrainMutation {
 		EditRequest Request;
 		std::optional<Revision> ExpectedRevision;
@@ -32,6 +46,7 @@ namespace gargantuan::terrain {
 		case EditStatus::CollisionFootprintExceeded:
 		case EditStatus::CollisionPreparedBytesExceeded:
 		case EditStatus::CollisionChunksExceeded:
+		case EditStatus::SourceOverridesExceeded:
 			return "LimitExceeded";
 		case EditStatus::ReopenCapacityExceeded:
 			return "ReopenCapacityExceeded";
@@ -81,6 +96,8 @@ namespace gargantuan::terrain {
 			return "Terrain resident collision chunks exceed the collision chunk count budget.";
 		case EditStatus::ReopenCapacityExceeded:
 			return "The edit would exceed the offline terrain startup profile. Clear materialized areas or consolidate disconnected terrain.";
+		case EditStatus::SourceOverridesExceeded:
+			return "The source override count, encoded bytes or durable root exceeds its bounded source storage budget.";
 		case EditStatus::Stale:
 			return "Terrain changed after this edit was prepared. Read the latest revision before retrying.";
 		case EditStatus::PreparationFailed:
@@ -107,6 +124,7 @@ namespace gargantuan::terrain {
 		case EditStatus::FieldBytesExceeded: return "FieldBytes";
 		case EditStatus::FieldEntriesExceeded: return "FieldPages";
 		case EditStatus::PreparedFieldBytesExceeded: return "PreparedField";
+		case EditStatus::SourceOverridesExceeded: return "SourceOverrides";
 		case EditStatus::CollisionFootprintExceeded: return "CollisionFootprint";
 		case EditStatus::CollisionPreparedBytesExceeded: return "PreparedCollision";
 		case EditStatus::CollisionChunksExceeded: return "CollisionChunks";

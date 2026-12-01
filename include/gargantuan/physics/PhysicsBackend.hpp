@@ -1,8 +1,10 @@
 #pragma once
 
 #include "gargantuan/physics/PhysicsQueryTypes.hpp"
+#include "gargantuan/physics/PhysicsMeshPreparation.hpp"
 
 #include <memory>
+#include <expected>
 #include <optional>
 #include <span>
 
@@ -15,6 +17,15 @@ namespace gargantuan {
 		[[nodiscard]] virtual bool IsBodyValid(PhysicsBodyId Body) const = 0;
 		[[nodiscard]] virtual bool IsConstraintValid(PhysicsConstraintId Constraint) const = 0;
 		[[nodiscard]] virtual PhysicsBodyId CreateBody(const PhysicsBodyDesc &Description) = 0;
+		// Success with a null permit means the provider retains synchronous cooking.
+		[[nodiscard]] virtual std::expected<std::shared_ptr<PhysicsMeshPreparation>, PhysicsOperationResult>
+		ReserveMeshPreparation(std::span<const PhysicsMeshPreparationSize>) {
+			return std::shared_ptr<PhysicsMeshPreparation>{};
+		}
+		[[nodiscard]] virtual std::expected<std::unique_ptr<PhysicsMeshAdoption>, PhysicsOperationResult>
+		AdmitMeshPreparation(const std::shared_ptr<PhysicsMeshPreparation> &) {
+			return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::BackendFailure, "Detached mesh preparation is unsupported"});
+		}
 		virtual PhysicsOperationResult UpdateBody(PhysicsBodyId Body, const PhysicsBodyDesc &Description) = 0;
 		virtual PhysicsOperationResult DestroyBody(PhysicsBodyId Body) = 0;
 		// Preflight a bounded Main-only swap. Jointed or stale native bodies must remain live.
@@ -65,6 +76,10 @@ namespace gargantuan {
 		[[nodiscard]] bool IsBodyValid(PhysicsBodyId Body) const;
 		[[nodiscard]] bool IsConstraintValid(PhysicsConstraintId Constraint) const;
 		[[nodiscard]] PhysicsBodyId CreateBody(const PhysicsBodyDesc &Description);
+		[[nodiscard]] std::expected<std::shared_ptr<PhysicsMeshPreparation>, PhysicsOperationResult>
+		ReserveMeshPreparation(std::span<const PhysicsMeshPreparationSize> Sizes);
+		[[nodiscard]] std::expected<std::unique_ptr<PhysicsMeshAdoption>, PhysicsOperationResult>
+		AdmitMeshPreparation(const std::shared_ptr<PhysicsMeshPreparation> &Preparation);
 		PhysicsOperationResult UpdateBody(PhysicsBodyId Body, const PhysicsBodyDesc &Description);
 		PhysicsOperationResult DestroyBody(PhysicsBodyId Body);
 		PhysicsOperationResult PrepareAssemblyReplacement(std::span<const PhysicsBodyId> Existing,std::size_t Staged);

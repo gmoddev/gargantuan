@@ -26,8 +26,15 @@ namespace gargantuan::terrain {
     VisualDensityPrefetch::~VisualDensityPrefetch() {
         if (Active) Active->Stop.request_stop();
     }
+    void VisualDensityPrefetch::Invalidate() noexcept {
+        if (Active) Active->Stop.request_stop();
+        for (auto &Entry : Cache) Entry.reset();
+        CachedBytes = 0;
+    }
 
-    bool VisualDensityPrefetch::Advance(std::span<const VisualDensityInterest> Interests) noexcept {
+    bool VisualDensityPrefetch::Advance(std::span<const VisualDensityInterest> Interests,
+        std::size_t CacheBudget, std::size_t PreparationBudget) noexcept {
+        CacheBudget = std::min(CacheBudget, MaximumCachedBytes);
         if (Interests.size() > MaximumInterests)
             return false;
         for (std::size_t I = 0; I < Interests.size(); ++I) {
@@ -60,7 +67,7 @@ namespace gargantuan::terrain {
                 if (Slot != Cache.end()) {
                     Slot->emplace(CacheEntry{Active->Input.Key, Active->Input.CommittedFine, {}});
                     auto &Result = *Active->Output;
-                    if (Result && Result->GetOwnedBytes() <= MaximumCachedBytes - CachedBytes) {
+                    if (Result && CachedBytes <= CacheBudget && Result->GetOwnedBytes() <= CacheBudget - CachedBytes) {
                         CachedBytes += Result->GetOwnedBytes();
                         (*Slot)->Value.emplace(std::move(*Result));
                     }
@@ -70,6 +77,10 @@ namespace gargantuan::terrain {
         }
 
         auto Next = std::ranges::find_if(Interests, [&](const auto &Input) {
+            if (PreparationBudget && (PreparationBudget < 1024 * 1024 ||
+                Input.CommittedFine->Vertices.size() > (PreparationBudget - 1024 * 1024) / 256 ||
+                Input.CommittedFine->Indices.size() >
+                    (PreparationBudget - 1024 * 1024 - Input.CommittedFine->Vertices.size() * 256) / 128)) return false;
             return std::ranges::none_of(Cache, [&](const auto &Entry) { return Entry && Entry->Key == Input.Key; });
         });
         if (Next == Interests.end())

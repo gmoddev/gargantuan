@@ -13,6 +13,7 @@ namespace gargantuan {
 
     namespace terrain {
         inline constexpr std::string_view TerrainMaterialBindingsAttribute = "TerrainMaterialBindings";
+        [[nodiscard]] AssetContentId GetDefaultTerrainMaterialContract();
 
         struct TerrainMaterialBinding {
             MaterialId Id{};
@@ -34,6 +35,14 @@ namespace gargantuan {
             Resolve(AssetService &Assets, std::span<const TerrainMaterialBinding> Bindings);
 
             [[nodiscard]] bool HasTexturedBindings() const noexcept { return Textured; }
+            [[nodiscard]] AssetContentId GetContract() const noexcept { return Contract; }
+
+            [[nodiscard]] std::shared_ptr<const RenderTerrainBlendPalette> CaptureBlendPalette() const {
+                auto Result = std::make_shared<RenderTerrainBlendPalette>();
+                Result->Layers.reserve(Entries.size());
+                for (const auto &Value : Entries) Result->Layers.push_back({Value.Id, Value.Material});
+                return Result;
+            }
 
             [[nodiscard]] std::uint8_t Find(MaterialId Id) const noexcept {
                 const auto Found = std::ranges::lower_bound(Entries, Id, {}, &Entry::Id);
@@ -57,6 +66,7 @@ namespace gargantuan {
 
             std::vector<Entry> Entries;
             bool Textured{};
+            AssetContentId Contract;
         };
 
         // Read the ordinary serialized Workspace attribute once during startup.

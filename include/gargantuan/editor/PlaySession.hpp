@@ -128,6 +128,7 @@ namespace gargantuan {
 		PlaySession &operator=(const PlaySession &) = delete;
 
 		void Step();
+		void PollSourcePreparation();
 		void Resize(std::uint32_t Width, std::uint32_t Height);
 		[[nodiscard]] HostEventResult ProcessEvent(const HostEvent &Event);
 		[[nodiscard]] PersistenceStatus PrepareStop();

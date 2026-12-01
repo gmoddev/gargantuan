@@ -1,5 +1,29 @@
 # Render publication boundary
 
+World visual residency policies contribute a copied `VisualDistanceLimit` to the
+frame. The native player graphics overlay scales the authored fog band when the
+player shortens that distance, bounds its end before the effective horizon, and
+keeps Default, Light and Off distinct. Worlds without an enabled visual policy
+retain their existing authored fog behavior. This changes only presentation:
+Lighting, semantic state, residency demand and actual coverage are unchanged.
+Fog is not evidence that distant terrain or scenery has finished preparing.
+
+EditorViewport presentation diagnostics count held immutable Terrain/BlockGrid
+draws, logical scenery instances and unique logical descriptor meshes. Uploaded
+bytes are cumulative native renderer submission accounting. These counters do
+not imply that held geometry is visible in the current frustum, that GPU work
+has completed, or that the native source has complete requested coverage.
+
+Logical BlockGrid visual preparation can consume an exact immutable34³ halo
+through `BuildLogicalBlockGridFaceRectangles`, independently of resident Field
+cells. The Field argument supplies pinned definition/material metadata only.
+Incomplete halos, invalid or unresolved definitions and geometry budget overflow
+are rejected before publishing rectangles. This is a derived-input preparation
+seam, not source admission, a new demand owner or physical readiness. The existing
+resident aggregation path captures its halo then uses the same implementation.
+Logical source scheduling/admission and noncube presentation require separate
+integration before this seam alone provides distant scenery.
+
 Gargantuan publishes immutable renderer values rather than allowing renderer
 code to traverse the mutable DataModel. The dependency rule is:
 

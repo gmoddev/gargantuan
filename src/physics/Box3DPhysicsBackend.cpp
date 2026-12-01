@@ -2,6 +2,7 @@
 #include "physics/Box3DConversions.hpp"
 #include "Box3DShapeQuery.hpp"
 #include "Box3DMeshChunks.hpp"
+#include "Box3DMeshPreparation.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 
 #include <box3d/box3d.h>
@@ -167,6 +168,8 @@ namespace gargantuan {
 		}
 
 		class Box3DPhysicsBackend final : public IPhysicsBackend {
+			struct NativeMesh;
+			struct MeshAdoption;
 		  public:
 			explicit Box3DPhysicsBackend(const PhysicsWorldConfig &Config) {
 				CollisionResourceLimit = std::min(Config.CollisionResourceLimit, MaximumPhysicsCollisionResources);
@@ -185,6 +188,7 @@ namespace gargantuan {
 			}
 
 			~Box3DPhysicsBackend() override {
+				if (CookLedger) CookLedger->Alive.store(false, std::memory_order_release);
 				if (!b3World_IsValid(World)) return;
 				for (std::size_t Index = 1; Index < ConstraintSlots.size(); ++Index) {
 					auto &Entry = ConstraintSlots[Index];
@@ -204,6 +208,107 @@ namespace gargantuan {
 
 			[[nodiscard]] bool IsValid() const override { return b3World_IsValid(World); }
 
+			std::expected<std::shared_ptr<PhysicsMeshPreparation>, PhysicsOperationResult>
+			ReserveMeshPreparation(std::span<const PhysicsMeshPreparationSize> Sizes) override {
+				using namespace physics_detail;
+				if (!IsValid() || Sizes.empty() || Sizes.size() > MaximumMeshCookSources)
+					return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::InvalidDescription, "Mesh preparation batch is invalid"});
+				try {
+					auto Prepared = std::make_shared<Box3DMeshPreparation>();
+					auto Lease = std::make_shared<Box3DMeshCookLease>();
+					Prepared->Lease = Lease; Prepared->Entries.reserve(Sizes.size());
+					for (const auto Size : Sizes) {
+						if (Size.Vertices < 3 || Size.Vertices > 262144 || !Size.Indices ||
+							Size.Indices > 1048575 || Size.Indices % 3)
+							return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::InvalidDescription, "Mesh preparation geometry count is invalid"});
+						const auto Native = MeshCookNativeBound(Size.Vertices, Size.Indices / 3);
+						const auto Canonical = Size.Vertices * sizeof(glm::vec3) + Size.Indices * sizeof(std::uint32_t);
+						const auto Scratch = MeshCookScratchBound(Size.Vertices, Size.Indices / 3);
+						if (Native > CollisionNativeByteLimit - std::min(Lease->Native, CollisionNativeByteLimit) ||
+							Canonical > CollisionCanonicalByteLimit - std::min(Lease->Canonical, CollisionCanonicalByteLimit) ||
+							Scratch > MaximumMeshCookScratchBytes - std::min(Lease->Scratch, MaximumMeshCookScratchBytes))
+							return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::ResourceLimit, "Mesh preparation aggregate byte limit reached"});
+						Lease->Native += Native; Lease->Canonical += Canonical; Lease->Scratch += Scratch;
+						Prepared->Entries.push_back({{}, Size, Native, {}});
+					}
+					if (!CookLedger) CookLedger = std::make_shared<Box3DMeshCookLedger>();
+					Lease->Ledger = CookLedger; Lease->Resources = Sizes.size();
+					std::scoped_lock Lock(CookLedger->Mutex);
+					if (CookLedger->Batches >= MaximumMeshCookBatches ||
+						Lease->Resources > CollisionResourceLimit - std::min(CollisionResourceLimit, ActiveMeshResources + CookLedger->Resources) ||
+						Lease->Canonical > CollisionCanonicalByteLimit - std::min(CollisionCanonicalByteLimit, ActiveCanonicalBytes + CookLedger->Canonical) ||
+						Lease->Native > CollisionNativeByteLimit - std::min(CollisionNativeByteLimit, ActiveNativeBytes + CookLedger->Native) ||
+						Lease->Scratch > MaximumMeshCookScratchBytes - CookLedger->Scratch)
+						return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::ResourceLimit, "Mesh preparation reservation unavailable"});
+					++CookLedger->Batches; CookLedger->Resources += Lease->Resources;
+					CookLedger->Canonical += Lease->Canonical; CookLedger->Native += Lease->Native; CookLedger->Scratch += Lease->Scratch;
+					Lease->Held = true;
+					Prepared->Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+					return std::shared_ptr<PhysicsMeshPreparation>(std::move(Prepared));
+				} catch (const std::bad_alloc &) {
+					return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::ResourceLimit, "Mesh preparation allocation unavailable"});
+				}
+			}
+
+			std::expected<std::unique_ptr<PhysicsMeshAdoption>, PhysicsOperationResult>
+			AdmitMeshPreparation(const std::shared_ptr<PhysicsMeshPreparation> &Value) override {
+				terrain::trace::Scope Trace("PhysicsCookedMeshAdmission");
+				auto Prepared = std::dynamic_pointer_cast<physics_detail::Box3DMeshPreparation>(Value);
+				if (!Prepared || !CookLedger || Prepared->Lease->Ledger != CookLedger ||
+					!CookLedger->Alive.load(std::memory_order_acquire) || !IsValid() ||
+					Prepared->State.load(std::memory_order_acquire) != 2)
+					return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::InvalidDescription, "Mesh preparation owner or state is stale"});
+				try {
+					auto Handle = std::make_unique<MeshAdoption>();
+					Handle->Resources.reserve(Prepared->Entries.size());
+					std::size_t Canonical{}, Native{};
+					for (const auto &Entry : Prepared->Entries) {
+						if (!Entry.Source || Entry.Built.Chunks.empty())
+							return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::InvalidDescription, "Mesh preparation has no cooked geometry"});
+						const auto Key = Entry.Source->ResourceId + ":" + std::to_string(Entry.Source->ContentRevision);
+						if (const auto At = NativeMeshes.find(Key); At != NativeMeshes.end() && !At->second.expired())
+							return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::InvalidDescription, "Mesh preparation identity conflicts with an active resource"});
+						Canonical += Entry.Source->Positions->size() * sizeof(glm::vec3) + Entry.Source->Indices->size() * sizeof(std::uint32_t);
+						Native += Entry.Built.NativeBytes;
+					}
+					// The permit is still charged. Adoption transfers its conservative
+					// reservation to exact active charges without another Main caller.
+					if (Canonical > Prepared->Lease->Canonical || Native > Prepared->Lease->Native ||
+						Prepared->Entries.size() > Prepared->Lease->Resources)
+						return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::ResourceLimit, "Mesh preparation exceeded reservation"});
+					std::erase_if(NativeMeshes, [](const auto &Entry) { return Entry.second.expired(); });
+					NativeMeshes.reserve(NativeMeshes.size() + Prepared->Entries.size());
+					for (auto &Entry : Prepared->Entries) {
+						auto Mesh = std::make_shared<NativeMesh>();
+						Mesh->Source = Entry.Source; Mesh->Lifetime = CookLedger;
+						Mesh->CanonicalBytes = Entry.Source->Positions->size() * sizeof(glm::vec3) + Entry.Source->Indices->size() * sizeof(std::uint32_t);
+						Mesh->NativeBytes = Entry.Built.NativeBytes;
+						Handle->Resources.push_back(std::move(Mesh));
+					}
+					// Reserve cache nodes before moving any cooked resource. Failed
+					// allocation can leave only expired weak entries, never live state.
+					for (const auto &Mesh : Handle->Resources)
+						NativeMeshes.try_emplace(Mesh->Source->ResourceId + ":" + std::to_string(Mesh->Source->ContentRevision));
+					for (std::size_t I = 0; I < Handle->Resources.size(); ++I) {
+						auto &Mesh = Handle->Resources[I];
+						Mesh->Chunks = std::move(Prepared->Entries[I].Built.Chunks);
+						NativeMeshes.at(Mesh->Source->ResourceId + ":" + std::to_string(Mesh->Source->ContentRevision)) = Mesh;
+					}
+					PeakBuildNativeBytes = std::max(PeakBuildNativeBytes, ActiveNativeBytes + Prepared->PeakNative);
+					Prepared->Lease->Release();
+					for (const auto &Mesh : Handle->Resources) {
+						Mesh->Owner = this;
+						++ActiveMeshResources; ++CreatedMeshResources;
+						ActiveCanonicalBytes += Mesh->CanonicalBytes; ActiveNativeBytes += Mesh->NativeBytes; ActiveNativeChunks += Mesh->Chunks.size();
+					}
+					Prepared->State.store(4, std::memory_order_release);
+					return std::unique_ptr<PhysicsMeshAdoption>(std::move(Handle));
+				} catch (const std::bad_alloc &) {
+					Prepared->State.store(3, std::memory_order_release); Prepared->Lease->Release();
+					return std::unexpected(PhysicsOperationResult{PhysicsOperationStatus::ResourceLimit, "Mesh admission allocation unavailable"});
+				}
+			}
+
 			[[nodiscard]] bool IsBodyValid(PhysicsBodyId Body) const override {
 				return FindBody(Body) != nullptr;
 			}
@@ -213,6 +318,7 @@ namespace gargantuan {
 			}
 
 			[[nodiscard]] PhysicsBodyId CreateBody(const PhysicsBodyDesc &Description) override {
+				terrain::trace::Scope Trace("PhysicsLiveBodyCreate");
 				runtime_detail::WorkScope Work(runtime_detail::WorkPhase::PhysicsBodyCreate);
 				if (!b3World_IsValid(World) || !IsValidBodyDescription(Description)) {
 					if (Description.Shape.Kind == PhysicsShapeKind::StaticTriangleMesh) {
@@ -362,6 +468,7 @@ namespace gargantuan {
 				return {};
 			}
 			PhysicsOperationResult DestroyBody(PhysicsBodyId Body) override {
+				terrain::trace::Scope Trace("PhysicsLiveBodyRetirement");
 				runtime_detail::WorkScope Work(runtime_detail::WorkPhase::PhysicsBodyDestroy);
 				auto *Record = FindBody(Body);
 				if (!Record) return InvalidBody();
@@ -640,6 +747,14 @@ namespace gargantuan {
 				Result.NativeChunks = ActiveNativeChunks;
 				Result.ChunkTriangleLimit = physics_detail::MaximumBox3DMeshChunkTriangles;
 				Result.PeakBuildNativeBytes = PeakBuildNativeBytes;
+				Result.PreparationScratchLimit = physics_detail::MaximumMeshCookScratchBytes;
+				if (CookLedger) {
+					std::scoped_lock Lock(CookLedger->Mutex);
+					Result.MeshPreparationBatches = CookLedger->Batches;
+					Result.PreparedCanonicalBytes = CookLedger->Canonical;
+					Result.PreparedNativeReservationBytes = CookLedger->Native;
+					Result.PreparedScratchReservationBytes = CookLedger->Scratch;
+				}
 				Result.LastAdmissionFailure = LastMeshAdmissionFailure;
 				return Result;
 			}
@@ -1087,11 +1202,15 @@ namespace gargantuan {
 				std::vector<physics_detail::OwnedBox3DMesh> Chunks;
 				std::shared_ptr<const PhysicsTriangleMesh> Source;
 				Box3DPhysicsBackend *Owner = nullptr;
+				std::shared_ptr<physics_detail::Box3DMeshCookLedger> Lifetime;
 				std::size_t CanonicalBytes = 0;
 				std::size_t NativeBytes = 0;
 				~NativeMesh() {
-					if (Owner) Owner->RetireNativeMesh(*this);
+					if (Owner && (!Lifetime || Lifetime->Alive.load(std::memory_order_acquire))) Owner->RetireNativeMesh(*this);
 				}
+			};
+			struct MeshAdoption final : PhysicsMeshAdoption {
+				std::vector<std::shared_ptr<NativeMesh>> Resources;
 			};
 
 			struct BodyRecord {
@@ -1153,6 +1272,7 @@ namespace gargantuan {
 			std::vector<std::uint32_t> FreeConstraintSlots;
 			std::unordered_map<std::uint64_t, PhysicsBodyId> ShapeOwners;
 			std::unordered_map<std::string, std::weak_ptr<NativeMesh>> NativeMeshes;
+			std::shared_ptr<physics_detail::Box3DMeshCookLedger> CookLedger;
 
 			void RetireMeshConsumer(const BodyRecord &Record) {
 				--ActiveMeshConsumers;
@@ -1172,6 +1292,7 @@ namespace gargantuan {
 			[[nodiscard]] std::shared_ptr<NativeMesh> GetNativeMesh(
 				const std::shared_ptr<const PhysicsTriangleMesh> &Source
 			) {
+				terrain::trace::Scope Trace("PhysicsNativeMeshLookupOrCook");
 				if (!Source || !Source->Positions || !Source->Indices || Source->ResourceId.empty() ||
 					Source->ResourceId.size() > MaximumPhysicsCollisionResourceIdBytes ||
 					Source->Positions->size() < 3 || Source->Positions->size() > 262144 ||
@@ -1192,11 +1313,16 @@ namespace gargantuan {
 				}
 				const auto CanonicalBytes = Source->Positions->size() * sizeof(glm::vec3) +
 					Source->Indices->size() * sizeof(std::uint32_t);
-				if (ActiveMeshResources >= CollisionResourceLimit) {
+				std::size_t ReservedResources{}, ReservedCanonical{}, ReservedNative{};
+				if (CookLedger) {
+					std::scoped_lock Lock(CookLedger->Mutex);
+					ReservedResources = CookLedger->Resources; ReservedCanonical = CookLedger->Canonical; ReservedNative = CookLedger->Native;
+				}
+				if (ActiveMeshResources + ReservedResources >= CollisionResourceLimit) {
 					LastMeshAdmissionFailure = "Mesh collision resource limit reached";
 					return {};
 				}
-				if (CanonicalBytes > CollisionCanonicalByteLimit - ActiveCanonicalBytes) {
+				if (CanonicalBytes > CollisionCanonicalByteLimit - std::min(CollisionCanonicalByteLimit, ActiveCanonicalBytes + ReservedCanonical)) {
 					LastMeshAdmissionFailure = "Mesh collision canonical-byte limit reached";
 					return {};
 				}
@@ -1230,7 +1356,7 @@ namespace gargantuan {
 					}
 				}
 				auto Built = physics_detail::BuildBox3DMeshChunks(Vertices, Indices,
-					CollisionNativeByteLimit - ActiveNativeBytes);
+					CollisionNativeByteLimit - std::min(CollisionNativeByteLimit, ActiveNativeBytes + ReservedNative));
 				if (!Built) {
 					LastMeshAdmissionFailure = Built.error() == "Mesh chunk staging exceeds native-byte budget"
 						? "Mesh collision native-byte limit reached" : Built.error();

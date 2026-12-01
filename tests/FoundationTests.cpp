@@ -370,6 +370,9 @@ namespace {
 			assert(Terrain:IsA("Terrain") and Terrain == game.Workspace:FindFirstChild("Terrain"))
 			local Grid = Terrain:GetGridInfo()
 			assert(Grid.FieldAvailable and Grid.Revision == "0" and Grid.SampleSpacing == 1)
+			local Usage = Terrain:GetResourceInfo()
+			assert(Usage.FieldAvailable and not Usage.RuntimeAvailable and Usage.FieldBytes == 0)
+			assert(Usage.RenderBytes == nil and Usage.CollisionChunks == nil)
 			local Region, Revision = Terrain:ReadRegion(Vector3.new(-1, 0, 0), Vector3.new(1, 1, 1))
 			assert(Revision == "0" and buffer.len(Region) == 12)
 			assert(buffer.readi16(Region, 0) == 32767 and buffer.readu32(Region, 2) == 0)
@@ -388,6 +391,9 @@ namespace {
 			local Terrain = game.Workspace.Terrain
 			local Grid = Terrain:GetGridInfo()
 			assert(not Grid.FieldAvailable and Grid.Revision == nil and Grid.SampleSpacing == nil)
+			local Usage = Terrain:GetResourceInfo()
+			assert(not Usage.FieldAvailable and not Usage.RuntimeAvailable)
+			assert(Usage.FieldBytes == nil and Usage.ActiveChunks == nil and Usage.MaximumFieldBytes == nil)
 			assert(not pcall(function() Terrain:ReadRegion(Vector3.new(0, 0, 0), Vector3.new(1, 1, 1)) end))
 		)"), "network-client shell distinguishes unsynchronized terrain from authoritative air");
 
@@ -552,6 +558,11 @@ namespace {
 		TerrainScript->SetSource(R"(
 			local Terrain = game.Workspace.Terrain
 			assert(Terrain:GetGridInfo().EditingAvailable)
+			local Resources = Terrain:GetResourceInfo()
+			assert(Resources.FieldAvailable and Resources.RuntimeAvailable and not Resources.GpuRetirementObserved)
+			assert(Resources.MaximumFieldBytes == 64 * 1024 * 1024 and Resources.MaximumActiveChunks == 512)
+			assert(Resources.PendingEdits == 0 and Resources.PreparedEdits == 0 and Resources.CollisionHealthy)
+			assert(not pcall(function() Resources.FieldBytes = 0 end), "resource snapshot must be read-only")
 			assert(Terrain:GetEditStatus("0:1") == nil and not Terrain:CancelEdit("0:1"))
 			local function Commit(Ticket)
 				local Receipt = Terrain:GetEditStatus(Ticket)
@@ -569,6 +580,9 @@ namespace {
 
 			local Center = Vector3.new(12, 8.4, 12)
 			local Revision = Commit(Terrain:FillBlock(Center, Vector3.new(8.4, 4.4, 8.4), 9))
+			Resources = Terrain:GetResourceInfo()
+			assert(Resources.FieldBytes > 0 and Resources.ActiveChunks > 0 and Resources.RenderBytes > 0)
+			assert(Resources.CollisionChunks > 0 and Resources.UnretiredCollisionChunks == 0)
 			local Params = RaycastParams.new()
 			Params.IncludeTerrain = true
 			local Origin = Vector3.new(12, 15, 12.25)
@@ -7304,6 +7318,11 @@ namespace {
 			auto FirstPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
 			host.PumpViewportPresentationForTesting();
 			auto SecondPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
+			const auto &VisualDiagnostics=SecondPresentationState["Result"]["VisualDiagnostics"];
+			Check(VisualDiagnostics["Version"]==1 && VisualDiagnostics["BoundedPreparation"].is_boolean() &&
+				VisualDiagnostics["TerrainBlendPalettesReady"].is_number_unsigned() &&
+				VisualDiagnostics["TerrainBlendDrawCalls"].is_number_unsigned(),
+				"viewport presentation exposes bounded read-only visual diagnostics");
 			if (!(StartedPresentation["Ok"].get<bool>() && FirstPresentationState["Result"]["LatestSequence"] > 0 &&
 				SecondPresentationState["Result"]["LatestSequence"] > FirstPresentationState["Result"]["LatestSequence"] &&
 				SecondPresentationState["Result"]["PresentationFailures"] == 0))

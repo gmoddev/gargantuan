@@ -20,6 +20,7 @@
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -167,6 +168,49 @@ namespace {
 			"warm cache never resubmits environment preprocessing");
 		std::cout << "[Render:IBLGpu] 1024px preprocess CPU ms=" << Cpu << " completion wall ms=" << Wall
 			<< " warm cache CPU ns/frame=" << Warm << " mirror red=" << Mirror.r << " diffuse red=" << Diffuse.r << '\n';
+	}
+
+	void CheckStalePalettePressure(SDL_GPUDevice *Gpu) {
+		Require(SDL_GPUTextureSupportsFormat(Gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB,
+			SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_SAMPLER) &&
+			SDL_GPUTextureSupportsFormat(Gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+				SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_SAMPLER), "palette pressure fixture requires native color/data arrays");
+		CacheFixture Pressure(Gpu, 84);
+		constexpr RenderTextureIdentity PaletteColor{1200, 1}, OrdinaryColor{1201, 1};
+		RenderPublication Sources{.FullResync = true};
+		Sources.TextureCreates.push_back({PaletteColor, 1, 1, 1, RenderTextureFormat::Rgba8Unorm,
+			std::make_shared<const std::vector<std::uint8_t>>(4, 255)});
+		Sources.TextureCreates.push_back({OrdinaryColor, 1, 4, 4, RenderTextureFormat::Rgba8Unorm,
+			std::make_shared<const std::vector<std::uint8_t>>(64, 128)});
+		Pressure.Cache.ApplyPublication(Sources);
+		auto Palette = std::make_shared<RenderTerrainBlendPalette>();
+		RenderMaterialState Material;
+		Material.ShadingModel = RenderShadingModel::MetallicRoughness;
+		Material.WorldTextureScale = 1;
+		Material.BaseColorTexture = PaletteColor;
+		Palette->Layers.push_back({1, Material});
+		SDLVisualUploadBudget Budget;
+		for (unsigned Attempt = 0; Attempt < 16 && !Pressure.Cache.GetTerrainBlendReadyCount(); ++Attempt) {
+			(void)Pressure.Cache.FindTerrainBlendPalette(Palette);
+			Budget.Reset(true);
+			Pressure.Cache.ApplyPublication(RenderPublication{}, &Budget);
+		}
+		Require(Pressure.Cache.FindTerrainBlendPalette(Palette).has_value() &&
+			Pressure.Cache.GetTerrainBlendBytes() == 20 && Pressure.Cache.GetMaterialViewBytes() == 20,
+			"a five-channel one-layer palette occupies exactly twenty charged GPU bytes");
+		const auto Evictions = Pressure.Cache.GetMaterialViewEvictions();
+		(void)Pressure.Cache.FindMaterialTexture(OrdinaryColor, true);
+		Pressure.Cache.ApplyPublication(RenderPublication{});
+		Require(Pressure.Cache.GetTerrainBlendReadyCount() == 1 &&
+			Pressure.Cache.FindMaterialTexture(OrdinaryColor, true).Texture == Pressure.Cache.Find(OrdinaryColor),
+			"previous-frame palette demand stays protected when the shared budget cannot fit both representations");
+		Pressure.Cache.ApplyPublication(RenderPublication{});
+		const auto Ordinary = Pressure.Cache.FindMaterialTexture(OrdinaryColor, true);
+		Require(Pressure.Cache.GetTerrainBlendReadyCount() == 0 && Pressure.Cache.GetTerrainBlendBytes() == 0 &&
+			Ordinary.Texture && Ordinary.Texture != Pressure.Cache.Find(OrdinaryColor) && Ordinary.NativeSrgb && Ordinary.HasMipmaps &&
+			Pressure.Cache.GetMaterialViewBytes() == 84 && Pressure.Cache.GetMaterialViewEvictions() > Evictions,
+			"stale ready palettes must yield the shared small budget to later ordinary material mips without a new palette request");
+		std::cout << "[Render:PalettePressure] previous-frame protection and stale shared-budget reclamation passed\n";
 	}
 
 	void CheckGpuResources() {
@@ -496,11 +540,18 @@ namespace {
 	}
 }
 
-int main() try {
+int main(int Argc, char **Argv) try {
 #ifdef _WIN32
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 #endif
 	VideoGuard Video;
+	if (Argc == 2 && std::string_view(Argv[1]) == "--palette-pressure-only") {
+		const std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> Gpu(
+			SDL_CreateGPUDevice(SHADER_FORMATS, false, nullptr), SDL_DestroyGPUDevice);
+		Require(Gpu != nullptr, SDL_GetError());
+		CheckStalePalettePressure(Gpu.get());
+		return 0;
+	}
 	CheckGpuResources();
 	CheckWorldChart();
 	return 0;

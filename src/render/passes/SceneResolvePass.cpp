@@ -60,7 +60,7 @@ namespace gargantuan {
 					throw std::runtime_error(std::format("[Renderer:HDR] Could not begin scene resolve: {}", SDL_GetError()));
 				const auto &Environment = Context.Projection.GetFrame().Environment;
 				const glm::vec4 Uniforms(Environment.ExposureMultiplier, EncodeSrgb ? 1.0f : 0.0f,
-					Environment.ToneMapping == RenderToneMapping::Reinhard ? 1.0f : 0.0f, 0.0f);
+					Environment.ToneMapping == RenderToneMapping::Reinhard ? 1.0f : 0.0f, Context.PlayerAntialiasing ? 1.0f : 0.0f);
 				const SDL_GPUTextureSamplerBinding Binding{Context.HdrSceneTexture, Sampler};
 				SDL_BindGPUGraphicsPipeline(Pass, Pipeline);
 				SDL_BindGPUFragmentSamplers(Pass, 0, &Binding, 1);
@@ -68,6 +68,7 @@ namespace gargantuan {
 				SDL_DrawGPUPrimitives(Pass, 3, 1, 0, 0);
 				if (Context.Metrics) {
 					++Context.Metrics->SceneResolveDraws;
+					if (Context.PlayerAntialiasing) ++Context.Metrics->WorldAntialiasingDraws;
 					++Context.Metrics->DrawCalls;
 					++Context.Metrics->PipelineSwitches;
 				}

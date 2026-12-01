@@ -158,6 +158,23 @@ return c({
 			category = "Fog",
 			range = { minimum = 0, maximum = 100000 },
 		},
+		FogSkyEnabled = {
+			description = "Blends the background at and below the horizon into FogColor when fog is enabled. Does not change terrain availability or collision.",
+			type = t.Bool,
+			unmodified = "false",
+			serializable = true,
+			replicated = true,
+			category = "Fog",
+		},
+		FogHorizonAngle = {
+			description = "Angular width in degrees above the horizon over which sky fog smoothly fades out. The lower hemisphere fully approaches FogColor.",
+			type = t.Float,
+			unmodified = "12.0f",
+			serializable = true,
+			replicated = true,
+			category = "Fog",
+			range = { minimum = 1, maximum = 45 },
+		},
 		FogEnd = {
 			description = "Camera distance at or above which world geometry is fully FogColor.",
 			type = t.Float,

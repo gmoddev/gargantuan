@@ -283,6 +283,19 @@ rejects a total horizontal step displacement exceeding that request. This bounds
 extra travel introduced by step assist; it does not impose an exact horizontal
 speed cap on native contact projection or depenetration. Downhill gravity/contact
 projection can produce more horizontal travel than the configured walk speed.
+The large-world rendering candidate adds static support policy for an idle,
+already-grounded Character on a walkable floor: project the tick's gravity load
+onto the observed floor normal before calling the ordinary native mover. This
+retains contact load without repeatedly requesting downhill tangent travel.
+It does not lock position, commit preview results or change native capsule
+semantics. Moving input, positive jump velocity, airborne and unwalkable support
+retain world-down gravity. Actual final native floor facts still decide Grounded;
+losing support resumes falling. The candidate tests five-second idle displacement
+on flat and both grade directions plus steep/support-loss/jump cases at
+30/60/120 Hz; execution results must be supplied by its campaign ledger. The
+offline shipped policy is changed here; DefaultNetworkLocomotion remains a
+separate policy and is not qualified by these tests. Native moving-support
+identity/velocity transport remains absent; this is not platform-carry behavior.
 The policy does not clamp the final Character transform or add a predictive
 capsule query to every moving tick. See the scoped evidence and remaining
 qualification gaps in `devdocs/Validation/WorldScalability/LocomotionLowStep.md`

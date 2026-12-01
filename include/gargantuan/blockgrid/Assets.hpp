@@ -20,6 +20,9 @@ namespace gargantuan {
 			std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
 			std::shared_ptr<const PhysicsTriangleMesh> QueryMesh;
 			bool FullyOpaque{true};
+			// Derived from pinned material/image pixels, not an authored occlusion
+			// override. False means a face may have holes and must retain its back.
+			std::array<bool,6> FullPixelCoverage{};
 			std::size_t RetainedBytes{};
 		};
 		// Empty Pins requests trusted current project revisions. Nonempty Pins must match the entire closure.

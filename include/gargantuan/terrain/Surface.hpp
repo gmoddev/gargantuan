@@ -5,8 +5,10 @@
 #include "gargantuan/terrain/Types.hpp"
 
 #include <cstdint>
+#include <array>
 #include <span>
 #include <stop_token>
+#include <memory>
 #include <vector>
 
 namespace gargantuan::terrain {
@@ -32,13 +34,46 @@ namespace gargantuan::terrain {
 		std::span<const Sample> Samples;
 		std::uint32_t CellsX{}, CellsY{}, CellsZ{};
 		double Spacing{1.0};
+		bool CaptureMaterials{};
 	};
 
+	struct SurfaceMaterialField {
+		// Immutable derived representation. Palette indices include exact air IDs;
+		// larger identity sets use Direct without truncation.
+		std::vector<MaterialId> Palette;
+		std::vector<std::uint8_t> Indices;
+		std::vector<MaterialId> Direct;
+		[[nodiscard]] std::size_t Size()const{return Direct.empty()?Indices.size():Direct.size();}
+		[[nodiscard]] MaterialId Get(std::size_t Index)const{return Direct.empty()?Palette[Indices[Index]]:Direct[Index];}
+		[[nodiscard]] bool IsValid()const{
+			if(!Direct.empty())return Palette.empty()&&Indices.empty();
+			if(Palette.size()>256||Indices.empty()!=Palette.empty())return false;
+			for(const auto Index:Indices)if(Index>=Palette.size())return false;
+			return true;
+		}
+	};
+	[[nodiscard]] inline std::size_t GetSharedSurfaceMaterialFieldBytes(const SurfaceMaterialField &Field){
+		return sizeof(Field)+Field.Palette.capacity()*sizeof(MaterialId)+Field.Indices.capacity()+Field.Direct.capacity()*sizeof(MaterialId);
+	}
 	struct SurfaceMesh {
 		std::vector<SurfaceVertex> Vertices;
 		std::vector<std::uint32_t> Indices;
 		double Spacing{1.0};
+		// Optional immutable visual-only halo, X-fast over [-1, Cells+1].
+		// Air is material zero. Density, collision and durable samples are unchanged.
+		std::vector<MaterialId> MaterialField;
+		std::array<std::uint32_t, 3> MaterialExtent{};
+		std::shared_ptr<const SurfaceMaterialField> SharedMaterialField;
 	};
+	[[nodiscard]] inline std::size_t GetSurfaceMaterialFieldSize(const SurfaceMesh &Mesh){return Mesh.SharedMaterialField?Mesh.SharedMaterialField->Size():Mesh.MaterialField.size();}
+	[[nodiscard]] inline MaterialId GetSurfaceMaterial(const SurfaceMesh &Mesh,std::size_t Index){return Mesh.SharedMaterialField?Mesh.SharedMaterialField->Get(Index):Mesh.MaterialField[Index];}
+	[[nodiscard]] inline std::size_t GetSurfaceMaterialFieldBytes(const SurfaceMesh &Mesh){return Mesh.MaterialField.capacity()*sizeof(MaterialId)+(Mesh.SharedMaterialField?GetSharedSurfaceMaterialFieldBytes(*Mesh.SharedMaterialField):0);}
+	[[nodiscard]] inline bool AreSurfaceMaterialFieldsEqual(const SurfaceMesh &A,const SurfaceMesh &B){
+		if(A.MaterialExtent!=B.MaterialExtent||GetSurfaceMaterialFieldSize(A)!=GetSurfaceMaterialFieldSize(B))return false;
+		if(A.SharedMaterialField==B.SharedMaterialField&&A.MaterialField==B.MaterialField)return true;
+		for(std::size_t I=0;I<GetSurfaceMaterialFieldSize(A);++I)if(GetSurfaceMaterial(A,I)!=GetSurfaceMaterial(B,I))return false;
+		return true;
+	}
 
 	struct SurfaceLimits {
 		std::uint32_t MaxCells{32 * 32 * 32};
@@ -54,6 +89,9 @@ namespace gargantuan::terrain {
 		AllocationFailure,
 		Degenerate,
 	};
+	// Derived visual meshes only. Canonical extraction remains mutable/unchanged.
+	// Success releases duplicate legacy storage; failure preserves the source.
+	[[nodiscard]] SurfaceStatus CompactSurfaceMaterialField(SurfaceMesh &Mesh);
 
 	// Owns cells with minima in [0, Cells). All outputs are in chunk-local world units.
 	// Success replaces Output, including with an empty mesh. Failure preserves Output.

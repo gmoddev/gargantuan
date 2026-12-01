@@ -11,6 +11,9 @@
 #include "gargantuan/classes/ReflectionProbe.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/classes/Script.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -18,6 +21,8 @@
 #include "../terrain/PhysicsStage.hpp"
 #include "../terrain/TerrainMutation.hpp"
 #include "../terrain/TerrainRuntime.hpp"
+#include "../terrain/SourceResidency.hpp"
+#include "../terrain/ThroughputTrace.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
 
@@ -39,6 +44,66 @@
 #include <vector>
 
 namespace gargantuan {
+	int WorldRoot::ConfigureVisuals(lua_State *L, Instance *Object) {
+		auto &Owner = *static_cast<WorldRoot *>(Object);
+		const auto Engine = ScriptEngine::Get(L);
+		const auto &Security = GetCurrentScriptSecurityContext();
+		const auto Issuer = std::dynamic_pointer_cast<Script>(ObjectRegistry::Get().Lookup(Security.IssuingScript));
+		if (GetCurrentExecutionDomain() != ExecutionDomain::Main || !Engine || Engine->IsStopping() ||
+			Engine->Mode != RuntimeMode::Offline || !Engine->DataModel || Owner.GetDataModel() != Engine->DataModel ||
+			Owner.GetDestroyed() || Owner.IsDestroying() || Security.Domain != ScriptExecutionDomain::Server ||
+			!Security.HasCapability(ScriptCapability::MutateDataModel) || !Issuer ||
+			!Issuer->IsCurrentExecution(Security.ExecutionGeneration) ||
+			SpatialRegion::FindAttachedWorld(*Issuer) != Engine->DataModel)
+			throw std::runtime_error("[World:Visuals] An authoritative offline server Script execution is required");
+		if (!lua_istable(L, 2)) throw std::invalid_argument("[World:Visuals] Expected a bounded options table");
+		WorldVisualPolicy Policy;
+		std::size_t Count = 0;
+		lua_pushnil(L);
+		while (lua_next(L, 2)) {
+			if (++Count > 14 || lua_type(L, -2) != LUA_TSTRING)
+				throw std::invalid_argument("[World:Visuals] Unknown options field");
+			std::size_t Size = 0;
+			const auto *Text = lua_tolstring(L, -2, &Size);
+			const std::string_view Name(Text, Size);
+			auto Boolean = [&](bool &Value) {
+				if (!lua_isboolean(L, -1)) throw std::invalid_argument("[World:Visuals] Expected boolean option");
+				Value = lua_toboolean(L, -1);
+			};
+			auto Number = [&]() {
+				if (lua_type(L, -1) != LUA_TNUMBER || !std::isfinite(lua_tonumber(L, -1)))
+					throw std::invalid_argument("[World:Visuals] Expected finite numerical option");
+				return lua_tonumber(L, -1);
+			};
+			if (Name == "Enabled") Boolean(Policy.Enabled);
+			else if (Name == "TerrainLod") Boolean(Policy.TerrainLod);
+			else if (Name == "BlockGridLod") Boolean(Policy.BlockGridLod);
+			else if (Name == "MaterialBlending") Boolean(Policy.MaterialBlending);
+			else if (Name == "HierarchicalTerrain") Boolean(Policy.HierarchicalTerrain);
+			else if (Name == "BlockGridLodErrorPixels") Policy.BlockGridLodErrorPixels = Number();
+			else if (Name == "MaximumDistance") Policy.MaximumDistance = Number();
+			else if (Name == "DetailedDistance") Policy.DetailedDistance = Number();
+			else if (Name == "LodEnterDistance") Policy.LodEnterDistance = static_cast<float>(Number());
+			else if (Name == "LodExitDistance") Policy.LodExitDistance = static_cast<float>(Number());
+			else if (Name == "ResidentGeometryBudget" || Name == "PreparedGeometryBudget" ||
+				Name == "TerrainResidentGeometryBudget" || Name == "TerrainPreparedGeometryBudget") {
+				const auto Value = Number();
+				const auto Maximum = (Name == "ResidentGeometryBudget" || Name == "TerrainResidentGeometryBudget" ? 256.0 : 32.0) * 1024.0 * 1024.0;
+				if (Value < 0 || Value > Maximum || std::floor(Value) != Value)
+					throw std::invalid_argument("[World:Visuals] Expected bounded whole byte count");
+				if (Name == "ResidentGeometryBudget") Policy.ResidentGeometryBudget = static_cast<std::size_t>(Value);
+				else if (Name == "PreparedGeometryBudget") Policy.PreparedGeometryBudget = static_cast<std::size_t>(Value);
+				else if (Name == "TerrainResidentGeometryBudget") Policy.TerrainResidentGeometryBudget = static_cast<std::size_t>(Value);
+				else Policy.TerrainPreparedGeometryBudget = static_cast<std::size_t>(Value);
+			} else throw std::invalid_argument("[World:Visuals] Unknown options field");
+			lua_pop(L, 1);
+		}
+		MutationGateway Gateway;
+		const auto Result = Gateway.Apply(ConfigureWorldVisualsCommand{Owner.GetObjectId(), Owner.GetReplicationScopeId(), Policy});
+		if (!Result.Succeeded()) throw std::runtime_error(Result.Message);
+		return 0;
+	}
+
 	struct WorldRoot::TerrainTickets {
 		struct Record {
 			std::uint64_t Ticket{};
@@ -1011,6 +1076,7 @@ namespace gargantuan {
 		while (BlockGridState && !BlockGridState->Members.empty())
 			RemoveBlockGrid(BlockGridState->Members.begin()->second.Grid);
 		BlockGridState.reset();
+		TerrainSourceValue.reset();
 		TerrainRuntimeValue.reset();
 		TerrainEditTickets.reset();
 		Deformables.Shutdown();
@@ -1137,6 +1203,7 @@ namespace gargantuan {
 
 	void WorldRoot::AdmitSpatialMember(const std::shared_ptr<Instance> &Instance) {
 			AddBlockGrid(Instance);
+		if(const auto Grid=std::dynamic_pointer_cast<BlockGrid>(Instance);Grid&&Grid->HasVisualSource())NoteLogicalVisualSource();
 		if (auto Part = std::dynamic_pointer_cast<BasePart>(Instance)) {
 			if (TrackedParts.contains(Part->GetObjectId())) return;
 			TrackPart(Part);
@@ -1197,23 +1264,29 @@ namespace gargantuan {
 		Child->SetParent(shared_from_this());
 	}
 
-	void WorldRoot::RestoreTerrainField(std::unique_ptr<terrain::Field> Restored) {
+	void WorldRoot::RestoreTerrainField(std::unique_ptr<terrain::Field> Restored, std::shared_ptr<terrain::RegionSource> Source) {
 		AssertAuthoritativeMutation("RestoreTerrainField");
 		const auto Child = GetOwnedTerrain();
 		if (!Restored || !Child || !Child->Field || TerrainRestored || TerrainRuntimeValue ||
 			Child->Field->GetRevision() != 0 || GetDestroyed() || IsDestroying())
 			throw std::runtime_error("[Terrain:Persistence] The world cannot admit a terrain field");
+		if (Source && Source->GetDefinition().Grid != Restored->GetGrid())
+			throw std::invalid_argument("[Terrain:Source] Restored source and Field lattices differ");
 		if (const auto Realm=GetDataModel()) if (const auto Guard=Realm->GetSpatialTransferProtection(); Guard && !Guard->AllowsResource(*Child))
 			throw std::runtime_error("[Terrain:Restore] Collision is reserved for an active transfer");
 		Child->Field = std::move(Restored);
+		Child->Source = std::move(Source);
 		TerrainRestored = true;
 	}
 
 	void WorldRoot::InitializeTerrainRuntime(RuntimeMode Mode, bool AdmitNetworkTerrain, bool ExperimentalVisualDensity,
 		std::shared_ptr<const terrain::TerrainMaterialPalette> Palette) {
 		if (TerrainRuntimeValue || ShuttingDownPhysics || !IsSpatiallyAvailable()) return;
+		TerrainMode = Mode;
 		auto Owner = GetOwnedTerrain();
 		if (!Owner || !Owner->Field) return;
+		if (Owner->Source && Mode != RuntimeMode::Offline)
+			throw std::runtime_error("[Terrain:Source] Source-backed network admission is not supported by this foundation");
 		const bool Materialized = Owner->Field->GetStats().MaterializedPages != 0;
 		if (Mode == RuntimeMode::NetworkClient && !AdmitNetworkTerrain) {
 			if (Materialized)
@@ -1226,7 +1299,8 @@ namespace gargantuan {
 		const bool AllowReplicaReplacement = Mode == RuntimeMode::NetworkClient && AdmitNetworkTerrain;
 		auto Tickets = AllowEdits ? std::make_unique<TerrainTickets>() : nullptr;
 		auto Runtime = terrain::TerrainRuntime::Start(*Owner->Field, Owner->GetObjectId(), Physics, AllowEdits,
-			AllowReplicaReplacement, ExperimentalVisualDensity, std::move(Palette));
+            AllowReplicaReplacement, ExperimentalVisualDensity, std::move(Palette),
+            GetVisualPolicy() && GetVisualPolicy()->Enabled && GetVisualPolicy()->MaterialBlending);
 		if (!Runtime)
 			throw std::runtime_error("[Terrain:Startup] Restore residency failed: " +
 				std::string(terrain::GetEditStatusName(Runtime.error())));
@@ -1235,9 +1309,38 @@ namespace gargantuan {
 		TerrainReplicaCoverageRequired = AllowReplicaReplacement;
 	}
 
-	void WorldRoot::UpdateTerrainVisualDensity(const RenderCameraInput &Camera, std::uint32_t Width, std::uint32_t Height) {
-		if (HasTerrainRuntime()) TerrainRuntimeValue->UpdateVisualDensity(Camera, Width, Height);
+    std::string WorldRoot::ApplyVisualPolicy(const WorldVisualPolicy &Policy) {
+        if (!Policy.IsValid()) return "Visual policy exceeds supported bounds";
+        if (VisualPolicyRevision == std::numeric_limits<std::uint64_t>::max()) return "Visual policy revision exhausted";
+        if (HasTerrainRuntime() && !TerrainRuntimeValue->CanConfigureMaterialBlending(Policy.Enabled && Policy.MaterialBlending))
+            return "Material blending can change only before Terrain work or geometry admission";
+        try {
+            auto Prepared = std::make_unique<const WorldVisualPolicy>(Policy);
+            const auto NextRevision = VisualPolicyRevision + 1;
+            if (HasTerrainRuntime() && !TerrainRuntimeValue->ConfigureVisuals(Prepared.get(), NextRevision))
+                return "Visual policy could not prepare a coherent Terrain publication";
+            VisualPolicy = std::move(Prepared); VisualPolicyRevision = NextRevision;
+            return {};
+        } catch (const std::bad_alloc &) { return "Visual policy allocation unavailable"; }
+    }
+
+    void WorldRoot::UpdateTerrainVisualDensity(const RenderCameraInput &Camera, std::uint32_t Width, std::uint32_t Height) {
+        if(HasLogicalVisualSourceParticipants)ForEachBlockGrid([&](const BlockGrid &Grid){Grid.UpdateVisualSourceDemand(Camera,Width,Height);});
+        if (!HasTerrainRuntime()) return;
+        if (!TerrainRuntimeValue->ConfigureVisuals(GetVisualPolicy(), GetVisualPolicyRevision())) return;
+        if (TerrainSourceValue) TerrainSourceValue->UpdateVisualDemand(Camera, Width, Height, GetVisualPolicy(), GetVisualPolicyRevision());
+        TerrainRuntimeValue->UpdateVisualDensity(Camera, Width, Height);
 	}
+    bool WorldRoot::QueueSourceVisualWork(std::function<void()> Work){
+        AssertAuthoritativeMutation("[World:VisualPreparation]");
+        if(!TerrainRuntimeValue||!Work||HasPendingPhysicalSourceWork())return false;
+        TerrainRuntimeValue->QueueSourceRead(std::move(Work));return true;
+    }
+    bool WorldRoot::HasPendingPhysicalSourceWork()const {
+        if(TerrainRuntimeValue&&TerrainRuntimeValue->NeedsPoll())return true;
+        if(TerrainSourceValue){const auto I=TerrainSourceValue->GetInfo();return I.Requested||I.Generating||I.Loading||I.Admitting||I.Retiring;}
+        return false;
+    }
 
 	bool WorldRoot::InstallTerrainReplica(std::unique_ptr<terrain::Field> Field,
 		std::vector<terrain::ChunkPublicationCandidate> Chunks, std::uint64_t Publication, bool BindDatasetSpacing) {
@@ -1255,6 +1358,7 @@ namespace gargantuan {
 	void WorldRoot::InvalidateTerrainReplica() noexcept {
 		if (!TerrainReplicaCoverageRequired) return;
 		TerrainMotionAdmission.reset();
+		TerrainSourceValue.reset();
 		TerrainRuntimeValue.reset();
 		if (const auto Owner = GetOwnedTerrain()) Owner->RetireField();
 	}
@@ -1273,7 +1377,10 @@ namespace gargantuan {
 			const auto Grid = BlockGridState->Members.begin()->second.Grid;
 			RemoveBlockGrid(Grid);
 		}
+		TerrainSourceValue.reset();
 		TerrainRuntimeValue.reset();
+		if (const auto Owner = GetOwnedTerrain(); Owner && Owner->Source)
+			Owner->Field = std::make_unique<terrain::Field>(Owner->Source->GetDefinition().Grid);
 		TerrainEditTickets.reset();
 		TerrainTicketBase = LastTerrainTicket;
 	}
@@ -1290,8 +1397,18 @@ namespace gargantuan {
 			return std::unexpected(terrain::EditStatus::Unavailable);
 		if (const auto Realm=GetDataModel()) if (const auto Guard=Realm->GetSpatialTransferProtection(); Guard && !Guard->AllowsResource(Owner))
 			return std::unexpected(terrain::EditStatus::Unavailable);
-		if (Edit.ExpectedRevision && *Edit.ExpectedRevision != Owner.GetField().GetRevision())
+		if (Edit.ExpectedRevision && *Edit.ExpectedRevision != Owner.GetContentRevision())
 			return std::unexpected(terrain::EditStatus::Stale);
+		if (Owner.Source) {
+			const auto Bounds = terrain::GetTerrainEditBounds(Owner.GetField().GetGrid(), Edit.Request);
+			if (!Bounds) return std::unexpected(terrain::EditStatus::InvalidInput);
+			const float Spacing = static_cast<float>(Owner.GetField().GetGrid().GetSpacing());
+			if (!HasTerrainQueryCoverage(glm::vec3(Bounds->Min.X, Bounds->Min.Y, Bounds->Min.Z) * Spacing,
+				glm::vec3(Bounds->MaxExclusive.X - 1, Bounds->MaxExclusive.Y - 1, Bounds->MaxExclusive.Z - 1) * Spacing, {}))
+				return std::unexpected(terrain::EditStatus::Unavailable);
+			if (!TerrainSourceValue || !TerrainSourceValue->TrackEdit(*Bounds))
+				return std::unexpected(terrain::EditStatus::Unavailable);
+		}
 		if (LastTerrainTicket == std::numeric_limits<std::uint64_t>::max()) return std::unexpected(terrain::EditStatus::LimitExceeded);
 		auto Ticket = TerrainRuntimeValue->Submit(Edit.Request, Edit.ExpectedRevision);
 		if (Ticket) {
@@ -1317,14 +1434,16 @@ namespace gargantuan {
 		const auto &Completion = *Receipt.Completion;
 		return TerrainTicketInfo{terrain::GetEditStatusName(Completion.Status),
 			Completion.Status == terrain::EditStatus::Committed
-				? std::optional(Completion.CommittedRevision) : std::nullopt,
+				? std::optional(Completion.ContentRevision.value_or(Completion.CommittedRevision)) : std::nullopt,
 			terrain::GetEditStatusDiagnostic(Completion.Status), terrain::GetEditResourceName(Completion.Status)};
 	}
 
-	void WorldRoot::PollTerrainWork() {
+	void WorldRoot::PollTerrainWork(bool DiscoverDemand) {
+		terrain::trace::Scope Trace("TerrainPollOpportunity", 0, 0, 0, 0, 0, DiscoverDemand);
 		if (!TerrainRuntimeValue || !TerrainEditTickets) return;
 		if (const auto Realm=GetDataModel()) if (const auto Guard=Realm->GetSpatialTransferProtection(); Guard && Guard->Reservations.HoldsDomain(GetObjectId())) return;
 		const auto *TerrainPhysics = GetTerrainPhysics();
+		if (DiscoverDemand) UpdateTerrainSourceDemand();
 		if (!TerrainRuntimeValue->NeedsPoll() && (TerrainPhysics->IsHealthy() || TerrainEditTickets->ProviderFailureLogged))
 			return;
 		if (const auto Realm = GetDataModel()) {
@@ -1333,6 +1452,7 @@ namespace gargantuan {
 		}
 		auto &Records = TerrainEditTickets->Records;
 		for (auto &Completion : TerrainRuntimeValue->Poll()) {
+			if (TerrainSourceValue && TerrainSourceValue->Consume(Completion)) continue;
 			Completion.Ticket += TerrainTicketBase;
 			auto &Record = Records[Completion.Ticket % Records.size()];
 			if (Record.Ticket == Completion.Ticket) Record.Completion = Completion;
@@ -1346,17 +1466,34 @@ namespace gargantuan {
 	std::shared_ptr<const terrain::RenderState> WorldRoot::GetTerrainRenderState() const noexcept {
 		return HasTerrainRuntime() ? TerrainRuntimeValue->CaptureRender() : nullptr;
 	}
+    terrain::SourceVisualInfo WorldRoot::GetTerrainVisualInfo() const {
+        auto Info = TerrainSourceValue ? TerrainSourceValue->GetInfo().Visual : terrain::SourceVisualInfo{};
+        Info.Configured = GetVisualPolicy() && GetVisualPolicy()->Enabled && GetVisualPolicy()->TerrainLod;
+        return Info;
+    }
 
 	PhysicsKinematicMotionResult WorldRoot::ResolveKinematicMotion(const PhysicsKinematicMotionRequest &Request) {
 		if (!IsSpatiallyAvailable()) return {.Status = PhysicsOperationStatus::InvalidDescription,
 			.Message = "[Spatial:Motion] The destination domain is detached"};
+		const glm::vec3 Extents(Request.Radius, Request.Height * .5f, Request.Radius);
+		if (!HasTerrainQueryCoverage(Request.Position, Request.Position + Request.Translation, Extents))
+			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Source] Required source collision is unavailable"};
 		const auto *TerrainPhysics = GetTerrainPhysics();
 		if (TerrainPhysics && (TerrainPhysics->IsStaging() || !TerrainPhysics->IsHealthy()))
 			return {.Status = PhysicsOperationStatus::BackendFailure, .Message = "[Terrain:Query] Terrain collision is unavailable"};
 		ApplyPendingPhysicsChanges();
 		if (!SyncBlockGridCollision())
 			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[BlockGrid:Motion] Collision is unavailable"};
-		return Physics.MoveKinematicCapsule(Request);
+		auto Checked = Request;
+		const auto Previous = Request.IsCenterCovered;
+		if (TerrainSourceValue || TerrainReplicaCoverageRequired || !TerrainMotionAdmission.expired())
+			Checked.IsCenterCovered = [this, Previous, Extents](glm::vec3 Position) {
+				return HasTerrainQueryCoverage(Position, Position, Extents) && (!Previous || Previous(Position));
+			};
+		auto Result = Physics.MoveKinematicCapsule(Checked);
+		if (Result.Succeeded() && !HasTerrainQueryCoverage(Result.Position, Result.Position, Extents))
+			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Source] Solver destination is unavailable"};
+		return Result;
 	}
 
 	PhysicsOperationResult
@@ -1460,6 +1597,8 @@ namespace gargantuan {
 	}
 
 	bool WorldRoot::HasTerrainQueryCoverage(glm::vec3 Origin, glm::vec3 Destination, glm::vec3 Extents) const {
+		if (!HasTerrainSourceCoverage(
+			{glm::min(Origin, Destination) - Extents, glm::max(Origin, Destination) + Extents})) return false;
 		const auto Admission = TerrainMotionAdmission.lock();
 		if (!Admission) return !TerrainReplicaCoverageRequired;
 		return HasTerrainRuntime() && (*Admission)({}, Origin, Extents) && (*Admission)({}, Destination, Extents);
@@ -1708,6 +1847,7 @@ namespace gargantuan {
 		if (SpatialDemandScheduled) (void)PumpSpatialCollision(SpatialResidencyClock::now());
 		const auto *TerrainPhysics = GetTerrainPhysics();
 		if (TerrainPhysics && (TerrainPhysics->IsStaging() || !TerrainPhysics->IsHealthy())) return;
+		if (!IsTerrainSimulationCovered()) return;
 
 		struct StepGuard {
 			bool &Active;
@@ -1716,6 +1856,13 @@ namespace gargantuan {
 		SteppingPhysics = true;
 		const StepGuard Guard{SteppingPhysics};
 		runtime_detail::MeasureWork(runtime_detail::WorkPhase::PhysicsUpdate, [&] { ApplyPendingPhysicsChanges(); });
+		if (TerrainSourceValue) {
+			// Authored Anchored can be newer than the accepted backend body after
+			// a failed update. Confirm the native state after applying transitions;
+			// otherwise an old dynamic body could escape source coverage.
+			if (!AcceptedDynamicBodyCountKnown) ReadbackOrderedParts(true);
+			if (!AcceptedDynamicBodyCountKnown || AcceptedDynamicBodyCount != 0) return;
+		}
 		if (!SyncBlockGridCollision()) return;
 		constexpr auto MaximumAccumulatedTime = static_cast<double>(MAX_STEPS_PER_FRAME) * STEP_INTERVAL;
 		StepAccumulator = static_cast<float>(std::min(

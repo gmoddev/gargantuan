@@ -41,7 +41,7 @@ namespace gargantuan::terrain::test {
             ~Video() { SDL_Quit(); }
         };
 
-        inline std::shared_ptr<const SurfaceMesh> MakeTerrain(ChunkKey Key, bool Cave) {
+        inline std::shared_ptr<const SurfaceMesh> MakeTerrain(ChunkKey Key, bool Cave, bool ThreeMaterials = false) {
             std::vector<Sample> Samples;
             constexpr auto Extent = ChunkSide + 3;
             Samples.reserve(Extent * Extent * Extent);
@@ -55,11 +55,12 @@ namespace gargantuan::terrain::test {
                                 Z - 15.8 - .46 * std::cos(WorldX * .13)));
                         const auto Magnitude = std::clamp(std::llround(std::abs(Density) * 880), 1LL, 32767LL);
                         const auto Signed = static_cast<std::int16_t>(Density < 0 ? -Magnitude : Magnitude);
-                        const auto Material = std::sin(WorldX * .18 + Z * .22 + Y * .43) > .14 ? 1u : 2u;
+                        const auto Material = ThreeMaterials && Y < 12 + 6 * std::sin(WorldX * .08) ? 3u :
+                            (std::sin(WorldX * .18 + Z * .22 + Y * .43) > .14 ? 1u : 2u);
                         Samples.push_back({Signed, Signed < 0 ? Material : 0});
                     }
             auto Surface = std::make_shared<SurfaceMesh>();
-            Require(ExtractSurface({Samples, ChunkSide, ChunkSide, ChunkSide, 1.0}, {}, *Surface) ==
+            Require(ExtractSurface({Samples, ChunkSide, ChunkSide, ChunkSide, 1.0,ThreeMaterials}, {}, *Surface) ==
                 SurfaceStatus::Success && !Surface->Indices.empty(), "material probe MC33 fixture extraction");
             return Surface;
         }

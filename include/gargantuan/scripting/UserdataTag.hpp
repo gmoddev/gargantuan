@@ -35,5 +35,7 @@ namespace gargantuan {
 		PersistenceOperation,
 		SpatialCollisionLease,
 		SpatialTransferTicket,
+		ComputePool,
+		ComputeJob,
 	};
 }

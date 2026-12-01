@@ -962,6 +962,8 @@ namespace gargantuan::network {
 				if (!NewCommand) Command.Flags &= ~static_cast<std::uint8_t>(CharacterInputFlag::JumpRequested);
 				if (!Fresh) {
 					Command.MoveIntent = {};
+					Command.VerticalIntent = 0;
+					Command.MovementMode = 0;
 					Command.Flags = 0;
 					if (!State.InputTimedOut) {
 						State.InputTimedOut = true;
@@ -2483,7 +2485,9 @@ namespace gargantuan::network {
 		float DeltaSeconds,
 		glm::vec2 MoveIntent,
 		float FacingYawRadians,
-		bool JumpRequested
+		bool JumpRequested,
+		float VerticalIntent,
+		std::uint8_t MovementMode
 	) {
 		auto Found = Peers.find(Connection);
 		if (Found == Peers.end() || !Found->second.Control || !Found->second.NextInput.IsValid() ||
@@ -2507,6 +2511,8 @@ namespace gargantuan::network {
 			.Flags = static_cast<std::uint8_t>(
 				JumpRequested ? static_cast<std::uint8_t>(CharacterInputFlag::JumpRequested) : 0
 			),
+			.VerticalIntent = VerticalIntent,
+			.MovementMode = MovementMode,
 		};
 		if (!Command.IsValid() || !Queue(Connection, CharacterMessage(Command), Peer.Control->Channel, false))
 			return false;
