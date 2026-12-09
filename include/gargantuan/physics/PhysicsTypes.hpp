@@ -134,6 +134,12 @@ namespace gargantuan {
 		float RestLength = 1.0f;
 		float SpringFrequency = 0.0f;
 		float SpringDamping = 0.7f;
+		bool EnableServo = false;
+		// Hinge angle (radians) or slider translation (world units), in the joint frames.
+		float TargetPosition = 0.0f;
+		// Zero disables the corresponding native reaction threshold.
+		float BreakForce = 0.0f;
+		float BreakTorque = 0.0f;
 	};
 
 	struct PhysicsWorldConfig {
@@ -249,6 +255,9 @@ namespace gargantuan {
 		std::vector<PhysicsBodyMotion> Motions;
 		std::vector<PhysicsContactEvent> Contacts;
 		bool EventsTruncated = false;
+		// Sorted, unique identities retired by native threshold events this completed step.
+		std::vector<PhysicsConstraintId> BrokenConstraints;
+		bool ConstraintEventsTruncated = false;
 	};
 
 	enum class PhysicsOperationStatus : std::uint8_t {

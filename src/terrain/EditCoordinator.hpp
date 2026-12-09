@@ -113,7 +113,7 @@ namespace gargantuan::terrain {
     };
 
     [[nodiscard]] std::expected<void, EditStatus> PrepareTerrainPreviewCohorts(
-        const Field &Storage, JobSystem &Jobs, CohortPublisher &Publisher);
+        const Field &Storage, JobSystem &Jobs, CohortPublisher &Publisher, bool CaptureMaterials = false);
 
     // The caller exclusively owns the detached field throughout preparation.
     // A 3³ source neighborhood has at most 4³ contour owners.
@@ -159,16 +159,19 @@ namespace gargantuan::terrain {
 
     private:
         friend class TerrainRuntime;
+        // Main-only: the immutable full contour/read closure of every still
+        // pending job, including canceled or finished-but-uncollected work.
+        [[nodiscard]] bool HasPendingDependency(ChunkKey Key)const noexcept;
         [[nodiscard]] bool ConfigureMaterialCapture(bool Value) noexcept;
         [[nodiscard]] bool CanConfigureMaterialCapture(bool Value) const noexcept;
-        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitMaterialization(EditRequest Request);
+        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitMaterialization(EditRequest Request, bool RequireDisjoint = false);
         [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitSourceMaterialization(ChunkKey Key,
-            std::vector<SampleWrite> Writes);
+            std::vector<SampleWrite> Writes, bool RequireDisjoint = false);
         [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitLogical(EditRequest Request,
             std::optional<Revision> ExpectedRevision);
         [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitImpl(EditRequest Request,
             std::optional<Revision> ExpectedRevision, bool Semantic, std::optional<Revision> ExpectedLogical = {},
-            bool SourceLeaf = false);
+            bool SourceLeaf = false, bool RequireDisjoint = false);
         // Only used during detached runtime construction. Failure destroys the
         // owning publisher and any earlier batches admitted to it.
         [[nodiscard]] std::expected<void, EditStatus> BuildInitialResidency(CohortPublisher &Publisher);

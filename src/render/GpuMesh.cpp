@@ -7,6 +7,7 @@
 #include <format>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace gargantuan {
 	namespace {
@@ -44,14 +45,12 @@ namespace gargantuan {
 				}
 				Result.Vertices.push_back(Converted);
 			}
-			if (MeshData.Indices) Result.Indices = *MeshData.Indices;
 			return Result;
 		}
 	}
 
-	SDLGpuMesh::SDLGpuMesh(Mesh mesh, SDLRendererMetrics *MetricsValue) : Metrics(MetricsValue) {
-		this->Vertices = mesh.Vertices;
-		this->Indices = mesh.Indices;
+	SDLGpuMesh::SDLGpuMesh(Mesh mesh, SDLRendererMetrics *MetricsValue)
+		: Mesh(std::move(mesh)), Metrics(MetricsValue) {
 		constexpr auto MaximumBufferSize = std::numeric_limits<std::uint32_t>::max();
 		if (Vertices.size() > MaximumBufferSize / sizeof(Vertex) ||
 			Indices.size() > MaximumBufferSize / sizeof(std::uint32_t)) {
@@ -63,6 +62,7 @@ namespace gargantuan {
 			throw std::length_error("Combined mesh data exceeds the SDL GPU transfer buffer size limit");
 		}
 		this->VertexCount = static_cast<std::uint32_t>(Vertices.size());
+		for (const auto &Value : Vertices) NonOpaqueAlphaVertices += Value.Tint[3] != 255;
 		this->VertexBufferSize = static_cast<std::uint32_t>(VertexBytes);
 		this->IndexCount = static_cast<std::uint32_t>(Indices.size());
 		this->IndexBufferSize = static_cast<std::uint32_t>(IndexBytes);
@@ -74,10 +74,18 @@ namespace gargantuan {
 		TopologyRevision = MeshData.TopologyRevision;
 		VertexRevision = MeshData.VertexRevision;
 		TerrainBlend = MeshData.TerrainBlend;
-		if(TerrainBlend && (TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1) >
-			std::numeric_limits<std::uint32_t>::max()-std::size_t(VertexBufferSize)-IndexBufferSize)
-			throw std::length_error("[Render:TerrainMaterialField] Combined mesh transfer exceeds SDL limits");
-		if (MeshData.Indices16) {
+		ImmutableCreate.emplace(MeshData);
+		if (MeshData.Indices) {
+			constexpr auto MaximumBufferSize = std::numeric_limits<std::uint32_t>::max();
+			const auto PayloadBytes = MeshData.GetIndexBytes();
+			if (PayloadBytes > MaximumBufferSize - VertexBufferSize)
+				throw std::length_error("Combined mesh exceeds SDL transfer buffer limits");
+			// Publication indices are immutable and never patched in place. Match
+			// compact-index ownership instead of retaining an identical uint32 copy.
+			PublishedIndices32 = MeshData.Indices;
+			IndexCount = static_cast<std::uint32_t>(MeshData.GetIndexCount());
+			IndexBufferSize = static_cast<std::uint32_t>(PayloadBytes);
+		} else if (MeshData.Indices16) {
 			constexpr auto MaximumBufferSize = std::numeric_limits<std::uint32_t>::max();
 			const auto PayloadBytes = MeshData.GetIndexBytes();
 			if (PayloadBytes > MaximumBufferSize - 3)
@@ -92,8 +100,31 @@ namespace gargantuan {
 			IndexCount = static_cast<std::uint32_t>(MeshData.GetIndexCount());
 			IndexBufferSize = static_cast<std::uint32_t>(BufferBytes);
 		}
+		if(TerrainBlend && (TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1) >
+			std::numeric_limits<std::uint32_t>::max()-std::size_t(VertexBufferSize)-IndexBufferSize)
+			throw std::length_error("[Render:TerrainMaterialField] Combined mesh transfer exceeds SDL limits");
 		if (Metrics && MeshData.SkinInfluences) ++Metrics->SkinnedSourceResourceCreations;
 		if (MeshData.SkinInfluences) ImmutablePositionBounds.reset();
+	}
+
+	SDLMeshBackingAccounting SDLGpuMesh::GetBackingAccounting() const {
+		SDLMeshBackingAccounting Result{
+			.OwnedVertexBytes = Vertices.size() * sizeof(Vertex),
+			.OwnedVertexCapacityBytes = Vertices.capacity() * sizeof(Vertex),
+			.OwnedIndexBytes = Indices.size() * sizeof(std::uint32_t),
+			.OwnedIndexCapacityBytes = Indices.capacity() * sizeof(std::uint32_t),
+		};
+		if (PublishedIndices32) {
+			Result.ReferencedIndexBytes = PublishedIndices32->size() * sizeof(std::uint32_t);
+			Result.ReferencedIndexCapacityBytes = PublishedIndices32->capacity() * sizeof(std::uint32_t);
+		} else if (CompactIndices) {
+			Result.ReferencedIndexBytes = CompactIndices->size() * sizeof(std::uint16_t);
+			Result.ReferencedIndexCapacityBytes = CompactIndices->capacity() * sizeof(std::uint16_t);
+		}
+		Result.LogicalVertexBufferBytes = VertexBuffer ? VertexBufferSize : 0;
+		Result.LogicalIndexBufferBytes = IndexBuffer ? IndexBufferSize : 0;
+		Result.LogicalUploadStagingBytes = TransferBuffer ? TransferBufferSize : 0;
+		return Result;
 	}
 
 	SDL_GPUBuffer *SDLGpuMesh::CreateVertexBuffer(SDL_GPUDevice *gpu) {
@@ -144,9 +175,11 @@ namespace gargantuan {
 			throw std::runtime_error(std::format("Failed to map mesh transfer buffer: {}", SDL_GetError()));
 		}
 		std::memcpy(pointer, Vertices.data(), VertexBufferSize);
-		const auto IndexPayloadBytes = CompactIndices ? CompactIndices->size() * sizeof(std::uint16_t) : Indices.size() * sizeof(std::uint32_t);
+		const auto IndexPayloadBytes = CompactIndices ? CompactIndices->size() * sizeof(std::uint16_t) :
+			PublishedIndices32 ? PublishedIndices32->size() * sizeof(std::uint32_t) : Indices.size() * sizeof(std::uint32_t);
 		std::memcpy((uint8_t *)pointer + VertexBufferSize,
-			CompactIndices ? static_cast<const void *>(CompactIndices->data()) : static_cast<const void *>(Indices.data()), IndexPayloadBytes);
+			CompactIndices ? static_cast<const void *>(CompactIndices->data()) :
+			PublishedIndices32 ? static_cast<const void *>(PublishedIndices32->data()) : static_cast<const void *>(Indices.data()), IndexPayloadBytes);
 		if (IndexPayloadBytes < IndexBufferSize)
 			std::memset((uint8_t *)pointer + VertexBufferSize + IndexPayloadBytes, 0, IndexBufferSize - IndexPayloadBytes);
 		if(TerrainBlend) {
@@ -155,6 +188,7 @@ namespace gargantuan {
 			else *Destination=255;
 		}
 		SDL_UnmapGPUTransferBuffer(gpu, TransferBuffer);
+		TransferBufferSize = info.size;
 
 		return TransferBuffer;
 	}
@@ -164,6 +198,7 @@ namespace gargantuan {
 			SDL_ReleaseGPUTransferBuffer(gpu, TransferBuffer);
 			TransferBuffer = nullptr;
 		}
+		TransferBufferSize = 0;
 	}
 
 	void SDLGpuMesh::Upload(SDL_GPUDevice *gpu, SDL_GPUCopyPass *copyPass) {
@@ -198,6 +233,8 @@ namespace gargantuan {
 				.pixels_per_row=E.x,.rows_per_layer=E.y};
 			SDL_GPUTextureRegion Destination{.texture=MaterialFieldTexture,.w=E.x,.h=E.y,.d=E.z};
 			SDL_UploadToGPUTexture(copyPass,&Source,&Destination,false);
+			++MaterialFieldUploads;
+			MaterialFieldUploadBytes += std::uint64_t(E.x) * E.y * E.z;
 			if(Metrics) {++Metrics->UploadOperations;Metrics->UploadedBytes+=std::size_t(E.x)*E.y*E.z;}
 		}
 		if (Metrics) {
@@ -218,9 +255,14 @@ namespace gargantuan {
 		if (UpdatedVertices.size() > std::numeric_limits<std::uint32_t>::max() / sizeof(Vertex))
 			throw std::length_error("Dynamic mesh vertex update exceeds the SDL transfer limit");
 		ImmutablePositionBounds.reset();
+		// Partial updates replace the uploaded contents without replacing the
+		// original immutable backing. Never retain an obsolete full-create proof.
+		ImmutableCreate.reset();
 		for (std::size_t Index = 0; Index < UpdatedVertices.size(); ++Index) {
 			const auto &Source = UpdatedVertices[Index];
 			auto &Destination = Vertices[FirstVertex + Index];
+			NonOpaqueAlphaVertices -= Destination.Tint[3] != 255;
+			NonOpaqueAlphaVertices += Source.Tint[3] != 255;
 			Destination.Position = Source.Position;
 			Destination.Normal = Source.Normal;
 			Destination.UV = Source.TextureCoordinate;

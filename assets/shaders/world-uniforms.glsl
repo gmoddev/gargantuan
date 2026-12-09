@@ -24,5 +24,8 @@ layout(set = WORLD_UNIFORM_SET, binding = 0) uniform WorldUniforms {
     mat4 SpotShadowMatrices[8];
     vec4 SpotShadowOrigins[8];
     vec4 ProbeLighting;
+    vec4 ScreenVisibility;
+    vec4 AtmosphereParameters;
+    vec4 HeightFogParameters;
 } world;
 #endif

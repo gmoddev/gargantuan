@@ -548,6 +548,10 @@ jobs:
             qualification-contract.txt
             build-ci/CMakeFiles/CMakeConfigureLog.yaml
             build-ci/Testing/Temporary/LastTest.log
+            build-ci/sampler-test-diagnostics/**/*.json
+            build-ci/sampler-test-diagnostics/**/*.json.pending
+            build-ci/sampler-test-diagnostics/**/*.csv
+            build-ci/sampler-test-diagnostics/**/*.log
             build-ci/ctest-results.xml
             build-ci/scheduler-trace-pair.json
 

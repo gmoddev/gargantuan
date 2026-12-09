@@ -99,6 +99,14 @@ namespace gargantuan {
         Target->SourcePersistence->Activate();
         return {};
     }
+    std::string WorldRoot::ConfigureTerrainVisualSource(const Terrain&Owner,const terrain::ExteriorHeightDefinition&Configuration){
+        const auto Target=GetOwnedTerrain();
+        if(!Target||Target.get()!=&Owner||TerrainMode!=RuntimeMode::Offline||!HasTerrainRuntime()||!Target->Source||!TerrainSourceValue||
+            TerrainRuntimeValue->GetEditResourceInfo().PendingEdits||SteppingPhysics)
+            return "[Terrain:VisualSource] A live idle authoritative source Terrain is required";
+        const auto Bound=Target->Source->ConfigureExteriorHeight(Configuration);
+        return Bound?std::string{}:"[Terrain:VisualSource] Invalid, changed or over-budget exterior descriptor";
+    }
     void WorldRoot::UpdateTerrainSourceDemand() {
         if (!TerrainSourceValue) return;
         std::vector<SpatialDestinationBounds> Areas;

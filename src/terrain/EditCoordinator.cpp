@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -45,6 +46,9 @@ namespace gargantuan::terrain {
             std::optional<Revision> ExpectedLogical;
             std::stop_source Stop;
             std::vector<ChunkKey> Dependencies;
+            // Immutable admission identity for source-only shared-read overlap.
+            // Generic/semantic edits and compatibility subpackets keep null.
+            std::optional<ChunkKey> SourceWriteKey;
             std::vector<Target> Targets;
             std::expected<Cohort, EditStatus> Output{std::unexpected(EditStatus::PreparationFailed)};
             std::atomic<bool> Finished{false};
@@ -226,6 +230,15 @@ namespace gargantuan::terrain {
                 else ++J;
             }
             return false;
+        }
+
+        template<class ContainsTarget>
+        bool SharesOnlySourceReads(const PendingEdit &Earlier,std::span<const ChunkKey> Dependencies,
+            std::optional<ChunkKey> WriteKey,ContainsTarget Contains) {
+            if(!Earlier.SourceWriteKey||!WriteKey)return false;
+            if(std::ranges::binary_search(Earlier.Dependencies,*WriteKey)||
+                std::ranges::binary_search(Dependencies,*Earlier.SourceWriteKey))return false;
+            return std::ranges::none_of(Earlier.Targets,[&](const auto&T){return Contains(T.Activity.Key);});
         }
 
         std::size_t CountVisualBytes(const std::shared_ptr<const SurfaceMesh> &Mesh) noexcept {
@@ -611,11 +624,11 @@ namespace gargantuan::terrain {
     }
 
     std::expected<void, EditStatus> PrepareTerrainPreviewCohorts(
-        const Field &Storage, JobSystem &Jobs, CohortPublisher &Publisher) {
+        const Field &Storage, JobSystem &Jobs, CohortPublisher &Publisher, bool CaptureMaterials) {
         const auto Footprint = ReopenFootprint::Build(Storage);
         if (!Footprint) return std::unexpected(Footprint.error());
         return BuildInitialCohorts(Storage, Jobs, Publisher, *Footprint, false,
-            [](const ChunkPublicationCandidate &, ChunkVersion) { return std::expected<void, EditStatus>{}; });
+            [](const ChunkPublicationCandidate &, ChunkVersion) { return std::expected<void, EditStatus>{}; }, CaptureMaterials);
     }
 
     std::expected<std::vector<ChunkPublicationCandidate>, EditStatus>
@@ -657,17 +670,17 @@ namespace gargantuan::terrain {
         return SubmitImpl(std::move(Request), ExpectedRevision, true);
     }
 
-    std::expected<EditTicket, EditStatus> EditCoordinator::SubmitMaterialization(EditRequest Request) {
-        return SubmitImpl(std::move(Request), std::nullopt, false);
+    std::expected<EditTicket, EditStatus> EditCoordinator::SubmitMaterialization(EditRequest Request, bool RequireDisjoint) {
+        return SubmitImpl(std::move(Request), std::nullopt, false, {}, false, RequireDisjoint);
     }
 
     std::expected<EditTicket, EditStatus> EditCoordinator::SubmitSourceMaterialization(ChunkKey Key,
-        std::vector<SampleWrite> Writes) {
+        std::vector<SampleWrite> Writes, bool RequireDisjoint) {
         if (!IsValid(Key) || Writes.empty() || Writes.size() > ChunkSide * ChunkSide * ChunkSide ||
             !std::ranges::all_of(Writes, [Key](const SampleWrite &Write) {
                 return IsValid(Write.Point) && GetChunkKey(Write.Point) == Key;
             })) return std::unexpected(EditStatus::InvalidInput);
-        return SubmitImpl(std::move(Writes), {}, false, {}, true);
+        return SubmitImpl(std::move(Writes), {}, false, {}, true, RequireDisjoint);
     }
 
     std::expected<EditTicket, EditStatus> EditCoordinator::SubmitLogical(EditRequest Request,
@@ -676,7 +689,7 @@ namespace gargantuan::terrain {
     }
 
     std::expected<EditTicket, EditStatus> EditCoordinator::SubmitImpl(EditRequest Request,
-        std::optional<Revision> ExpectedRevision, bool Semantic, std::optional<Revision> ExpectedLogical, bool SourceLeaf) {
+        std::optional<Revision> ExpectedRevision, bool Semantic, std::optional<Revision> ExpectedLogical, bool SourceLeaf, bool RequireDisjoint) {
         G_PROFILE("Terrain::AdmitEdit");
         trace::Scope AdmissionTrace("EditAdmission", State->Next);
         if (ExpectedRevision && State->Storage.GetRevision() != *ExpectedRevision)
@@ -699,12 +712,25 @@ namespace gargantuan::terrain {
                 return std::unexpected(EditStatus::AffectedChunksExceeded);
             auto Dependencies = GetDependencies(*Keys);
             if (!Dependencies) return std::unexpected(Convert(Dependencies.error()));
+            // Native source overlap uses the SAME actual write/contour/halo
+            // closure that the immutable job will capture, never key distance.
+            // Ordinary semantic edits retain their existing ordering contract.
+            const auto *SharedMode=std::getenv("GARGANTUAN_TERRAIN_SOURCE_SHARED_READS");
+            const std::optional<ChunkKey>SourceWriteKey=SourceLeaf&&RequireDisjoint&&WriteKeys->size()==1&&SharedMode&&
+                std::string_view(SharedMode)=="Enabled"?std::optional(WriteKeys->front()):std::nullopt;
+            if (RequireDisjoint) for (const auto &Earlier : State->Pending)
+                if (Intersects(Earlier->Dependencies, *Dependencies)&&!SharesOnlySourceReads(*Earlier,*Dependencies,SourceWriteKey,
+                    [&](ChunkKey Key){return std::ranges::find(*Keys,Key)!=Keys->end();})) {
+                    trace::Event("SourcePacketDependencyDeferred", State->Next, Earlier->Number, 0, 0, 0, Dependencies->size());
+                    return std::unexpected(EditStatus::Unavailable);
+                }
             auto Base = State->Storage.Capture(*Dependencies);
             if (!Base) return std::unexpected(Convert(Base.error()));
 
             Work = std::make_shared<PendingEdit>(State->Next, ExpectedRevision);
             Work->ExpectedLogical = ExpectedLogical;
             Work->Semantic = Semantic;
+            Work->SourceWriteKey = SourceWriteKey;
             Work->Dependencies = std::move(*Dependencies);
             Work->Targets.reserve(Keys->size());
             for (const auto Key : *Keys) {
@@ -759,7 +785,8 @@ namespace gargantuan::terrain {
         while (At != State->Pending.end()) {
             auto &Job = **At;
             const bool Blocked = std::any_of(State->Pending.begin(), At, [&](const auto &Earlier) {
-                return Intersects(Earlier->Dependencies, Job.Dependencies);
+                return Intersects(Earlier->Dependencies, Job.Dependencies)&&!SharesOnlySourceReads(*Earlier,Job.Dependencies,Job.SourceWriteKey,
+                    [&](ChunkKey Key){return std::ranges::any_of(Job.Targets,[&](const auto&T){return T.Activity.Key==Key;});});
             });
             if (!Job.Finished.load(std::memory_order_acquire) || Blocked) {
                 ++At;
@@ -819,6 +846,11 @@ namespace gargantuan::terrain {
     }
 
     std::size_t EditCoordinator::GetPendingCount() const noexcept { return State->Pending.size(); }
+    bool EditCoordinator::HasPendingDependency(ChunkKey Key)const noexcept{
+        // SubmitImpl publishes this sorted immutable vector before admission
+        // returns. Never filter Stop/Finished: Poll alone retires the fence.
+        return std::ranges::any_of(State->Pending,[&](const auto&Job){return std::ranges::binary_search(Job->Dependencies,Key);});
+    }
     std::size_t EditCoordinator::GetActiveCount() const noexcept { return State->Active.GetCount(); }
 
     EditCoordinator::ResourceInfo EditCoordinator::GetResourceInfo() const noexcept {

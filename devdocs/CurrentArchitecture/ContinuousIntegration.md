@@ -14,6 +14,30 @@ related_adrs: []
 
 ## Supported CI configuration
 
+Shipped core and SDL diagnostics use the CMake runtime source-path mapping:
+MSVC maps the exact source/build roots with `/pathmap`, and Clang/GCC use
+`-ffile-prefix-map`. Source-relative file names and line numbers remain available;
+private checkout and build paths must not enter packaged runtime files. The
+whole-package privacy scanner remains mandatory, including traced builds.
+The Linux Clang sanitizer source launcher also requires SDL precompiled headers
+to be disabled: their generated absolute includes bypass relative input mapping
+in sanitizer metadata. This exception retains actual address/undefined
+instrumentation and the whole-package scan.
+
+The traced Terrain source-status CTest is registered only with
+`GARGANTUAN_WORK_TRACE=ON`. Its dedicated CMake process owns a fresh retained
+trace, an immediate start and a bounded 131072-entry buffer, and requires the
+native success marker and a nonempty zero-drop header. A trace-disabled build
+does not qualify this diagnostic control.
+
+Local builds without `GARGANTUAN_WITH_GNS` retain the transport-neutral
+`TestAuthenticatedAdmission` fixture and its ordinary and selected-test calls.
+It uses `SimulatedNetwork` and the manual admission provider; its definition
+must remain outside socket-only preprocessor guards. The Terrain socket fixtures
+keep their GNS guards. Passing simulated admission or physics replication on a
+no-GNS build does not qualify real socket or physical GNS behavior; the existing
+GNS dependency and qualification remain separate requirements.
+
 The opt-in local `GARGANTUAN_HEADLESS_GEOMETRY_QUALIFICATION=ON` profile permits
 focused Asset 2B/Geometry 1A native tests on an existing worker without shader
 tooling. It uses the real production C++ core and test targets; it supplies no
@@ -132,6 +156,15 @@ exact upload-path XML to exist and be nonempty. The diagnostics upload remains
 `if: always()`; a green test summary without retained raw JUnit is incomplete
 qualification evidence. The small Python regression executes real CTest against
 temporary passing/failing tests and checks these workflow/output boundaries.
+
+The owned sampler fixture keeps its complete raw diagnostics locally under
+`build-ci/sampler-test-diagnostics`. Public CI uploads recursively select only
+JSON receipts, `.json.pending` publication partials, CSV samples and text logs
+from that exact root. Generated counter DLLs, scripts and raw ZIPs containing
+that executable closure are excluded; uploaded JSON indexes retain their
+original hashes and failure fields without claiming a complete raw archive.
+`tools/distribution/test_release_compliance.py` checks this restricted selection
+and rejects broader globs, path escapes and runtime payloads.
 
 The workflow deliberately supports a cold runner:
 

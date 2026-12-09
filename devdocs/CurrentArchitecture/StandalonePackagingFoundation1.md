@@ -106,7 +106,10 @@ The current Windows distribution contains:
   companion runtime family for the validated toolchain);
 - the five default player/controller/camera/ActionMap/interaction Luau modules;
 - the engine default font;
-- GUI, opaque, and shadow vertex/fragment SPIR-V shaders;
+- the complete 30-file SPIR-V renderer shader set, including GUI, opaque,
+  instancing/portable variants, shadows, sky, IBL, terrain blending,
+  atmosphere LUT generation, occlusion depth/screen passes, post processing,
+  and the separate base/effect scene resolves;
 - deterministic Gargantuan and redistributed dependency notices.
 
 SDL_image, SDL_ttf, Luau, Box3D, GLM, JSON, magic-enum, argparse, and Tracy are
@@ -115,6 +118,35 @@ but their notices remain in the package. CMake, compilers, Studio, EditorHost,
 tests, importers, Node, and source files are never runtime distribution entries.
 Optional telemetry is absent and the player remains fail-open without it. The
 Foundation 1 player does not opt into the optional GNS transport.
+
+### Composed renderer shader closure
+
+Rendering Foundation 6 staging copies all 30 compiled shader artifacts from the
+same native build as the selected Player. In addition to the earlier 18 shaders,
+this includes `atmosphere-lut.frag.spv`, `occlusion-depth.frag.spv`,
+`occlusion-depth-terrain.frag.spv`, `post-process.frag.spv`,
+`scene-resolve-base.frag.spv`, `screen-occlusion.frag.spv`,
+`terrain-blend.frag.spv`, and `terrain-blend-portable.frag.spv`. Visual Maturity
+adds the four specialized optional surface color variants:
+`surface-opaque.frag.spv`, `surface-opaque-portable.frag.spv`,
+`surface-terrain-blend.frag.spv`, and `surface-terrain-blend-portable.frag.spv`.
+Their pipelines are created lazily only for eligible opted-in draws. Base and
+depth variants avoid the optional mapping work.
+
+Both runtime-distribution admission and package admission require every shader
+under its `Shader` category, even when the authored scene disables an optional
+effect. These are shipped code resources; optional effects still create no GPU
+passes or targets when disabled. The distributed Player uses this same explicit
+shader allowlist. No wildcard paths, arbitrary shader admission, public API,
+C++ ABI, scene serialization, package format, or manifest field is introduced.
+
+This corrects an incomplete distribution closure without changing
+`RuntimeCompatibility: 1`. Earlier 18- or 26-shader distributions/packages are
+incomplete for this composed runtime and are rejected by the updated tooling;
+restage and rebuild them with matching binaries and shaders. This does not
+retroactively change an older self-contained Player's own validation rules.
+Do not combine a newer Player with older shader binaries: the shader binding
+and uniform layouts remain an internal build-matched renderer contract.
 
 ## Directory package
 
@@ -353,7 +385,8 @@ exact saved and unsaved revisions, concurrent authoring after capture, relocatio
 arbitrary working directory, source-free catalog, optional telemetry absence,
 package replacement/refusal, cancellation/failure injection at every phase,
 path traversal/absolute/case/duplicate/version/count/string/path bounds, modified
-project/asset content, missing shaders, stale/failed/missing assets, and isolated
+project/asset content, missing or undeclared required shaders, wrong shader
+category, exact staged-to-package shader bytes, stale/failed/missing assets, and isolated
 per-ProjectId user data.
 
 The FirstCompleteGame subprocess smoke builds with the CLI, validates its

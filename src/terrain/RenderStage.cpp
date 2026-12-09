@@ -27,7 +27,10 @@ namespace gargantuan::terrain {
     namespace {
         constexpr auto MaximumRenderStateBytes = RenderStage::MaximumBytes;
         constexpr std::size_t MaximumVisualPreparations = 4;
-        constexpr std::size_t MaximumVisualPreparationReservation = 256 * 1024 * 1024;
+        // Conservative old snapshot + selected converted headroom + captured
+        // preparation allowance. Aggregate across all optional owners; this
+        // is not permission to exceed any world's selected resource shares.
+        constexpr std::size_t MaximumVisualPreparationReservation = 768 * 1024 * 1024;
         // Only immutable hierarchy conversion permits use this process-local
         // ledger. It is not a global renderer/GPU residency budget.
         struct VisualPreparationLedger {
@@ -231,6 +234,9 @@ namespace gargantuan::terrain {
             const auto Mesh = AllocateIdentity(Previous);
             if (!Mesh) return std::unexpected(EditStatus::LimitExceeded);
             const auto &Surface = *Candidate.Visual;
+            if(!IsTerrainMaterialFieldMode(Surface.MaterialMode)||
+                (IsSurfaceMaterialField(Surface.MaterialMode)&&(Mode!=TerrainMaterialRenderMode::BlendedPbr||!BlendPalette)))
+                return std::unexpected(EditStatus::InvalidInput);
             if (Surface.Indices.empty() || Surface.Indices.size() % 3 != 0 || Surface.Vertices.empty())
                 return std::unexpected(EditStatus::InvalidInput);
             const bool SourceFits16 = std::ranges::all_of(Surface.Indices, [](auto Index) { return Index <= 65535; });
@@ -494,8 +500,10 @@ namespace gargantuan::terrain {
                 }
                 if (Next->AdmissionBytes > Limit || Next->VisualVariantBytes > Limit - Next->AdmissionBytes)
                     return Fail(EditStatus::RenderBytesExceeded);
-                if (OtherChunks > MaximumRenderTerrainChunks || Next->Chunks.size() + Next->VisualTiles.size() > MaximumRenderTerrainChunks - OtherChunks)
+                if (OtherChunks > MaximumRenderTerrainChunks || Next->Chunks.size() + Next->VisualTiles.size() > MaximumRenderTerrainChunks - OtherChunks) {
+                    trace::Event("DetachedVisualTileCountDenied",0,OtherChunks,Next->Chunks.size(),Next->VisualTiles.size(),Prepared,MaximumRenderTerrainChunks);
                     return Fail(EditStatus::RenderChunksExceeded);
+                }
                 Next->Draws = MakeDraws(Next->Chunks, &Next->VisualTiles);
                 if (Stopped()) return Fail(EditStatus::Canceled);
                 Output = std::move(Next); Status = EditStatus::Committed;
@@ -565,7 +573,7 @@ namespace gargantuan::terrain {
         AssertAuthoritativeMutation("[Terrain:ReserveVisualTiles]");
         if (!State->Alive || State->Pending || !State->ActiveVisualPreparation.expired()) return std::unexpected(EditStatus::Unavailable);
         if (!State->Owner.IsValid() || !Grid.IsValid() || Tiles.size() > MaximumRenderTerrainChunks ||
-            Limit > MaximumVisualTileBytes || OtherChunks > MaximumRenderTerrainChunks || MaximumPreparationBytes > MaximumBytes)
+            Limit > MaximumVisualTileBytes || OtherChunks > MaximumRenderTerrainChunks || MaximumPreparationBytes > MaximumVisualPreparationBytes)
             return std::unexpected(EditStatus::InvalidInput);
         try {
             std::optional<VisualTileKey> Previous;
@@ -580,26 +588,49 @@ namespace gargantuan::terrain {
             const auto OldMetadataBytes=SnapshotMetadataBytes(State->Current);
             if (OldBytes > MaximumVisualTileBytes) return std::unexpected(EditStatus::RenderBytesExceeded);
             const auto Headroom = OldBytes < Limit ? Limit - OldBytes : 0;
-            const auto IncrementalLimit = MaximumPreparationBytes + Headroom;
+            auto IncrementalLimit = MaximumPreparationBytes + Headroom;
             const auto Count = (State->Current ? State->Current->Chunks.size() + State->Current->VisualTiles.size() : 0) + Tiles.size();
             // Old immutable payload remains resident; copying its maps/draws is
             // additional metadata. Every input is retained through finalization.
             const auto Metadata = sizeof(VisualPreparation) + sizeof(VisualPreparationLease) + sizeof(RenderState) +
                 sizeof(RenderTerrainDraws) + Tiles.size() * sizeof(VisualTilePublicationCandidate) +
                 Count * (sizeof(RenderChunk) + sizeof(RenderObjectCreate) + sizeof(VisualTileKey) + 4 * sizeof(void *)) + 4096;
-            if (Metadata > IncrementalLimit || Input.Bytes() > IncrementalLimit - Metadata)
+            const auto*Elastic=std::getenv("GARGANTUAN_TERRAIN_ELASTIC_PREPARATION");
+            std::size_t Borrow{};
+            if(Elastic&&std::string_view(Elastic)=="Enabled"&&MaximumPreparationBytes==MaximumVisualPreparationBytes&&
+                Input.Bytes()>=64u*1024u*1024u){
+                // A bounded request threshold, not a claim about final output
+                // size. Borrow only for a large retained-input cohort in the
+                // explicit maximum preparation profile. The full requested
+                // permit must fit the existing process ledger below; occupied
+                // capacity returns Unavailable, never an unaccounted partial
+                // allowance or a deterministic local-capacity verdict. Input
+                // being below half the local envelope does not prove that its
+                // converted output plus decode/converter prefix will fit.
+                const auto Base=OldBytes+OldMetadataBytes+IncrementalLimit;
+                if(Base<MaximumVisualPreparationReservation){Borrow=std::min<std::size_t>(128u*1024u*1024u,MaximumVisualPreparationReservation-Base);
+                    IncrementalLimit+=Borrow;}
+            }
+            if (Metadata > IncrementalLimit || Input.Bytes() > IncrementalLimit - Metadata) {
+                trace::Event("DetachedVisualTileReservationLocalDenied",0,Input.Bytes(),OldBytes,Metadata,Headroom,IncrementalLimit);
                 return std::unexpected(EditStatus::CohortGeometryBytesExceeded);
+            }
             auto Lease = std::make_shared<VisualPreparationLease>(); Lease->Ledger = GetVisualPreparationLedger();
             Lease->Bytes = OldBytes + OldMetadataBytes + IncrementalLimit;
-            if(Lease->Bytes>MaximumVisualPreparationReservation)
+            if(Lease->Bytes>MaximumVisualPreparationReservation) {
+                trace::Event("DetachedVisualTileReservationIntrinsicDenied",0,Input.Bytes(),OldBytes,OldMetadataBytes,Lease->Bytes,MaximumVisualPreparationReservation);
                 return std::unexpected(EditStatus::CohortGeometryBytesExceeded);
+            }
             {
                 std::scoped_lock Lock(Lease->Ledger->Mutex);
                 if (Lease->Ledger->Count >= MaximumVisualPreparations || Lease->Bytes >
-                    MaximumVisualPreparationReservation - Lease->Ledger->Bytes)
+                    MaximumVisualPreparationReservation - Lease->Ledger->Bytes) {
+                    trace::Event("DetachedVisualTileReservationOccupied",0,Input.Bytes(),Lease->Ledger->Bytes,Lease->Ledger->Count,Lease->Bytes,MaximumVisualPreparationReservation);
                     return std::unexpected(EditStatus::Unavailable);
+                }
                 ++Lease->Ledger->Count; Lease->Ledger->Bytes += Lease->Bytes; Lease->Held = true;
             }
+            if(Borrow)trace::Event("DetachedVisualTileElasticBorrow",Borrow,IncrementalLimit,OldBytes,Input.Bytes(),Metadata,Lease->Bytes);
             auto Result = std::make_shared<VisualPreparation>();
             Result->Lease = std::move(Lease); Result->Owner = State; Result->Object = State->Owner;
             if (!State->VisualLifetime) State->VisualLifetime = std::make_shared<std::atomic<bool>>(true);
@@ -665,7 +696,7 @@ namespace gargantuan::terrain {
     std::expected<std::shared_ptr<PublicationPreparation>,EditStatus> RenderStage::ReservePreparation(GridSpec Grid,
         std::span<const ChunkPublicationCandidate> Chunks) {
         if(!State->Alive || State->Pending) return std::unexpected(EditStatus::Unavailable);
-        if(!Grid.IsValid() || Chunks.size()>MaximumRenderTerrainChunks) return std::unexpected(EditStatus::InvalidInput);
+        if(!Grid.IsValid() || Chunks.size()>MaximumPhysicalChunks) return std::unexpected(EditStatus::InvalidInput);
         if(State->Mode!=TerrainMaterialRenderMode::BlendedPbr || !State->BlendPalette) return std::shared_ptr<PublicationPreparation>{};
         if(Chunks.size()>EditCoordinator::MaximumSourceCohortChunks) return std::shared_ptr<PublicationPreparation>{};
         try {
@@ -728,7 +759,7 @@ namespace gargantuan::terrain {
         G_PROFILE("Terrain::StageRender");
         if (State->Pending) return std::unexpected(EditStatus::Unavailable);
         if ((!State->Owner.IsValid() && !State->UnboundPreview) || !Grid.IsValid() ||
-            Chunks.size() > MaximumRenderTerrainChunks || Changes.size() > 2 * MaximumVisualVariants)
+            Chunks.size() > MaximumPhysicalChunks || Changes.size() > 2 * MaximumVisualVariants)
             return std::unexpected(EditStatus::InvalidInput);
         try {
             const auto Prepared=Value ? std::dynamic_pointer_cast<Preparation>(Value) : nullptr;
@@ -789,7 +820,8 @@ namespace gargantuan::terrain {
                     Candidate->VisualVariants.erase(Variant);
                 }
             }
-            if (OtherChunkCount > MaximumRenderTerrainChunks || Candidate->Chunks.size()+Candidate->VisualTiles.size() > MaximumRenderTerrainChunks - OtherChunkCount)
+            if (Candidate->Chunks.size() > MaximumPhysicalChunks || OtherChunkCount > MaximumRenderTerrainChunks ||
+                Candidate->Chunks.size()+Candidate->VisualTiles.size() > MaximumRenderTerrainChunks - OtherChunkCount)
                 return std::unexpected(EditStatus::RenderChunksExceeded);
 
             bool DrawsChanged = !Chunks.empty();
@@ -880,7 +912,7 @@ namespace gargantuan::terrain {
         try {
             const bool Packed=std::ranges::any_of(Tiles,[](const auto&T){return bool(T.PackedVisual);});
             const bool Bounded=MaximumPreparationBytes!=std::numeric_limits<std::size_t>::max();
-            if(Bounded&&MaximumPreparationBytes>MaximumBytes)return std::unexpected(EditStatus::InvalidInput);
+            if(Bounded&&MaximumPreparationBytes>MaximumVisualPreparationBytes)return std::unexpected(EditStatus::InvalidInput);
             if(Packed&&!Bounded)return std::unexpected(EditStatus::InvalidInput);
             // New converted resources can occupy genuinely unused resident
             // space. Replaced old resources remain alive until atomic install;
@@ -965,13 +997,21 @@ namespace gargantuan::terrain {
         }catch(const std::bad_alloc&){return std::unexpected(EditStatus::LimitExceeded);}
     }
 
-    std::expected<TerrainRenderPreview, EditStatus> TerrainRenderPreview::Prepare(const Field &Storage) {
+    std::expected<TerrainRenderPreview, EditStatus> TerrainRenderPreview::Prepare(const Field &Storage,
+        std::shared_ptr<const TerrainMaterialPalette> Palette, bool CaptureMaterials) {
         TerrainRenderPreview Preview;
         if (Storage.GetStats().MaterializedPages == 0) return Preview;
         try {
             JobSystem Jobs(2, JobSystem::StartPolicy::OnFirstSubmission);
             RenderStage Stage;
-            if (auto Ready = PrepareTerrainPreviewCohorts(Storage, Jobs, Stage); !Ready)
+            // The explicit capture intent selects both the existing blended
+            // conversion and its halo material samples before any cohorts.
+            Stage.State->Palette = std::move(Palette);
+            Stage.State->Mode = CaptureMaterials ? TerrainMaterialRenderMode::BlendedPbr :
+                Stage.State->Palette && Stage.State->Palette->HasTexturedBindings()
+                    ? TerrainMaterialRenderMode::PrimitivePbr : TerrainMaterialRenderMode::Tint;
+            if (CaptureMaterials && Stage.State->Palette) Stage.State->BlendPalette = Stage.State->Palette->CaptureBlendPalette();
+            if (auto Ready = PrepareTerrainPreviewCohorts(Storage, Jobs, Stage, CaptureMaterials); !Ready)
                 return std::unexpected(Ready.error());
             Preview.State = std::move(Stage.State->Current);
             if (Preview.State && Preview.State->Draws) {

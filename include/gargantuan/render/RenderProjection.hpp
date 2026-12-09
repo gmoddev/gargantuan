@@ -7,9 +7,11 @@
 
 #include "gargantuan/render/RenderSnapshot.hpp"
 #include "gargantuan/render/RenderPublication.hpp"
+#include "gargantuan/render/RenderVisibility.hpp"
 
 #include <cstddef>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace gargantuan {
 	struct RenderProjectedObject {
@@ -28,6 +30,14 @@ namespace gargantuan {
 		const RenderAnimationPoseUpdate *Pose = nullptr;
 		// Null denotes a primitive; its bounds remain pass-local.
 		const RenderBounds *MeshBounds = nullptr;
+	};
+	struct RenderVisibilityCandidate {
+		std::size_t Ordinal{};
+		RenderProjectedTraversal Traversal;
+	};
+	struct RenderVisibilityQuery {
+		std::vector<RenderVisibilityCandidate> Candidates;
+		RenderVisibilityStatistics Statistics;
 	};
 
 	struct RenderProjectionChanges {
@@ -69,6 +79,11 @@ namespace gargantuan {
 
 	class RenderProjection final {
 	  public:
+		RenderProjection() = default;
+		RenderProjection(const RenderProjection &Other);
+		RenderProjection &operator=(const RenderProjection &Other);
+		RenderProjection(RenderProjection &&Other) noexcept;
+		RenderProjection &operator=(RenderProjection &&Other) noexcept;
 		[[nodiscard]] RenderProjectionChanges Apply(const RenderSnapshot &Snapshot);
 		[[nodiscard]] RenderProjectionChanges Apply(const RenderPublication &Publication);
 		void ApplyViewportScene(const RenderViewportScene &Scene, const RenderProjection &Resources);
@@ -85,6 +100,22 @@ namespace gargantuan {
 		[[nodiscard]] std::size_t GetSize() const { return Entries.size(); }
 		[[nodiscard]] std::size_t GetMeshCount() const { return Meshes.size(); }
 		[[nodiscard]] std::size_t GetTextureCount() const { return Textures.size(); }
+		[[nodiscard]] std::pair<std::uint64_t, std::uint64_t> GetMeshRevisions(RenderMeshIdentity Mesh) const {
+			const auto At = Meshes.find(Mesh);
+			return At == Meshes.end() ? std::pair<std::uint64_t, std::uint64_t>{} :
+				std::pair{At->second.TopologyRevision, At->second.VertexRevision};
+		}
+		[[nodiscard]] std::uint64_t GetTextureRevision(RenderTextureIdentity Texture) const {
+			const auto At = Textures.find(Texture);
+			return At == Textures.end() ? 0 : At->second.Revision;
+		}
+		[[nodiscard]] std::shared_ptr<const RenderTerrainBlend> GetMeshTerrainBlend(RenderMeshIdentity Mesh) const {
+			const auto At = Meshes.find(Mesh);
+			return At == Meshes.end() ? nullptr : At->second.TerrainBlend;
+		}
+		[[nodiscard]] std::shared_ptr<const RenderPreparedTextureViews> GetTexturePreparedViews(RenderTextureIdentity Texture) const {
+			const auto At=Textures.find(Texture); return At==Textures.end()?nullptr:At->second.PreparedViews;
+		}
 		[[nodiscard]] RenderPublicationId GetLastPublicationId() const { return LastPublicationId; }
 		[[nodiscard]] bool AreVisualAttachmentsComplete() const { return VisualAttachmentsComplete; }
 		[[nodiscard]] const RenderFrameState &GetFrame() const { return Frame; }
@@ -103,6 +134,18 @@ namespace gargantuan {
 		[[nodiscard]] const RenderLogicalBlockGridCoverage &GetLogicalBlockGridCoverage()const{return LogicalCoverage;}
 		// Mirrors GetObjects() iteration exactly until a structural publication changes it.
 		[[nodiscard]] const std::vector<RenderProjectedTraversal> &GetCompactTraversal() const;
+		// Cumulative completed rebuilds for renderer preparation diagnostics.
+		[[nodiscard]] std::uint64_t GetCompactTraversalRebuilds() const { return CompactTraversalRebuilds; }
+		// True returns conservative candidates in exact GetObjects() order. False
+		// requires the unchanged linear path; it never means an empty visible set.
+		// Owner-thread only: lazy preparation and scratch are not concurrent queries.
+		[[nodiscard]] bool QueryVisibility(const RenderClipPlanes &Planes, RenderVisibilityQuery &Query,
+			RenderVisibilityMode Mode = RenderVisibilityMode::Automatic) const;
+		[[nodiscard]] bool QueryVisibility(const RenderBroadClipPlanes &Planes, RenderVisibilityQuery &Query,
+			RenderVisibilityMode Mode = RenderVisibilityMode::Automatic) const;
+		// Resolves only an already prepared current index, without allocation.
+		[[nodiscard]] std::optional<RenderVisibilityCandidate> GetIndexedVisibilityCandidate(ObjectId Object) const;
+		[[nodiscard]] RenderVisibilityStatistics GetVisibilityStatistics() const;
 		[[nodiscard]] RenderSceneEnvelopeResult GetSceneEnvelope() const;
 		[[nodiscard]] RenderSnapshotPtr BuildCompatibilitySnapshot() const;
 
@@ -129,6 +172,7 @@ namespace gargantuan {
 			std::uint32_t Width = 0;
 			std::uint32_t Height = 0;
 			RenderTextureFormat Format = RenderTextureFormat::Rgba8Unorm;
+			std::shared_ptr<const RenderPreparedTextureViews> PreparedViews;
 		};
 		std::unordered_map<RenderTextureIdentity, TextureEntry, RenderTextureIdentityHash> Textures;
 		std::unordered_map<ObjectId, RenderAnimationPoseUpdate> AnimationPoses;
@@ -138,6 +182,22 @@ namespace gargantuan {
 		std::vector<ObjectId> TouchedPoseScratch;
 		mutable std::vector<RenderProjectedTraversal> CompactTraversal;
 		mutable bool CompactTraversalValid = false;
+		mutable std::uint64_t CompactTraversalRebuilds = 0;
+		bool EntriesReservationCurrent = false;
+		mutable RenderVisibilityIndex VisibilityIndex;
+		mutable std::unordered_map<RenderMeshIdentity, std::unordered_set<ObjectId>, RenderMeshIdentityHash> VisibilityMeshUsers;
+		mutable std::vector<RenderVisibilityIdentity> VisibilityIdentities;
+		// One eligibility byte per update, allocated only after indexed discovery.
+		mutable std::vector<std::uint8_t> VisibilityTranslationUpdates;
+		mutable std::uint64_t VisibilityTranslationPreparationNanoseconds = 0;
+		mutable bool VisibilityIndexReady = false;
+		mutable bool VisibilityOrderDirty = true;
+		mutable std::uint64_t VisibilityMaintenanceNanoseconds = 0, VisibilityMaintenanceFailures = 0;
+		mutable std::uint64_t VisibilityReverseCapacityBytes = 0;
+		mutable bool VisibilityMemoryDirty = true;
+		void UpdateVisibility(const RenderPublication &Publication);
+		void ResetVisibility() const noexcept;
+		void UpdateVisibilityObject(ObjectId Object) const;
 		mutable std::optional<RenderSceneEnvelope> SceneEnvelope;
 		mutable bool SceneEnvelopeValid = false;
 		std::uint8_t SceneEnvelopeQuietFrames = 0;

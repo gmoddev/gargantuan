@@ -64,12 +64,26 @@ namespace gargantuan {
 		void SetViewportPresentationCheckpointForTesting(std::function<void(std::string_view)> Checkpoint) {
 			ViewportPresentationCheckpointForTesting = std::move(Checkpoint);
 		}
+		void SetViewportEditImageLimitForTesting(std::uint32_t Limit);
 		void SetViewportCaptureForTesting(
 			std::function<EditorViewportCaptureView(RenderPublicationPtr)> Capture,
 			std::function<void(RenderPublicationPtr)> Apply = {}
 		) {
 			ViewportCaptureForTesting = std::move(Capture);
 			ViewportApplyForTesting = std::move(Apply);
+		}
+		void SetViewportAsyncForTesting(
+			std::function<std::optional<EditorViewportPresentationTicket>(RenderPublicationPtr)> Submit,
+			std::function<std::optional<EditorViewportPresentationFrame>()> Complete,
+			std::function<void()> Cancel,
+			std::function<void(RenderPublicationPtr)> Apply = {},
+			std::function<EditorViewportPresentationReadiness()> Readiness = {}
+		) {
+			ViewportSubmitForTesting = std::move(Submit);
+			ViewportCompleteForTesting = std::move(Complete);
+			ViewportCancelForTesting = std::move(Cancel);
+			ViewportApplyForTesting = std::move(Apply);
+			ViewportReadinessForTesting = std::move(Readiness);
 		}
 
 	  private:
@@ -94,6 +108,10 @@ namespace gargantuan {
 		std::function<void(std::string_view)> ViewportPresentationCheckpointForTesting;
 		std::function<EditorViewportCaptureView(RenderPublicationPtr)> ViewportCaptureForTesting;
 		std::function<void(RenderPublicationPtr)> ViewportApplyForTesting;
+		std::function<std::optional<EditorViewportPresentationTicket>(RenderPublicationPtr)> ViewportSubmitForTesting;
+		std::function<std::optional<EditorViewportPresentationFrame>()> ViewportCompleteForTesting;
+		std::function<void()> ViewportCancelForTesting;
+		std::function<EditorViewportPresentationReadiness()> ViewportReadinessForTesting;
 		std::optional<ChangeCursor> Cursor;
 		std::array<std::optional<ChangeCursor>, EditorHostMaximumTeamAuthors> TeamCursors{};
 		MutationGateway Mutations;
@@ -111,6 +129,8 @@ namespace gargantuan {
 		std::shared_ptr<const terrain::RenderState> DefaultViewportTerrain;
 		RenderProjection ViewportProjection;
 		std::unique_ptr<EditorViewportRenderer> ViewportRenderer;
+		PlayerGraphicsSettings ViewportEffectsSettings;
+		std::optional<PlayerGraphicsSettings> ViewportGraphicsSettings;
 		std::unique_ptr<SharedFrameRing> ViewportFrameRing;
 		std::unique_ptr<LatestFrameMailbox> ViewportLatestFrameMailbox;
 		std::uint32_t ViewportWidth = 0;
@@ -121,6 +141,8 @@ namespace gargantuan {
 			std::uint64_t Activation = 0, WorldRevision = 0;
 		};
 		EditViewportSource LastEditViewportSource;
+		struct PendingViewportFrame;
+		std::array<std::unique_ptr<PendingViewportFrame>, EditorViewportPresentationSlots> PendingViewportFrames;
 		struct PresentedEditFrame {
 			std::uint64_t Sequence = 0, Generation = 0, CameraRevision = 0;
 			EditViewportSource Source;
@@ -143,6 +165,8 @@ namespace gargantuan {
 		std::string ViewportLastFailure;
 		std::string ViewportMostRecentFailure;
 		bool ViewportPresentationActive = false;
+		bool ViewportNativeResyncRequested = false;
+		std::uint32_t ViewportEditImageLimit = 1;
 		std::chrono::steady_clock::time_point NextViewportFrame{};
 		std::chrono::steady_clock::time_point NextPlayStep{};
 		std::chrono::microseconds ViewportFrameInterval{6944};
@@ -154,7 +178,7 @@ namespace gargantuan {
 		std::uint64_t NextPackageJobId = 1;
 
 		void AdvanceViewportGeneration();
-		void RetirePresentedEditFrames();
+		void RetirePresentedEditFrames(bool CancelImages = true);
 		bool HasNodeDevelopmentPersistence() const;
 		bool MatchesNodeDevelopmentProject(const std::optional<Project> &Candidate) const;
 		void ResetAuthoringCursors();
@@ -166,6 +190,8 @@ namespace gargantuan {
 		void RecordGuiPreviewFrame(std::uint64_t FrameNumber);
 		void EnsureViewportRenderer();
 		void ConsumePlayRenderPublications(EditorViewportRenderer *Renderer);
+		void CompleteViewportPresentation();
+		void PublishViewportPresentation(const EditorViewportCaptureView &Capture, const PendingViewportFrame &Pending);
 		void PumpTerrainAuthoring();
 		void PumpPlaySession();
 		void PumpViewportPresentation();

@@ -1,14 +1,63 @@
 // Copyright (c) 2026 Team Fireworks
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/render/ApplicationDisplay.hpp"
+#include "gargantuan/render/PlayerEffectsQuality.hpp"
 #include <glm/ext/matrix_clip_space.hpp>
 #include <iostream>
 #include <stdexcept>
+#include <string_view>
 
 namespace { void Require(bool Value, const char *Message) { if (!Value) throw std::runtime_error(Message); } }
 int main() {
 	using namespace gargantuan;
 	try {
+		const auto DefaultEffects = GetPlayerEffectsQuality({});
+		Require(!DefaultEffects.SurfaceVariation && DefaultEffects.MaskMipmaps,
+			"surface variation defaults Off and foliage preserves authored sampler policy");
+		PlayerGraphicsSettings SurfaceSettings;
+		SurfaceSettings.SurfaceVariation = "High";
+		for (const auto &Preset : {"Off", "Low", "Medium", "High", "Ultra", "Custom"}) {
+			SurfaceSettings.RenderQuality = Preset;
+			Require(GetPlayerEffectsQuality(SurfaceSettings).SurfaceVariation ==
+				(std::string_view(Preset) == "High" || std::string_view(Preset) == "Ultra" || std::string_view(Preset) == "Custom"),
+				"two-phase surface work obeys the overall quality ceiling");
+		}
+		SurfaceSettings.SurfaceVariation = "Off"; SurfaceSettings.FoliageFiltering = "Off";
+		const auto SurfaceOff = GetPlayerEffectsQuality(SurfaceSettings);
+		Require(!SurfaceOff.SurfaceVariation && !SurfaceOff.MaskMipmaps && SurfaceOff.Reflections,
+			"independent surface opt-outs do not disable unrelated effects");
+		const auto LowEffects = GetPlayerEffectsQuality({.RenderQuality = "Low"});
+		const auto UltraEffects = GetPlayerEffectsQuality({.RenderQuality = "Ultra"});
+		Require(DefaultEffects.Bloom && DefaultEffects.BloomLevels == 5 && DefaultEffects.OcclusionSamples == 8,
+			"default quality must preserve authored effects with bounded high budgets");
+		Require(LowEffects.BloomLevels < DefaultEffects.BloomLevels && !LowEffects.AmbientOcclusion && !LowEffects.ContactShadows &&
+			LowEffects.AtmosphereSamples < DefaultEffects.AtmosphereSamples, "low preset must reduce computational work");
+		Require(UltraEffects.OcclusionSamples > DefaultEffects.OcclusionSamples && UltraEffects.OcclusionResolutionDivisor == 1,
+			"ultra must select actual sampling and resolution costs");
+		const auto OffEffects = GetPlayerEffectsQuality({.RenderQuality = "Off"});
+		Require(!OffEffects.Bloom && !OffEffects.AmbientOcclusion && !OffEffects.Atmosphere && !OffEffects.ContactShadows &&
+			!OffEffects.Reflections && !OffEffects.AutoExposure, "off must bypass all optional effects");
+		PlayerGraphicsSettings CustomEffects;
+		CustomEffects.RenderQuality = "Custom"; CustomEffects.BloomQuality = "Off";
+		CustomEffects.AmbientOcclusionQuality = "Ultra"; CustomEffects.ReflectionQuality = "Off";
+		const auto Custom = GetPlayerEffectsQuality(CustomEffects);
+		Require(!Custom.Bloom && Custom.AmbientOcclusion && Custom.OcclusionSamples == 16 && !Custom.Reflections,
+			"custom independent overrides must compose");
+		CustomEffects.AmbientOcclusionQuality = "Off"; CustomEffects.ContactShadowQuality = "Ultra";
+		const auto Contacts = GetPlayerEffectsQuality(CustomEffects);
+		Require(!Contacts.AmbientOcclusion && Contacts.ContactShadows && Contacts.ContactShadowSamples == 16 && Contacts.ContactShadowResolutionDivisor == 1,
+			"contact-only quality must change actual shared sample/resolution work");
+		PlayerGraphicsSettings ContactMedium;
+		ContactMedium.ContactShadowQuality = "Medium";
+		RenderOcclusionSettings ContactOnly;
+		ContactOnly.ContactShadowsEnabled = true;
+		const auto ContactBudget = GetRenderOcclusionQuality(ContactOnly, GetPlayerEffectsQuality(ContactMedium), true);
+		Require(ContactBudget.Samples == 4 && ContactBudget.ResolutionDivisor == 2,
+			"inactive authored AO must not raise contact-only sampling cost");
+		ContactOnly.Enabled = true;
+		Require(GetRenderOcclusionQuality(ContactOnly, GetPlayerEffectsQuality(ContactMedium), true).Samples == 8,
+			"active AO and contacts must share the higher executing budget");
+		Require(!GetPlayerEffectsQuality({.Fog = "Off"}).HeightFog, "local fog off must suppress height fog too");
 		auto World = std::make_shared<RenderPublication>(); World->Id = 1; World->FullResync = true;
 		World->Frame.ViewportWidth = 800; World->Frame.ViewportHeight = 600;
 		auto &Camera = World->Frame.Camera;

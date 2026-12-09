@@ -13,8 +13,10 @@ namespace {
 		unsigned Applies = 0;
 		bool Antialiasing = false;
 		bool RenderDistance = false;
+		bool RenderingEffects = false;
+		bool RenderQuality = false;
 		std::string EffectiveAntialiasing = "Off";
-		gargantuan::PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const override { return {.Available = true, .VSync = true, .RenderDistance = RenderDistance, .Antialiasing = Antialiasing}; }
+		gargantuan::PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const override { return {.Available = true, .VSync = true, .RenderDistance = RenderDistance, .RenderQuality = RenderQuality, .Antialiasing = Antialiasing, .RenderingEffects = RenderingEffects}; }
 		std::string GetEffectivePlayerAntialiasing() const override { return EffectiveAntialiasing; }
 		gargantuan::PlayerDisplaySettings GetPlayerDisplaySettings() const override { return Effective; }
 		std::string ApplyPlayerDisplaySettings(const gargantuan::PlayerDisplaySettings &Value) override {
@@ -46,6 +48,35 @@ int main() {
 		Settings.FrameRateLimit = 144;
 		Settings.MasterVolume = 0.5;
 		Require(Runtime.Apply(Settings).empty() && Backend.Applies == 0, "audio/cap edits must not recreate the swapchain");
+		Settings.BloomQuality = "Off";
+		Require(Runtime.Apply(Settings) == "UnsupportedSetting" && Backend.Applies == 0, "effect capability denial precedes display mutation");
+		auto Surface = Runtime.GetSettings();
+		Require(Surface.SurfaceVariation == "Off" && Surface.FoliageFiltering == "Authored",
+			"new surface controls preserve the existing default appearance");
+		Surface.SurfaceVariation = "High";
+		Require(Runtime.Apply(Surface) == "UnsupportedSetting", "surface variation requires the existing rendering-effects capability");
+		Surface.SurfaceVariation = "Off"; Surface.FoliageFiltering = "Off";
+		Require(Runtime.Apply(Surface) == "UnsupportedSetting", "foliage override requires the existing rendering-effects capability");
+		Backend.RenderingEffects = true;
+		Require(Runtime.Apply(Settings).empty() && Runtime.GetSettings().BloomQuality == "Off", "independent local effect override retained");
+		Settings.SurfaceVariation = "High"; Settings.FoliageFiltering = "Off";
+		Require(Runtime.Apply(Settings).empty() && Runtime.GetSettings().SurfaceVariation == "High" &&
+			Runtime.GetSettings().FoliageFiltering == "Off", "surface settings round-trip independently without a display transition");
+		auto InvalidSurface = Settings; InvalidSurface.SurfaceVariation = "Medium";
+		Require(Runtime.Apply(InvalidSurface) == "InvalidEffectQuality" &&
+			static_cast<const PlayerGraphicsSettings &>(Runtime.GetSettings()) == static_cast<const PlayerGraphicsSettings &>(Settings),
+			"unknown surface quality rejects atomically");
+		InvalidSurface = Settings; InvalidSurface.FoliageFiltering = "High";
+		Require(Runtime.Apply(InvalidSurface) == "InvalidEffectQuality" &&
+			static_cast<const PlayerGraphicsSettings &>(Runtime.GetSettings()) == static_cast<const PlayerGraphicsSettings &>(Settings),
+			"unknown foliage policy rejects atomically");
+		Backend.RenderQuality = true;
+		Settings.RenderQuality = "Low";
+		Require(!Backend.GetPlayerSettingsCapabilities().ShadowQuality && Runtime.Apply(Settings).empty() &&
+			Runtime.GetSettings().RenderQuality == "Low", "effect presets must remain usable without shadow-array support");
+		Settings.AmbientOcclusionQuality = "Arbitrary";
+		Require(Runtime.Apply(Settings) == "InvalidEffectQuality" && Runtime.GetSettings().AmbientOcclusionQuality == "Authored", "invalid effect quality rejects atomically");
+		Settings = Runtime.GetSettings();
 		Settings.PresentationMode = "Immediate";
 		Require(Runtime.Apply(Settings) == "UnsupportedPresentationMode", "unsupported presentation must be explicit");
 		Require(Runtime.GetSettings().PresentationMode == "VSync" && Runtime.GetSettings().FrameRateLimit == 144, "failed application preserves accepted configuration");
@@ -74,6 +105,10 @@ int main() {
 		Settings.Fog="Authored";
 		Settings.Antialiasing = "Temporal";
 		Require(Runtime.Apply(Settings) == "InvalidAntialiasing", "unknown AA must reject rather than silently select a mode");
+		Require(IsValidPlayerAntialiasing("Off") && IsValidPlayerAntialiasing("FXAA") && !IsValidPlayerAntialiasing("Temporal") &&
+			IsValidPlayerShadowQuality("Authored") && IsValidPlayerShadowQuality("Off") && IsValidPlayerShadowQuality("Low") &&
+			IsValidPlayerShadowQuality("Medium") && IsValidPlayerShadowQuality("High") && !IsValidPlayerShadowQuality("Ultra"),
+			"shared capture/player predicates preserve the existing exact closed value sets");
 		Settings.Antialiasing = "FXAA"; Settings.Width += 1;
 		Require(Runtime.Apply(Settings) == "UnsupportedSetting" && Backend.Applies == Applies,
 			"unsupported AA must reject before changing display state");

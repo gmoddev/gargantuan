@@ -6,7 +6,7 @@
 
 **An experimental standalone game engine built around Luau, Instances, a DataModel, and server-authoritative runtime semantics.**
 
-<a href="./LICENSE.md"><img src="https://img.shields.io/github/license/gmoddev/gargantuan?style=flat-square&label=License" alt="MPL-2.0 License" /></a>
+<a href="./LICENSE.md"><img src="https://img.shields.io/github/license/Gantria/gargantuan?style=flat-square&label=License" alt="MPL-2.0 License" /></a>
 <a href="https://github.com/teamfireworks/gargantuan"><img src="https://img.shields.io/badge/Derived%20from-Team%20Fireworks%20Gargantuan-informational?style=flat-square" alt="Derived from Team Fireworks Gargantuan" /></a>
 
 </div>
@@ -107,13 +107,21 @@ and [LUI integration record](https://github.com/GantriaEngine/gargantuan-studio/
 define workflow support, source pins and UI qualification limits. Avalonia is
 a frozen historical reference.
 
-This reference targets integrated Engine main
-`b5df1e7b1b80da27158ea794626f90a8ebd8a6d2`, including Renderer Foundations 3–5
-and Runtime 6, with Studio main
-`dc960b5433b73e1d305548e0dc5a8dfc0d9cf2f3`. Their qualified scopes and limits
-remain source-bound. Read the
-[source reconciliation report](devdocs/DocumentationReconstruction/AccuracyReport.md)
-before combining independently evolving Engine, Studio and Node builds.
+Historical integration reference: Engine `b5df1e7b1b80da27158ea794626f90a8ebd8a6d2` with Studio `dc960b5433b73e1d305548e0dc5a8dfc0d9cf2f3` retains its original source-bound scopes and limits in the [source reconciliation report](devdocs/DocumentationReconstruction/AccuracyReport.md). These original identities remain historical provenance.
+
+## Current development evidence and product boundaries
+
+Development source is `3e5f4d36e6663eb1a69dc40a9971e3e8574bdb39`: four accepted implementation/tooling corrections after I1 and one documentation-only fixture-provenance clarification. Product qualification is closed at the named bounded scopes below. Private archival recovery, the local public-history review and any future publication have separate gates; no whole binary is labeled as built from this final source merely because the development/tooling source advanced.
+
+The retained Studio pairing uses Engine/EditorHost runtime source `84fce4fa6562ad8d77d2245b688af7b5b06ebb85` (I1 checkpoint `1b20509a67b85efb586da4dcc0fa99e2fdbfe6fd` supplies the corresponding documentation/test closure), Studio App `d3148d2f6446e3c39d4cd942fa3b94317be4d911`, and native LUI `d02c32984cea56a59111863cfacca48e0bc405da`. Actual semantic passes cover SceneSource, BeaconPlayStop, GUI preview, runtime-input inspection, runtime profiling and GUI package Build, at their original driver epochs. RootDebug, AssetImport, AssetPreview and CharacterComposition remain failed and unqualified in the broader frozen-product runs. GUI Build did not launch a Player; full GUI Build-and-Run lacks the supported owned userdata/profile boundary. These results establish named private creator workflows rather than broad debugger, animation or Character authoring readiness.
+
+The newer private GNS Player is a separate one-TU producer on native base `1b20509a67b85efb586da4dcc0fa99e2fdbfe6fd` with the selected `64421703f9875048046cfb1d766f8006d916b492` Player correction. It has not replaced the retained Studio kit. Its fresh fourteen-case batch passed thirteen cases and failed the complete multiplayer case at the existing owned-server image-path check. Later settings/role/timeline controls and replacement timing did not run. The failure and its output-only diagnostic remain failures, with no inferred fix, whole-suite or latency claim.
+
+The streamed Terrain/Character/script/persistence journeys and flat resident population/navigation cases are separate supported workloads. Two control, observed and competing journey repeats completed with their actual delivered-work/resource/retirement witnesses; historical compatibility separately used the exact retained old Creator producer and fresh copied reopen slots. These results establish neither one scene with all subsystem maxima nor general user-save compatibility. Observed captures are actual Play-target readbacks, but their presentation records remained Edit/inactive: no Play GPU/submission timing or causal observer-overhead claim follows. Fresh aggregate revisit is separate from durable reopen.
+
+The original `64421703f9875048046cfb1d766f8006d916b492` recipient source completed its five-target compile; that original whole receipt remains failed at its old embedded-source reader. A later read-only audit verified both unchanged 69-file stock Player/Server runtime kits and recovered the exact original source ZIP from their unchanged legal notices using the separately staged corrected reader. The final source archive preserves all covered C++/build/generator/dependency inputs through the recorded component-equivalence bridge; it was not itself compiled. Runtime-kit integrity/source recovery is separate from an assembled game package or public binary distribution.
+
+Selected Node source is `de852b2503b0a2f3d4e85e5eb9d9c33d01e86bba`; no new composed hosted adapter/image/TLS/trust/session qualification is established. Physical input/display/audio/network endpoints and production MSVC19.50+ public-binary qualification remain unqualified. No production deployment or remote repository transition occurred. The exact ClockworkWisp and ClockworkCharm project fixtures have recovered original local-generation provenance under the existing MPL terms; see their [fixture provenance](samples/CreatorCharacter/README.md). This is not a license clearance for unrelated assets. Intended organization access and separate publication approval remain prerequisites.
 
 ## Related Repositories
 

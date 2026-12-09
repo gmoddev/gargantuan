@@ -132,7 +132,8 @@ namespace gargantuan {
 				   Material.ShapeCompliance >= 0.0f && IsFinite(Material.VolumeCompliance) &&
 				   Material.VolumeCompliance >= 0.0f && IsFinite(Material.Friction) && Material.Friction >= 0.0f &&
 				   Material.Friction <= 1.0f && IsFinite(Material.Thickness) && Material.Thickness >= 0.0f &&
-				   Material.Thickness <= 10.0f;
+				   Material.Thickness <= 10.0f && IsFinite(Material.AirDrag) && Material.AirDrag >= 0.0f &&
+				   Material.AirDrag <= 10.0f;
 		}
 
 		[[nodiscard]] bool ValidCollider(const SoftBodyCollider &Collider) {
@@ -177,7 +178,7 @@ namespace gargantuan {
 				   (Left.Kind == SoftBodyKind::Cloth || Left.ResolutionZ == Right.ResolutionZ);
 		}
 
-		[[nodiscard]] bool SameDefinitionExceptAttachments(
+		[[nodiscard]] bool SameDefinitionExceptAttachmentsAndAirDrag(
 			const SoftBodyDefinition &Left,
 			const SoftBodyDefinition &Right
 		) {
@@ -495,6 +496,7 @@ namespace gargantuan {
 		struct SoftBodySimulationBatch {
 			float DeltaTime = SoftBodyStepInterval;
 			glm::vec3 Gravity{0.0f};
+			glm::vec3 WindVelocity{0.0f};
 			SoftBodyBroadphaseMode BroadphaseMode = SoftBodyBroadphaseMode::DeterministicSweep;
 			std::vector<SoftBodyCollider> Colliders;
 			std::unique_ptr<const SoftBodyBroadphase> Broadphase;
@@ -806,6 +808,34 @@ namespace gargantuan {
 			}
 		}
 
+		void ApplyAirDrag(SoftBodyRecord &Record, glm::vec3 WindVelocity, float DeltaTime) {
+			const double Drag = Record.Definition.Material.AirDrag;
+			if (Drag == 0.0 || !Record.Indices) return;
+			// Integrate each triangle's two-sided normal pressure analytically with
+			// its current geometry frozen for this step. This cannot overshoot the
+			// triangle's relative normal air velocity, unlike explicit quadratic drag.
+			const auto &Indices = *Record.Indices;
+			for (std::size_t Index = 0; Index + 2 < Indices.size(); Index += 3) {
+				auto &A = Record.Nodes[Indices[Index]];
+				auto &B = Record.Nodes[Indices[Index + 1]];
+				auto &C = Record.Nodes[Indices[Index + 2]];
+				const glm::dvec3 Cross = glm::cross(glm::dvec3(B.Position) - glm::dvec3(A.Position),
+					glm::dvec3(C.Position) - glm::dvec3(A.Position));
+				const double TwiceArea = glm::length(Cross);
+				const double InverseMassSum = A.InverseMass + B.InverseMass + C.InverseMass;
+				if (!(TwiceArea > 1e-12) || !std::isfinite(TwiceArea) || InverseMassSum == 0.0) continue;
+				const glm::dvec3 Normal = Cross / TwiceArea;
+				const glm::dvec3 MeanVelocity = (glm::dvec3(A.Velocity) + glm::dvec3(B.Velocity) +
+					glm::dvec3(C.Velocity)) / 3.0;
+				const double RelativeNormal = glm::dot(glm::dvec3(WindVelocity) - MeanVelocity, Normal);
+				const double PressureTime = Drag * TwiceArea * 0.5 * DeltaTime * std::abs(RelativeNormal);
+				const double Impulse = RelativeNormal * PressureTime / (1.0 + PressureTime * InverseMassSum / 9.0);
+				for (auto *Node : {&A, &B, &C})
+					if (Node->InverseMass > 0.0f)
+						Node->Velocity += glm::vec3(Normal * (Impulse * Node->InverseMass / 3.0));
+			}
+		}
+
 		void SolveWorkItem(SoftBodyWorkItem &Item, const SoftBodySimulationBatch &Batch) {
 			const auto WorkerStart = ProfileClock::now();
 			auto &Record = Item.Record;
@@ -824,6 +854,7 @@ namespace gargantuan {
 			}
 			for (const auto &PointImpulse : Item.PointImpulses)
 				ApplyPointImpulse(Record, PointImpulse);
+			ApplyAirDrag(Record, Batch.WindVelocity, Batch.DeltaTime);
 			for (auto &Node : Record.Nodes) {
 				if (Node.InverseMass == 0.0f) continue;
 				Node.Velocity *= Damping;
@@ -960,7 +991,8 @@ namespace gargantuan {
 					std::scoped_lock Lock(Mutex);
 					auto *Slot = FindSlot(Body);
 					if (!Slot) return InvalidId("Soft-body ID is invalid or stale");
-					if (SameDefinitionExceptAttachments(Slot->Definition, Definition)) {
+					if (!ValidMaterial(Definition.Material)) return InvalidDescription("Soft-body material is invalid");
+					if (SameDefinitionExceptAttachmentsAndAirDrag(Slot->Definition, Definition)) {
 						if (Definition.Attachments.size() > Limits.MaximumAttachments)
 							return InvalidDescription("Soft-body attachment limit exceeded");
 						std::vector<bool> Attached(Slot->VertexCount, false);
@@ -998,11 +1030,13 @@ namespace gargantuan {
 						if (Slot->Record) {
 							ApplyAttachmentNodes(*Slot->Record, Definition.Attachments, Attached);
 							Slot->Record->Definition.Attachments.swap(RecordAttachments);
+							Slot->Record->Definition.Material.AirDrag = Definition.Material.AirDrag;
 							Slot->Record->VertexRevision = PublishedState.VertexRevision;
 						} else {
 							Slot->PendingAttachmentUpdate.emplace(std::move(*Pending));
 						}
 						Slot->Definition.Attachments.swap(SlotAttachments);
+						Slot->Definition.Material.AirDrag = Definition.Material.AirDrag;
 						Slot->LastState = std::move(PublishedState);
 						++Slot->DefinitionRevision;
 						return {};
@@ -1117,7 +1151,8 @@ namespace gargantuan {
 			[[nodiscard]] SoftBodyStepResult Step(const SoftBodyStepConfig &Config) override {
 				SoftBodyStepResult Result;
 				if (!IsFinite(Config.DeltaTime) || Config.DeltaTime <= 0.0f || Config.DeltaTime > 0.25f ||
-					!IsFinite(Config.Gravity))
+					!IsFinite(Config.Gravity) || !IsFinite(Config.WindVelocity) ||
+					glm::any(glm::greaterThan(glm::abs(Config.WindVelocity), glm::vec3(1000.0f))))
 					return Result;
 				{
 					std::scoped_lock Lock(Mutex);
@@ -1141,6 +1176,7 @@ namespace gargantuan {
 					Batch = std::make_shared<SoftBodySimulationBatch>();
 					Batch->DeltaTime = Config.DeltaTime;
 					Batch->Gravity = Config.Gravity;
+					Batch->WindVelocity = Config.WindVelocity;
 					Batch->BroadphaseMode = Config.BroadphaseMode;
 					Batch->Colliders.reserve(std::min(Config.Colliders.size(), Limits.MaximumColliders));
 					for (const auto &Collider : Config.Colliders) {
@@ -1279,6 +1315,7 @@ namespace gargantuan {
 										Positions[Attachment.Vertex] = Attachment.Position;
 									ApplyAttachmentNodes(Item.Record, Pending.RecordAttachments, Pending.Attached);
 									Item.Record.Definition.Attachments.swap(Pending.RecordAttachments);
+									Item.Record.Definition.Material.AirDrag = Slot->Definition.Material.AirDrag;
 									Item.Record.VertexRevision = Slot->LastState.VertexRevision + 1;
 									auto State = Item.State;
 									State.VertexRevision = Item.Record.VertexRevision;
@@ -1291,6 +1328,7 @@ namespace gargantuan {
 									++Result.Profile.StaleResults;
 									ApplyAttachmentNodes(Item.Record, Pending.RecordAttachments, Pending.Attached);
 									Item.Record.Definition.Attachments.swap(Pending.RecordAttachments);
+									Item.Record.Definition.Material.AirDrag = Slot->Definition.Material.AirDrag;
 									Item.Record.VertexRevision = Slot->LastState.VertexRevision;
 									Slot->Record = std::move(Item.Record);
 									Slot->PendingAttachmentUpdate.reset();
@@ -1349,6 +1387,7 @@ namespace gargantuan {
 								auto &Pending = *Slot->PendingAttachmentUpdate;
 								ApplyAttachmentNodes(Item.Record, Pending.RecordAttachments, Pending.Attached);
 								Item.Record.Definition.Attachments.swap(Pending.RecordAttachments);
+								Item.Record.Definition.Material.AirDrag = Slot->Definition.Material.AirDrag;
 								Item.Record.VertexRevision = Slot->LastState.VertexRevision;
 								Slot->PendingAttachmentUpdate.reset();
 							} else if (Slot->DefinitionRevision != Item.DefinitionRevision) continue;

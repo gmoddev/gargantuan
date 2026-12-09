@@ -199,6 +199,7 @@ namespace gargantuan {
 			std::holds_alternative<ConfigureWorldVisualsCommand>(command) ||
 			std::holds_alternative<CancelTerrainEditCommand>(command) ||
 			std::holds_alternative<ConfigureTerrainSourceCommand>(command) ||
+			std::holds_alternative<ConfigureTerrainVisualSourceCommand>(command) ||
 			std::holds_alternative<CompleteTerrainSourceCommand>(command)) {
 			completion->Complete({MutationStatus::Rejected, {}, "Terrain work must enter through Main admission"});
 			return completion;
@@ -423,7 +424,7 @@ namespace gargantuan {
 						const auto Failure = Target->ApplyVisualPolicy(CommandValue.Policy);
 						return {Failure.empty() ? MutationStatus::Success : MutationStatus::Rejected, CommandValue.Object, Failure};
 					} else if constexpr (std::is_same_v<Command, SubmitTerrainEditCommand> ||
-						std::is_same_v<Command, CancelTerrainEditCommand> || std::is_same_v<Command, ConfigureTerrainSourceCommand> ||
+						std::is_same_v<Command, CancelTerrainEditCommand> || std::is_same_v<Command, ConfigureTerrainSourceCommand> ||std::is_same_v<Command,ConfigureTerrainVisualSourceCommand> ||
 						std::is_same_v<Command, CompleteTerrainSourceCommand>) {
 						const bool Gameplay = Authority.GetOrigin() == MutationCommandOrigin::LocalInternal &&
 							securityContext.Domain == ScriptExecutionDomain::Server;
@@ -456,6 +457,10 @@ namespace gargantuan {
 								? (World->TerrainSourceValue->FailRequest(Result.Token, Issuer) ? std::string{} : "Stale")
 								: World->TerrainSourceValue->Complete(Result.Token, Issuer, Result.Samples);
 							return {Failure.empty() ? MutationStatus::Success : MutationStatus::Rejected, CommandValue.Object, Failure};
+						} else if constexpr(std::is_same_v<Command,ConfigureTerrainVisualSourceCommand>){
+							if(!Gameplay||!CommandValue.Configuration)return {MutationStatus::Unauthorized,{},"[Terrain:VisualSource] Server source configuration is required"};
+							const auto Failure=World->ConfigureTerrainVisualSource(*Target,*CommandValue.Configuration);
+							return {Failure.empty()?MutationStatus::Success:MutationStatus::Rejected,CommandValue.Object,Failure};
 						} else if constexpr (std::is_same_v<Command, ConfigureTerrainSourceCommand>) {
 							if (!Gameplay || !CommandValue.Configuration)
 								return {MutationStatus::Unauthorized, {}, "[Terrain:Source] Server gameplay configuration is required"};

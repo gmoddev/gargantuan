@@ -18,7 +18,24 @@ namespace gargantuan {
 	SDLInstanceGpuCache::~SDLInstanceGpuCache() { Destroy(); }
 
 	bool SDLInstanceGpuCache::Apply(const RenderPublication &Publication) {
+		// The first incremental projection reserve can change legacy map order
+		// even for an empty delta. Later empty deltas preserve that normalized order.
+		const bool StructureChanged = Publication.FullResync || FirstDeltaPending ||
+			!Publication.Creates.empty() || !Publication.Removes.empty() ||
+			!Publication.MeshCreates.empty() || !Publication.MeshVertexUpdates.empty() || !Publication.MeshRemoves.empty() ||
+			!Publication.AnimationPoseUpdates.empty() || !Publication.AnimationPoseRemoves.empty() ||
+			Publication.BlockGridDraws || Publication.TerrainDraws;
+		const bool Changed = StructureChanged || !Publication.Updates.empty();
+		if (Changed && PreparationRevision != std::numeric_limits<std::uint64_t>::max()) ++PreparationRevision;
+		if (StructureChanged && PreparationStructureRevision != std::numeric_limits<std::uint64_t>::max())
+			++PreparationStructureRevision;
+		FirstDeltaPending = Publication.FullResync;
 		return Records.Apply(Publication);
+	}
+
+	bool SDLInstanceGpuCache::IsPreparationReusable() const {
+		return Records.IsAvailable() && PreparationRevision != std::numeric_limits<std::uint64_t>::max() &&
+			PreparationStructureRevision != std::numeric_limits<std::uint64_t>::max();
 	}
 
 	void SDLInstanceGpuCache::Destroy() {
@@ -29,6 +46,9 @@ namespace gargantuan {
 		Capacity = 0;
 		PendingUpload = false;
 		Records.Clear();
+		if (PreparationRevision != std::numeric_limits<std::uint64_t>::max()) ++PreparationRevision;
+		if (PreparationStructureRevision != std::numeric_limits<std::uint64_t>::max()) ++PreparationStructureRevision;
+		FirstDeltaPending = false;
 	}
 
 	void SDLInstanceGpuCache::Upload(SDL_GPUCommandBuffer *Commands, SDLRendererMetrics *Metrics) {

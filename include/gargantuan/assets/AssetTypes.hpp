@@ -4,6 +4,7 @@
 #pragma once
 
 #include "gargantuan/render/RenderPublication.hpp"
+#include "gargantuan/render/RenderPreparedTexture.hpp"
 
 #include <array>
 #include <atomic>
@@ -198,6 +199,31 @@ namespace gargantuan {
 		std::string Message;
 	};
 
+	struct AssetPreparedMeshLevel {
+		ImportedMesh Mesh;
+		std::shared_ptr<const std::vector<std::uint32_t>> SourceVertices;
+		float EstimatedLocalError{};
+	};
+	struct AssetPreparedMesh {
+		AssetContentId SourceContent;
+		std::uint32_t RecipeVersion=1;
+		std::vector<AssetPreparedMeshLevel> Levels;
+	};
+	struct AssetMeshLodResource {
+		RenderMeshIdentity Mesh;
+		AssetPreparedMeshLevel Value;
+	};
+	struct AssetPreparedMeshResource {
+		RenderMeshIdentity Fine;
+		std::uint64_t FineRevision{};
+		std::size_t FineIndexCount{};
+		std::shared_ptr<const std::vector<AssetMeshLodResource>> Levels;
+	};
+	struct AssetGeometryPreparationSnapshot {
+		std::uint64_t Revision{};
+		std::vector<AssetPreparedMeshResource> Meshes;
+	};
+
 	struct AssetRecord {
 		AssetId Id;
 		AssetReference Reference;
@@ -214,13 +240,21 @@ namespace gargantuan {
 		AssetId SourceGroupId;
 		std::string LogicalKey = "asset";
 		bool PrimarySourceAsset = true;
+		// Disposable derived content; canonical ContentId/state remain authoritative.
+		std::optional<AssetContentId> PreparedContentId;
+		std::shared_ptr<const RenderPreparedTextureViews> PreparedViews;
+		std::optional<AssetDiagnostic> PreparedDiagnostic;
+		std::shared_ptr<const AssetPreparedMesh> PreparedMesh;
 	};
 
 	struct AssetImageResource {
 		RenderTextureIdentity Texture;
 		std::uint32_t Width = 0;
 		std::uint32_t Height = 0;
+		// Canonical decoded-content revision; preparation does not change it.
 		std::uint64_t ContentRevision = 0;
+		// Revision of Texture's current native publication, including derived views.
+		std::uint64_t TextureRevision = 0;
 	};
 
 	struct AssetFontResource {
@@ -234,6 +268,21 @@ namespace gargantuan {
 		RenderMeshIdentity Mesh;
 		ImportedMesh Value;
 		std::uint64_t ContentRevision = 0;
+	};
+	struct AssetMeshPreparationOptions {
+		std::size_t MaximumMeshes=8,MaximumSourceBytes=8*1024*1024,MaximumPreparedBytes=16*1024*1024;
+		std::optional<std::vector<AssetId>> MeshRoots;
+	};
+	struct AssetMeshPreparationResult {
+		std::size_t Eligible{},Prepared{},Reused{},Deferred{},Stale{},SkippedUnchanged{},SourceBytes{},PreparedBytes{};
+		bool Cancelled=false;
+		std::vector<AssetDiagnostic> Diagnostics;
+	};
+	struct AssetMeshPreparationStats {
+		// Retained vector capacities and bundle metadata, not process RSS or device bytes.
+		std::size_t PreparedCapacityBytes{},PreparedArtifactBytes{},PreparedArtifactCapacityBytes{},PreparedRecords{},InFlightReservedBytes{};
+		std::size_t DescriptorReservedBytes{};
+		std::uint64_t Revision{};
 	};
 
 	struct AssetMaterialResource {
@@ -373,6 +422,35 @@ namespace gargantuan {
 		std::shared_ptr<std::atomic_bool> Cancelled = std::make_shared<std::atomic_bool>(false);
 		void Cancel() const { Cancelled->store(true, std::memory_order_release); }
 		[[nodiscard]] bool IsCancelled() const { return Cancelled->load(std::memory_order_acquire); }
+	};
+
+	struct AssetTexturePreparationOptions {
+		// Trusted caller's complete potential material-consumer snapshot. Absent
+		// retains catalog preparation; present empty requests no optional work.
+		// The caller cancels/drains this operation before changing that snapshot.
+		std::optional<std::vector<AssetId>> MaterialRoots;
+		std::size_t MaximumImages = 16;
+		std::size_t MaximumSourceBytes = 16 * 1024 * 1024;
+		std::size_t MaximumPreparedBytes = 16 * 1024 * 1024;
+		std::uint32_t Quality = 1;
+		bool CompressBc7 = true;
+		bool IncludeUncompressedFallback = false;
+	};
+	struct AssetTexturePreparationResult {
+		std::size_t Prepared = 0, Reused = 0, Deferred = 0, Stale = 0;
+		std::size_t Eligible = 0, Attempted = 0, SkippedUnchanged = 0, ReleasedRecords = 0;
+		std::uint64_t MaximumQueueAgeBatches = 0;
+		std::size_t SourceBytes = 0, PreparedBytes = 0;
+		bool Cancelled = false;
+		std::vector<AssetDiagnostic> Diagnostics;
+	};
+	struct AssetTexturePreparationStats {
+		std::size_t CanonicalDecodedBytes = 0;
+		std::size_t PreparedPayloadBytes = 0, PreparedArtifactBytes = 0;
+		// Subset of PreparedPayloadBytes referenced by undrained publications.
+		std::size_t PendingPreparedPayloadBytes = 0;
+		std::size_t PreparedRecords = 0, InFlightReservedBytes = 0;
+		std::uint64_t CookedBundles = 0, ReusedBundles = 0, RejectedCompletions = 0;
 	};
 
 	struct AssetOperationResult {

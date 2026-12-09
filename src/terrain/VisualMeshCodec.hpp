@@ -18,11 +18,22 @@ namespace gargantuan::terrain {
     inline constexpr std::size_t MaximumPackedVisualMeshBytes=1024u+
         MaximumPackedVisualMeshVertices*34u+MaximumPackedVisualMeshIndices*4u+
         MaximumPackedVisualMeshMaterials*8u+256u*4u;
+    inline constexpr std::size_t MaximumPackedTransitionVisualMeshBytes=MaximumPackedVisualMeshBytes+
+        128u+MaximumTerrainMaterialTransitionViews*(64u+MaximumPackedVisualMeshMaterials*4u);
     // Conservative peak additional pack storage, including final immutable
     // output and control allowance; no trial buffers are allocated. The caller
     // separately charges its retained source mesh.
     inline constexpr std::size_t MaximumVisualMeshCodecPackWorkBytes=
         2u*MaximumPackedVisualMeshBytes+5u*MaximumPackedVisualMeshMaterials+65536u;
+    // Transition packing additionally owns one bounded base-mesh copy, its
+    // nested GVM2 output and the final GVM5+raw-view output. Canonical formats
+    // and their byte ceilings remain unchanged.
+    inline constexpr std::size_t MaximumTransitionVisualMeshCodecPackWorkBytes=MaximumVisualMeshCodecPackWorkBytes+
+        MaximumPackedTransitionVisualMeshBytes+MaximumPackedVisualMeshVertices*sizeof(SurfaceVertex)+
+        MaximumPackedVisualMeshIndices*4u+MaximumPackedVisualMeshMaterials*4u;
+    [[nodiscard]] inline std::size_t GetVisualMeshCodecPackWorkBytes(const SurfaceMesh&Source){
+        return Source.MaterialTransitions?MaximumTransitionVisualMeshCodecPackWorkBytes:MaximumVisualMeshCodecPackWorkBytes;
+    }
 
     [[nodiscard]] std::expected<std::shared_ptr<const PackedVisualMesh>,SurfaceStatus>
         PackVisualMesh(const SurfaceMesh &Source,std::size_t ByteLimit,std::stop_token Stop={});

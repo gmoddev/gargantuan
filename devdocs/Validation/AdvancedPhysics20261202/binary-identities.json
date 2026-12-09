@@ -1,0 +1,47 @@
+[
+  {
+    "Name": "gargantuan.exe",
+    "Present": true,
+    "SHA256": "f0a9ecf11a4bfd64b8e4b2d712b0e52e99073963c7d2df46afd65c64274e6a01"
+  },
+  {
+    "Name": "gargantuan_physics_backend_tests.exe",
+    "Present": true,
+    "SHA256": "122bee69f698f9654eb8f2406e3a8c7906a50413b3c97b569c89fdb72ac6d908"
+  },
+  {
+    "Name": "gargantuan_soft_body_physics_tests.exe",
+    "Present": true,
+    "SHA256": "b094b184368b152c2d7b4dbea0bb0bb1bccb795068c22f5e01eb49ddf39e7abe"
+  },
+  {
+    "Name": "gargantuan_fluid_forces_tests.exe",
+    "Present": true,
+    "SHA256": "084ae5d339919924f59f58cd8cf2dbc236c3a84476e7bb76c788cba3b0f0a717"
+  },
+  {
+    "Name": "gargantuan_physics_quality_tests.exe",
+    "Present": true,
+    "SHA256": "604bfec50e674e51022dfcfcc18e49b9b8a85f379a0b37b7d363921d4a77ae36"
+  },
+  {
+    "Name": "gargantuan_mechanical_vehicle_tests.exe",
+    "Present": true,
+    "SHA256": "f98cb230c63e1e7519fb4ece1d8b3c8bf1ff2348e61ed4d21efdb8ab000a23e4"
+  },
+  {
+    "Name": "gargantuan_mechanical_replication_tests.exe",
+    "Present": true,
+    "SHA256": "5b00f01f7d7fa83c6b8b81648baa69909c6f4d84cefef95e3b834af74a89887d"
+  },
+  {
+    "Name": "gargantuan_sample_control_lifecycle_tests.exe",
+    "Present": true,
+    "SHA256": "9098ebbce1a186bb24b8abdf4ae956f69378d748ce9c6a4563ed3b6f74d25061"
+  },
+  {
+    "Name": "gargantuan_articulated_cable_tests.exe",
+    "Present": true,
+    "SHA256": "9a022855bfd11f4ae35fdd3e49bbf21ed318db675ef757a1437a40821151c951"
+  }
+]

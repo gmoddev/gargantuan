@@ -6,6 +6,8 @@
 #pragma once
 
 #include "gargantuan/render/Renderer.hpp"
+#include "gargantuan/render/RenderVisibility.hpp"
+#include "gargantuan/render/RenderResourceInventory.hpp"
 #include "gargantuan/runtime/PlayerSettings.hpp"
 
 #include <memory>
@@ -26,16 +28,28 @@ namespace gargantuan {
 		bool EnableOpaqueGrouping = true;
 		bool ProfileDetailed = false;
 		bool UseCompactTraversal = false;
+		RenderVisibilityMode VisibilityMode = RenderVisibilityMode::Linear;
 		bool EnableInstancing = false;
 		bool EnableSceneEnvelope = false;
 		bool UseContiguousInstancing = false;
+		// Private isolation control; instancing itself remains opt-in.
+		bool ReuseInstancePreparation = true;
+		bool EnableShadowVisibilityIndex = false;
 		// Qualification callback for the pixel at (24,24) of the image submitted
 		// to a real swapchain. Enabling it adds a transfer and GPU fence.
 		std::function<void(std::array<std::uint8_t, 3>)> PresentedPixel;
 	};
 
 	struct SDLRendererMetrics {
+		RenderVisibilityStatistics Visibility;
 		std::uint64_t FramesSubmitted = 0;
+		// Logical owned images/staging and host work; never physical VRAM or GPU timestamps.
+		std::uint64_t TemporalPasses = 0, TemporalResets = 0, TemporalHistoryBytes = 0;
+		std::uint64_t TemporalAllocations = 0, TemporalMaskUploadBytes = 0;
+		std::uint64_t TemporalMaskBytes = 0, TemporalTransferBytes = 0;
+		std::uint64_t TemporalDepthAllocations = 0, TemporalDepthBytes = 0;
+		std::uint64_t TemporalHistoryRejectFrames = 0, TemporalPrepareNanoseconds = 0;
+		std::uint64_t TemporalSubmittedSequence = 0, TemporalCpuCapacityBytes = 0, TemporalValidHistoryFrames = 0;
 		std::uint64_t FullResyncs = 0;
 		std::uint64_t VertexBufferCreations = 0;
 		std::uint64_t IndexBufferCreations = 0;
@@ -109,6 +123,19 @@ namespace gargantuan {
 		std::uint64_t LastInstanceTraversalNanoseconds = 0;
 		std::uint64_t LastInstanceCandidateNanoseconds = 0;
 		std::uint64_t LastInstanceVisibleUploadNanoseconds = 0;
+		std::uint64_t InstancePreparationBuilds = 0;
+		std::uint64_t InstancePreparationReuses = 0;
+		// Successful value-change validation is a subset of preparation reuse.
+		std::uint64_t InstancePreparationRevalidations = 0;
+		std::uint64_t InstancePreparationRevalidationMisses = 0;
+		std::uint64_t InstancePreparationCapacityBytes = 0;
+		std::uint64_t ShadowVisitedObjects = 0;
+		std::uint64_t ShadowIndexQueries = 0;
+		std::uint64_t ShadowIndexNodesVisited = 0;
+		std::uint64_t ShadowIndexCandidates = 0;
+		// Cumulative CPU time for complete light queries including pose/order union.
+		std::uint64_t ShadowIndexQueryNanoseconds = 0;
+		std::uint64_t ShadowCandidateCapacityBytes = 0;
 		// ProfileDetailed samples one of every 128 candidate records. These
 		// timings are sampled host work, not whole-frame phase durations.
 		std::uint64_t LastInstanceSampleSourceNanoseconds = 0;
@@ -148,6 +175,24 @@ namespace gargantuan {
 		std::uint64_t VisibleIndexUploadBytes = 0;
 		std::uint64_t HdrSceneBytes = 0;
 		std::uint64_t SceneResolveDraws = 0;
+		std::uint64_t PostProcessPasses = 0;
+		std::uint64_t BloomPasses = 0;
+		std::uint64_t ExposurePasses = 0;
+		std::uint64_t PostProcessBytes = 0;
+		std::uint64_t PostProcessAllocations = 0;
+		std::uint64_t AtmosphereLutBuilds = 0;
+		std::uint64_t AtmosphereLutPasses = 0;
+		std::uint64_t AtmosphereLutBytes = 0;
+		std::uint64_t AtmosphereCacheHits = 0;
+		std::uint64_t LastAtmospherePreparationNanoseconds = 0;
+		std::uint64_t AtmosphereFailures = 0;
+		std::uint64_t OcclusionDepthDraws = 0;
+		std::uint64_t TransparentQueueObjects = 0;
+		std::uint64_t OcclusionPasses = 0;
+		std::uint64_t OcclusionTargetBytes = 0;
+		std::uint64_t OcclusionTargetAllocations = 0;
+		std::uint64_t OcclusionTargetReleases = 0;
+		std::uint64_t LastOcclusionRecordingNanoseconds = 0;
 		std::uint64_t WorldAntialiasingDraws = 0;
 		std::uint64_t IblBuilds = 0;
 		std::uint64_t IblCacheHits = 0;
@@ -168,6 +213,8 @@ namespace gargantuan {
 		std::uint64_t MaterialViewBytes = 0;
 		std::uint64_t TerrainBlendDrawCalls = 0;
 		std::uint64_t GeometryVariantDrawCalls = 0;
+		// Indexed command counts in successful frame evidence, not GPU time.
+		std::uint64_t CameraIndexedTriangles = 0, DepthIndexedTriangles = 0, GeometryVariantIndexedTriangles = 0;
 		std::uint64_t TerrainBlendPalettesReady = 0;
 		std::uint64_t TerrainBlendPaletteBytes = 0;
 		std::uint64_t TerrainBlendUnsupportedPalettes = 0;
@@ -183,6 +230,9 @@ namespace gargantuan {
 		std::uint64_t ShadowMapPasses = 0;
 		std::uint64_t ShadowCasterDraws = 0;
 		std::uint64_t SolidShadowCasterDraws = 0;
+		// Current local-owner logical payload, not physical driver retirement/VRAM.
+		std::uint64_t LegacyShadowBytes = 0, CascadeShadowBytes = 0, LocalShadowBytes = 0, ShadowFallbackBytes = 0;
+		std::uint64_t ShadowTargetBytes = 0, ShadowTargetAllocations = 0, ShadowTargetReleases = 0, ShadowTargetDenials = 0;
 		std::uint64_t ResidentReflectionProbes = 0;
 		std::uint64_t ProbeArrayBytes = 0;
 		std::uint64_t ProbeUploadBytes = 0;
@@ -195,6 +245,26 @@ namespace gargantuan {
 		std::uint64_t MaterialSourceRehydrates = 0;
 	};
 
+	// Read-only native diagnostics, queried outside timed frames. These strings
+	// describe the selected device; they are not authoritative world state.
+	struct SDLRendererDeviceInfo {
+		std::string AdapterName;
+		std::string DriverName;
+		std::string DriverVersion;
+		std::string DriverInfo;
+	};
+	struct SDLRendererMeshInventory {
+		std::uint64_t LocalMeshes = 0;
+		std::uint64_t OwnedVertexBytes = 0, OwnedVertexCapacityBytes = 0;
+		std::uint64_t OwnedIndexBytes = 0, OwnedIndexCapacityBytes = 0;
+		std::uint64_t ReferencedIndexBytes = 0, ReferencedIndexCapacityBytes = 0;
+		std::uint64_t LogicalVertexBufferBytes = 0, LogicalIndexBufferBytes = 0, LogicalStagingBytes = 0;
+		std::uint64_t MaterialFieldTextures = 0, MaterialFieldSamplers = 0;
+		std::uint64_t MaterialFieldBytes = 0, MaterialFieldStagingBytes = 0;
+		std::uint64_t ExactMaterialFieldGroups = 0, ExactMaterialFieldBytes = 0;
+		std::uint64_t MaterialFieldUploads = 0, MaterialFieldUploadBytes = 0;
+	};
+
 	class SDLRenderer final : public BaseRenderer, public PlayerDisplayProvider {
 	  public:
 		explicit SDLRenderer(const Vector2 &ViewportSize);
@@ -205,6 +275,8 @@ namespace gargantuan {
 		void Draw(RenderPublicationPtr Publication) override;
 		// Consume every incremental publication even between capped presentations.
 		void Draw(RenderPublicationPtr Publication, bool Present);
+		// Local existing-view epoch retirement; does not edit published camera values.
+		void ResetTemporalHistory();
 		[[nodiscard]] PlayerSettingsCapabilities GetPlayerSettingsCapabilities() const override;
 		[[nodiscard]] PlayerDisplaySettings GetPlayerDisplaySettings() const override;
 		[[nodiscard]] std::string GetEffectivePlayerAntialiasing() const override;
@@ -215,14 +287,23 @@ namespace gargantuan {
 		[[nodiscard]] RendererCapabilities GetCapabilities() const override { return {true, true}; }
 		[[nodiscard]] RenderAnimationVisibilityFeedback GetAnimationVisibilityFeedback() const override;
 		[[nodiscard]] std::string GetDriverName() const;
+		[[nodiscard]] SDLRendererDeviceInfo GetDeviceInfo() const;
 		[[nodiscard]] std::uint64_t GetSubmittedFrames() const;
 		[[nodiscard]] SDLRendererMetrics GetMetrics() const;
+		// Quiescent owner-domain diagnostics. Borrowed vector-object addresses are
+		// deduplication witnesses during the callback, never persistent resource IDs.
+		void VisitResourceBackings(const std::function<void(const void *, std::uint64_t, std::uint64_t, const char *)> &Visit) const;
+		[[nodiscard]] SDLRendererMeshInventory GetMeshInventory() const;
+		[[nodiscard]] RenderPreparedTextureInventory GetTextureInventory() const;
 		void WaitForIdle();
 		[[nodiscard]] std::pair<std::uint32_t, std::uint32_t> GetViewportSize() const override;
 
 	  private:
 		friend struct SDLRendererTestAccess;
 		void SetSolidShadowDepthExperimentForTesting(bool Enabled);
+		void InjectLegacyShadowAllocationFailureForTesting();
+		void InjectPostShadowFailureForTesting();
+		[[nodiscard]] bool HasCurrentGpuPoseForTesting(ObjectId Object, RenderPublicationId Publication, std::uint64_t Revision) const;
 		struct Backend;
 		std::unique_ptr<Backend> State;
 	};

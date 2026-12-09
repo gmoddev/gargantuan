@@ -5,6 +5,17 @@ owner: large-world-rendering campaign
 
 # Derived Terrain material blending
 
+## Explicit far-surface layers — implementation candidate
+
+The owner-authorized ExteriorHeightSurface foundation uses a separately declared
+SurfaceLayersV1 material model. A closed derived-field discriminator now keeps
+the default VolumeV1 27-tap field separate from an explicit35×1×35 XZ top-ID halo.
+The latter reconstructs nine horizontal B-spline taps, ignores local height for
+ID addressing and retains the same five PBR channels/palette. It does not claim
+equivalence to arbitrary volumetric strata or allow a vertex-color substitute.
+See the [layout, ownership fences and authored focused controls](../../devdocs/Validation/SurfaceLayersMaterialField.md).
+This candidate enables no height source or native mixed-boundary seam by itself.
+
 ## Lossless shared derived material halos — implementation candidate
 
 Hierarchy extraction previously retained35³uint32material IDs (171,500payload
@@ -396,3 +407,17 @@ Primary API references checked November 30, 2026:
 - [GLSL 4.60 specification](https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.4.60.pdf)
   distinguishes interpolated weights from flat per-primitive values. IDs remain
   constant per draw range, never numerically interpolated as material identities.
+
+## Bounded exterior material-region extension (2026-12-02)
+
+The explicit `SurfaceLayersTransitionV1` derived mode retains up to four exact
+neighbor material-field views in one bounded categorical atlas. Finite native
+core regions propagate to every affected height tile, including diagonals.
+An ordered continuous cascade blends normalized Surface9 fields (coarsest last)
+then Volume27 before the existing five-channel PBR evaluation. Default VolumeV1
+and private GVM1 remain unchanged. Full positive support, source/material/override
+revisions, propagated higher-priority layouts and coherent canonical overlaps
+remain native cohort witnesses; unknown closure retains volume fallback. There
+is no product-normalization zero denominator. Private GVM4 explicitly supersedes
+the unpublished side-layout GVM3 candidate, whose failed scope remains retained.
+See [the implementation and qualification boundary](../../devdocs/Validation/SurfaceMaterialTransitions.md).

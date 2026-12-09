@@ -46,6 +46,12 @@ host require, OS, IO, debug, environment escape, source loader, newproxy, arbitr
 userdata, pattern string operation, table sort, stdout or random generator.
 Require resolves only the captured map; each module captures its own relative
 require context, including deferred imports. Cycles and missing modules fail.
+Module environments deliberately retain unsafe-environment builtin semantics
+(`safeenv=false`): immutable module snapshots must not bypass an omitted function
+through stock-library fastcall assumptions. Numeric math is explicitly listed;
+the pinned library's unchecked math.noise integer conversion and unneeded ldexp
+are absent. Groundwork's existing deterministic Noise module remains unchanged.
+This policy may cost numerical execution time; actual measurements qualify it.
 
 The fixed process ledger admits at most four VM slots and 256 MiB aggregate
 reserved VM heap. A pool reserves at least one slot before capture, at most two
@@ -77,7 +83,31 @@ Pump. Closed pool weak tracking is pruned even if callers retain closed handles;
 slot/job owners independently retain in-flight work through real drain. A job's
 Main Lua handle keeps its pool alive until terminal consumption, so collecting
 the original pool variable cannot close it during the result copy.
+Lease members precede their retained snapshot/buffer members: reverse native
+destruction frees payloads before ledger capacity becomes available again. A
+native result snapshot also retains the transfer reservation after Consume.
 
 No merge/publication or installed performance qualification is implied by this
 ADR. Focused native security, quota, cancellation, lifetime and exact numerical
 controls plus actual game measurements remain required and owner-controlled.
+
+## Measured persistent-heap pacing amendment (2026-12-02)
+
+The owner accepted native-owned collector pacing after an unchanged 64 MiB
+long-lived Groundwork numerical replay exhausted its stock-goal heap at request
+1120, while full collection after successful calls completed all 2,699 inputs
+exactly. A separate paced arm also completed all 612,936,186 packed bytes exactly
+with a 51,190,863 byte peak and less execution time than full collection. See
+[current Compute architecture](../../devdocs/CurrentArchitecture/ComputeRuntime.md)
+for the retained negative evidence and qualification scope.
+
+Protected initialization sets goal 125 percent; the existing default collector
+step multiplier and size remain. After a successful call and native result copy,
+the exclusive worker clears per-call Lua roots and requests one protected
+64 KiB allocation-equivalent step before final deadline/cancellation checks and
+Done. Maintenance uses the same VM quota, owner and job deadline. No worker API,
+allocator collection, quota retry, failure-latch reset, memory-limit increase or
+fallback is introduced. A real live-set overflow still fails and discards the
+VM. Requested collector work is not a hard real-time bound; atomic phases may
+exceed it. The failed actual Journey03 and isolated baseline remain failures
+until their respective affected scopes are successfully checked.

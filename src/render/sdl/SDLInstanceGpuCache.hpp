@@ -26,6 +26,13 @@ namespace gargantuan {
 		[[nodiscard]] std::optional<std::uint32_t> Find(ObjectId Object) const { return Records.Find(Object); }
 		[[nodiscard]] std::optional<std::uint32_t> FindLogical(std::uint64_t Identity)const{return Records.FindLogical(Identity);}
 		[[nodiscard]] const SDLInstanceRecordCache &GetRecords() const { return Records; }
+		// Backend-local derivative identity; publication sequence alone changes on
+		// otherwise empty frames and cannot identify reusable grouping work.
+		[[nodiscard]] std::uint64_t GetPreparationRevision() const { return PreparationRevision; }
+		// A stable structure revision permits current-value revalidation; it does
+		// not prove that visibility, mesh bindings or batch compatibility survived.
+		[[nodiscard]] std::uint64_t GetPreparationStructureRevision() const { return PreparationStructureRevision; }
+		[[nodiscard]] bool IsPreparationReusable() const;
 
 	  private:
 		SDL_GPUDevice *Gpu = nullptr;
@@ -34,6 +41,9 @@ namespace gargantuan {
 		SDL_GPUTransferBuffer *Transfer = nullptr;
 		std::uint32_t Capacity = 0;
 		bool PendingUpload = false;
+		std::uint64_t PreparationRevision = 0;
+		std::uint64_t PreparationStructureRevision = 0;
+		bool FirstDeltaPending = false;
 	};
 
 	// Compact visible-slot indirection. A static camera/list reuses the submitted

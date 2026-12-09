@@ -63,10 +63,21 @@ def Main():
         Scene["Properties"]["ApplicationEntry"] = Entry["Properties"]["SourceId"]
         WriteJson(SceneFile, Scene)
         WriteJson(Settings / "runtime-distribution.json", {"Version": 1, "SessionIdentity": uuid4().hex})
-        WriteJson(Settings / "package-audience.json", {"Version": 1, "SharedAssets": []})
+        # The terrain-session generator seals the public two-material/image
+        # face closure. Erasing it denies the otherwise relevant grid stream.
+        Audience = json.loads((Settings / "package-audience.json").read_bytes())
+        SharedIds = Audience["SharedAssets"]
+        assert Audience["Version"] == 1 and isinstance(SharedIds, list) and len(SharedIds) == 3
+        assert all(isinstance(Id, str) and len(Id) == 32 and all(C in "0123456789abcdef" for C in Id) for Id in SharedIds)
+        assert len(set(SharedIds)) == len(SharedIds)
         Server, Host = Build(Options.packager, Project, Options.server_runtime, "DedicatedServer", Root, "Development")
         Player, Guest = Build(Options.packager, Project, Options.player_runtime, "DistributedPlayer", Root, "Development")
         assert Host["ClientCodeIdentity"] == Guest["ClientCodeIdentity"] and Host["WorkspaceTerrain"] == Guest["WorkspaceTerrain"]
+        SharedPins = Host.get("SharedGridAssets", {})
+        assert isinstance(SharedPins, dict) and set(SharedIds) <= set(SharedPins)
+        assert SharedPins == Guest.get("SharedGridAssets")
+        assert all(isinstance(Id, str) and isinstance(Digest, str) and len(Id) == 32 and len(Digest) == 64
+                   and all(C in "0123456789abcdef" for C in Id + Digest) for Id, Digest in SharedPins.items())
         assert any((Server / "content").rglob("*.gtch")) and not any((Player / "content").rglob("*.gtch"))
         Suffix = ".exe" if os.name == "nt" else ""
         Environment = ManagedEnvironment()

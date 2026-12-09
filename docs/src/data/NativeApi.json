@@ -309,6 +309,17 @@
       "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"
     },
     {
+      "Name": "Compute",
+      "Kind": "Globals",
+      "EntryPoint": "OpenLibCompute",
+      "Source": "src/scripting/LibCompute.cpp",
+      "BindingLabels": [
+        "Compute",
+        "Compute.CreatePool"
+      ],
+      "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"
+    },
+    {
       "Name": "EnumItem",
       "Source": "src/datatypes/Enum.cpp",
       "BindingLabels": [
@@ -1974,6 +1985,7 @@
     "src/scripting/LibBase.cpp": "7088ad9f7742599c4b154de5254b3150d201420fdeb5a9dc3d268c25f97d59e3",
     "src/scripting/LibCFrame.cpp": "60983819bcdf7cd453fbd426633eaf828dc6ef82ba9801984ed110cf3cc23291",
     "src/scripting/LibColor3.cpp": "7ddb1e39f52adc3bcec4a71b8c5e7d5facdbbd15a8d95ad6d7f86ab6c4ec47c7",
+    "src/scripting/LibCompute.cpp": "7401714f40895032624ea19528c2fa15db079b54426031bacd8e841968b0bbf0",
     "src/scripting/LibEnum.cpp": "63037cf4ed1cd2ffc237d6dfa29941c5ac157441e0979def10dd007a80fe91a1",
     "src/scripting/LibInstance.cpp": "70d939fc07921a6acf203dc4f01f10eaa72025be9838f0ffa9f2fbec6cff7ceb",
     "src/scripting/LibRandom.cpp": "827c6f00490d40872dae96e2d33f38ea472119d2068677ee2d809f264d3cbf45",

@@ -29,7 +29,7 @@ namespace gargantuan {
 		auto &State = *Current;
 		auto Input = MakeRenderCameraInput(**Camera);
 		Input.FarPlane = 1000.0f;
-		State.Publisher.SetTerrainRenderState(World.GetTerrainRenderState());
+		State.Publisher.SetTerrainRenderState(World.GetTerrainRenderState(),World.GetPhysicalTerrainRenderState());
 		const auto Publication = State.Publisher.Publish(World, Input, Width, Height);
 		if (Publication->FullResync) {
 			State.Objects.clear(); State.Meshes.clear(); State.Terrain.reset(); State.GridPages.reset(); State.Geometry.reset();

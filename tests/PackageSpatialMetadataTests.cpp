@@ -16,6 +16,7 @@
 #include "gargantuan/services/Workspace.hpp"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -63,6 +64,8 @@ namespace {
 		std::unique_ptr<DiskFilesystem> Filesystem;
 		std::shared_ptr<DataModel> World;
 		GamePayload Baseline;
+		AssetId ImportedMeshId;
+		std::vector<AssetRecord> ImportedAssets;
 		std::size_t Sequence = 0;
 
 		Fixture() {
@@ -86,6 +89,13 @@ namespace {
 				"v 10 -1 0\nv 12 -1 0\nv 11 1 0\nf 1 2 3\n");
 			const auto Imported = Assets->ImportProjectAsset(Mount, "assets/offset.obj", AssetKind::Mesh);
 			Require(Imported.Ok && Imported.Record, "canonical OBJ fixture import failed");
+			ImportedMeshId = Imported.Record->Id;
+			ImportedAssets = Imported.Records;
+			Require(Imported.Record->Kind == AssetKind::Mesh && ImportedAssets.size() == 2 &&
+				Imported.Record->Dependencies.size() == 1 &&
+				std::ranges::any_of(ImportedAssets, [&](const AssetRecord &Record) {
+					return Record.Id == Imported.Record->Dependencies.front() && Record.Kind == AssetKind::Collision;
+				}), "OBJ fixture lost its exact primary mesh and collision dependency group");
 			auto Unit = std::make_shared<Folder>();
 			Unit->SetName("MixedUnit");
 			Unit->SetParent(Space);
@@ -139,12 +149,8 @@ namespace {
 	};
 
 	void CheckSpatialAudienceOrigin(Fixture &Test) {
-		const auto Assets = std::dynamic_pointer_cast<AssetService>(Test.World->GetService("AssetService"));
-		const auto Records = Assets->GetCatalog(false);
-		Require(!Records.empty(), "spatial audience regression needs an imported project asset");
-		const auto &Shared = Records.front();
-		WriteText(Test.ProjectRoot / ".gargantuan/package-audience.json",
-			Json{{"Version", 1}, {"SharedAssets", Json::array({Shared.Id.ToString()})}}.dump());
+		Json SharedIds = Json::array();
+		for (const auto &Record : Test.ImportedAssets) SharedIds.push_back(Record.Id.ToString());
 		const auto ProjectValue = Project::fromExisting(Test.Filesystem.get());
 		WriteText(Test.ProjectRoot / ".gargantuan/runtime-distribution.json",
 			Json{{"Version", 1}, {"SessionIdentity", ProjectValue.Identity.ToString()}}.dump());
@@ -159,13 +165,31 @@ namespace {
 		Require(!std::filesystem::exists(".gargantuan/package-audience.json"), "regression cwd unexpectedly contains project policy");
 		const auto Revision = Test.World->GetAuthoritativeRevision();
 		for (const auto Target : {RuntimeDistributionTarget::DedicatedServer, RuntimeDistributionTarget::DistributedPlayer}) {
+			// A primary mesh alone is deliberately insufficient. Its generated
+			// collision dependency must receive the same explicit sharing authority.
+			WriteText(Test.ProjectRoot / ".gargantuan/package-audience.json",
+				Json{{"Version", 1}, {"SharedAssets", Json::array({Test.ImportedMeshId.ToString()})}}.dump());
+			bool DependencyDenied = false;
+			try {
+				(void)PackageBuilder::Capture(ProjectValue, Test.World, Revision, Revision,
+					Target == RuntimeDistributionTarget::DedicatedServer ? PackageAudience::Trusted : PackageAudience::DistributedPlayer,
+					RuntimeDistributionRequest{.Target = Target});
+			} catch (const std::runtime_error &Error) {
+				DependencyDenied = std::string_view(Error.what()) == "Distributed Player assets require explicitly shared dependencies";
+			}
+			Require(DependencyDenied, "primary-only policy bypassed explicit imported dependency sharing");
+			WriteText(Test.ProjectRoot / ".gargantuan/package-audience.json",
+				Json{{"Version", 1}, {"SharedAssets", SharedIds}}.dump());
 			const auto Payload = PackageBuilder::Capture(ProjectValue, Test.World, Revision, Revision,
 				Target == RuntimeDistributionTarget::DedicatedServer ? PackageAudience::Trusted : PackageAudience::DistributedPlayer,
 				RuntimeDistributionRequest{.Target = Target});
 			Require(Payload.DistributionPlan && Payload.DistributionPlan->SpatialContent &&
-				Payload.DistributionPlan->SharedGridAssets.contains(Shared.Id.ToString()) &&
-				Payload.DistributionPlan->SharedGridAssets.at(Shared.Id.ToString()) == Shared.ContentId.ToString(),
-				"spatial metadata lost the project's shared asset pins when cwd differs from project root");
+				Payload.DistributionPlan->SharedGridAssets.size() == Test.ImportedAssets.size() &&
+				Payload.DistributionPlan->SharedGridAssets.contains(Test.ImportedMeshId.ToString()),
+				"spatial metadata lost the exact imported mesh dependency group");
+			for (const auto &Record : Test.ImportedAssets)
+				Require(Payload.DistributionPlan->SharedGridAssets.at(Record.Id.ToString()) == Record.ContentId.ToString(),
+					"spatial metadata lost the project's shared asset pins when cwd differs from project root");
 		}
 	}
 

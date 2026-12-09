@@ -8,7 +8,47 @@
 using namespace gargantuan;
 namespace {
     void Require(bool V,const char *M){if(!V)throw std::runtime_error(M);}
+    void ConcurrentRequests(){
+        blockgrid::VisualSource Source({"Procedural","bounded-two","seed",""});blockgrid::Field Definitions;
+        VisualTilePlan Plan;Plan.Roots=Plan.Leaves={{0,0,0,0},{2,0,0,0},{4,0,0,0},{6,0,0,0}};
+        const auto Now=blockgrid::VisualSource::Clock::now();const SpatialResidencyAudience A{{11,1},1},B{{12,1},1};
+        bool CurrentA=true;Source.SetIssuerCheck([&](auto Issuer){return Issuer==B||(Issuer==A&&CurrentA);});
+        Source.SetDemand(&Plan,1,Now);
+        const auto First=Source.Take(A,Now),Second=Source.Take(B,Now+std::chrono::seconds(5));
+        Require(First&&Second&&First->Key!=Second->Key&&First->Token!=Second->Token&&Source.GetInfo().Generating==2,
+            "independent logical requests did not overlap under distinct tokens");
+        Require(!Source.Take(A,Now+std::chrono::seconds(5)),"third logical request exceeded bounded admission");
+        auto Value=std::make_shared<blockgrid::VisualSourceResult>();Value->Token=Second->Token;
+        Require(Source.Complete(Value,A,Definitions,Now+std::chrono::seconds(6))=="Stale"&&Source.GetInfo().Generating==2,
+            "wrong issuer consumed another live request");
+        const auto Retry=Source.Take(A,Now+std::chrono::seconds(11));
+        Require(Retry&&Retry->Key==First->Key&&Retry->Token!=First->Token&&Source.GetInfo().Generating==2,
+            "expiry did not independently refill the bounded request slot");
+        Require(Source.Complete(Value,B,Definitions,Now+std::chrono::seconds(11)).empty()&&Source.GetInfo().Ready==1,
+            "ready unrelated request was blocked by the older retry");
+        auto Prefix=std::make_shared<blockgrid::VisualSourceResult>();Prefix->Token=Retry->Token;Prefix->More=true;
+        Prefix->Features.push_back({{1,1,1},{2,2,2},{blockgrid::Stone,0}});
+        Require(Source.Complete(Prefix,A,Definitions,Now+std::chrono::seconds(11)).empty(),"concurrent prefix rejected");
+        const auto Continuation=Source.Take(A,Now+std::chrono::seconds(11));
+        const auto Other=Source.Take(B,Now+std::chrono::seconds(11));
+        Require(Continuation&&Continuation->Batch==1&&Other&&Other->Key!=Continuation->Key,
+            "paged continuation blocked unrelated admission");
+        Source.InvalidateRegion({{0,0,0},{32,32,32}});
+        auto Old=std::make_shared<blockgrid::VisualSourceResult>();Old->Token=Continuation->Token;
+        Require(Source.Complete(Old,A,Definitions,Now+std::chrono::seconds(11))=="Stale"&&Source.GetInfo().Generating==1,
+            "regional invalidation consumed the unrelated live token");
+        const auto Retiring=Source.Take(A,Now+std::chrono::seconds(11));Require(bool(Retiring),"retired region could not retry");
+        CurrentA=false;Value=std::make_shared<blockgrid::VisualSourceResult>();Value->Token=Other->Token;
+        Require(Source.Complete(Value,B,Definitions,Now+std::chrono::seconds(11)).empty()&&Source.GetInfo().Generating==0,
+            "issuer retirement blocked or consumed the other issuer's result");
+        Old->Token=Retiring->Token;Require(Source.Complete(Old,A,Definitions,Now+std::chrono::seconds(11))=="Stale",
+            "retired issuer admitted an outstanding result");
+        Source.SetDemand(nullptr,2,Now+std::chrono::seconds(11));
+        Require(Source.GetInfo().Bytes==0&&Source.GetInfo().GlobalPreparationBytes==0&&Source.GetInfo().GlobalPreparationJobs==0,
+            "concurrent source retirement retained resources");
+    }
     void Run(std::string Kind){
+        ConcurrentRequests();
         blockgrid::VisualSource Source({Kind,"source-v1","seed","fixture"});blockgrid::Field Definitions;
         const auto Now=blockgrid::VisualSource::Clock::now();const SpatialResidencyAudience Issuer{{12,1},3},Other{{12,1},4};
         VisualTilePlan Plan;const VisualTileKey Parent{0,0,0,1};Plan.Roots={Parent};const auto Children=Parent.Children();Plan.Leaves.assign(Children.begin(),Children.end());

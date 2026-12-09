@@ -1,8 +1,10 @@
 #include "gargantuan/scripting/ComputeRuntime.hpp"
+#include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/JobSystem.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
 #include "DiagnosticText.hpp"
+#include "ComputeBuiltinPolicy.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -31,12 +33,14 @@ namespace gargantuan {
             std::shared_ptr<IoLedger> Ledger;
             ~IoLease(){if(Ledger){std::scoped_lock Lock(Ledger->Mutex);--Ledger->Jobs;Ledger->Bytes-=IoReservation;}}
         };
-        struct Program { ComputeProgram Value;std::shared_ptr<ProcessLease> Lease; };
+        // Reservations precede payload members so reverse destruction releases
+        // snapshots and transfers before returning their ledger capacity.
+        struct Program { std::shared_ptr<ProcessLease> Lease;ComputeProgram Value;bool CheckedBuiltins{}; };
         struct Job {
             mutable std::mutex Mutex;std::shared_ptr<std::atomic<bool>> RuntimeStop,PoolStop;
+            std::shared_ptr<IoLease> Lease;
             std::stop_source Stop;Clock::time_point Created,Deadline;ComputeResult Result;
             std::shared_ptr<const std::vector<std::uint8_t>> Input;
-            std::shared_ptr<IoLease> Lease;
             bool Running{},Done{},Consumed{};
         };
         // Like the existing disposable PreRun VM, this tag must escape script
@@ -110,7 +114,20 @@ namespace gargantuan {
                 lua_newtable(L);lua_pushvalue(L,LUA_GLOBALSINDEX);lua_setfield(L,-2,"__index");lua_setreadonly(L,-1,true);lua_setmetatable(L,Environment);
                 lua_pushlstring(L,Name.data(),Name.size());lua_pushcclosure(L,Require,"Compute.require",1);lua_setfield(L,Environment,"require");
                 lua_setreadonly(L,Environment,true);
+                // The allowed library surface differs from stock Luau. Keep
+                // builtin fastcall assumptions disabled so a captured program
+                // cannot bypass an intentionally omitted operation.
+                lua_setsafeenv(L,Environment,false);
                 const auto Loaded=luau_load(L,("=Compute/"+Name).c_str(),At->Bytecode.data(),At->Bytecode.size(),Environment);
+                if(Loaded==LUA_OK){
+                    if(Source->CheckedBuiltins){
+                        const auto*Closure=static_cast<const ::Closure*>(lua_topointer(L,-1));
+                        std::size_t Remaining=ComputeRuntime::MaximumSnapshotBytes/sizeof(Instruction);
+                        const bool Allowed=Closure&&!Closure->isC&&HasComputeBuiltins(Closure->l.p,Remaining);
+                        if(Allowed)lua_setsafeenv(L,Environment,true);
+                        terrain::trace::Event("ComputeBuiltinPolicy",Allowed,0,0,0,0,Remaining);
+                    }
+                }
                 lua_remove(L,Environment);
                 if(Loaded!=LUA_OK){Loading.pop_back();lua_error(L);}
                 const auto Status=lua_pcall(L,0,1,0);Loading.pop_back();
@@ -128,6 +145,9 @@ namespace gargantuan {
                 return V.Import(std::move(Name));
             }
             static int Initialize(lua_State*State){
+                // Persistent numerical caches share a hard allocator quota.
+                // Keep automatic GC headroom below the stock 200% heap goal.
+                lua_gc(State,LUA_GCSETGOAL,125);
                 lua_pop(State,luaopen_base(State));lua_pop(State,luaopen_math(State));lua_pop(State,luaopen_string(State));
                 lua_pop(State,luaopen_table(State));lua_pop(State,luaopen_utf8(State));lua_pop(State,luaopen_bit32(State));lua_pop(State,luaopen_buffer(State));
                 const auto Whitelist=[&](int Index,std::initializer_list<std::string_view> Allowed){
@@ -140,7 +160,8 @@ namespace gargantuan {
                     "math","string","table","utf8","bit32","buffer"});
                 lua_getglobal(State,"string");Whitelist(lua_gettop(State),{"byte","char","len","sub","format"});lua_pop(State,1);
                 lua_getglobal(State,"table");Whitelist(lua_gettop(State),{"create","clone","freeze","isfrozen","clear","insert","remove","concat","move","unpack","find","pack"});lua_pop(State,1);
-                lua_getglobal(State,"math");lua_pushnil(State);lua_setfield(State,-2,"random");lua_pushnil(State);lua_setfield(State,-2,"randomseed");lua_pop(State,1);
+                lua_getglobal(State,"math");Whitelist(lua_gettop(State),{"abs","acos","asin","atan2","atan","ceil","cosh","cos","deg","exp","floor","fmod","frexp",
+                    "log10","log","max","min","modf","pow","rad","sinh","sin","sqrt","tanh","tan","clamp","sign","round","lerp","isnan","isinf","isfinite","pi","huge"});lua_pop(State,1);
                 lua_pushcfunction(State,Require,"Compute.require");lua_setglobal(State,"require");luaL_sandbox(State);return 0;
             }
             static int Execute(lua_State*State){
@@ -160,6 +181,7 @@ namespace gargantuan {
                 V.Output=Size?std::make_shared<const std::vector<std::uint8_t>>(Value,Value+Size):std::make_shared<const std::vector<std::uint8_t>>();
                 lua_pop(State,1);return 0;
             }
+            static int Maintain(lua_State*State){lua_gc(State,LUA_GCSTEP,64);return 0;}
             ComputeStatus Run(const std::shared_ptr<Job>&J){
                 Active=J;Output.reset();Failure=ComputeStatus::Ok;UntilCheck=1;Peak=Allocated;
                 if(!L){
@@ -173,6 +195,15 @@ namespace gargantuan {
                 if(Status!=LUA_OK)return Initializing?ComputeStatus::ModuleError:ComputeStatus::RuntimeError;
                 if(Stopped(*J))return StoppedStatus(*J);
                 if(Clock::now()>=J->Deadline)return ComputeStatus::DeadlineExceeded;
+                // Output is already copied into its separate native IO lease.
+                // Release per-call Lua roots before same-owner maintenance;
+                // never collect/retry from the quota allocator or clear its latch.
+                lua_settop(L,0);
+                const auto Maintained=lua_cpcall(L,Maintain,nullptr);
+                if(Failure!=ComputeStatus::Ok)return Failure;
+                if(Maintained!=LUA_OK)return ComputeStatus::RuntimeError;
+                if(Stopped(*J))return StoppedStatus(*J);
+                if(Clock::now()>=J->Deadline)return ComputeStatus::DeadlineExceeded;
                 return ComputeStatus::Ok;
             }
         };
@@ -180,10 +211,13 @@ namespace gargantuan {
         struct Pool {
             std::weak_ptr<Runtime>Owner;std::shared_ptr<std::atomic<bool>>Stop=std::make_shared<std::atomic<bool>>(false);
             std::shared_ptr<const Program>Source;std::string Identity;ComputeOptions Options;std::function<bool()>OwnerCurrent;
+            // Main alone admits jobs and evaluates OwnerCurrent. Workers may
+            // only take already admitted immutable jobs from this bounded FIFO.
+            std::mutex QueueMutex;
             std::vector<std::shared_ptr<Slot>>Slots;std::deque<std::shared_ptr<Job>>Pending;
         };
         struct Runtime {
-            JobSystem Jobs{2,JobSystem::StartPolicy::OnFirstSubmission};
+            JobSystem Jobs{ComputeRuntime::MaximumWorkers,JobSystem::StartPolicy::OnFirstSubmission};
             std::shared_ptr<std::atomic<bool>>Stop=std::make_shared<std::atomic<bool>>(false);
             std::shared_ptr<IoLedger>Io=std::make_shared<IoLedger>();std::vector<std::weak_ptr<Pool>>Pools;
             std::vector<std::weak_ptr<Job>>Tracked;
@@ -195,21 +229,40 @@ namespace gargantuan {
         }
         void Close(const std::shared_ptr<Pool>&P){
             if(P->Stop->exchange(true))return;
-            for(auto&J:P->Pending)Retire(J);P->Pending.clear();P->Slots.clear();P->Source.reset();P->OwnerCurrent={};
+            {std::scoped_lock Lock(P->QueueMutex);
+                for(auto&J:P->Pending)Retire(J);P->Pending.clear();P->Slots.clear();P->Source.reset();}
+            P->OwnerCurrent={};
             if(auto R=P->Owner.lock())for(auto&W:R->Tracked)if(auto J=W.lock();J&&J->PoolStop==P->Stop)Retire(J);
         }
+        // Caller holds QueueMutex. Inspect at most the unchanged eight admitted
+        // jobs; canceled/expired inputs never enter a VM. No owner callback,
+        // runtime tracking container or authoritative world crosses this seam.
+        std::shared_ptr<Job> TakePending(const std::shared_ptr<Runtime>&R,const std::shared_ptr<Pool>&P){
+            if(R->Stop->load()||P->Stop->load())return {};
+            while(!P->Pending.empty()){
+                auto J=std::move(P->Pending.front());P->Pending.pop_front();
+                std::scoped_lock Lock(J->Mutex);
+                if(Stopped(*J)||Clock::now()>=J->Deadline){
+                    J->Result.Status=Stopped(*J)?StoppedStatus(*J):ComputeStatus::DeadlineExceeded;
+                    J->Result.QueueSeconds=std::chrono::duration<double>(Clock::now()-J->Created).count();J->Input.reset();J->Done=true;continue;
+                }
+                J->Running=true;return J;
+            }
+            return {};
+        }
         void Dispatch(const std::shared_ptr<Runtime>&R,const std::shared_ptr<Pool>&P){
+            std::scoped_lock Lock(P->QueueMutex);
             if(R->Stop->load()||P->Stop->load())return;
             for(auto&S:P->Slots){
                 if(P->Pending.empty())break;if(S->Busy.load(std::memory_order_acquire))continue;
-                auto J=std::move(P->Pending.front());P->Pending.pop_front();
-                if(Stopped(*J)||Clock::now()>=J->Deadline){
-                    std::scoped_lock Lock(J->Mutex);J->Result.Status=Stopped(*J)?StoppedStatus(*J):ComputeStatus::DeadlineExceeded;
-                    J->Result.QueueSeconds=std::chrono::duration<double>(Clock::now()-J->Created).count();J->Input.reset();J->Done=true;continue;
-                }
-                {std::scoped_lock Lock(J->Mutex);J->Running=true;}
+                auto J=TakePending(R,P);if(!J)break;
                 S->Busy.store(true,std::memory_order_release);
-                try{R->Jobs.Submit([S,J]{
+                // One existing executor task retains exclusive ownership of its
+                // slot across a handoff. All per-call result/lease state is
+                // destroyed before taking another job; results still await Main.
+                try{R->Jobs.Submit([R,P,S,J]()mutable{for(;;){
+                  {
+                    terrain::trace::Scope Trace("ComputeExecution");
                     const auto Lease=J->Lease;const auto Started=Clock::now();ComputeStatus Status=ComputeStatus::Ok;
                     std::string Error;std::shared_ptr<const std::vector<std::uint8_t>>Output;std::size_t Peak{};
                     ScriptSecurityContext Security;Security.Domain=ScriptExecutionDomain::Server;Security.AllowsTaskSchedulerYield=false;
@@ -237,11 +290,27 @@ namespace gargantuan {
                         // No native input owner survives Done. Poll may now
                         // allocate one Main Lua output copy: native result +
                         // that copy fit the separately reserved2MiB payload.
-                        J->Input.reset();J->Done=true;
+                        J->Input.reset();
+                        if(J->RuntimeStop->load()||J->PoolStop->load())J->Lease.reset();
+                        // The worker-local Lease still pins the reservation
+                        // through this actual tail; retained closed handles do
+                        // not keep an already retired IO permit afterward.
+                        J->Done=true;
                     }
-                    // No VM access occurs after releasing this exclusive slot.
-                    S->Busy.store(false,std::memory_order_release);
-                });}catch(...){S->Busy.store(false);{std::scoped_lock Lock(J->Mutex);J->Running=false;}Retire(J);}
+                  }
+                  J.reset();
+                  {std::scoped_lock QueueLock(P->QueueMutex);
+                    J=TakePending(R,P);
+                    if(!J){
+                        // No VM access follows release. Main's dispatcher uses
+                        // this same lock, so a concurrent admission cannot lose
+                        // its wakeup or acquire a still-accessed VM.
+                        S->Busy.store(false,std::memory_order_release);return;
+                    }
+                    terrain::trace::Event("ComputeQueueHandoff",P->Pending.size(),0,0,0,0,
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-J->Created).count());
+                  }
+                }});}catch(...){S->Busy.store(false);{std::scoped_lock JobLock(J->Mutex);J->Running=false;}Retire(J);}
             }
         }
     }
@@ -283,7 +352,9 @@ namespace gargantuan {
             J->Input=Input.empty()?std::make_shared<const std::vector<std::uint8_t>>():std::make_shared<const std::vector<std::uint8_t>>(Input.begin(),Input.end());
             auto Handle=std::shared_ptr<ComputeJob>(new ComputeJob(J,State));
             std::erase_if(R->Tracked,[](const auto&W){auto V=W.lock();if(!V)return true;std::scoped_lock Lock(V->Mutex);return !V->Lease;});
-            R->Tracked.push_back(J);State->Pending.push_back(J);ComputeDetail::Dispatch(R,State);
+            R->Tracked.push_back(J);
+            {std::scoped_lock Lock(State->QueueMutex);State->Pending.push_back(J);}
+            ComputeDetail::Dispatch(R,State);
             return Handle;
         }catch(const std::bad_alloc&){return std::unexpected(ComputeStatus::MemoryLimitExceeded);}
     }
@@ -293,11 +364,11 @@ namespace gargantuan {
     std::expected<std::shared_ptr<ComputePool>,ComputeStatus>ComputeRuntime::CreatePool(ComputeOptions O,Capture CaptureProgram,std::function<bool()>OwnerCurrent){
         AssertAuthoritativeMutation("[Compute:CreatePool]");using namespace ComputeDetail;
         if(State->Stop->load())return std::unexpected(ComputeStatus::Retired);
-        if(!CaptureProgram||O.Workers<1||O.Workers>2||O.MemoryBytes<4*MiB||O.MemoryBytes>64*MiB||O.Deadline.count()<1||O.Deadline.count()>2000)
+        if(!CaptureProgram||O.Workers<1||O.Workers>MaximumWorkers||O.MemoryBytes<4*MiB||O.MemoryBytes>64*MiB||O.Deadline.count()<1||O.Deadline.count()>2000)
             return std::unexpected(ComputeStatus::InvalidInput);
         auto Lease=std::make_shared<ProcessLease>();Lease->Ledger=GlobalLedger();Lease->Slots=O.Workers;Lease->Heap=O.MemoryBytes*O.Workers;
         {std::scoped_lock Lock(Lease->Ledger->Mutex);
-            if(O.Workers>4-Lease->Ledger->Slots||Lease->Heap>256*MiB-Lease->Ledger->Heap||SnapshotReservation>4*SnapshotReservation-Lease->Ledger->Snapshots)
+            if(O.Workers>MaximumWorkers-Lease->Ledger->Slots||Lease->Heap>MaximumProcessHeapBytes-Lease->Ledger->Heap||SnapshotReservation>4*SnapshotReservation-Lease->Ledger->Snapshots)
                 return std::unexpected(ComputeStatus::Unavailable);
             Lease->Ledger->Slots+=O.Workers;Lease->Ledger->Heap+=Lease->Heap;Lease->Ledger->Snapshots+=SnapshotReservation;Lease->Held=true;}
         try{
@@ -309,6 +380,8 @@ namespace gargantuan {
                 M.Bytecode.size()>MaximumSnapshotBytes-Bytes)return std::unexpected(ComputeStatus::InvalidInput);Bytes+=M.Bytecode.size();Previous=M.Path;}
             if(std::ranges::find(Captured->Modules,Captured->Entry,&ComputeModule::Path)==Captured->Modules.end())return std::unexpected(ComputeStatus::InvalidInput);
             auto Source=std::make_shared<Program>();Source->Value=std::move(*Captured);Source->Lease=std::move(Lease);
+            const auto*BuiltinPolicy=std::getenv("GARGANTUAN_COMPUTE_CHECKED_BUILTINS");
+            Source->CheckedBuiltins=BuiltinPolicy&&std::string_view(BuiltinPolicy)=="Enabled";
             auto P=std::make_shared<Pool>();P->Source=Source;P->Identity=Source->Value.Identity;P->Owner=State;P->Options=O;P->OwnerCurrent=std::move(OwnerCurrent);
             for(std::size_t I=0;I<O.Workers;++I){auto S=std::make_shared<Slot>();S->Source=Source;S->Heap=O.MemoryBytes;P->Slots.push_back(std::move(S));}
             std::erase_if(State->Pools,[](const auto&W){auto V=W.lock();return !V||V->Stop->load();});State->Pools.push_back(P);

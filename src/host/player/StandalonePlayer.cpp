@@ -572,7 +572,10 @@ namespace gargantuan::host {
 						ChangingHold = false;
 					}
 					if (!OwnedServer && Command == SessionCommand::Pause && !App.Sessions.IsPaused())
+					{
 						ReleaseGameplayInput();
+						Session->SuspendSourceGeneration();
+					}
 					Clock->SetHeld(SimulationTimeline::Hold::Gameplay, Command == SessionCommand::Pause);
 					Session->Audio->SetPlaybackHeld(Command == SessionCommand::Pause);
 					break;
@@ -615,7 +618,7 @@ namespace gargantuan::host {
 						if (Connection) Connection->Step(Session->GetSimulationTick());
 						if (!Session->ProcessService->Alive) break;
 					}
-					if (App.Settings) App.Settings->SetVisualDistanceState(Session->GetPlayerVisualDistanceState());
+					if (App.Settings) App.Settings->SetVisualDistanceObservation(Session->GetPlayerVisualDistanceObservation());
 					FrameTiming.SimulationNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - SimulationStarted).count());
 					if (SessionSmoke && Connection && SmokeProbe.Completed(*Session, *Connection, !Graphics))
 						Session->ProcessService->MarkExit(0);
@@ -681,7 +684,9 @@ namespace gargantuan::host {
 			auto Deadline = BeforeWait;
 			if (Cap != 0) Deadline = NextPresentation;
 			else if (!Graphics) Deadline = Started + PlayerSimulationCadence::Interval;
-			if (Session && SimulationCadence && Clock && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
+			// A private-child hold parks the clock before its Pause result commits.
+			// Do not select a due simulation deadline while its steps cannot run.
+			if (Session && SimulationCadence && Clock && !ChangingHold && !App.Sessions.IsPaused() && !App.Sessions.IsLeaving()) {
 				const auto SimulationDeadline = BeforeWait + std::max(PlayerSimulationCadence::Clock::duration::zero(), SimulationCadence->Deadline() - Clock->Now());
 				if (Cap != 0 || !Graphics) Deadline = std::min(Deadline, SimulationDeadline);
 			}

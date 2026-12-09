@@ -1,0 +1,30 @@
+{
+  "Version": 1,
+  "Authority": "Documented application recipes over existing PlayerGraphicsSettings; no native Profile enum or default selection",
+  "UnownedFields": ["WindowMode", "DisplayId", "Width", "Height", "PresentationMode", "FrameRateLimit", "MasterVolume", "MenuMusicVolume", "GameplayMusicVolume", "EffectsVolume", "Fog", "RenderDistance"],
+  "TrustedContentPolicySeparate": ["PreparedTextureViews", "PreparedMeshLods", "MeshLodEnabled", "SpatialSelection"],
+  "Recipes": {
+    "Performance": {
+      "RenderQuality": "Low", "ShadowQuality": "Low", "Antialiasing": "FXAA",
+      "BloomQuality": "Low", "AmbientOcclusionQuality": "Off", "ContactShadowQuality": "Off",
+      "AtmosphereQuality": "Low", "ReflectionQuality": "Authored", "AutoExposure": "Authored",
+      "SurfaceVariation": "Off", "FoliageFiltering": "Authored"
+    },
+    "Balanced": {
+      "RenderQuality": "Medium", "ShadowQuality": "Medium", "Antialiasing": "FXAA",
+      "BloomQuality": "Medium", "AmbientOcclusionQuality": "Medium", "ContactShadowQuality": "Medium",
+      "AtmosphereQuality": "Medium", "ReflectionQuality": "Authored", "AutoExposure": "Authored",
+      "SurfaceVariation": "Off", "FoliageFiltering": "Authored"
+    },
+    "HighQuality": {
+      "RenderQuality": "High", "ShadowQuality": "High", "Antialiasing": "FXAA",
+      "BloomQuality": "High", "AmbientOcclusionQuality": "High", "ContactShadowQuality": "High",
+      "AtmosphereQuality": "High", "ReflectionQuality": "Authored", "AutoExposure": "Authored",
+      "SurfaceVariation": "Off", "FoliageFiltering": "Authored"
+    }
+  },
+  "Apply": "Validate the UI label, atomically SetPlayerSettings with all eleven fields, then explicit overrides. Reselecting resets owned fields. A Custom UI label does not lift native ceilings.",
+  "Persistence": "Explicit schema/ExpectedRevision CAS of requested scalar fields and startup reapply through existing preferences; not effective fallback or transient identity.",
+  "Unsupported": "Existing validation/Pending and bounded native fallback apply. Inspect requested and effective state after rendering. TAA may fall back to unjittered FXAA. No automatic hardware selection.",
+  "Scope": "Primary RX7900XT/Vulkan evidence; secondary disposition separate. TAA and geometry LOD remain opt-in; production defaults unchanged."
+}

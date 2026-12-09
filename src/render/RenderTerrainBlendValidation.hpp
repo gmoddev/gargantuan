@@ -9,6 +9,7 @@ namespace gargantuan {
     bool IsTerrainBlendValid(const RenderMeshCreate &Create, MaterialValidator &&ValidateMaterial) {
         if (!Create.TerrainBlend) return true;
         const auto &Blend = *Create.TerrainBlend;
+        if(!IsTerrainMaterialFieldMode(Blend.MaterialMode))return false;
         if (Create.Mesh.Domain != RenderMeshDomain::Terrain || Create.SkinInfluences || !Blend.Palette ||
             !Create.Vertices || !Create.AreIndicesInRange(Create.Vertices->size()) ||
             Blend.Palette->Layers.empty() || Blend.Palette->Layers.size() > RenderTerrainBlendPalette::MaximumLayers ||
@@ -16,11 +17,20 @@ namespace gargantuan {
         std::uint32_t PreviousId = 0;
         if (Blend.MaterialField) {
             const auto E=Blend.MaterialExtent;
-            if(E.x<4 || E.y<4 || E.z<4 || E.x>35 || E.y>35 || E.z>35 ||
-                std::size_t(E.x)*E.y*E.z!=Blend.MaterialField->size() ||
-                !std::isfinite(Blend.MaterialSpacing) || Blend.MaterialSpacing<.5f || Blend.MaterialSpacing>1048576.f) return false;
+            if(!std::isfinite(Blend.MaterialSpacing) || Blend.MaterialSpacing<.5f || Blend.MaterialSpacing>1048576.f)return false;
+            if(Blend.MaterialMode==TerrainMaterialFieldMode::SurfaceLayersTransitionV1){
+                if(!IsTerrainMaterialTransitionLayoutValid(Blend.TransitionLayout,Blend.TransitionViewCount,Blend.MaterialSpacing))return false;
+                std::uint32_t Y=1;
+                for(unsigned I=0;I<Blend.TransitionViewCount;++I){const auto&V=Blend.TransitionViews[I];
+                    if(!IsTerrainMaterialViewValid(V,std::size_t(V.Extent[0])*V.Extent[1]*V.Extent[2])||Blend.TransitionAtlasY[I]!=Y||
+                        !IsTerrainMaterialRegionWidthValid(Blend.TransitionLayout.Widths[I],V)||(I&&!TerrainMaterialViewBefore(Blend.TransitionViews[I-1],V)))return false;
+                    Y+=V.Extent[1];}
+                if(E!=glm::uvec3(35,Y,35)||Blend.MaterialField->size()!=std::size_t(E.x)*E.y*E.z||Blend.MaterialField->size()>MaximumTerrainMaterialAtlasSamples)return false;
+                if(!IsTerrainMaterialTransitionGeometryValid(Blend.TransitionLayout,Blend.MaterialSpacing,Blend.TransitionViewCount,Create.GetIndexCount(),
+                    [&](auto I)->const auto&{return Blend.TransitionViews[I];},[&](auto I){const auto&P=(*Create.Vertices)[Create.GetIndex(I)].Position;return std::array<double,3>{P.x,P.y,P.z};}))return false;
+            }else if(Blend.TransitionViewCount||!IsTerrainMaterialFieldShape(Blend.MaterialMode,E.x,E.y,E.z,Blend.MaterialField->size()))return false;
             for(const auto Slot:*Blend.MaterialField) if(Slot!=255 && Slot>=Blend.Palette->Layers.size()) return false;
-        } else if(Blend.MaterialExtent!=glm::uvec3{}) return false;
+        } else if(Blend.MaterialMode!=TerrainMaterialFieldMode::VolumeV1||Blend.MaterialExtent!=glm::uvec3{}) return false;
         bool First = true;
         for (const auto &Layer : Blend.Palette->Layers) {
             const auto &Material = Layer.Material;

@@ -720,7 +720,7 @@ namespace gargantuan {
 		const auto Directory = Configuration / "terrain";
 		std::filesystem::create_directory(Directory);
 		RequirePlainPersistenceDirectory(Directory);
-		for (const auto *Leaf : {"chunks", "manifests"}) {
+		for (const auto *Leaf : {"chunks", "manifests", "exterior"}) {
 			std::filesystem::create_directory(Directory / Leaf);
 			RequirePlainPersistenceDirectory(Directory / Leaf);
 		}

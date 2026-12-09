@@ -116,6 +116,13 @@ consumption; source access is required only for trusted authoring reimport.
 Renderer Foundation 5 also admits bounded Radiance HDR Image sources through
 this same boundary and stores their derived cube faces as canonical artifacts.
 
+When reopening an asset catalog, `AssetService` memoizes successful canonical
+artifact reads by content ID for that load. Multiple asset identities sharing
+one immutable artifact reuse its bytes and consume the 32 MiB aggregate read
+budget once. Distinct artifacts still share that ceiling; failed reads retain
+their normal diagnostic. Each catalog record independently passes artifact
+decoding, integrity validation and the existing 64 MiB decoded CPU cache limit.
+
 This boundary does not add filesystem watching, two-way synchronization,
 incremental diffs, rename tracking, conflict resolution, collaboration,
 deterministic source maps, trust prompts, arbitrary external roots, or Studio/MCP

@@ -3,6 +3,7 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/FileLink.hpp"
 #include "gargantuan/classes/Folder.hpp"
+#include "gargantuan/classes/ImageLabel.hpp"
 #include "gargantuan/classes/MeshPart.hpp"
 #include "gargantuan/classes/ModuleScript.hpp"
 #include "gargantuan/classes/Part.hpp"
@@ -20,6 +21,7 @@
 #include "gargantuan/services/Workspace.hpp"
 #include "PackageSourcePaths.hpp"
 #include "../src/packaging/ApplicationTemplate.hpp"
+#include "../src/assets/AssetImporter.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 
 #include <SDL3/SDL.h>
@@ -40,6 +42,18 @@
 namespace {
 	using namespace gargantuan;
 	using Json = nlohmann::ordered_json;
+	constexpr std::array RendererShaders{
+		"atmosphere-lut.frag.spv", "gui.frag.spv", "gui.vert.spv", "ibl_brdf.frag.spv",
+		"ibl_convolve.frag.spv", "ibl_fullscreen.vert.spv", "ibl_source.frag.spv",
+		"occlusion-depth-terrain.frag.spv", "occlusion-depth.frag.spv", "opaque-instanced.vert.spv",
+		"opaque-portable.frag.spv", "opaque.frag.spv", "opaque.vert.spv", "post-process.frag.spv",
+		"scene-resolve-base.frag.spv", "scene-resolve.frag.spv", "scene-resolve.vert.spv", "screen-occlusion.frag.spv",
+		"shadow-instanced.vert.spv", "shadow-opaque.frag.spv", "shadow.frag.spv", "shadow.vert.spv",
+		"sky.frag.spv", "sky.vert.spv", "surface-opaque-portable.frag.spv", "surface-opaque.frag.spv",
+		"surface-terrain-blend-portable.frag.spv", "surface-terrain-blend.frag.spv",
+		"terrain-blend-portable.frag.spv", "terrain-blend.frag.spv",
+		"temporal-resolve.frag.spv",
+	};
 
 	void TestCompatibilityContractMaterialization() {
 		auto World = std::make_shared<DataModel>();
@@ -307,6 +321,8 @@ namespace {
 		Require(HasError(PackageBuilder::Validate(Root)), Message);
 	}
 
+#include "PreparedTexturePackagingChecks.hpp"
+
 	void TestTerrainClientBootstrap(Project &ProjectValue, const std::filesystem::path &Runtime,
 		const std::filesystem::path &Root) {
 		const auto World = ProjectValue.DeserializeGame();
@@ -470,7 +486,8 @@ namespace {
 			"builder published spatial authority without its Workspace binding");
 		auto Leaked = ClientPayload; Leaked.TerrainArtifacts = ServerPayload.TerrainArtifacts;
 		const auto LeakedOutput = Root / "ReleaseSpatialLeaked";
-		Require(!Build(Leaked, PlayerRuntime, LeakedOutput).Ok && !std::filesystem::exists(LeakedOutput),
+		const auto LeakedBuild=Build(Leaked,PlayerRuntime,LeakedOutput);
+		Require(!LeakedBuild.Ok && HasDiagnostic(LeakedBuild.Diagnostics,"UnsupportedTerrainTarget") && !std::filesystem::exists(LeakedOutput),
 			"builder published trusted terrain artifacts into a distributed audience");
 		const auto Built = Build(ServerPayload, ServerRuntime, Server);
 		if (!Built.Ok) {
@@ -478,7 +495,11 @@ namespace {
 				std::cerr << "[Package:SpatialRelease] " << Diagnostic.Code << ": " << Diagnostic.Message << '\n';
 		}
 		Require(Built.Ok, "Release spatial server terrain package rejected");
-		Require(Build(ClientPayload, PlayerRuntime, Client).Ok, "Release spatial distributed package rejected");
+		const bool HasDistributedRuntime=std::filesystem::is_regular_file(PlayerRuntime/"distributed-player-capability.json");
+		const auto ClientBuilt=Build(ClientPayload,PlayerRuntime,Client);
+		if (HasDistributedRuntime) Require(ClientBuilt.Ok,"Release spatial distributed package rejected");
+		else Require(!ClientBuilt.Ok && HasDiagnostic(ClientBuilt.Diagnostics,"BuildFailed") && !std::filesystem::exists(Client),
+			"Release spatial distributed package accepted an incompatible runtime");
 		std::vector<PackageDiagnostic> Diagnostics;
 		const auto Loaded = PackageBuilder::Load(Server, Diagnostics, {}, PackageRuntimeLoadMode::LoopbackDevelopmentClient);
 		Require(Loaded && Loaded->LoadMode == PackageRuntimeLoadMode::Complete && Loaded->TerrainArtifacts.size() == 4 &&
@@ -493,11 +514,13 @@ namespace {
 		Restored->Destroy();
 		Require(HasDiagnostic(PackageBuilder::Validate(Server, PackageAudience::DistributedPlayer), "AudienceMismatch"),
 			"distributed audience admitted authoritative server terrain");
-		const auto ClientLoaded = PackageBuilder::Load(Client, Diagnostics);
-		Require(ClientLoaded && ClientLoaded->ClientCodeJson && ClientLoaded->TerrainArtifacts.empty() && ClientLoaded->ProjectJson.empty() &&
-			!ClientLoaded->ClientCodeJson->contains("PrivateReleaseTerrainMarker"), "distributed package leaked a private terrain owner");
-		for (const auto &Entry : std::filesystem::recursive_directory_iterator(Client / "content"))
-			Require(Entry.path().extension() != ".gtch" && Entry.path().extension() != ".gtmf", "distributed package shipped authored terrain artifacts");
+		if (HasDistributedRuntime) {
+			const auto ClientLoaded = PackageBuilder::Load(Client, Diagnostics);
+			Require(ClientLoaded && ClientLoaded->ClientCodeJson && ClientLoaded->TerrainArtifacts.empty() && ClientLoaded->ProjectJson.empty() &&
+				!ClientLoaded->ClientCodeJson->contains("PrivateReleaseTerrainMarker"), "distributed package leaked a private terrain owner");
+			for (const auto &Entry : std::filesystem::recursive_directory_iterator(Client / "content"))
+				Require(Entry.path().extension() != ".gtch" && Entry.path().extension() != ".gtmf", "distributed package shipped authored terrain artifacts");
+		}
 
 		const auto OriginalManifest = ReadText(Server / "game.package.json");
 		const auto CheckManifest = [&](auto &&Edit, std::string_view Code, std::string_view Message) {
@@ -955,8 +978,13 @@ namespace {
 	}
 }
 
-int main() {
+int main(int Count, char **Arguments) {
 	using namespace gargantuan;
+	const bool OfflineOnly = Count == 2 && std::string_view(Arguments[1]) == "--offline";
+	if (Count != 1 && !OfflineOnly) {
+		std::cerr << "Usage: packaging-tests [--offline]\n";
+		return 2;
+	}
 	if (!SDL_Init(0)) {
 		std::cerr << "[Package:Test] SDL initialization failed\n";
 		return 1;
@@ -980,7 +1008,8 @@ int main() {
 			"project identity did not remain stable across reopen"
 		);
 		TestTerrainClientBootstrap(ProjectValue, Runtime, Workspace.Root);
-		TestReleaseSpatialTerrain(ProjectValue, Runtime, Workspace.Root);
+		if (!OfflineOnly) TestReleaseSpatialTerrain(ProjectValue, Runtime, Workspace.Root);
+		else std::cout << "[Package:Test] Offline scope excludes distributed/spatial and signed/protected managed positive controls\n";
 		TestApplicationPackage(ProjectValue, ProjectValue.DeserializeGame(), Runtime, Workspace.Root / "Standalone");
 		auto World = ProjectValue.DeserializeGame();
 		// The sample's dynamic and skinned subtrees correctly remain bootstrap.
@@ -1019,13 +1048,13 @@ int main() {
 		const auto RuntimeCatalog = Json::parse(Payload.Assets.CatalogJson);
 		Require(
 			RuntimeCatalog.value("Format", "") == "GargantuanRuntimeAssets" &&
-				RuntimeCatalog.value("Version", 0) == 1 && RuntimeCatalog.contains("Assets"),
+				(RuntimeCatalog.value("Version", 0) == 1 || RuntimeCatalog.value("Version", 0) == 2) && RuntimeCatalog.contains("Assets"),
 			"runtime asset catalog contract is missing"
 		);
 		for (const auto &Asset : RuntimeCatalog["Assets"])
 			Require(
 				!Asset.contains("Source") && !Asset.contains("SourceGroupId") && !Asset.contains("LogicalKey") &&
-					Asset.size() == 8,
+					Asset.size() == (RuntimeCatalog.value("Version", 0) == 2 ? 10u : 8u),
 				"runtime asset catalog leaked authoring provenance"
 			);
 		Require(std::ranges::any_of(RuntimeCatalog["Assets"], [](const Json &Asset) {
@@ -1042,6 +1071,7 @@ int main() {
 				Asset.value("AssetId", "") == (*AnimationAsset)["Dependencies"][0].get<std::string>();
 			}), "FirstCompleteGame Animation and its compatible skinned Mesh are not a closed package dependency");
 
+		CheckPreparedTexturePackaging(Payload,Runtime,Workspace.Root/"PreparedTexturePackages");
 		const auto ReleaseA = Workspace.Root / "ReleaseA";
 		const auto ReleaseB = Workspace.Root / "ReleaseB";
 		const auto BuildStarted = std::chrono::steady_clock::now();
@@ -1068,9 +1098,18 @@ int main() {
 			"package size breakdown does not sum to total bytes"
 		);
 		Require(!HasError(PackageBuilder::Validate(ReleaseA)), "fresh package did not validate");
-		for (const auto Shader : {"opaque-portable.frag.spv", "opaque-instanced.vert.spv", "shadow-instanced.vert.spv"}) {
+		const auto PublishedManifest = Json::parse(ReadText(ReleaseA / "game.package.json"));
+		Require(static_cast<std::size_t>(std::ranges::count_if(PublishedManifest["Content"], [](const Json &Entry) {
+			return Entry.value("Category", "") == "Shader";
+		})) == RendererShaders.size(), "published package does not contain the complete closed renderer shader set");
+		for (const auto Shader : RendererShaders) {
 			Require(std::filesystem::is_regular_file(ReleaseA / "shaders" / Shader),
-				"foundation renderer shader is absent from the published package");
+				"renderer shader is absent from the published package");
+			Require(ReadText(ReleaseA / "shaders" / Shader) == ReadText(Runtime / "shaders" / Shader),
+				"published renderer shader differs from the selected runtime distribution");
+			Require(std::ranges::any_of(PublishedManifest["Content"], [&](const Json &Entry) {
+				return Entry.value("Path", "") == std::string("shaders/") + Shader && Entry.value("Category", "") == "Shader";
+			}), "published renderer shader has no Shader-category integrity record");
 		}
 		RequireNoPrivateBackendArtifacts(ReleaseA);
 		std::vector<PackageDiagnostic> LoadDiagnostics;
@@ -1326,16 +1365,42 @@ int main() {
 			!MissingResult.Ok && HasDiagnostic(MissingResult.Diagnostics, "InvalidDistribution"),
 			"missing required runtime shader was not diagnosed before publication"
 		);
-		for (const auto Shader : {"opaque-portable.frag.spv", "opaque-instanced.vert.spv", "shadow-instanced.vert.spv"}) {
+		std::filesystem::copy_file(Runtime / "shaders/gui.frag.spv", MissingRuntime / "shaders/gui.frag.spv");
+		const auto DistributionManifest = ReadText(MissingRuntime / "runtime-distribution.json");
+		for (const auto Shader : RendererShaders) {
 			const auto RemovedShader = MissingRuntime / "shaders" / Shader;
-			std::filesystem::copy_file(Runtime / "shaders/gui.frag.spv", MissingRuntime / "shaders/gui.frag.spv",
-				std::filesystem::copy_options::overwrite_existing);
 			std::filesystem::remove(RemovedShader);
 			const auto Rejected = Build(Payload, MissingRuntime, Workspace.Root / "MissingFoundationOutput");
 			Require(!Rejected.Ok && HasDiagnostic(Rejected.Diagnostics, "InvalidDistribution") &&
 				!std::filesystem::exists(Workspace.Root / "MissingFoundationOutput"),
-				"missing foundation shader was accepted or published a partial package");
+				"missing renderer shader was accepted or published a partial package");
 			std::filesystem::copy_file(Runtime / "shaders" / Shader, RemovedShader);
+
+			// Completeness must also reject an old distribution that omits the
+			// declaration, rather than just checking files already listed.
+			auto Unlisted = Json::parse(DistributionManifest);
+			auto &Files = Unlisted["Files"];
+			const auto Entry = std::ranges::find_if(Files, [&](const Json &File) {
+				return File.value("Path", "") == std::string("shaders/") + Shader;
+			});
+			Require(Entry != Files.end(), "staged renderer shader declaration is missing");
+			Files.erase(Entry);
+			WriteText(MissingRuntime / "runtime-distribution.json", Unlisted.dump());
+			const auto Omitted = Build(Payload, MissingRuntime, Workspace.Root / "MissingFoundationOutput");
+			Require(!Omitted.Ok && HasDiagnostic(Omitted.Diagnostics, "InvalidDistribution") &&
+				!std::filesystem::exists(Workspace.Root / "MissingFoundationOutput"),
+				"undeclared renderer shader was accepted or published a partial package");
+			WriteText(MissingRuntime / "runtime-distribution.json", DistributionManifest);
+		}
+		{
+			auto WrongCategory = Json::parse(DistributionManifest);
+			for (auto &File : WrongCategory["Files"])
+				if (File.value("Path", "") == "shaders/scene-resolve-base.frag.spv") File["Category"] = "Runtime";
+			WriteText(MissingRuntime / "runtime-distribution.json", WrongCategory.dump());
+			const auto Rejected = Build(Payload, MissingRuntime, Workspace.Root / "MissingFoundationOutput");
+			Require(!Rejected.Ok && HasDiagnostic(Rejected.Diagnostics, "InvalidDistribution"),
+				"required renderer shader admitted under another category");
+			WriteText(MissingRuntime / "runtime-distribution.json", DistributionManifest);
 		}
 
 		auto StalePayload = Payload;
@@ -1450,6 +1515,23 @@ int main() {
 		CopyPackage(ReleaseA, MissingContent);
 		std::filesystem::remove(MissingContent / "shaders/gui.vert.spv");
 		ExpectInvalid(MissingContent, "missing required package content was accepted");
+		std::filesystem::copy_file(ReleaseA / "shaders/gui.vert.spv", MissingContent / "shaders/gui.vert.spv");
+		for (const auto Shader : {"scene-resolve-base.frag.spv", "post-process.frag.spv", "temporal-resolve.frag.spv"}) {
+			auto Unlisted = PublishedManifest;
+			auto &Content = Unlisted["Content"];
+			const auto Entry = std::ranges::find_if(Content, [&](const Json &Record) {
+				return Record.value("Path", "") == std::string("shaders/") + Shader;
+			});
+			Require(Entry != Content.end(), "published renderer shader declaration is missing");
+			Content.erase(Entry);
+			const auto Table = Content.dump();
+			Unlisted["ContentTableSha256"] = AssetContentId::Hash(std::span(
+				reinterpret_cast<const std::uint8_t *>(Table.data()), Table.size())).ToString();
+			std::filesystem::remove(MissingContent / "shaders" / Shader);
+			WriteText(MissingContent / "game.package.json", Unlisted.dump());
+			ExpectInvalid(MissingContent, "package omitted a required renderer shader from its valid integrity table");
+			std::filesystem::copy_file(ReleaseA / "shaders" / Shader, MissingContent / "shaders" / Shader);
+		}
 		const auto UndeclaredContent = Workspace.Root / "UndeclaredContent";
 		CopyPackage(ReleaseA, UndeclaredContent);
 		WriteText(UndeclaredContent / "user-file.txt", "must not be deleted by package replacement");
@@ -1501,9 +1583,9 @@ int main() {
 		auto AudienceProject = Project::fromExisting(&AudienceFilesystem);
 		auto AudienceWorld = AudienceProject.DeserializeGame();
 		AudienceWorld->InitializeLoadedProjectRevision();
-		CheckDistributedPlayerPackage(AudienceWorkspace, Runtime, AudienceFilesystem, AudienceProject, AudienceWorld);
+		if (!OfflineOnly) CheckDistributedPlayerPackage(AudienceWorkspace, Runtime, AudienceFilesystem, AudienceProject, AudienceWorld);
 		AudienceWorld->Destroy();
-		CheckManagedRuntimeDistribution(Runtime);
+		if (!OfflineOnly) CheckManagedRuntimeDistribution(Runtime);
 		std::cout << "[Package:Test] manifestEntries=" << Manifest["Content"].size()
 				  << " totalBytes=" << First.Size.TotalBytes << " assetBytes=" << First.Size.AssetBytes
 				  << " buildMs=" << BuildMilliseconds << '\n';

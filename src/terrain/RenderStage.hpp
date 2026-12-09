@@ -69,9 +69,11 @@ namespace gargantuan::terrain {
     class RenderStage final : public CohortPublisher {
     public:
         static constexpr std::size_t MaximumBytes = 32 * 1024 * 1024;
+        static constexpr std::size_t MaximumPhysicalChunks = EditCoordinator::MaximumActiveChunks;
         // Explicitly selected optional hierarchy conversion only. Fine chunks,
-        // legacy variants and preparation slack retain their separate limits.
-        static constexpr std::size_t MaximumVisualTileBytes = 128 * 1024 * 1024;
+        // legacy variants and optional preparation retain separate limits.
+        static constexpr std::size_t MaximumVisualTileBytes = 512 * 1024 * 1024;
+        static constexpr std::size_t MaximumVisualPreparationBytes = 128 * 1024 * 1024;
         static constexpr std::size_t MaximumVisualVariants = 16;
         static constexpr std::size_t MaximumVisualVariantBytes = 4 * 1024 * 1024;
         static constexpr std::size_t MaximumWarmVariants = 2;
@@ -133,7 +135,8 @@ namespace gargantuan::terrain {
         TerrainRenderPreview() = default;
         TerrainRenderPreview(TerrainRenderPreview &&) noexcept = default;
         TerrainRenderPreview &operator=(TerrainRenderPreview &&) noexcept = default;
-        [[nodiscard]] static std::expected<TerrainRenderPreview, EditStatus> Prepare(const Field &Storage);
+        [[nodiscard]] static std::expected<TerrainRenderPreview, EditStatus> Prepare(const Field &Storage,
+            std::shared_ptr<const TerrainMaterialPalette> Palette = {}, bool CaptureMaterials = false);
         [[nodiscard]] std::shared_ptr<const RenderState> Bind(ObjectId Owner) && noexcept;
 
     private:

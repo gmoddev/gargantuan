@@ -30,6 +30,10 @@ namespace gargantuan::terrain {
     }
     SurfaceStatus SubtractVisualCoverage(const SurfaceMesh&Source,std::span<const VisualCoverageBox>Coverage,
         const SurfaceLimits&Limits,SurfaceMesh&Output,std::stop_token Stop,bool*Changed,std::size_t MaximumWorkBytes){
+        if((Source.MaterialMode==TerrainMaterialFieldMode::SurfaceLayersTransitionV1)!=bool(Source.MaterialTransitions)||
+            (Source.MaterialTransitions&&!IsSurfaceMaterialTransitionsValid(*Source.MaterialTransitions,Source.Spacing)))return SurfaceStatus::InvalidInput;
+        if(!IsTerrainMaterialFieldMode(Source.MaterialMode)||(IsSurfaceMaterialField(Source.MaterialMode)&&
+            !IsTerrainMaterialFieldShape(Source.MaterialMode,Source.MaterialExtent[0],Source.MaterialExtent[1],Source.MaterialExtent[2],GetSurfaceMaterialFieldSize(Source))))return SurfaceStatus::InvalidInput;
         if(Coverage.size()>512||Source.Indices.size()%3||Source.Indices.size()>Limits.MaxIndices||Source.Vertices.size()>Limits.MaxVertices)return SurfaceStatus::InvalidInput;
         for(const auto&B:Coverage)for(unsigned A=0;A<3;++A)
             if(!std::isfinite(Axis(B.Minimum,A))||!std::isfinite(Axis(B.Maximum,A))||Axis(B.Minimum,A)>=Axis(B.Maximum,A))return SurfaceStatus::InvalidInput;
@@ -41,6 +45,8 @@ namespace gargantuan::terrain {
             bool Modified=false;
             SurfaceMesh Result;Result.Spacing=Source.Spacing;Result.MaterialField=Source.MaterialField;
             Result.SharedMaterialField=Source.SharedMaterialField;Result.MaterialExtent=Source.MaterialExtent;
+            Result.MaterialMode=Source.MaterialMode;
+            Result.MaterialTransitions=Source.MaterialTransitions;
             Result.Vertices.reserve(Limits.MaxVertices);Result.Indices.reserve(Limits.MaxIndices);
             using VertexKey=std::tuple<float,float,float,float,float,float,MaterialId>;
             std::pmr::map<VertexKey,std::uint32_t> Vertices{&Memory};

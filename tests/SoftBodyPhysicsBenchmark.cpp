@@ -343,10 +343,13 @@ namespace {
 		gargantuan::SoftBodyExecutionMode ExecutionMode,
 		gargantuan::SoftBodyBroadphaseMode BroadphaseMode,
 		std::size_t Warmup,
-		std::size_t Frames
+		std::size_t Frames,
+		std::size_t WorkerLimit
 	) {
 		using namespace gargantuan;
-		SoftBodyWorld World;
+		SoftBodyWorldLimits Limits;
+		Limits.MaximumWorkers = WorkerLimit;
+		SoftBodyWorld World(Limits);
 		std::size_t Vertices = 0;
 		for (const auto &Definition : Definitions) {
 			const auto Body = World.CreateBody(Definition);
@@ -411,6 +414,7 @@ namespace {
 			 BroadphaseMode == SoftBodyBroadphaseMode::DeterministicSweep ? "DeterministicSweep"
 																		  : "BruteForceReference"},
 			{"MeasuredFrames", Frames},
+			{"MaximumWorkers", World.GetLimits().MaximumWorkers},
 			{"WorkerCount", LastProfile.WorkerCount},
 			{"JobsPerFrame", LastProfile.JobsDispatched},
 			{"WorkerUtilization", LastProfile.WorkerUtilization},
@@ -444,6 +448,7 @@ int main(int ArgumentCount, char **Arguments) {
 		bool Quick = false;
 		std::size_t WarmupOverride = 0;
 		std::size_t FrameOverride = 0;
+		std::size_t WorkerLimit = gargantuan::MaximumSoftBodyWorkers;
 		std::string Filter;
 		for (int Index = 1; Index < ArgumentCount; ++Index) {
 			const std::string_view Argument(Arguments[Index]);
@@ -455,6 +460,12 @@ int main(int ArgumentCount, char **Arguments) {
 				FrameOverride = std::stoull(std::string(Argument.substr(9)));
 			else if (Argument.starts_with("--filter="))
 				Filter = Argument.substr(9);
+			else if (Argument.starts_with("--workers=")) {
+				const auto Value = Argument.substr(10);
+				if (Value.size() != 1 || Value[0] < '1' || Value[0] > '8')
+					throw std::invalid_argument("--workers requires an integer from 1 through 8");
+				WorkerLimit = static_cast<std::size_t>(Value[0] - '0');
+			}
 			else
 				throw std::invalid_argument("Unknown benchmark argument: " + std::string(Argument));
 		}
@@ -500,7 +511,8 @@ int main(int ArgumentCount, char **Arguments) {
 						gargantuan::SoftBodyExecutionMode::Jobified,
 						gargantuan::SoftBodyBroadphaseMode::DeterministicSweep,
 						ScalingWarmup,
-						ScalingFrames
+						ScalingFrames,
+						WorkerLimit
 					);
 				});
 			}
@@ -515,7 +527,8 @@ int main(int ArgumentCount, char **Arguments) {
 					gargantuan::SoftBodyExecutionMode::Jobified,
 					gargantuan::SoftBodyBroadphaseMode::DeterministicSweep,
 					ScalingWarmup,
-					ScalingFrames
+					ScalingFrames,
+					WorkerLimit
 				);
 			});
 			for (const auto Mode : {
@@ -533,7 +546,8 @@ int main(int ArgumentCount, char **Arguments) {
 						Mode,
 						gargantuan::SoftBodyBroadphaseMode::DeterministicSweep,
 						ScalingWarmup,
-						ScalingFrames
+						ScalingFrames,
+						WorkerLimit
 					);
 				});
 			}
@@ -554,7 +568,8 @@ int main(int ArgumentCount, char **Arguments) {
 							gargantuan::SoftBodyExecutionMode::Jobified,
 							Mode,
 							ScalingWarmup,
-							FrameOverride == 0 ? 20 : FrameOverride
+							FrameOverride == 0 ? 20 : FrameOverride,
+							WorkerLimit
 						);
 					});
 				}

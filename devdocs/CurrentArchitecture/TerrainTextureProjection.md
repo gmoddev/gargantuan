@@ -3,7 +3,7 @@ status: implementation candidate
 owner: world-scalability campaign
 ---
 
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `89080298342b0361e2844e2412e0abaf290bb580e352a780f703654b3ee8c73c`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `5bc133c2c6fd8857fde35a0722b853641508c56e27fbd1395dab93fdde398542`.
 
 
 # Opt-in Terrain texture projection
@@ -42,6 +42,22 @@ floating-point coordinate precision need separate qualification. No new field,
 scene, package or network serialization format is introduced. The optional
 attribute is ordinary existing project state, not a private native switch.
 
+The explicit editor preview consumes the same immutable resolved palette after
+project assets hydrate. Its unbound RenderStage selects `PrimitivePbr` when the
+palette has textured bindings and retains Tint otherwise. This scalar-field
+path does not require `MaterialBlending`; blended surface preparation remains a
+separate policy. Detached owner binding, the 32 MiB render budget, source-page
+and contour reopen limits, texture residency validation and retirement remain
+unchanged. Invalid/unavailable project bindings keep the logged built-in tint
+fallback instead of adding an editor-open denial. Edit runtime initialization
+passes the project snapshot onward for later brush and domain publications.
+
+`gargantuan_terrainrendertests --preview-materials` is a focused CPU control for
+default tint parity, zero-scale project tint, textured preview surface/resource
+retention and field immutability. It also checks empty preview allocation and
+rejects premature texture retirement. The same cases run in the ordinary CPU
+test path; adding them is not an execution or GPU qualification claim.
+
 This is an SDL implementation candidate, not yet a graphical qualification
 claim. Four opaque shader variants passed shaderc compilation without diagnostics;
 the exact source/compiler receipt is TerrainShaderCompile.json (original private evidence retained outside this public source snapshot).
@@ -49,6 +65,40 @@ GPU rendering, seams, caves, slope normals, paint/edit
 regeneration, mixed LOD, texture budgets and ordinary Workspace performance must
 pass before production promotion. Filament/world-space parity is not qualified.
 The tint fallback remains the efficient supported compatibility path.
+
+## Initialization-only continuous material opt-in
+
+The ordinary saved bool attribute `TerrainMaterialBlending=true` on a Workspace
+or other WorldRoot opts that owner into the existing continuous `BlendedPbr`
+profile before initial TerrainRuntime geometry admission. This attribute uses
+normal Instance attribute/GAS persistence; it adds no reflected property,
+serializer field, blend model or resource limit. Absent, false and non-bool
+values retain the previous scalar primitive-PBR/tint selection.
+
+An explicit runtime WorldVisualPolicy takes precedence: effective blending is
+`Enabled && MaterialBlending`, including an explicit disabled policy overriding
+the attribute. Only when no policy exists does successful initial admission
+install the normal policy defaults with `Enabled=true, MaterialBlending=true`.
+It enables neither TerrainLod nor hierarchy. This preserves the existing policy
+through local visual-distance updates. Failed admission installs no seeded
+policy. Later attribute changes persist for the next initialization; they do
+not reconfigure admitted geometry. ConfigureVisuals retains its existing rule
+that material mode cannot change after terrain work/geometry admission.
+
+Editor OpenProject/OpenGasPlace previews read the same owner intent after asset
+hydration. The preview opt-in selects both `BlendedPbr` conversion and capture
+of the canonical halo material samples; selecting a render mode alone would
+leave the mixed-ID texture weights unavailable. The existing 32 MiB budget,
+palette completeness/texture residency requirements, cohort admission, field
+authority and default tint behavior remain unchanged. Owner attributes do not
+implicitly propagate into separate SpatialRegions; each owner selects its own
+intent, while the existing project material palette remains shared.
+
+The focused `--preview-materials` CPU/native controls additionally exercise a
+mixed-ID preview's exact halo/half-weight seam, default false parity, typed
+startup attribute and explicit-policy precedence, failed-admission policy
+rollback, and native headless visual-distance preservation. These source tests
+are qualification entry points, not a claim that a build or GPU run passed.
 
 `gargantuan_terrainrendertests --texture-probe <existing-output-directory>`
 captures matched tint/project-tint/triplanar-PBR rolling and cave views with an

@@ -3,6 +3,8 @@
 #pragma once
 
 #include "gargantuan/terrain/Persistence.hpp"
+#include "gargantuan/terrain/ExteriorHeightSource.hpp"
+#include "gargantuan/terrain/ExteriorHeightArchive.hpp"
 
 #include <map>
 #include <string>
@@ -34,12 +36,16 @@ namespace gargantuan::terrain {
         bool operator==(const RegionSourceDefinition &) const = default;
     };
 
+    enum class SourceDensityRelation : std::uint8_t { Unknown, Unchanged, Changed };
     struct SourceRegion {
         ChunkKey Key;
         // Null is explicitly known canonical air. No result is Unavailable,
         // never implicit success. Non-null bytes are a verified GTCH v1 leaf.
         std::shared_ptr<const std::vector<std::uint8_t>> Bytes;
         AssetContentId Digest;
+        // Runtime verified fact for this exact override digest/canonical source.
+        // Not persisted in GTCH/CAS; restored overrides start Unknown.
+        SourceDensityRelation Density{SourceDensityRelation::Unknown};
     };
 
     using SourceRegionMap = std::map<ChunkKey, SourceRegion>;
@@ -70,10 +76,28 @@ namespace gargantuan::terrain {
         [[nodiscard]] std::size_t GetDeclaredClosureBytes() const noexcept;
         [[nodiscard]] AssetContentId GetBinding() const noexcept { return Binding; }
 
+        // Native foundation only: opt-in immutable render descriptor. Source
+        // authority/revision/overrides remain canonical. The existing visual
+        // owner will consume this identity; there is no second coordinator.
+        [[nodiscard]] std::expected<AssetContentId,RegionSourceError> ConfigureExteriorHeight(ExteriorHeightDefinition Value);
+        [[nodiscard]] const std::optional<ExteriorHeightDefinition>&GetExteriorHeight()const noexcept{return ExteriorHeight;}
+        [[nodiscard]] AssetContentId GetExteriorHeightBinding()const noexcept{return ExteriorBinding;}
+        [[nodiscard]] std::size_t GetExteriorArchiveResidentBytes()const noexcept{
+            return ExteriorArchive?ExteriorArchive->GetResidentBytes()+4*sizeof(void*):0;
+        }
+        // Worker-only immutable artifact retrieval. The existing optional owner
+        // reserves manifest/payload/decoded/reframed work before invoking it.
+        [[nodiscard]] std::expected<std::vector<std::uint8_t>,RegionSourceError>ReadExteriorHeight(
+            const ExteriorHeightRequest&Request,std::stop_token Stop={})const;
+        [[nodiscard]] std::expected<void,RegionSourceError>VerifyExteriorHeightArchive(std::stop_token Stop={})const;
+
         // Synchronous reader is for immutable authored artifacts. Gameplay uses
         // bounded native retrieval jobs, not filesystem reads on the VM thread.
         [[nodiscard]] std::expected<SourceRegion, RegionSourceError> ReadAuthored(ChunkKey Key) const;
         [[nodiscard]] std::optional<SourceRegion> ReadOverride(ChunkKey Key) const;
+        [[nodiscard]] SourceDensityRelation GetDensityRelation(ChunkKey Key)const;
+        [[nodiscard]] bool RememberDensityRelation(ChunkKey Key,AssetContentId ExpectedDigest,SourceDensityRelation Value);
+        [[nodiscard]] std::uint64_t GetDensityKnowledgeRevision()const noexcept{return DensityKnowledgeRevision;}
         [[nodiscard]] std::expected<PreparedSourceOverrides, RegionSourceError> PrepareOverrides(
             const Snapshot &Preview, std::span<const ChangedChunk> Changes) const;
         [[nodiscard]] bool IsCurrent(const PreparedSourceOverrides &Prepared) const noexcept;
@@ -104,5 +128,9 @@ namespace gargantuan::terrain {
         Revision LogicalRevision{1};
         std::size_t OverrideBytes{};
         bool AutomaticDemand{true};
+        std::optional<ExteriorHeightDefinition> ExteriorHeight;
+        AssetContentId ExteriorBinding;
+        std::uint64_t DensityKnowledgeRevision{1};
+        std::shared_ptr<const ExteriorHeightArchive>ExteriorArchive;
     };
 }

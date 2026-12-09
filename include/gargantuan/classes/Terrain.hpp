@@ -33,6 +33,7 @@ namespace gargantuan {
 
 		Terrain();
 		void RetireField() noexcept;
+		static int EmitSourceInfo(lua_State *L, Instance *Object, bool IncludeVisual);
 
 		std::unique_ptr<terrain::Field> Field;
 		std::shared_ptr<terrain::RegionSource> Source;

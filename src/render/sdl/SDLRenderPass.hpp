@@ -23,6 +23,8 @@ namespace gargantuan {
 	class SDLSpotShadowAtlas;
 	class SDLInstanceGpuCache;
 	class SDLViewportRenderer;
+	class SDLIblDeviceCapture;
+	class SDLTemporalState;
 	struct SDLRendererMetrics;
 	struct SDLVisualUploadBudget;
 
@@ -30,15 +32,28 @@ namespace gargantuan {
 		bool EnableOpaqueGrouping = true;
 		bool ProfileDetailed = false;
 		bool UseCompactTraversal = false;
+		RenderVisibilityMode VisibilityMode = RenderVisibilityMode::Linear;
 		bool EnableInstancing = false;
 		bool EnableSceneEnvelope = false;
 		bool UseContiguousInstancing = false;
+		bool ReuseInstancePreparation = true;
+		bool EnableShadowVisibilityIndex = false;
+		RenderVisibilityMode ShadowVisibilityMode = RenderVisibilityMode::Automatic;
 		bool UseSolidShadowDepth = true;
 		bool PlayerShadowsEnabled = true;
 		bool PlayerAntialiasing = false;
+		bool TemporalRequested = false;
+		bool TemporalReady = false;
+		const SDLTemporalState *TemporalFrame = nullptr;
+		// Raster jitter is renderer-local. Source culling, LOD and picks stay unjittered.
+		glm::mat4 CameraViewProjection{1.0f};
+		glm::mat4 CameraProjection{1.0f};
+		RenderEffectsQuality EffectsQuality;
 		bool SolidShadowDepthAttempted = false;
 		bool SolidShadowDepthActive = false;
 		bool ClearPresentationColor = false;
+		// Explicit radiance/depth readback only; ordinary presentation discards it.
+		bool PreserveSceneDepth = false;
 		SDLFrameContext(
 			const RenderProjection &RenderState,
 			SDLMeshCache &MeshResourcesValue,
@@ -46,7 +61,10 @@ namespace gargantuan {
 			SDLDirectionalShadowCache &ShadowCacheValue,
 			std::unordered_map<ObjectId, std::uint64_t> &ShadowPoseRevisionsValue
 		) : Projection(RenderState), MeshResources(MeshResourcesValue), SkinPalettes(SkinPalettesValue),
-			ShadowCache(ShadowCacheValue), ShadowPoseRevisions(ShadowPoseRevisionsValue) {}
+			ShadowCache(ShadowCacheValue), ShadowPoseRevisions(ShadowPoseRevisionsValue) {
+			CameraViewProjection = RenderState.GetFrame().Camera.ViewProjectionMatrix;
+			CameraProjection = RenderState.GetFrame().Camera.ProjectionMatrix;
+		}
 
 		const RenderProjection &Projection;
 		SDLMeshCache &MeshResources;
@@ -64,6 +82,7 @@ namespace gargantuan {
 		SDL_GPUTexture *HdrSceneTexture = nullptr;
 		SDL_GPUTexture *DepthTexture = nullptr;
 		SDL_GPUTexture *ShadowMapTexture = nullptr;
+		bool LegacyShadowAvailable = false;
 		bool CascadedShadows = false;
 		bool CascadeHasCasters = false;
 		bool LegacyHasCasters = false;
@@ -91,8 +110,12 @@ namespace gargantuan {
 
 		virtual ~SDLRenderPass() = default;
 		virtual SDL_GPURenderPass *Draw(SDL_GPUDevice *Gpu, SDLFrameContext &Context) = 0;
+		// Allocate/check optional history before a raster camera is jittered.
+		virtual bool PrepareTemporal(SDL_GPUDevice *, SDLFrameContext &) { return false; }
+		virtual void ResetTemporalHistory() {}
 		virtual void OnFrameSubmitted() {}
 		virtual void OnFrameAborted() {}
+		virtual void CollectIblDeviceCapture(SDLIblDeviceCapture &, SDL_GPUCommandBuffer *) const {}
 		virtual void Resize(SDL_GPUDevice *, std::uint32_t, std::uint32_t) {}
 		virtual void Destroy(SDL_GPUDevice *Gpu);
 	};

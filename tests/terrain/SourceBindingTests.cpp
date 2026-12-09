@@ -7,10 +7,13 @@
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "terrain/ScenePersistence.hpp"
+#include "terrain/ThroughputTrace.hpp"
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <string>
 #include <string_view>
 
 namespace gargantuan {
@@ -22,6 +25,142 @@ namespace gargantuan {
 }
 using namespace gargantuan;
 namespace {
+    void TestSourceStatus() {
+#if defined(GARGANTUAN_WORK_TRACE)
+        namespace Trace = terrain::trace;
+        if (!Trace::Recording()) throw std::runtime_error("source-status control requires immediate bounded work tracing");
+        {
+            auto World = std::make_shared<DataModel>();
+            auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
+            std::dynamic_pointer_cast<Players>(World->GetService("Players"))->SetDefaultControllerEnabled(false);
+            auto Driver = std::make_shared<Script>(); Driver->SetName("SourceStatusAcceptance");
+            Driver->SetRunContext(Enums::RunContext::Server);
+            Driver->SetSource(R"lua(
+local W=game:GetService("Workspace") local T=W.Terrain local V=Vector3.new
+local Empty=T:GetSourceStatus()
+assert(not Empty.SourceAvailable and next(Empty)=="SourceAvailable" and next(Empty,"SourceAvailable")==nil)
+assert(not pcall(function() Empty.SourceAvailable=true end),"unconfigured status is mutable")
+T:ConfigureSource({Kind="Procedural",Slot="physical-status",Version="status-v1",Seed="871904",Configuration="air",AutomaticDemand=false})
+W:ConfigureVisuals({Enabled=true,TerrainLod=true,HierarchicalTerrain=true,MaximumDistance=256,DetailedDistance=32,LodEnterDistance=64,LodExitDistance=32})
+local function Visual(K)
+ if K=="VisualNumericalIntakeAllowed" or string.sub(K,1,14)=="VisualDispatch" then return false end -- constant service status, not optional coverage
+ return string.sub(K,1,6)=="Visual" or string.sub(K,1,8)=="Exterior" or K=="AggregateSourcePreparationBytes"
+end
+local function Check()
+ local S=T:GetSourceStatus() local Full=T:GetSourceInfo() -- no yield: exact same Main facts
+ assert(S.ProgressiveServiceEnabled==false and S.VisualNumericalIntakeAllowed==false,"rejected service mode became active")
+ assert(S.VisualDispatchWaiting==0 and S.VisualDispatchSubmitted==0 and S.VisualDispatchMetadataBytes==0,"removed dispatcher retained ownership")
+ assert(Full.VisualHierarchical and Full.VisualTargets>0,"control did not activate optional visual diagnostics")
+ for K,Value in S do assert(not Visual(K) and Full[K]==Value,"physical status parity: "..K) end
+ for K,Value in Full do if not Visual(K) then assert(S[K]==Value,"missing physical status field: "..K) end end
+ assert(not pcall(function() S.Required=999 end),"physical status is mutable")
+ assert(S.SourceAvailable and S.Kind=="Procedural" and S.Version=="status-v1" and S.Configuration=="air")
+ return S
+end
+local A=assert(W:RequestCollisionArea(V(7,3,7),V(9,6,9),30,"Interactive"))
+local Deadline=os.clock()+20
+-- Physical demand may become Required inside this initial Script turn. The
+-- fixture submits actual visual demand only after Runtime.Step returns.
+while true do
+ local Full=T:GetSourceInfo()
+ if Full.VisualConfigured and Full.VisualHierarchical and Full.VisualTargets>0 then break end
+ assert(os.clock()<Deadline,"source status visual demand bootstrap deadline") task.wait()
+end
+while T:GetSourceStatus().Required==0 do assert(os.clock()<Deadline) task.wait() end
+local Before=Check() assert(Before.Requested>0 and Before.Failed==0)
+assert(not pcall(function()T:TakeSourceRequest("bad")end),"invalid physical-only selector accepted")
+assert(not pcall(function()T:TakeSourceRequest(false,true)end),"extra selector argument accepted")
+local R=assert(T:TakeSourceRequest(false)) assert(not R.Visual)
+assert(T:FailSourceRequest(R.Token))
+local Failed=Check() assert(Failed.Failed==Before.Failed+1 and Failed.Failures==Before.Failures+1 and Before.Failed==0)
+assert(T:RetrySourceFailures()>0) assert(Check().Failed==0)
+while A:GetStatus().Collision~="Ready" do
+ assert(os.clock()<Deadline,"physical status admission deadline")
+ local Request=T:TakeSourceRequest()
+ if Request and Request.Visual then
+  local S=T:GetSourceStatus()
+  assert(S.Ready==S.Required or S.VisualNumericalIntakeAllowed,"optional request bypassed pending physical priority")
+  if S.Ready~=S.Required then assert(A:GetStatus().Collision~="Ready","numerical intent certified pending collision") end
+ elseif Request then
+  local Data=buffer.create(32*32*32*6)
+  for I=0,32*32*32-1 do buffer.writei16(Data,I*6,32767) end
+  local Good,Why=T:CompleteSourceRequest(Request.Token,Data)
+  while not Good and Why=="Busy" do task.wait() Good,Why=T:CompleteSourceRequest(Request.Token,Data) end
+  assert(Good or Why=="Stale",Why)
+ end
+ task.wait()
+end
+local Ready=Check() assert(Ready.Ready==Ready.Required and Ready.Ready>0 and Ready.Revision=="1")
+for _=1,12 do assert(T:GetSourceStatus().Ready==Ready.Ready) end
+A:Release()
+while T:GetSourceStatus().Required>0 or T:GetSourceStatus().Retiring>0 do assert(os.clock()<Deadline) task.wait() end
+local Retired=Check() assert(Retired.Retirements>Ready.Retirements and Ready.Required>0 and Retired.Revision=="1")
+script:SetAttribute("SourceStatusVerified",true)
+)lua");
+            Driver->SetParent(World);
+            HeadlessRenderer Renderer(Vector2(64.f,64.f));
+            Engine Runtime(World,&Renderer,{},EngineProviderConfiguration{.AudioEnabled=false,.Persistence=MakeMemoryPersistenceProvider()});
+            struct Cleanup{Engine&Value;~Cleanup(){Value.Destroy();}}Cleanup{Runtime};
+            Runtime.ProcessService->Alive=true;
+            RenderCameraInput Camera;Camera.Position={0,64,0};Camera.FarPlane=256;
+            const auto Deadline=std::chrono::steady_clock::now()+std::chrono::seconds(30);
+            while(std::chrono::steady_clock::now()<Deadline&&!Driver->GetAttributeValue("SourceStatusVerified")&&Driver->Status!=ScriptStatus::Error){
+                Runtime.Step();Runtime.PollSourcePreparation();WorldRootTestAccess::Demand(*Space,Camera);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const auto Verified=Driver->GetAttributeValue("SourceStatusVerified");const auto Failure=Driver->ErrorMessage;
+            if(!Verified)throw std::runtime_error("[Terrain:SourceStatus] "+Failure);
+            // Public dispatch under alternate read contexts; no mutation, callback or test hook.
+            const auto Read=[&](RuntimeMode Mode,ScriptSecurityContext Context,std::string_view Text,bool Worker=false){
+                ScriptEngine VM(World,{},Mode);
+                // Capture the exact Terrain before restricting access; a denial
+                // must come from the status call, not the service lookup.
+                const auto CodeText=std::string("local StatusTerrain=game:GetService('Workspace').Terrain\nreturn function()\n")+
+                    std::string(Text)+"\nend";
+                std::size_t Size{};auto*Code=luau_compile(CodeText.data(),CodeText.size(),&VM.CompileOptions,&Size);
+                if(!Code)throw std::runtime_error("source status read-context compile failed");
+                auto Status=luau_load(VM.L,"=SourceStatusRead",Code,Size,0);std::free(Code);
+                {
+                    ScriptSecurityScope Setup(ScriptSecurityContext::CoreTrusted());
+                    if(!Status)Status=lua_pcall(VM.L,0,1,0);
+                }
+                if(Status)throw std::runtime_error(lua_tostring(VM.L,-1));
+                ScriptSecurityScope Security(std::move(Context));
+                if(Worker){ExecutionDomainScope WorkerDomain(ExecutionDomain::Worker);Status=lua_pcall(VM.L,0,0,0);}
+                else Status=lua_pcall(VM.L,0,0,0);
+                if(Status)throw std::runtime_error(lua_tostring(VM.L,-1));
+            };
+            Read(RuntimeMode::NetworkClient,ScriptSecurityContext::ClientRuntime(),R"lua(
+local S=StatusTerrain:GetSourceStatus()
+assert(not S.SourceAvailable and next(S)=="SourceAvailable" and next(S,"SourceAvailable")==nil)
+assert(not pcall(function()S.SourceAvailable=true end))
+)lua");
+            Read(RuntimeMode::Offline,{ScriptExecutionDomain::Server,ScriptCapabilitySet{}},R"lua(
+assert(not pcall(function()return StatusTerrain:GetSourceStatus()end))
+)lua");
+            Read(RuntimeMode::Offline,ScriptSecurityContext::ServerRuntime(),R"lua(
+assert(not pcall(function()return StatusTerrain:GetSourceStatus()end))
+)lua",true);
+        }
+        // All Engine/VM owners and their workers have drained before reading records.
+        auto&Store=Trace::Owner();const auto Count=Store.Used.load(std::memory_order_acquire);
+        if(Count>Store.Records.size())throw std::runtime_error("source status trace dropped records");
+        std::size_t StatusQueries{},FullQueries{};
+        for(std::size_t I=0;I<Count;++I){const auto&E=Store.Records[I];
+            FullQueries+=std::string_view(E.Name)=="SourceHierarchyGetInfo";
+            if(std::string_view(E.Name)!="TerrainSourceStatus")continue;
+            ++StatusQueries;
+            for(std::size_t J=0;J<Count;++J){const auto&Q=Store.Records[J];
+                if(Q.Thread==E.Thread&&Q.Start>=E.Start&&Q.Start<E.Start+E.Elapsed&&std::string_view(Q.Name)=="SourceHierarchyGetInfo")
+                    throw std::runtime_error("physical status evaluated the optional visual hierarchy");
+            }
+        }
+        if(StatusQueries<12||FullQueries<4)throw std::runtime_error("source status control lacks actual status/full hierarchy observations");
+        std::cout<<"[Terrain:SourceStatus] Queries="<<StatusQueries<<" FullQueries="<<FullQueries<<" NestedVisualQueries=0\n";
+#else
+        throw std::runtime_error("source-status control requires GARGANTUAN_WORK_TRACE");
+#endif
+    }
     void TestHierarchicalVisualBinding() {
         auto World = std::make_shared<DataModel>();
         auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
@@ -31,6 +170,17 @@ namespace {
         Driver->SetSource(R"lua(
 local W=game:GetService("Workspace") local T=W.Terrain
 T:ConfigureSource({Kind="Procedural",Slot="visual-halo",Version="halo-v1",Seed="871904",AutomaticDemand=false})
+local Exterior={Representation="ExteriorHeightfieldV1",Provider="Procedural",Version="height-v1",MaterialModel="SurfaceLayersV1",ExteriorContract="ClosedOuterEnvelopeV1",
+ Domain={MinX=-8192,MinZ=-8192,MaxXExclusive=8192,MaxZExclusive=8192},MinimumY=0,MaximumY=48,MaximumError=44,ErrorLinear=1.04,ErrorQuadratic=0,ClosedShellDepth=1}
+T:ConfigureVisualSource(Exterior)
+local Configured=T:GetSourceInfo()assert(Configured.ExteriorConfigured and #Configured.ExteriorBinding==64 and Configured.Revision=="1","visual facade changed canonical content")
+T:ConfigureVisualSource(Exterior)
+assert(T:GetSourceInfo().ExteriorBinding==Configured.ExteriorBinding and T:GetSourceInfo().Revision=="1","exact reopened descriptor was not idempotent")
+local Bad=table.clone(Exterior)Bad.Unknown=true assert(not pcall(function()T:ConfigureVisualSource(Bad)end),"unknown exterior field accepted")
+Bad=table.clone(Exterior)Bad.Version="changed"assert(not pcall(function()T:ConfigureVisualSource(Bad)end),"live visual binding changed")
+Bad=table.clone(Exterior)Bad.MaximumError=.25 assert(not pcall(function()T:ConfigureVisualSource(Bad)end),"same-version incompatible error descriptor accepted")
+Bad=table.clone(Exterior)Bad.Domain={MinX=0,MinZ=0,MaxXExclusive=0,MaxZExclusive=1}assert(not pcall(function()T:ConfigureVisualSource(Bad)end),"empty exterior domain accepted")
+assert(T:GetSourceInfo().ExteriorBinding==Configured.ExteriorBinding,"rejected descriptor partially installed")
 W:ConfigureVisuals({Enabled=true,TerrainLod=true,HierarchicalTerrain=true,MaximumDistance=256,DetailedDistance=32,LodEnterDistance=64,LodExitDistance=32})
 local Requests=0 local Deadline=os.clock()+20
 while T:GetSourceInfo().VisualReady==0 do
@@ -38,6 +188,7 @@ while T:GetSourceInfo().VisualReady==0 do
  local R=T:TakeSourceRequest()
  if not R then task.wait() continue end
  assert(R.Visual and R.SamplesPerAxis==35 and R.Stride==2^R.Level,"hierarchical metadata lost at public boundary")
+ assert(R.Representation=="VolumeV1"and R.SampleSpacing==1,"legacy volume transport changed representation")
  assert(R.MaxExclusive.X-R.Min.X==35*R.Stride,"hierarchical halo bounds changed")
  local Bad,Why=T:CompleteSourceRequest(R.Token,buffer.create(32*32*32*6))
  assert(not Bad and Why=="Invalid","physical-sized payload bypassed visual token dimensions")
@@ -155,6 +306,9 @@ script:SetAttribute("SourceWalkingVerified",true)
 }
 int main(int Argc,char **Argv) try {
     BootstrapNativeRuntimeSchema();
+    if(Argc==2&&std::string_view(Argv[1])=="--source-status"){
+        TestSourceStatus();std::cout<<"[Terrain:SourceStatusTests] Passed\n";return 0;
+    }
     TestHierarchicalVisualBinding();
     if(Argc==2 && std::string_view(Argv[1])=="--visual-hierarchy") {
         std::cout<<"[Terrain:VisualSourceBindingTests] Passed\n";return 0;
@@ -168,13 +322,14 @@ int main(int Argc,char **Argv) try {
     Driver->SetSource(R"lua(
 
 local VisualWorld=game:GetService("Workspace")
-assert(not pcall(function() VisualWorld:ConfigureVisuals({Unknown=true}) end))
-assert(not pcall(function() VisualWorld:ConfigureVisuals({MaximumDistance=0/0}) end))
-assert(not pcall(function() VisualWorld:ConfigureVisuals({MaximumDistance=8192}) end))
-assert(not pcall(function() VisualWorld:ConfigureVisuals({LodEnterDistance=64,LodExitDistance=96}) end))
-assert(not pcall(function() VisualWorld:ConfigureVisuals({ResidentGeometryBudget=268435457}) end))
-assert(not pcall(function() VisualWorld:ConfigureVisuals({TerrainResidentGeometryBudget=268435457}) end))
-assert(not pcall(function() VisualWorld:ConfigureVisuals({PreparedGeometryBudget=33554433}) end))
+assert(not pcall(function() VisualWorld:ConfigureVisuals({Unknown=true}) end),"[Terrain:SourceBinding:Policy] Expected rejection: UnknownOption")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({MaximumDistance=0/0}) end),"[Terrain:SourceBinding:Policy] Expected rejection: NonfiniteDistance")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({MaximumDistance=8192}) end),"[Terrain:SourceBinding:Policy] Expected rejection: DistanceCeiling")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({LodEnterDistance=64,LodExitDistance=96}) end),"[Terrain:SourceBinding:Policy] Expected rejection: InvalidLodHysteresis")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({ResidentGeometryBudget=1073741825}) end),"[Terrain:SourceBinding:Policy] Expected rejection: ResidentGeometryCeiling")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({TerrainResidentGeometryBudget=536870913}) end),"[Terrain:SourceBinding:Policy] Expected rejection: DefaultTerrainResidentShare")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({PreparedGeometryBudget=201326593}) end),"[Terrain:SourceBinding:Policy] Expected rejection: PreparedGeometryCeiling")
+assert(not pcall(function() VisualWorld:ConfigureVisuals({TerrainPreparedGeometryBudget=134217729}) end),"[Terrain:SourceBinding:Policy] Expected rejection: TerrainPreparedGeometryCeiling")
 for _,Field in {"ResidentGeometryBudget","PreparedGeometryBudget","TerrainResidentGeometryBudget","TerrainPreparedGeometryBudget"} do
  for _,Invalid in {-1,.5,0/0,math.huge,9007199254740992,"1048576",true} do
   assert(not pcall(function() VisualWorld:ConfigureVisuals({[Field]=Invalid}) end))
@@ -201,10 +356,22 @@ VisualWorld:ConfigureVisuals({ResidentGeometryBudget=134217728,PreparedGeometryB
 VisualWorld:ConfigureVisuals({ResidentGeometryBudget=201326592,PreparedGeometryBudget=33554432,TerrainResidentGeometryBudget=167772160,TerrainPreparedGeometryBudget=16777216})
 -- The old ceiling plus one byte and the new exact maximum remain integral.
 VisualWorld:ConfigureVisuals({ResidentGeometryBudget=134217729})
-VisualWorld:ConfigureVisuals({ResidentGeometryBudget=268435456,TerrainResidentGeometryBudget=267386880})
-for _,Invalid in {267386881,268435456,268435457,9007199254740992} do
- assert(not pcall(function() VisualWorld:ConfigureVisuals({ResidentGeometryBudget=268435456,TerrainResidentGeometryBudget=Invalid}) end))
+VisualWorld:ConfigureVisuals({PreparedGeometryBudget=67108865})
+VisualWorld:ConfigureVisuals({ResidentGeometryBudget=335544320,PreparedGeometryBudget=41943040,TerrainResidentGeometryBudget=268435456,TerrainPreparedGeometryBudget=33554432})
+VisualWorld:ConfigureVisuals({ResidentGeometryBudget=536870912,TerrainResidentGeometryBudget=535822336,PreparedGeometryBudget=67108864})
+-- Exact accepted1GiB ceiling and required1MiB remaining share; configuration only, not allocated-resource qualification.
+VisualWorld:ConfigureVisuals({ResidentGeometryBudget=1073741824,TerrainResidentGeometryBudget=1072693248,PreparedGeometryBudget=201326592,TerrainPreparedGeometryBudget=134217728})
+for _,Invalid in {535822337,536870912,536870913,9007199254740992} do
+ assert(not pcall(function() VisualWorld:ConfigureVisuals({ResidentGeometryBudget=536870912,TerrainResidentGeometryBudget=Invalid}) end))
 end
+VisualWorld:ConfigureVisuals({PreparedGeometryBudget=142606336,TerrainPreparedGeometryBudget=134217728})
+VisualWorld:ConfigureVisuals({PreparedGeometryBudget=201326592,TerrainPreparedGeometryBudget=134217728})
+assert(not pcall(function() VisualWorld:ConfigureVisuals({PreparedGeometryBudget=201326593}) end))
+assert(not pcall(function() VisualWorld:ConfigureVisuals({PreparedGeometryBudget=201326592,TerrainPreparedGeometryBudget=134217729}) end))
+-- Zero shares at the historical total still select Terrain32/BlockGrid32.
+VisualWorld:ConfigureVisuals({PreparedGeometryBudget=67108864,TerrainPreparedGeometryBudget=0})
+-- The new public maximum retains equal halves when no share is requested.
+VisualWorld:ConfigureVisuals({PreparedGeometryBudget=201326592,TerrainPreparedGeometryBudget=0})
 VisualWorld:ConfigureVisuals({ResidentGeometryBudget=2097152,PreparedGeometryBudget=2097152,TerrainResidentGeometryBudget=1048576,TerrainPreparedGeometryBudget=1048576})
 assert(not pcall(function() VisualWorld:ConfigureVisuals({ResidentGeometryBudget=2097152,TerrainResidentGeometryBudget=1048577}) end))
 assert(not pcall(function() VisualWorld:ConfigureVisuals({PreparedGeometryBudget=2097152,TerrainPreparedGeometryBudget=1048577}) end))

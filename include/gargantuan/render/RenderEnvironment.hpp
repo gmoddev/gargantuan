@@ -6,6 +6,7 @@
 #pragma once
 
 #include "gargantuan/runtime/ObjectId.hpp"
+#include "gargantuan/render/RenderEffects.hpp"
 
 #include <array>
 #include <compare>
@@ -125,5 +126,8 @@ namespace gargantuan {
 		RenderToneMapping ToneMapping = RenderToneMapping::Filmic;
 		std::shared_ptr<const std::vector<RenderReflectionProbeState>> ReflectionProbes;
 		RenderDirectionalShadowSettings DirectionalShadows;
+		RenderPostProcessingSettings PostProcessing;
+		RenderAtmosphereSettings Atmosphere;
+		RenderOcclusionSettings Occlusion;
 	};
 }

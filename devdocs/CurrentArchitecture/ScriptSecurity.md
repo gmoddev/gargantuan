@@ -17,7 +17,13 @@ related_adrs: []
 The large-world candidate adds [isolated buffer computation](ComputeRuntime.md)
 under the [accepted campaign decision](../../docs/adr/IsolatedBufferCompute.md).
 Its worker states receive explicit zero capabilities and no gameplay VM,
-DataModel or native Engine userdata. Native qualification remains pending.
+DataModel or native Engine userdata. Focused native security/lifetime checks
+passed in the candidate; complete gameplay qualification remains pending.
+The isolated workers use native-owned GC pacing under their unchanged heap
+quota: goal 125 percent and one protected requested 64 KiB step after successful
+calls, after clearing per-call Lua roots. Maintenance is charged to the same
+job deadline and worker, never retries allocator failure, and grants no worker
+collector control. Native calls and atomic GC phases remain soft timing bounds.
 
 ## Implemented now
 

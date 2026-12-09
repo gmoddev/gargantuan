@@ -115,7 +115,7 @@
       "Name": "ApplicationService",
       "Kind": "Service",
       "Source": "assets/services/ApplicationService.luau",
-      "SourceSha256": "2ecba9ed3bb17097d490629aff4d09d9d51e4786ea578a739c8bc69385361b36",
+      "SourceSha256": "12128ccf4bc0e41bd0729491a4f8988f72f5ff9b003fa93c94f527cb1f9111ea",
       "Description": "Controls the enclosing standalone application.",
       "Extends": "Instance",
       "Abstract": false,
@@ -155,13 +155,13 @@
           "Name": "GetPlayerSettings",
           "AsLuau": true,
           "Description": "Returns effective native window settings, profile audio controls, frame cap and previous host opportunity timings. GPU work is not inferred from CPU clocks.",
-          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}, Timing: {FrameIntervalNanoseconds: number, CpuWorkNanoseconds: number, SimulationNanoseconds: number, PresentationWaitNanoseconds: number, PacingWaitNanoseconds: number, SimulationSteps: number, GpuMeasurementAvailable: boolean}} | {Ok: false, Code: string, Message: string}"
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\" | \"Custom\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", BloomQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", AmbientOcclusionQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", AtmosphereQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", ContactShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", ReflectionQuality: \"Authored\" | \"Off\", AutoExposure: \"Authored\" | \"Off\", SurfaceVariation: \"Off\" | \"High\", FoliageFiltering: \"Authored\" | \"Off\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\" | \"TAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\" | \"TAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}, Timing: {FrameIntervalNanoseconds: number, CpuWorkNanoseconds: number, SimulationNanoseconds: number, PresentationWaitNanoseconds: number, PacingWaitNanoseconds: number, SimulationSteps: number, GpuMeasurementAvailable: boolean}} | {Ok: false, Code: string, Message: string}"
         },
         {
           "Name": "GetPlayerSettingsCapabilities",
           "AsLuau": true,
           "Description": "Returns native display and presentation capabilities and bounded display information for the local application.",
-          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {Available: boolean, Windowed: boolean, Borderless: boolean, Exclusive: boolean, VSync: boolean, Immediate: boolean, Mailbox: boolean, ShadowQuality: boolean, RenderDistance: boolean, RenderQuality: boolean, Antialiasing: boolean, Fog: boolean, Displays: {{Id: number, Name: string, Width: number, Height: number, RefreshRate: number}}}} | {Ok: false, Code: string, Message: string}"
+          "LuauSignature": "(self: ApplicationService) -> {Ok: true, Value: {Available: boolean, Windowed: boolean, Borderless: boolean, Exclusive: boolean, VSync: boolean, Immediate: boolean, Mailbox: boolean, ShadowQuality: boolean, RenderDistance: boolean, RenderQuality: boolean, Antialiasing: boolean, Fog: boolean, RenderingEffects: boolean, Displays: {{Id: number, Name: string, Width: number, Height: number, RefreshRate: number}}}} | {Ok: false, Code: string, Message: string}"
         },
         {
           "Name": "GetPreferences",
@@ -218,7 +218,7 @@
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
           "Description": "Applies bounded local player options. Unknown or unsupported options fail explicitly. Effective state is returned even after a partial native platform failure; Pending reports asynchronous window transitions. Persist accepted preferences through the application preference store.",
-          "LuauSignature": "(self: ApplicationService, Options: {WindowMode: (\"Windowed\" | \"Borderless\" | \"Exclusive\")?, Width: number?, Height: number?, DisplayId: number?, PresentationMode: (\"VSync\" | \"Immediate\" | \"Mailbox\")?, FrameRateLimit: number?, MasterVolume: number?, MenuMusicVolume: number?, GameplayMusicVolume: number?, EffectsVolume: number?, RenderQuality: (\"Low\" | \"Medium\" | \"High\")?, ShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\")?, RenderDistance: number?, Antialiasing: (\"Off\" | \"FXAA\")?, Fog: (\"Authored\" | \"Light\" | \"Off\")?}) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}} | {Ok: false, Code: string, Message: string, Effective: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Low\" | \"Medium\" | \"High\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}?}"
+          "LuauSignature": "(self: ApplicationService, Options: {WindowMode: (\"Windowed\" | \"Borderless\" | \"Exclusive\")?, Width: number?, Height: number?, DisplayId: number?, PresentationMode: (\"VSync\" | \"Immediate\" | \"Mailbox\")?, FrameRateLimit: number?, MasterVolume: number?, MenuMusicVolume: number?, GameplayMusicVolume: number?, EffectsVolume: number?, RenderQuality: (\"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\" | \"Custom\")?, ShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\")?, RenderDistance: number?, Antialiasing: (\"Off\" | \"FXAA\" | \"TAA\")?, Fog: (\"Authored\" | \"Light\" | \"Off\")?, BloomQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\")?, AmbientOcclusionQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\")?, AtmosphereQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\")?, ContactShadowQuality: (\"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\")?, ReflectionQuality: (\"Authored\" | \"Off\")?, AutoExposure: (\"Authored\" | \"Off\")?, SurfaceVariation: (\"Off\" | \"High\")?, FoliageFiltering: (\"Authored\" | \"Off\")?}) -> {Ok: true, Value: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\" | \"Custom\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", BloomQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", AmbientOcclusionQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", AtmosphereQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", ContactShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", ReflectionQuality: \"Authored\" | \"Off\", AutoExposure: \"Authored\" | \"Off\", SurfaceVariation: \"Off\" | \"High\", FoliageFiltering: \"Authored\" | \"Off\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\" | \"TAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\" | \"TAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}} | {Ok: false, Code: string, Message: string, Effective: {WindowMode: \"Windowed\" | \"Borderless\" | \"Exclusive\", Width: number, Height: number, DisplayId: number, PresentationMode: \"VSync\" | \"Immediate\" | \"Mailbox\", Pending: boolean, FrameRateLimit: number, MasterVolume: number, MenuMusicVolume: number, GameplayMusicVolume: number, EffectsVolume: number, RenderQuality: \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\" | \"Custom\", ShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\", BloomQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", AmbientOcclusionQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", AtmosphereQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", ContactShadowQuality: \"Authored\" | \"Off\" | \"Low\" | \"Medium\" | \"High\" | \"Ultra\", ReflectionQuality: \"Authored\" | \"Off\", AutoExposure: \"Authored\" | \"Off\", SurfaceVariation: \"Off\" | \"High\", FoliageFiltering: \"Authored\" | \"Off\", EffectiveShadowQuality: string, RenderDistance: number, Fog: \"Authored\" | \"Light\" | \"Off\", Antialiasing: \"Off\" | \"FXAA\" | \"TAA\", EffectiveAntialiasing: \"Off\" | \"FXAA\" | \"TAA\", EffectiveRenderDistance: number, RenderDistanceMaximum: number, VisualDistanceAvailable: boolean, VisualDistanceMode: \"Unavailable\" | \"CameraOnly\" | \"NativeVisualDemand\", VisualTerrainDiagnosticsAvailable: boolean, VisualCapacityLimited: boolean, VisualPreparationUnsupported: boolean, VisualTargets: number, VisualReadyTargets: number, VisualLeaves: number, VisualJobs: number, VisualBytes: number, VisualFailures: number}?}"
         },
         {
           "Name": "SetPreferences",
@@ -485,7 +485,7 @@
       "Name": "BasePart",
       "Kind": "Class",
       "Source": "assets/classes/BasePart.luau",
-      "SourceSha256": "9a62c7dbdf11a4310146b0e833514de2c058baf3e6e434447ea050b72df42795",
+      "SourceSha256": "30e80961ae8e17a6f6948a50e89e52c9f147bfc50105da87760e890c9dab0db4",
       "Description": "Abstract class for workspace objects that physically interact.",
       "Extends": "Instance",
       "Abstract": true,
@@ -512,6 +512,15 @@
           "Replicated": true,
           "Category": "Behavior",
           "Range": "{ minimum = 0, maximum = 100 }"
+        },
+        {
+          "Name": "BuoyancyEnabled",
+          "Description": "Opts this body into native eight-cell box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fluid"
         },
         {
           "Name": "CFrame",
@@ -580,6 +589,16 @@
           "Category": "Appearance",
           "EditorHint": "ColorComponents",
           "Range": "{ minimum = 0, maximum = 1 }"
+        },
+        {
+          "Name": "FluidDrag",
+          "Description": "Fluid-relative linear resistance rate per displaced fluid mass. Distributed forces also resist rotation.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fluid",
+          "Range": "{ minimum = 0, maximum = 100 }"
         },
         {
           "Name": "Friction",
@@ -3004,8 +3023,8 @@
       "Name": "JointConstraint",
       "Kind": "Class",
       "Source": "assets/classes/JointConstraint.luau",
-      "SourceSha256": "0c905a32daba40c6370b237fe7795c1f7c90b1feef6ff4c8aa777d2515d945ba",
-      "Description": "Connects two attachment frames as a ball socket, hinge, slider, or distance joint.",
+      "SourceSha256": "b45d650b159ab6296985b3f656bf6e1019551959697288efaa211a6e392a718c",
+      "Description": "Connects two attachment frames as a weld, ball socket, hinge, slider, or distance joint.",
       "Extends": "Constraint",
       "Abstract": false,
       "Since": "0.1.0",
@@ -3013,6 +3032,26 @@
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
+        {
+          "Name": "BreakForce",
+          "Description": "Native reported reaction-force threshold in mass*world-units/second^2; zero disables. The pinned backend excludes a slider's axial servo spring force. An awake joint reaching the reported threshold becomes disabled.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Constraint",
+          "Range": "{ minimum = 0 }"
+        },
+        {
+          "Name": "BreakTorque",
+          "Description": "Native reported reaction-torque threshold in mass*world-units^2/second^2; zero disables. The pinned backend excludes a hinge's axial servo spring torque. An awake joint reaching the reported threshold becomes disabled.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Constraint",
+          "Range": "{ minimum = 0 }"
+        },
         {
           "Name": "CollideConnected",
           "Description": "Whether attached parts may collide.",
@@ -3041,8 +3080,17 @@
           "Category": "Constraint"
         },
         {
+          "Name": "EnableServo",
+          "Description": "Enable native hinge/slider position spring control. Requires positive SpringFrequency and EnableMotor=false; MaximumMotorForce does not cap the spring.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Constraint"
+        },
+        {
           "Name": "JointType",
-          "Description": "BallSocket, Hinge, Slider, or Distance.",
+          "Description": "Weld, BallSocket, Hinge, Slider, or Distance.",
           "Type": "t.String",
           "Unmodified": "'\"BallSocket\"'",
           "OverrideRead": "GetJointType",
@@ -3091,7 +3139,7 @@
         },
         {
           "Name": "SpringDamping",
-          "Description": "Distance spring damping ratio.",
+          "Description": "Distance spring or hinge/slider servo damping ratio.",
           "Type": "t.Float",
           "Unmodified": "0.7f",
           "Serializable": true,
@@ -3101,13 +3149,22 @@
         },
         {
           "Name": "SpringFrequency",
-          "Description": "Distance spring frequency in hertz; zero means a rigid distance joint.",
+          "Description": "Distance spring or enabled hinge/slider servo frequency in hertz; zero means a rigid distance joint.",
           "Type": "t.Float",
           "Unmodified": "0.0f",
           "Serializable": true,
           "Replicated": true,
           "Category": "Constraint",
           "Range": "{ minimum = 0, maximum = 15 }"
+        },
+        {
+          "Name": "TargetPosition",
+          "Description": "Servo hinge angle in radians or slider translation in world units, relative to the attachment frames.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Constraint"
         },
         {
           "Name": "UpperLimit",
@@ -3214,7 +3271,7 @@
       "Name": "Lighting",
       "Kind": "Service",
       "Source": "assets/services/Lighting.luau",
-      "SourceSha256": "75c85ebc542fff9a13fec6b34d3326fc1264975338d0ecb69a7a90bd8905a74f",
+      "SourceSha256": "0921ff7eda0d90eff73126f14885cadd097927293852175adbb94accd078b4ee",
       "Description": "Owns the authored global environment and lighting semantics for one DataModel.",
       "Extends": "Instance",
       "Abstract": false,
@@ -3235,6 +3292,182 @@
           "Category": "Lighting",
           "EditorHint": "ColorComponents",
           "Range": "{ minimum = 0, maximum = 1 }"
+        },
+        {
+          "Name": "AmbientOcclusionBias",
+          "Description": "World-space self-occlusion bias.",
+          "Type": "t.Float",
+          "Unmodified": "0.03f",
+          "Range": "{ minimum = 0, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Ambient occlusion"
+        },
+        {
+          "Name": "AmbientOcclusionEnabled",
+          "Description": "Enables geometry-dependent screen-space indirect-light occlusion.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Ambient occlusion"
+        },
+        {
+          "Name": "AmbientOcclusionRadius",
+          "Description": "Screen-space occlusion radius in world units.",
+          "Type": "t.Float",
+          "Unmodified": "2.0f",
+          "Range": "{ minimum = 0.01, maximum = 32 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Ambient occlusion"
+        },
+        {
+          "Name": "AmbientOcclusionStrength",
+          "Description": "Screen-space occlusion strength applied to indirect lighting.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 4 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Ambient occlusion"
+        },
+        {
+          "Name": "AtmosphereAnisotropy",
+          "Description": "Forward scattering asymmetry of aerosols.",
+          "Type": "t.Float",
+          "Unmodified": "0.8f",
+          "Range": "{ minimum = 0, maximum = 0.95 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Atmosphere"
+        },
+        {
+          "Name": "AtmosphereDensity",
+          "Description": "Atmospheric optical density multiplier.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 8 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Atmosphere"
+        },
+        {
+          "Name": "AtmosphereEnabled",
+          "Description": "Enables atmospheric scattering and aerial perspective; an authored Sky keeps visible precedence.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Atmosphere"
+        },
+        {
+          "Name": "AtmosphereMie",
+          "Description": "Aerosol scattering multiplier.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 8 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Atmosphere"
+        },
+        {
+          "Name": "AtmosphereRayleigh",
+          "Description": "Molecular scattering multiplier.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 8 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Atmosphere"
+        },
+        {
+          "Name": "AutoExposureAdaptation",
+          "Description": "Exponential adaptation rate per second; zero freezes initialized exposure.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 20 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Exposure"
+        },
+        {
+          "Name": "AutoExposureEnabled",
+          "Description": "Enables GPU geometric-mean luminance metering and adaptation.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Exposure"
+        },
+        {
+          "Name": "AutoExposureKey",
+          "Description": "Target middle-gray luminance for automatic exposure.",
+          "Type": "t.Float",
+          "Unmodified": "0.18f",
+          "Range": "{ minimum = 0.01, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Exposure"
+        },
+        {
+          "Name": "AutoExposureMaximum",
+          "Description": "Maximum automatic exposure multiplier, at least one and before manual compensation.",
+          "Type": "t.Float",
+          "Unmodified": "16.0f",
+          "Range": "{ minimum = 1, maximum = 256 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Exposure"
+        },
+        {
+          "Name": "AutoExposureMinimum",
+          "Description": "Minimum automatic exposure multiplier, at most one and before manual compensation.",
+          "Type": "t.Float",
+          "Unmodified": "0.0625f",
+          "Range": "{ minimum = 0.00390625, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Exposure"
+        },
+        {
+          "Name": "BloomEnabled",
+          "Description": "Enables the optional HDR bloom pyramid.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Bloom"
+        },
+        {
+          "Name": "BloomIntensity",
+          "Description": "Linear HDR bloom contribution before exposure and tone mapping.",
+          "Type": "t.Float",
+          "Unmodified": "0.1f",
+          "Range": "{ minimum = 0, maximum = 8 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Bloom"
+        },
+        {
+          "Name": "BloomSpread",
+          "Description": "Weight of wider pyramid levels; local quality determines level count.",
+          "Type": "t.Float",
+          "Unmodified": "0.7f",
+          "Range": "{ minimum = 0, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Bloom"
+        },
+        {
+          "Name": "BloomThreshold",
+          "Description": "Scene-linear highlight threshold, with a soft knee.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 64 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Bloom"
         },
         {
           "Name": "Brightness",
@@ -3259,6 +3492,65 @@
           "Replicated": true,
           "Category": "Time",
           "Range": "{ minimum = 0, maximum = 24 }"
+        },
+        {
+          "Name": "ColorBalance",
+          "Description": "Linear RGB gains before tone mapping; Vector3(1, 1, 1) preserves the image.",
+          "Type": "t.Vector3",
+          "Unmodified": "glm::vec3(1.0f)",
+          "Range": "{ minimum = 0, maximum = 2 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Color grading"
+        },
+        {
+          "Name": "ColorContrast",
+          "Description": "Display-linear contrast around middle gray; one preserves the image.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 2 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Color grading"
+        },
+        {
+          "Name": "ColorSaturation",
+          "Description": "Display-linear saturation after tone mapping; one preserves the image.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 2 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Color grading"
+        },
+        {
+          "Name": "ContactShadowDistance",
+          "Description": "Maximum contact-shadow ray length in world units.",
+          "Type": "t.Float",
+          "Unmodified": "0.5f",
+          "Range": "{ minimum = 0.01, maximum = 16 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Shadows"
+        },
+        {
+          "Name": "ContactShadowStrength",
+          "Description": "Directional sunlight attenuation for detected screen-space contacts.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Range": "{ minimum = 0, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Shadows"
+        },
+        {
+          "Name": "ContactShadowsEnabled",
+          "Description": "Enables bounded screen-space contact shadows for directional sunlight.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Shadows"
         },
         {
           "Name": "EnvironmentColor",
@@ -3363,6 +3655,36 @@
           "Replicated": true,
           "Category": "Fog",
           "Range": "{ minimum = 0, maximum = 100000 }"
+        },
+        {
+          "Name": "HeightFogBase",
+          "Description": "Reference world height for analytic height fog.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Range": "{ minimum = -100000, maximum = 100000 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fog"
+        },
+        {
+          "Name": "HeightFogDensity",
+          "Description": "Analytic height fog density per world unit; zero disables height fog.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Range": "{ minimum = 0, maximum = 1 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fog"
+        },
+        {
+          "Name": "HeightFogFalloff",
+          "Description": "Exponential density falloff per world unit above the base height.",
+          "Type": "t.Float",
+          "Unmodified": "0.1f",
+          "Range": "{ minimum = 0, maximum = 10 }",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fog"
         },
         {
           "Name": "IblIntensity",
@@ -4837,8 +5159,8 @@
       "Name": "SoftBodyAttachment",
       "Kind": "Class",
       "Source": "assets/classes/SoftBodyAttachment.luau",
-      "SourceSha256": "5cae8f012cf926750c3c052546ed82108ad53192fa1148b8fbc62e61eabdb61c",
-      "Description": "Pins one stable deformable vertex to a world-space position when parented beneath a DeformableBody.",
+      "SourceSha256": "f636c83a34ec451bc93b74910459059246ca5da4b09fea2e77bde24cf7fc5c89",
+      "Description": "Pins one stable deformable vertex to a world position or a live rigid Attachment target when parented beneath a DeformableBody.",
       "Extends": "Instance",
       "Abstract": false,
       "Since": "0.1.0",
@@ -4857,9 +5179,20 @@
         },
         {
           "Name": "Position",
-          "Description": "World-space target position for the pinned vertex.",
+          "Description": "World-space pin position used when Target is absent.",
           "Type": "t.Vector3",
           "Unmodified": "glm::vec3(0.0f, 0.0f, 0.0f)",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Attachment"
+        },
+        {
+          "Name": "Target",
+          "Description": "Optional live rigid Attachment target. Unavailable targets release the pin; target destruction disables the pin and clears this reference.",
+          "Type": "t.Optional(t.Instance(\"Attachment\"))",
+          "Unmodified": "std::nullopt",
+          "OverrideRead": "GetTarget",
+          "OverrideWrite": "SetTarget",
           "Serializable": true,
           "Replicated": true,
           "Category": "Attachment"
@@ -4882,7 +5215,7 @@
       "Name": "SoftBodyMaterial",
       "Kind": "Class",
       "Source": "assets/classes/SoftBodyMaterial.luau",
-      "SourceSha256": "beee42f6447f10b50ea27b869d042b11305cfc863a422cef8b2cb909b698092e",
+      "SourceSha256": "fdc7088e671a017488b1082adc3f11d5097200d4a177c90b5799a8f155d8a223",
       "Description": "Serializable material controls shared by deformable bodies.",
       "Extends": "Instance",
       "Abstract": false,
@@ -4891,6 +5224,16 @@
       "ServicePolicy": "Default",
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
+        {
+          "Name": "AirDrag",
+          "Description": "Two-sided surface-normal quadratic air resistance, including air density, in engine mass/volume units. Zero disables aerodynamic response.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Material",
+          "Range": "{ minimum = 0, maximum = 10 }"
+        },
         {
           "Name": "BendCompliance",
           "Description": "XPBD bend compliance used by cloth.",
@@ -5240,7 +5583,7 @@
       "Name": "Terrain",
       "Kind": "Class",
       "Source": "assets/classes/Terrain.luau",
-      "SourceSha256": "77f97b39e67266b6d9bd7393c79c066a479ad73fc7af42b414600f69b6c6a94c",
+      "SourceSha256": "13f263fa27531f1c53845eea14a8b4a16a4016b5807718dba458b5ec75ad1018",
       "Description": "The protected volumetric terrain of the Workspace.",
       "Extends": "Instance",
       "Abstract": true,
@@ -5277,6 +5620,13 @@
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
           "LuauSignature": "(self: Terrain, Configuration: { Kind: string, Slot: string, Version: string, Seed: string?, Configuration: string?, AutomaticDemand: boolean? }) -> ()"
+        },
+        {
+          "Name": "ConfigureVisualSource",
+          "Description": "Attaches one versioned render-only exterior height descriptor to an authoritative offline canonical source. SurfaceLayersV1 is a distinct top-material display contract, not a density, air, collision or save acknowledgement. Domain is half-open supported sample coordinates including halo. Unsupported, edited, interior and unknown regions require volume fallback. Source envelope schema2 preserves the descriptor across save/reopen; baked token-free artifacts remain in the confined source/package closure and receive current native request identities when read.",
+          "AsLuau": true,
+          "RequiredCapability": "MutateDataModel",
+          "LuauSignature": "(self: Terrain, Configuration: { Representation: \"ExteriorHeightfieldV1\", Provider: \"Procedural\" | \"Baked\", Version: string, MaterialModel: \"SurfaceLayersV1\", ExteriorContract: \"ClosedOuterEnvelopeV1\", Domain: {MinX: number, MinZ: number, MaxXExclusive: number, MaxZExclusive: number}, MinimumY: number, MaximumY: number, MaximumError: number, ErrorLinear: number, ErrorQuadratic: number, ClosedShellDepth: number, Manifest: string? }) -> ()"
         },
         {
           "Name": "FailSourceRequest",
@@ -5321,7 +5671,13 @@
           "Name": "GetSourceInfo",
           "Description": "Returns local source availability, logical and durable revisions, bounded provider state and failure counters. Activity never increments logical Revision. Dirty or uncertain overrides retain eviction demand; durability failure is distinct from collision readiness. Network clients receive SourceAvailable false.",
           "AsLuau": true,
-          "LuauSignature": "(self: Terrain) -> { SourceAvailable: boolean, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, VisualTargets: number?, VisualLeaves: number?, VisualReady: number?, VisualBytes: number?, VisualJobs: number?, VisualEmptyTargets: number?, VisualEffectiveDistance: number?, VisualPublications: number?, VisualRetirements: number?, VisualStaleResults: number?, VisualFailures: number?, AggregateSourcePreparationBytes: number?, VisualCapacityLimited: boolean?, VisualPreparationUnsupported: boolean?, VisualConfigured: boolean?, VisualAvailable: boolean?, VisualHierarchical: boolean?, VisualCollarUnavailable: boolean?, VisualCollarTargets: number?, VisualCollarReady: number?, VisualProofTerminals: number?, VisualProofBytes: number?, VisualCoveredTiles: number?, VisualCoverageRoots: number?, VisualCoveredRoots: number? }"
+          "LuauSignature": "(self: Terrain) -> { SourceAvailable: boolean, ExteriorConfigured: boolean?, ExteriorAvailable: boolean?, VisualCoverageKind: string?, ExteriorTargets: number?, ExteriorReady: number?, ExteriorFallback: number?, ExteriorFallbackDomains: number?, ExteriorFallbackDomainsReady: number?, ExteriorInterfaces: number?, ExteriorInterfacesReady: number?, ExteriorBinding: string?, ExteriorVersion: string?, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, VisualTargets: number?, VisualLeaves: number?, VisualReady: number?, VisualBytes: number?, VisualJobs: number?, VisualEmptyTargets: number?, VisualEffectiveDistance: number?, VisualPublications: number?, VisualRetirements: number?, VisualStaleResults: number?, VisualFailures: number?, AggregateSourcePreparationBytes: number?, VisualCapacityLimited: boolean?, VisualPreparationUnsupported: boolean?, VisualConfigured: boolean?, VisualAvailable: boolean?, VisualHierarchical: boolean?, VisualCollarUnavailable: boolean?, VisualCollarTargets: number?, VisualCollarReady: number?, VisualProofTerminals: number?, VisualProofBytes: number?, VisualCoveredTiles: number?, VisualCoverageRoots: number?, VisualCoveredRoots: number? }"
+        },
+        {
+          "Name": "GetSourceStatus",
+          "Description": "Returns a fresh read-only local physical source, descriptor and durability status without evaluating optional visual coverage. Visual, exterior-display and aggregate visual resource fields are omitted; use GetSourceInfo for complete diagnostics. Activity never changes logical Revision. This status does not replace IsAreaReady or a combined collision-area proof. Network clients and unconfigured Terrain receive only SourceAvailable false.",
+          "AsLuau": true,
+          "LuauSignature": "(self: Terrain) -> { SourceAvailable: boolean, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, ProgressiveServiceEnabled: boolean?, VisualDispatchWaiting: number?, VisualDispatchSubmitted: number?, VisualDispatchMetadataBytes: number? }"
         },
         {
           "Name": "IsAreaReady",
@@ -5365,10 +5721,10 @@
         },
         {
           "Name": "TakeSourceRequest",
-          "Description": "Claims one bounded procedural request for this server Script execution. Generate on the normal Luau thread and complete before the 30-second deadline. Nil means backpressure or no work. Result coordinates are half-open lattice samples, X fastest, six bytes per sample as WriteRegion. No worker executes creator Luau.",
+          "Description": "Claims one bounded procedural request for this server Script execution, due within 30 seconds. AllowVisual defaults true; false offers physical requests only, leaving optional tokens unclaimed so a producer can reserve physical slots. Nil means backpressure or no work. VolumeV1 uses half-open lattice bounds and X-fast six-byte density/material samples. ExteriorHeightfieldV1 uses XZ patch coordinates and a fixed GEH1 height/material/eligibility frame, never collision data. The Terrain source API does not run creator callbacks on its native workers; projects may explicitly use isolated Compute jobs for pure generation and admit their results on Main.",
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
-          "LuauSignature": "(self: Terrain) -> { Token: string, Min: Vector3, MaxExclusive: Vector3, Version: string, Seed: string, Configuration: string }?"
+          "LuauSignature": "(self: Terrain, AllowVisual: boolean?) -> { Token: string, Representation: \"VolumeV1\" | \"ExteriorHeightfieldV1\", Visual: boolean, Level: number, Stride: number, SamplesPerAxis: number, SampleSpacing: number, Min: Vector3?, MaxExclusive: Vector3?, PatchX: number?, PatchZ: number?, MinX: number?, MinZ: number?, EpochLow: number?, EpochHigh: number?, GenerationLow: number?, GenerationHigh: number?, SourceBinding: string?, VisualBinding: string?, OverrideDigest: string?, VisualVersion: string?, Version: string, Seed: string, Configuration: string }?"
         },
         {
           "Name": "WriteRegion",
@@ -6060,7 +6416,7 @@
       "Name": "WorldRoot",
       "Kind": "Class",
       "Source": "assets/classes/WorldRoot.luau",
-      "SourceSha256": "6042ff16c92be9dbb85b778b5ee1d299fab48d12bd6df5ab40ee423cf2738eb6",
+      "SourceSha256": "7ae8e70fc2115ace94fd770ecfab535c5054774c89b3446587a703fcd29021bc",
       "Description": "Abstract class for a physical 3D world.",
       "Extends": "Instance",
       "Abstract": true,
@@ -6070,10 +6426,73 @@
       "ImplementationStatus": "Declared; consult native binding, capability checks and tests for behavior",
       "Properties": [
         {
+          "Name": "FluidDensity",
+          "Description": "Flat-provider mass per world volume. The ordinary Part density is 0.7.",
+          "Type": "t.Float",
+          "Unmodified": "1.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fluid",
+          "Range": "{ minimum = 0.000001, maximum = 1000 }"
+        },
+        {
+          "Name": "FluidEnabled",
+          "Description": "Enables native buoyancy for opted-in dynamic box bodies in this physical world.",
+          "Type": "t.Bool",
+          "Unmodified": "false",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fluid"
+        },
+        {
+          "Name": "FluidSurfaceHeight",
+          "Description": "Surface Y of the authored flat fluid provider; independent of water rendering.",
+          "Type": "t.Float",
+          "Unmodified": "0.0f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fluid",
+          "Range": "{ minimum = -100000, maximum = 100000 }"
+        },
+        {
+          "Name": "FluidVelocity",
+          "Description": "World-space flow velocity of the authored flat fluid provider.",
+          "Type": "t.Vector3",
+          "Unmodified": "glm::vec3(0.0f)",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Fluid",
+          "Range": "{ minimum = -10000, maximum = 10000 }"
+        },
+        {
           "Name": "Gravity",
           "Description": "Determines the acceleration due to gravity applied to falling BaseParts.",
           "Type": "t.Float",
-          "Unmodified": "196.2f"
+          "Unmodified": "196.2f",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Simulation"
+        },
+        {
+          "Name": "RigidSubsteps",
+          "Description": "Authoritative rigid solver subdivisions per fixed 60 Hz step, from 1 to 16. Higher counts increase contact and joint work; this is independent of client rendering quality.",
+          "Type": "t.Integer",
+          "Unmodified": "4",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Simulation",
+          "Range": "{ minimum = 1, maximum = 16 }"
+        },
+        {
+          "Name": "WindVelocity",
+          "Description": "Authoritative uniform air velocity in this world's coordinate space, independent of rendering quality. Each component is finite and bounded to 1000 units per second.",
+          "Type": "t.Vector3",
+          "Unmodified": "glm::vec3(0.0f)",
+          "OverrideRead": "GetWindVelocity",
+          "OverrideWrite": "SetWindVelocity",
+          "Serializable": true,
+          "Replicated": true,
+          "Category": "Environment"
         }
       ],
       "Methods": [
@@ -6091,9 +6510,9 @@
         },
         {
           "Name": "ConfigureVisuals",
-          "Description": "Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-128MiB and prepared1-32MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.",
+          "Description": "Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-1024MiB and prepared1-192MiB; optional Terrain preparation is at most128MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()"
+          "LuauSignature": "(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, TerrainSurfaceView: string?, TerrainSurfaceErrorPixels: number?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()"
         },
         {
           "Name": "GetDeformableInfo",
@@ -6106,6 +6525,12 @@
           "Description": "Returns one zero-based world-space vertex position from the latest accepted state, or nil when unavailable or out of bounds.",
           "AsLuau": true,
           "LuauSignature": "(self: WorldRoot, Body: DeformableBody, VertexIndex: number) -> Vector3?"
+        },
+        {
+          "Name": "GetFluidStepInfo",
+          "Description": "Returns bounded read-only native fluid work and failure counters for the last fixed step.",
+          "AsLuau": true,
+          "LuauSignature": "(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?"
         },
         {
           "Name": "GetPartsInBox",
@@ -6332,6 +6757,7 @@
         "AssetContentId",
         "AssetDiagnostic",
         "AssetFontResource",
+        "AssetGeometryPreparationSnapshot",
         "AssetId",
         "AssetIdHash",
         "AssetImageResource",
@@ -6340,14 +6766,24 @@
         "AssetMaterialAlphaMode",
         "AssetMaterialResource",
         "AssetMeshChanges",
+        "AssetMeshLodResource",
+        "AssetMeshPreparationOptions",
+        "AssetMeshPreparationResult",
+        "AssetMeshPreparationStats",
         "AssetMeshResource",
         "AssetOperationResult",
+        "AssetPreparedMesh",
+        "AssetPreparedMeshLevel",
+        "AssetPreparedMeshResource",
         "AssetProjectSnapshot",
         "AssetRecord",
         "AssetReference",
         "AssetRuntimeSnapshot",
         "AssetState",
         "AssetTextureChanges",
+        "AssetTexturePreparationOptions",
+        "AssetTexturePreparationResult",
+        "AssetTexturePreparationStats",
         "ImportedAnimation",
         "ImportedAnimationRotationKey",
         "ImportedAnimationTrack",
@@ -6380,6 +6816,16 @@
         "DeserializationState",
         "InstanceFormat",
         "PendingReference"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/assets/PreparedMeshCooker.hpp",
+      "Types": []
+    },
+    {
+      "Path": "include/gargantuan/assets/PreparedTextureCooker.hpp",
+      "Types": [
+        "PreparedTextureCookOptions"
       ]
     },
     {
@@ -7008,6 +7454,7 @@
         "DynamicReadbackPolicy",
         "DynamicReadbackRecord",
         "EditStatus",
+        "ExteriorHeightDefinition",
         "Field",
         "GameSession",
         "GridCell",
@@ -7211,6 +7658,7 @@
         "GridClipboardState",
         "GuiPreviewState",
         "PackageJob",
+        "PendingViewportFrame",
         "PresentedEditFrame",
         "SemanticSpatialResolver",
         "TerrainAuthoringState",
@@ -7224,6 +7672,11 @@
         "EditorViewportCaptureView",
         "EditorViewportFrame",
         "EditorViewportPick",
+        "EditorViewportPresentationFrame",
+        "EditorViewportPresentationReadiness",
+        "EditorViewportPresentationTicket",
+        "EditorViewportRadianceFrame",
+        "EditorViewportReadbackMetrics",
         "EditorViewportRenderer",
         "EditorViewportVisualDiagnostics",
         "SDLRendererMetrics",
@@ -7980,6 +8433,18 @@
       ]
     },
     {
+      "Path": "include/gargantuan/physics/FluidForces.hpp",
+      "Types": [
+        "FlatFluidDescription",
+        "FlatFluidProvider",
+        "FluidBoxForces",
+        "FluidBoxMotion",
+        "FluidSample",
+        "FluidStepProfile",
+        "IFluidProvider"
+      ]
+    },
+    {
       "Path": "include/gargantuan/physics/PhysicsBackend.hpp",
       "Types": [
         "IPhysicsBackend",
@@ -8127,6 +8592,90 @@
       ]
     },
     {
+      "Path": "include/gargantuan/population/Embodiment.hpp",
+      "Types": [
+        "EmbodimentBatch",
+        "EmbodimentBudget",
+        "EmbodimentConfiguration",
+        "EmbodimentDiagnostics",
+        "EmbodimentManager",
+        "EmbodimentServiceResult",
+        "EmbodimentState",
+        "EmbodimentStatus",
+        "EmbodimentView",
+        "Implementation",
+        "MovementIntent",
+        "MovementIntentKind"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/population/GameplayZones.hpp",
+      "Types": [
+        "GameplayZones",
+        "ZoneChanges",
+        "ZoneDefinition",
+        "ZoneMembership",
+        "ZoneShape"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/population/Navigation.hpp",
+      "Types": [
+        "Implementation",
+        "NavigationBudget",
+        "NavigationDiagnostics",
+        "NavigationExecutor",
+        "NavigationManager",
+        "NavigationSummary",
+        "NavigationView"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/population/NavigationGrid.hpp",
+      "Types": [
+        "NavigationBox",
+        "NavigationBuildResult",
+        "NavigationConfiguration",
+        "NavigationGrid",
+        "NavigationPath",
+        "NavigationStatus"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/population/PopulationBindings.hpp",
+      "Types": [
+        "ScriptEngine"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/population/PopulationRuntime.hpp",
+      "Types": [
+        "ActivityDelivery",
+        "ActivityResult",
+        "ActivitySpec",
+        "ActivityView",
+        "CharacterAssociation",
+        "Configuration",
+        "Diagnostics",
+        "Disposition",
+        "Fidelity",
+        "Implementation",
+        "IndividualId",
+        "IndividualRecord",
+        "LogicalPosition",
+        "MutationResult",
+        "PopulationHandle",
+        "PopulationRuntime",
+        "QueryCursor",
+        "QueryFilter",
+        "QueryResult",
+        "RecordValue",
+        "ServiceBudget",
+        "ServiceResult",
+        "Status"
+      ]
+    },
+    {
       "Path": "include/gargantuan/reflection/Enums.hpp",
       "Types": [
         "gargantuan",
@@ -8214,6 +8763,10 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/PlayerEffectsQuality.hpp",
+      "Types": []
+    },
+    {
       "Path": "include/gargantuan/render/PlayerGraphicsOverlay.hpp",
       "Types": [
         "PlayerGraphicsOverlay"
@@ -8236,6 +8789,20 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/RenderEffects.hpp",
+      "Types": [
+        "RenderAtmosphereSettings",
+        "RenderEffectsQuality",
+        "RenderOcclusionQuality",
+        "RenderOcclusionSettings",
+        "RenderPostProcessingSettings"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/render/RenderEffectsValidation.hpp",
+      "Types": []
+    },
+    {
       "Path": "include/gargantuan/render/RenderEnvironment.hpp",
       "Types": [
         "RenderDirectionalShadowSettings",
@@ -8256,6 +8823,7 @@
       "Path": "include/gargantuan/render/RenderExtractor.hpp",
       "Types": [
         "AnimationRuntime",
+        "AssetGeometryPreparationSnapshot",
         "AssetService",
         "AttachmentMesh",
         "Camera",
@@ -8282,6 +8850,19 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/RenderPreparedTexture.hpp",
+      "Types": [
+        "RenderPreparedTextureAlpha",
+        "RenderPreparedTextureCodec",
+        "RenderPreparedTextureKey",
+        "RenderPreparedTextureMip",
+        "RenderPreparedTextureRecipe",
+        "RenderPreparedTextureSemantic",
+        "RenderPreparedTextureStorage",
+        "RenderPreparedTextureView"
+      ]
+    },
+    {
       "Path": "include/gargantuan/render/RenderProjection.hpp",
       "Types": [
         "MeshEntry",
@@ -8291,6 +8872,8 @@
         "RenderProjectionChanges",
         "RenderSceneEnvelope",
         "RenderSceneEnvelopeResult",
+        "RenderVisibilityCandidate",
+        "RenderVisibilityQuery",
         "TextureEntry"
       ]
     },
@@ -8349,6 +8932,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/RenderResourceInventory.hpp",
+      "Types": [
+        "RenderPreparedTextureInventory"
+      ]
+    },
+    {
       "Path": "include/gargantuan/render/RenderSnapshot.hpp",
       "Types": [
         "RenderCameraSnapshot",
@@ -8357,6 +8946,18 @@
         "RenderGeometry",
         "RenderItem",
         "RenderSnapshot"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/render/RenderVisibility.hpp",
+      "Types": [
+        "Entry",
+        "Node",
+        "RenderVisibilityBounds",
+        "RenderVisibilityIdentity",
+        "RenderVisibilityIndex",
+        "RenderVisibilityMode",
+        "RenderVisibilityStatistics"
       ]
     },
     {
@@ -8374,6 +8975,8 @@
       "Types": [
         "Backend",
         "SDLRenderer",
+        "SDLRendererDeviceInfo",
+        "SDLRendererMeshInventory",
         "SDLRendererMetrics",
         "SDLRendererOptions"
       ]
@@ -8538,6 +9141,7 @@
         "CancelTerrainEditCommand",
         "CompleteTerrainSourceCommand",
         "ConfigureTerrainSourceCommand",
+        "ConfigureTerrainVisualSourceCommand",
         "ConfigureWorldVisualsCommand",
         "CreateObjectCommand",
         "DestroyObjectCommand",
@@ -8578,6 +9182,7 @@
     {
       "Path": "include/gargantuan/runtime/PlayerSettings.hpp",
       "Types": [
+        "Engine",
         "PlayerDisplayInfo",
         "PlayerDisplayProvider",
         "PlayerDisplaySettings",
@@ -8588,7 +9193,12 @@
         "PlayerSettingsRuntime",
         "PlayerSimulationCadence",
         "PlayerVisualDistanceMode",
-        "PlayerVisualDistanceState"
+        "PlayerVisualDistanceObservation",
+        "PlayerVisualDistanceState",
+        "ProcessService",
+        "ScriptEngine",
+        "Workspace",
+        "WorldRoot"
       ]
     },
     {
@@ -8733,9 +9343,19 @@
       ]
     },
     {
+      "Path": "include/gargantuan/runtime/TerrainMaterialField.hpp",
+      "Types": [
+        "TerrainMaterialFieldMode",
+        "TerrainMaterialFieldView",
+        "TerrainMaterialTransitionLayout"
+      ]
+    },
+    {
       "Path": "include/gargantuan/runtime/VisualTile.hpp",
       "Types": [
+        "BuildNode",
         "VisualTileKey",
+        "VisualTileKind",
         "VisualTilePlan"
       ]
     },
@@ -8793,7 +9413,22 @@
     {
       "Path": "include/gargantuan/runtime/WorldVisualPolicy.hpp",
       "Types": [
+        "TerrainSurfaceView",
         "WorldVisualPolicy"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/scripting/ComputeRuntime.hpp",
+      "Types": [
+        "ComputeJob",
+        "ComputeModule",
+        "ComputeOptions",
+        "ComputePool",
+        "ComputeProgram",
+        "ComputeResult",
+        "ComputeRuntime",
+        "ComputeRuntimeInfo",
+        "ComputeStatus"
       ]
     },
     {
@@ -8832,6 +9467,7 @@
       "Path": "include/gargantuan/scripting/ScriptEngine.hpp",
       "Types": [
         "ApplicationPresentation",
+        "ComputeRuntime",
         "IPersistenceProvider",
         "ModuleScript",
         "PersistenceRuntime",
@@ -9110,6 +9746,29 @@
       "Types": []
     },
     {
+      "Path": "include/gargantuan/terrain/ExteriorHeightArchive.hpp",
+      "Types": [
+        "ExteriorHeightArchive",
+        "ExteriorHeightArchiveEntry"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/terrain/ExteriorHeightSource.hpp",
+      "Types": [
+        "ExteriorHeightDefinition",
+        "ExteriorHeightError",
+        "ExteriorHeightKey",
+        "ExteriorHeightLeaf",
+        "ExteriorHeightNode",
+        "ExteriorHeightPayload",
+        "ExteriorHeightPlan",
+        "ExteriorHeightProvider",
+        "ExteriorHeightRequest",
+        "ExteriorObserverProof",
+        "ExteriorObserverStatus"
+      ]
+    },
+    {
       "Path": "include/gargantuan/terrain/Field.hpp",
       "Types": [
         "BoxBrush",
@@ -9164,6 +9823,7 @@
         "RegionSourceDefinition",
         "RegionSourceError",
         "RegionSourceKind",
+        "SourceDensityRelation",
         "SourceRegion"
       ]
     },
@@ -9175,6 +9835,8 @@
         "SurfaceInput",
         "SurfaceLimits",
         "SurfaceMaterialField",
+        "SurfaceMaterialTransitionView",
+        "SurfaceMaterialTransitions",
         "SurfaceMesh",
         "SurfacePoint",
         "SurfaceStatus",

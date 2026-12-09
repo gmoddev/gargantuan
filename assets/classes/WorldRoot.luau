@@ -7,18 +7,60 @@ return c({
 	since = "0.1.0",
 
 	properties = {
+		RigidSubsteps = {
+			description = "Authoritative rigid solver subdivisions per fixed 60 Hz step, from 1 to 16. Higher counts increase contact and joint work; this is independent of client rendering quality.",
+			type = t.Integer, unmodified = "4", serializable = true, replicated = true,
+			category = "Simulation", range = { minimum = 1, maximum = 16 },
+		},
+		FluidEnabled = {
+			description = "Enables native buoyancy for opted-in dynamic box bodies in this physical world.",
+			type = t.Bool, unmodified = "false", serializable = true, replicated = true, category = "Fluid",
+		},
+		FluidSurfaceHeight = {
+			description = "Surface Y of the authored flat fluid provider; independent of water rendering.",
+			type = t.Float, unmodified = "0.0f", serializable = true, replicated = true, category = "Fluid",
+			range = { minimum = -100000, maximum = 100000 },
+		},
+		FluidDensity = {
+			description = "Flat-provider mass per world volume. The ordinary Part density is 0.7.",
+			type = t.Float, unmodified = "1.0f", serializable = true, replicated = true, category = "Fluid",
+			range = { minimum = 0.000001, maximum = 1000 },
+		},
+		FluidVelocity = {
+			description = "World-space flow velocity of the authored flat fluid provider.",
+			type = t.Vector3, unmodified = "glm::vec3(0.0f)", serializable = true, replicated = true, category = "Fluid",
+			range = { minimum = -10000, maximum = 10000 },
+		},
+		WindVelocity = {
+			description = "Authoritative uniform air velocity in this world's coordinate space, independent of rendering quality. Each component is finite and bounded to 1000 units per second.",
+			type = t.Vector3,
+			unmodified = "glm::vec3(0.0f)",
+			overrideRead = "GetWindVelocity",
+			overrideWrite = "SetWindVelocity",
+			serializable = true,
+			replicated = true,
+			category = "Environment",
+		},
 		Gravity = {
 			description = "Determines the acceleration due to gravity applied to falling BaseParts.",
 			type = t.Float,
 			unmodified = "196.2f",
+			serializable = true,
+			replicated = true,
+			category = "Simulation",
 		},
 	},
 
 	methods = {
 		ConfigureVisuals = {
-			description = "Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-256MiB and prepared1-32MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.",
+			description = "Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-1024MiB and prepared1-192MiB; optional Terrain preparation is at most128MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.",
 			asLuau = true,
-			luauSignature = "(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()",
+			luauSignature = "(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, TerrainSurfaceView: string?, TerrainSurfaceErrorPixels: number?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()",
+		},
+		GetFluidStepInfo = {
+			description = "Returns bounded read-only native fluid work and failure counters for the last fixed step.",
+			asLuau = true,
+			luauSignature = "(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?",
 		},
 		RequestCollisionArea = {
 			description = "Holds an observation of applied collision for this world in an authorized running server Script. Each Script execution owns its handles. Seconds defaults to five.",

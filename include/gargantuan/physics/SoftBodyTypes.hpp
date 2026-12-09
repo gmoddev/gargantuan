@@ -54,6 +54,7 @@ namespace gargantuan {
 		float VolumeCompliance = 0.00001f;
 		float Friction = 0.2f;
 		float Thickness = 0.05f;
+		float AirDrag = 0.0f;
 	};
 
 	struct SoftBodyAttachmentDesc {
@@ -125,6 +126,7 @@ namespace gargantuan {
 		std::vector<SoftBodyCollider> Colliders;
 		SoftBodyExecutionMode ExecutionMode = SoftBodyExecutionMode::Jobified;
 		SoftBodyBroadphaseMode BroadphaseMode = SoftBodyBroadphaseMode::DeterministicSweep;
+		glm::vec3 WindVelocity{0.0f};
 	};
 
 	struct SoftBodyStepProfile {

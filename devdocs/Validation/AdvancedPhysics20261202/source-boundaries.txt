@@ -1,0 +1,25 @@
+2d6a87917e1d2fb6e4486eb614c7c914fe4e21f1 2026-11-28 Qualify composed creator flows and retire physical control input safely
+f7faf40d71505c43cd1c59076c1ae371981fabd6 2026-12-02 Record independent composition review and qualification boundaries
+ assets/classes/WorldRoot.luau                      |   5 +
+ include/gargantuan/classes/WorldRoot.hpp           |  35 +++-
+ include/gargantuan/physics/PhysicsBackend.hpp      |  15 ++
+ .../gargantuan/physics/PhysicsMeshPreparation.hpp  |  32 ++++
+ include/gargantuan/physics/PhysicsTypes.hpp        |   6 +
+ src/classes/WorldRoot.cpp                          | 180 +++++++++++++++++++--
+ src/physics/Box3DMeshChunks.hpp                    |  10 +-
+ src/physics/Box3DMeshPreparation.hpp               | 141 ++++++++++++++++
+ src/physics/Box3DPhysicsBackend.cpp                | 134 ++++++++++++++-
+ src/physics/PhysicsBackend.cpp                     |  13 ++
+ 10 files changed, 555 insertions(+), 16 deletions(-)
+5ceebfa44f71ec04c2299503feed9be81a825de6 2026-12-02 Align source-backed admission documentation with four identities
+ assets/classes/WorldRoot.luau                      |   5 +
+ include/gargantuan/classes/WorldRoot.hpp           |  35 +++-
+ include/gargantuan/physics/PhysicsBackend.hpp      |  15 ++
+ .../gargantuan/physics/PhysicsMeshPreparation.hpp  |  32 ++++
+ include/gargantuan/physics/PhysicsTypes.hpp        |   6 +
+ src/classes/WorldRoot.cpp                          | 180 +++++++++++++++++++--
+ src/physics/Box3DMeshChunks.hpp                    |  10 +-
+ src/physics/Box3DMeshPreparation.hpp               | 141 ++++++++++++++++
+ src/physics/Box3DPhysicsBackend.cpp                | 134 ++++++++++++++-
+ src/physics/PhysicsBackend.cpp                     |  13 ++
+ 10 files changed, 555 insertions(+), 16 deletions(-)

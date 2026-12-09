@@ -6,6 +6,19 @@ last_verified: 2026-12-01 (source description; acceptance scopes below)
 
 # Bounded source Terrain visual residency
 
+## Integration 1 selection
+
+The final Legacy subset retains ordinary regional overlap, shared reads, indexed
+membership, batching, mixed/elastic preparation and charged typed completion.
+Progressive dispatch and physical-busy numerical/Plan/Build/baseline exceptions
+are excluded. Explicit removed modes return Unavailable before allocation;
+compatibility status is false/zero. The optional/composed display ceiling is
+4096, distinct from physical/source readiness and quotas. Historical counts and
+observations below keep their recorded source/profile scope. Current selection,
+startup and resource contracts are in [composed ownership](EngineIntegration1.md),
+[the selection ADR](../../docs/adr/EngineIntegration1LegacySelection.md) and
+[the resource register](../../docs/architecture/ResourceLimits.md).
+
 ## Hierarchical source mode
 
 An opt-in `HierarchicalTerrain` policy now selects level-keyed visual source
@@ -21,7 +34,8 @@ eight-child cohorts, keeping represented surface contacts within2:1 detail unles
 both immutable face patches certify no contour and identical phase. Unknown or
 mixed contacts retain conservative balancing. Its calibrated Terrain reservation
 selects finite leaf/live-record/certificate maxima: below24MiB192/256/512,
-24–39MiB256/384/768,40–79MiB320/512/1024, and at least80MiB768/1024/2048.
+24–39MiB256/384/768,40–79MiB320/512/1024,80–127MiB768/1024/2048,
+and at least128MiB1024/1536/2048.
 Legacy share defaults retain
 their prior limits. Actual source and renderer byte/count admission remains independent. Parent replacement
 waits for compatible prepared children and their neighbor-bound transition
@@ -29,6 +43,19 @@ patches. Actual fine published chunk boxes are subtracted on the worker, using
 the canonical base mesh and its unchanged material-field frame. Unknown/failed
 source work is never treated as a successful empty result. Thin component loss
 or an unmatched MC33 boundary requests refinement rather than a cave cap.
+Hierarchical publication reserves count against verified presented fine draws,
+not hidden raw physical support. Both reserve and commit use that view; source
+currentness still compares its entire ordered key/mesh closure. Current physical
+primary stage stays bounded to512 entries; optional/composed display is
+calibrated to1024 following Journey20's actual547-record need. Raw retained
+geometry remains charged. This permits1536 CURRENT primary entries, not a
+global historical resource bound.
+Failed verified capture with nonempty raw state denies admission. Critical raw
+fine-stage checks/eviction, exact source/contour/material fences and collision
+are unchanged. Legacy sparse publication retains conservative joint counting
+against the calibrated display ceiling, with512 per physical/sparse primary map.
+See [visual memory policy](VisualMemoryPolicy.md) and
+[focused count controls](../Validation/VerifiedTerrainDrawCount.md).
 Actual exposed physical surface contours also require canonical level0 visual
 neighbors, prioritized before optional far refinement. A cut coarse parent cannot
 stand in for that collar. `VisualCollarTargets/Ready` distinguish demanded
@@ -42,6 +69,13 @@ physical readiness, whole-cohort geometry or unknown/air handling.
 The existing owner can continue source discovery while withholding incompatible
 optional draws. Its bounded compact revision-scoped sign certificates concern only
 represented boundaries; they do not certify canonical air or collision readiness.
+The shared optional work slot has disjoint completion consumers: exterior
+interface Plan/Build work is collected only by its typed collector, while the
+generic source/base collector accepts only work with no exterior interface stage.
+An interface completion arriving between those two Main observations stays in
+the same slot until the next typed collection. Its reservation and pins remain
+owned; the acquire fence, completion timestamp, cancellation and currentness
+checks still apply before any result is installed.
 Successful full sampled-tile extraction with zero triangles can additionally
 certify a compact empty representation in that same bounded store. These
 proof terminals replace live payload records while participating in complete
@@ -78,9 +112,9 @@ Terrain preparation partition supplies at least8MiB. Partitions below4MiB are
 unsupported. The allowance stays charged through queued cancellation, policy
 replacement and presentation-mode changes until the actual worker drains.
 The hierarchy retains the existing optional Terrain geometry partition
-and a source payload ceiling of `min(128MiB,max(64MiB,TerrainResident+TerrainPrepared))`.
+and a source payload ceiling of `min(256MiB,max(64MiB,TerrainResident+TerrainPrepared))`.
 Defined legacy/Compact/Balanced reservations remain64MiB; historical High80+16
-selects96MiB, while the current High160+16 calibration clamps at128MiB.
+selects96MiB, while the current High160+16 calibration selects176MiB.
 Safe subtraction includes the captured job allowance, and policy cancellation
 retains ownership through actual drain. Full immutable face samples and normals
 are uniquely charged (130,680bytes per snapshot); no pins or contents are omitted
@@ -100,11 +134,120 @@ payloads whose original tile record retired. Neighbor vector capacities are
 charged too. New derived material halos use lossless shared palette/index storage
 (or full32bit IDs for larger palettes), avoiding copied35³ fields in base,
 transition and coverage meshes. No quality reduction is part of this accounting.
+
+Preparation and publication use separate cover decisions. Main first closes a
+stable future cover over hard balance, contour, retained-neighbor and rejected
+transition constraints. Missing preparation does not retarget that future cover
+to old neighbors. Actual publication then holds whole roots that remain
+unprepared and independently checks the resulting retained/new boundaries. One
+job captures the future neighbor signature; immutable published signatures and
+actual meshes remain separate until atomic publication. Temporary key storage
+is bounded by live tile records, preflighted, and released before new work or
+pending-publication admission. Unused neighbor snapshots release before queueing;
+chosen neighbors move into the existing charged work owner. This adds no mesh
+variant cache. See [progress controls](../Validation/VisualPreparationCoverProgress.md).
+
+The private submission fence covers definition copies, closure/function creation
+and native queue submission after a preparation owner becomes active. Rejection
+stop-marks that owner and release-publishes terminal completion; ordinary Main
+collection revalidates its identity, records the failure and releases its pins.
+The raw source input remains one immutable alias within the captured 4/8 MiB
+work reservation until collection, including rejection. No queue failure can
+leave a permanently nonterminal active slot. This introduces no public fault
+injection capability and does not erase cumulative failure counters.
+An exception while constructing the admission accounting graph withdraws the
+unqueued owner before propagating; the tile has not entered Loading at that point.
+
+The shared visual planner keeps a temporary fine-to-coarse contact graph during
+each `Build`. Only newly introduced children are compared with existing live
+leaves; retired parent indices remain stable until that call returns. Mandatory
+refinement follows those same directed contact edges, and candidate selection
+keeps the original score, key tie-break, whole-cohort and capacity-stop rules.
+Immutable per-key empty/required facts and geometric scores are reused within
+the call. Balance and empty predicates must remain stable during one call; the
+runtime captures Main-owned immutable source facts rather than event callbacks.
+Face, forced-refinement, physical collar, policy, movement and optional-refinement
+epoch changes still rebuild the plan. No changed face fact is skipped.
+
+At most eight coordinate bins at each of six coarser levels can contact a node,
+including historical parents. A fixed48-entry adjacency array and bounded stable
+node vector replace repeated all-leaf scans after every split. Graph, result
+vectors, temporary child/recursion metadata and growth overlap have an explicit
+conservative scratch envelope below1MiB at supported maximum inputs. Source
+hierarchy admission preflights that envelope against the selected payload budget
+alongside retained inputs, captured active work and pending converted outputs;
+denial retains compatible actual draws while marking the plan unavailable,
+synchronizing changed physical cuts and withdrawing incompatible draws. It
+cancels pending admission without releasing its pins before drain, and clears
+the plan-cell fastpath so the next update retries the unbuilt plan. No stale
+physical snapshot can be stamped onto a cached old cut. The graph is
+destroyed at return and never becomes another source cache. A frozen original
+planner provides exact differential coverage of roots, leaves, proofs, mandatory
+parent order and all capacity/completeness flags, separate from actual timing
+qualification.
+
+Forced transition refinement also propagates requiredness through the coarser
+balance graph. A containing fine tile can touch a coarser blocking neighbor that
+does not touch the smaller forced target itself; treating that neighbor as
+optional previously stopped refinement with no exhausted numerical quota when
+the optional-split allowance was zero. Canonical collar closure keeps its
+highest score tier; forced balancing closure uses the existing forced tier and
+does not consume optional split allowance. Its whole selected parent cohorts
+join the existing required-parent set, and non-root required siblings run ahead
+of unrelated root discovery. Actual leaf/record/certificate limits still stop
+admission with incomplete flags. The frozen oracle retains its original default
+and a separate scan-based forced-closure amendment checks the intentional change.
+An interior-target regression distinguishes the historical incomplete/no-capacity
+result from complete forced closure, plus actual low-capacity denial.
+
+Procedural hierarchy acquisition permits at most two externally computed
+`Generating` tokens, including while a healthy native extraction or publication owns its
+existing reservation. The request chooser excludes every pending wanted key and
+neighbor input, plus active extraction inputs. It does not mutate those captured
+publication states or start a second native preparation. `CompleteSourceRequest`
+continues returning `Busy` until the native slot drains; the producer retains
+each bounded result and retries its original token. A third Generating claim is
+denied; acceptance frees only its own external claim. The existing single native
+extraction/publication ownership and all byte/job/global budgets are unchanged.
+No sample payload is queued natively by these external claims. Issuer, source/override,
+plan, epoch and30s token deadlines remain enforced. Canceled or expired native
+owners admit no further speculative requests until actual drain, and physical
+preemption invalidates all overlapping tokens immediately. Canonical override
+refinement, which mutates the plan, waits for the native slot and every other
+external generation owner to drain. This overlap changes
+no source payload, work, queue, record or geometry limit and grants no physical
+readiness. Focused controls use both queued extraction and publication barriers;
+older contour fixtures retain an explicitly synchronous test-only producer.
+Completed Busy results receive identity-scoped scheduling opportunities in
+first-valid-Busy FIFO order. A fixed two-entry metadata array is charged in the
+source payload ledger. Each current identity gets one 8 ms grace beginning at
+its first eligible free native slot, then one due Main step. Offered entries
+remain sticky until that exact generation terminates, so a retry cannot rearm
+it. A nonretrying first entry cannot block the second entry or native scheduling
+indefinitely: two fixed identities hold optional scheduling at most two graces
+and two due steps. Acceptance/failure removes only the matching identity;
+new claims preserve the other token's opportunity. Invalid, expired or revoked
+entries are pruned, and policy/source reset or physical preemption clears both.
+This is a bounded scheduling opportunity, not a promise of admission or elapsed
+gameplay throughput. The public request fields and lifetime checks are unchanged.
 Nonselected ancestor CPU payloads can retire when their complete child cohorts
 are available; renderer resources keep their normal ownership/accounting until
 replacement. A later coarsening reloads source payload instead of treating a
 retired parent as empty. Retained neighbor/work references remain charged.
 The latest accounting/compaction follow-up remains pending focused native evidence.
+
+An exact disappearing-component preflight uses six cached fine-face bits when
+the current future cover selects an actual next-coarser dyadic face. It is the
+same 3x3 sign predicate retained in BuildVisualTransitionFace: uniform coarse
+corners with an opposite fine sample require more detail. The decision marks
+the same coarse MustRefine state and enters existing forced refinement before
+native seam preparation; it creates no geometry, source samples or air proof.
+At most eight coarse identities newly enter preflight refinement per Publish
+step. Current source/override face facts, plan epochs, actual physical snapshot
+and whole-root rollback remain required. Full transition construction and
+boundary/material checks remain the oracle for all other cases. See the
+[source evidence and focused controls](../Validation/VisualTransitionPreflight.md);
+actual eligible fraction and gameplay improvement remain unqualified.
 
 `VisualCoveredTiles`, `VisualCoverageRoots` and `VisualCoveredRoots` describe the
 disjoint completed sampled volume, including empty results. `VisualReady` counts
@@ -129,9 +272,9 @@ In sparse mode, each visual chunk requires an exact complete35³ MC33 halo from 
 source leaves. Missing leaves are unavailable, not successful air. Explicit
 authored/override air and domain-exterior air retain their existing contracts.
 Visual samples never enter Field, PhysicsStage, collision queries or area readiness.
-New physical work preempts an outstanding visual generator token with a fresh
-generation and Stale completion. It never returns physical-readiness Busy for
-that visual token: a single producer coroutine must remain free to generate the
+New physical work preempts all outstanding visual generator tokens with fresh
+generations and Stale completions. It never returns physical-readiness Busy for
+those visual tokens: the producer must remain free to generate the
 physical requests. Visual generation can retry after physical work becomes idle.
 Source/policy revisions and target generations reject canceled/stale results.
 Retirement changes no source content, logical revision or persistence root.
@@ -165,7 +308,12 @@ Authored discovery scans at most 512 actual Directory entries per capture plus
 the bounded override map. Large directories take multiple captures to discover.
 Procedural discovery samples 72 camera-directed candidates across eight depths.
 Discovery also examines at most512 published nonempty chunks, retains the nearest
-16view-ranked seeds and proposes their six face neighbors. This lets a level view
+16view-ranked seeds and proposes their six face neighbors. If an immediate
+neighbor is already materialized, discovery also proposes the next axial chunk
+to cross the one-chunk physical support halo hidden by verified fine presentation.
+This adds at most96 candidate proposals per capture, with no recursive walk,
+Field mutation, source-readiness inference or change to admission bounds.
+The verified fine presentation mask remains intact. This lets a level view
 extend a known surface even when all camera samples lie in air. Already materialized
 Field keys are removed before the64-candidate rank cutoff, so physical pages cannot
 consume the optional-candidate list. All proposals still pass source/halo

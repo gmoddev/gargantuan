@@ -287,6 +287,16 @@ jobified case and 0.125 ms/frame on the secondary container case. Worker wait is
 the dominant wall stage. One body still maps to one job, so a single large body
 does not use eight workers; this is intentional for Foundation 2.
 
+The backend scaling benchmark accepts `--workers=1` through `--workers=8`,
+selecting the existing native `SoftBodyWorldLimits.MaximumWorkers` ceiling;
+omitting it preserves the default pool policy. For example,
+`gargantuan_soft_body_physics_benchmark --filter=Compare-4x4K --workers=4 --warmup=5 --frames=30`
+runs the same synchronous and jobified workloads at that ceiling. JSON reports
+`MaximumWorkers` and the actual step-profile `WorkerCount` separately. The
+synchronous reference reports zero workers. This selector affects backend
+scaling cases only, not the WorldRoot/render-publication cases, and adds no
+production scheduling or public creator configuration.
+
 A final primary validation repeat after the test-only lifecycle additions measured
 11.315 ms synchronous and 3.316 ms jobified (3.41x). Its jobified P99 was 5.440
 ms, versus 3.474 ms in the tabled run, which records the observed scheduler-tail

@@ -6,6 +6,15 @@ return c({
 	since = "0.1.0",
 
 	properties = {
+		AirDrag = {
+			description = "Two-sided surface-normal quadratic air resistance, including air density, in engine mass/volume units. Zero disables aerodynamic response.",
+			type = t.Float,
+			unmodified = "0.0f",
+			serializable = true,
+			replicated = true,
+			category = "Material",
+			range = { minimum = 0, maximum = 10 },
+		},
 		ParticleMass = {
 			description = "Mass assigned to each simulation vertex.",
 			type = t.Float,

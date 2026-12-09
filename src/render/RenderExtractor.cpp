@@ -11,6 +11,7 @@
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/environment/EnvironmentSemantics.hpp"
+#include "render/RenderEnvironmentEffects.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/services/Lighting.hpp"
 
@@ -120,6 +121,7 @@ namespace gargantuan {
 			Result.SunColor = Sun.Color;
 			Result.SunIntensity = Sun.Intensity;
 			Result.ExposureMultiplier = ComputeEnvironmentExposure(LightingValue->GetExposureCompensation());
+			ExtractRenderEffects(*LightingValue, Result);
 			Result.EnvironmentColor = static_cast<glm::vec3>(LightingValue->GetEnvironmentColor());
 			Result.EnvironmentRotation = LightingValue->GetEnvironmentRotation();
 			Result.IblIntensity = LightingValue->GetIblIntensity();

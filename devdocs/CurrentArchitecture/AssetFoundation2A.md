@@ -18,6 +18,10 @@ related_code:
 
 # Asset Foundation 2A
 
+[Rendering Foundation 8](RenderingFoundation8Resources.md) extends this baseline
+with optional prepared texture artifacts, bounded preparation and package closure.
+Canonical image/content identities and the existing asset owners remain.
+
 This document describes the 2A baseline. The later
 [Asset 2B collision contract](AssetCollisionFoundation2B.md) adds Collision kind 6,
 MeshPart CollisionMode, mesh/collision artifact v4 and shared physics residency.

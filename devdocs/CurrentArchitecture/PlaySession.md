@@ -48,6 +48,19 @@ play session is retained. Stop is idempotent at the Studio service boundary and 
 at the host boundary. Natural runtime exit and step exceptions become a controlled
 `PlaySessionExited` path so Studio can perform normal cleanup.
 
+The native `PlaySession::Step` boundary catches standard and unknown native
+exceptions from the runtime or application step. It marks that session `Failed`,
+records a bounded `Error / Runtime` diagnostic and prevents further steps. It
+retains the owned graph for normal explicit Stop and applicable durable draining;
+it does not acknowledge a failed publication or convert the failure into a
+successful frame. An application child failure propagates after child retirement.
+This keeps runtime-step failures from unwinding through the EditorHost protocol
+reader, whose blocking input lifetime is unchanged. It is not a generic exception
+guarantee for every host operation or allocation failure. The focused Foundation
+selector `--play-step-failure` exercises real native PreRender exceptions,
+bounded diagnostics, terminal failure, Stop and authoring isolation without a
+production failure-injection hook.
+
 Application Play retains the same exact `PlaySessionId` and authoring snapshot
 boundary. Its application shell and menu outlive each isolated gameplay child;
 starting, pausing, leaving, or replacing a child never changes the authoritative

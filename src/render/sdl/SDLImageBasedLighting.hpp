@@ -9,11 +9,14 @@
 #include "render/sdl/SDLShader.hpp"
 
 #include <array>
+#include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 
 namespace gargantuan {
 	class SDLTextureCache;
+	class SDLIblDeviceCapture;
 	struct SDLRendererMetrics;
 
 	struct SDLImageBasedLightingBindings {
@@ -26,7 +29,7 @@ namespace gargantuan {
 
 	class SDLImageBasedLighting final {
 	  public:
-		explicit SDLImageBasedLighting(SDL_GPUDevice *Device) : Gpu(Device) {}
+		explicit SDLImageBasedLighting(SDL_GPUDevice *Device);
 		~SDLImageBasedLighting();
 		SDLImageBasedLighting(const SDLImageBasedLighting &) = delete;
 		SDLImageBasedLighting &operator=(const SDLImageBasedLighting &) = delete;
@@ -37,6 +40,8 @@ namespace gargantuan {
 		void Destroy();
 		[[nodiscard]] bool IsPreparationPending() const { return PreparationFence != nullptr; }
 		[[nodiscard]] bool PollPreparation() { return CanBuildSky(); }
+		void CollectIblDeviceCapture(SDLIblDeviceCapture &Capture, SDL_GPUCommandBuffer *Commands,
+			const std::string &Name) const;
 
 	  private:
 		struct SkyKey {
@@ -65,5 +70,7 @@ namespace gargantuan {
 		std::optional<SkyKey> ActiveKey;
 		std::optional<SkyKey> RejectedKey;
 		bool PreprocessingUnavailable = false;
+		std::unique_ptr<SDLIblDeviceCapture> DeviceCapture;
+		std::string DeviceCaptureError;
 	};
 }

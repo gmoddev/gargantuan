@@ -15,6 +15,7 @@
 #include "gargantuan/editor/EditorHost.hpp"
 #include "gargantuan/editor/PlaySession.hpp"
 #include "gargantuan/editor/EditorViewport.hpp"
+#include "gargantuan/services/RunService.hpp"
 #include "gargantuan/filesystem/DiskFilesystem.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/Project.hpp"
@@ -80,6 +81,7 @@
 #include <set>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace gargantuan {
@@ -5578,6 +5580,9 @@ namespace {
 		Check(!unauthorized["Ok"].get<bool>() && unauthorized["Error"]["Code"] == "Unauthorized", "EditorHost rejects the wrong launch token");
 		auto handshake = call("Handshake", Json::object(), "test-token");
 		Check(handshake["Ok"].get<bool>() && handshake["Result"]["ProtocolVersion"] == 1, "EditorHost negotiates protocol version 1");
+		Check(std::ranges::contains(handshake["Result"]["Capabilities"], "ViewportGraphicsQualityV1") &&
+			std::ranges::contains(handshake["Result"]["Capabilities"], "ViewportEffectsQualityV1"),
+			"EditorHost advertises optional graphics capture while preserving the effects-v1 capability");
 		Check(std::ranges::contains(handshake["Result"]["Capabilities"], "PickPresentedViewportV1") ==
 				LatestFrameMailbox::IsSupported(),
 			"frame-bound scene picking is offered only on a producing mailbox transport");
@@ -5638,6 +5643,12 @@ namespace {
 				"EditorHost enforces ViewportControl for every viewport method"
 			);
 		}
+		const auto RestrictedGraphics = Json::parse(restrictedHost.HandleRequest(Json{
+			{"Version", EditorHostProtocolVersion}, {"RequestId", "graphics-denial"}, {"SessionToken", "restricted-token"},
+			{"Method", "ConfigureViewport"}, {"Params", {{"Width", 320}, {"Height", 200},
+				{"GraphicsQuality", {{"Antialiasing", "FXAA"}, {"ShadowQuality", "Off"}}}}}}.dump()));
+		Check(!RestrictedGraphics["Ok"].get<bool>() && RestrictedGraphics["Error"]["Code"] == "Unauthorized",
+			"graphics capture override retains the existing ViewportControl authority gate");
 		for (const auto Method : {"Undo", "Redo"}) {
 			Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", Method},
 				{"SessionToken", "restricted-token"}, {"Method", Method}, {"Params", Json::object()}};
@@ -7191,6 +7202,73 @@ namespace {
 			configuredViewport["Ok"].get<bool>() && configuredViewport["Result"]["Format"] == "RGB8",
 			"EditorHost negotiates a bounded RGB viewport surface"
 		);
+		Check(configuredViewport["Result"]["GraphicsQuality"].is_null(), "viewport graphics override starts absent");
+		const auto BeforeGraphicsProject = call("GetProjectState", Json::object(), "test-token");
+		const auto GraphicsViewport = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"GraphicsQuality", {{"RenderQuality", "Custom"}, {"BloomQuality", "Off"}, {"Antialiasing", "FXAA"}, {"ShadowQuality", "Off"}}}}, "test-token");
+		Check(GraphicsViewport["Ok"].get<bool>() && GraphicsViewport["Result"]["Generation"] != configuredViewport["Result"]["Generation"] &&
+			GraphicsViewport["Result"]["GraphicsQuality"]["Antialiasing"] == "FXAA" &&
+			GraphicsViewport["Result"]["GraphicsQuality"]["ShadowQuality"] == "Off",
+			"graphics capture is accepted lazily and refreshes the viewport generation");
+		const auto GraphicsState = call("GetViewportPresentationState", Json::object(), "test-token");
+		Check(GraphicsState["Result"]["GraphicsQuality"] == GraphicsViewport["Result"]["GraphicsQuality"] &&
+			GraphicsState["Result"]["CaptureGraphics"].is_null() && GraphicsState["Result"]["GpuBackend"].is_null(),
+			"headless configuration reports requested settings without claiming native capture application");
+		for (const auto &Invalid : std::vector<Json>{
+			{{"Antialiasing", "Temporal"}}, {{"ShadowQuality", "Ultra"}}, {{"RenderQuality", "Extreme"}}, {{"BloomQuality", "Unknown"}},
+			{{"Antialiasing", true}}, {{"Antialiasing", std::string(17, 'A')}}, {{"RenderDistance", 256}}, {{"Fog", "Off"}},
+			Json::array(), Json("FXAA")}) {
+			const auto Rejected = call("ConfigureViewport", {{"Width", 640}, {"Height", 400}, {"GraphicsQuality", Invalid}}, "test-token");
+			const auto Preserved = call("GetViewportPresentationState", Json::object(), "test-token");
+			Check(!Rejected["Ok"].get<bool>() &&
+				(Rejected["Error"]["Code"] == "InvalidGraphicsQuality" || Rejected["Error"]["Code"] == "MalformedRequest") &&
+				Preserved["Result"]["GraphicsQuality"] == GraphicsState["Result"]["GraphicsQuality"] &&
+				Preserved["Result"]["Generation"] == GraphicsState["Result"]["Generation"],
+				"bad graphics values/types/unknown fields preserve accepted policy and viewport generation");
+		}
+		const auto MixedQuality = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"GraphicsQuality", nullptr}, {"EffectsQuality", Json::object()}}, "test-token");
+		Check(!MixedQuality["Ok"].get<bool>() && MixedQuality["Error"]["Code"] == "MalformedRequest",
+			"effects and graphics policy objects cannot be combined ambiguously");
+		const auto OmittedGraphics = call("ConfigureViewport", {{"Width", 320}, {"Height", 200}}, "test-token");
+		Check(OmittedGraphics["Result"]["GraphicsQuality"] == GraphicsViewport["Result"]["GraphicsQuality"] &&
+			OmittedGraphics["Result"]["Generation"] == GraphicsViewport["Result"]["Generation"],
+			"omitting graphics retains the override without invalidating the current generation");
+		const auto PartialGraphics = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"GraphicsQuality", {{"ShadowQuality", "High"}}}}, "test-token");
+		Check(PartialGraphics["Result"]["GraphicsQuality"]["ShadowQuality"] == "High" &&
+			PartialGraphics["Result"]["GraphicsQuality"]["Antialiasing"] == "FXAA" &&
+			PartialGraphics["Result"]["GraphicsQuality"]["BloomQuality"] == "Off",
+			"partial graphics updates retain accepted AA and effect choices");
+		const auto ClearedGraphics = call("ConfigureViewport", {{"Width", 320}, {"Height", 200}, {"GraphicsQuality", nullptr}}, "test-token");
+		Check(ClearedGraphics["Result"]["GraphicsQuality"].is_null() &&
+			ClearedGraphics["Result"]["Generation"] != PartialGraphics["Result"]["Generation"] &&
+			call("GetProjectState", Json::object(), "test-token")["Result"] == BeforeGraphicsProject["Result"],
+			"clearing graphics refreshes capture and never changes project authority, dirty state or saved settings");
+		auto EffectsViewport = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"EffectsQuality", {{"RenderQuality", "Custom"}, {"BloomQuality", "Off"}, {"AmbientOcclusionQuality", "Ultra"}}}}, "test-token");
+		Check(EffectsViewport["Ok"].get<bool>(), "viewport accepts local effect policy without initializing a GPU");
+		auto InvalidEffectsViewport = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"EffectsQuality", {{"AmbientOcclusionQuality", "Arbitrary"}}}}, "test-token");
+		Check(!InvalidEffectsViewport["Ok"].get<bool>() && InvalidEffectsViewport["Error"]["Code"] == "InvalidEffectQuality",
+			"viewport rejects unknown quality values before replacing accepted policy");
+		auto UnknownEffectsViewport = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"EffectsQuality", {{"AuthoritativeLighting", true}}}}, "test-token");
+		Check(!UnknownEffectsViewport["Ok"].get<bool>() && UnknownEffectsViewport["Error"]["Code"] == "MalformedRequest",
+			"viewport rejects unknown effect policy fields");
+		const auto LegacyAa = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"EffectsQuality", {{"Antialiasing", "FXAA"}}}}, "test-token");
+		Check(!LegacyAa["Ok"].get<bool>() && LegacyAa["Error"]["Code"] == "MalformedRequest",
+			"EffectsQualityV1 retains its original closed seven-field contract");
+		const auto InheritedGraphics = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
+			{"GraphicsQuality", {{"Antialiasing", "FXAA"}}}}, "test-token");
+		Check(InheritedGraphics["Result"]["GraphicsQuality"]["RenderQuality"] == "Custom" &&
+			InheritedGraphics["Result"]["GraphicsQuality"]["BloomQuality"] == "Off" &&
+			InheritedGraphics["Result"]["GraphicsQuality"]["AmbientOcclusionQuality"] == "Ultra",
+			"first AA-only override inherits the retained effects policy rather than changing unrelated effects");
+		(void)call("ConfigureViewport", {{"Width", 320}, {"Height", 200}, {"GraphicsQuality", nullptr}}, "test-token");
+		(void)call("ConfigureViewport", {{"Width", 320}, {"Height", 200}, {"EffectsQuality", {{"RenderQuality", "High"},
+			{"BloomQuality", "Authored"}, {"AmbientOcclusionQuality", "Authored"}}}}, "test-token");
 		auto invalidCamera = call("SetViewportCamera", {
 			{"Position", {0.0, 0.0, 10.0}}, {"Target", {0.0, 0.0, 10.0}}
 		}, "test-token");
@@ -7320,6 +7398,8 @@ namespace {
 			auto SecondPresentationState = call("GetViewportPresentationState", Json::object(), "test-token");
 			const auto &VisualDiagnostics=SecondPresentationState["Result"]["VisualDiagnostics"];
 			Check(VisualDiagnostics["Version"]==1 && VisualDiagnostics["BoundedPreparation"].is_boolean() &&
+				VisualDiagnostics["TerrainPublicationAvailable"].is_boolean() && VisualDiagnostics["TerrainPublicationComplete"].is_boolean() &&
+				VisualDiagnostics["TerrainRequestedDraws"].is_number_unsigned() && VisualDiagnostics["TerrainChosenDraws"].is_number_unsigned() &&
 				VisualDiagnostics["TerrainBlendPalettesReady"].is_number_unsigned() &&
 				VisualDiagnostics["TerrainBlendDrawCalls"].is_number_unsigned(),
 				"viewport presentation exposes bounded read-only visual diagnostics");
@@ -7666,6 +7746,244 @@ namespace {
 					RepeatedStop["Result"]["Generation"] == StoppedPresentation["Result"]["Generation"],
 				"stopping presentation retires the active viewport generation exactly once"
 			);
+			host.SetViewportCaptureForTesting({});
+			// Delayed optional images use their submission witnesses, never the
+			// owner's newer camera/publication. The fake owns three completion slots.
+			host.SetViewportEditImageLimitForTesting(3);
+			struct QueuedViewportFrame {
+				EditorViewportPresentationTicket Ticket;
+				RenderPublicationPtr Publication;
+			};
+			std::array<std::optional<QueuedViewportFrame>, EditorViewportPresentationSlots> QueuedFrames;
+			std::optional<QueuedViewportFrame> CompleteFrame;
+			RenderProjection AsyncProjection;
+			std::uint64_t AsyncSequence = 0, BusyFrames = 0, BusyFullFrames = 0, AsyncApplied = 0, AsyncCancelled = 0, AsyncRecoveries = 0;
+			bool AsyncRequiresFull = false;
+			std::vector<RenderPublicationId> AsyncAppliedIds;
+			const auto ApplyAsync = [&](RenderPublicationPtr Publication) {
+				if (AsyncProjection.GetLastPublicationId() != Publication->Id) {
+					(void)AsyncProjection.Apply(*Publication);
+					++AsyncApplied; AsyncAppliedIds.push_back(Publication->Id);
+				}
+			};
+			host.SetViewportAsyncForTesting([&](RenderPublicationPtr Publication) -> std::optional<EditorViewportPresentationTicket> {
+				ApplyAsync(Publication);
+				for (std::uint32_t Slot = 0; Slot < QueuedFrames.size(); ++Slot) {
+					if (QueuedFrames[Slot]) continue;
+					if (AsyncRequiresFull && !Publication->FullResync) throw std::logic_error("test native projection requires full recovery");
+					if (AsyncRequiresFull) ++AsyncRecoveries;
+					AsyncRequiresFull = false;
+					const EditorViewportPresentationTicket Ticket{++AsyncSequence, Slot};
+					QueuedFrames[Slot] = QueuedViewportFrame{Ticket, std::move(Publication)};
+					return Ticket;
+				}
+				++BusyFrames;
+				if (Publication->FullResync) ++BusyFullFrames;
+				AsyncRequiresFull = true;
+				return std::nullopt;
+			}, [&]() -> std::optional<EditorViewportPresentationFrame> {
+				if (!CompleteFrame) return std::nullopt;
+				const auto Frame = std::exchange(CompleteFrame, std::nullopt);
+				if (QueuedFrames[Frame->Ticket.Slot] && QueuedFrames[Frame->Ticket.Slot]->Ticket.Sequence == Frame->Ticket.Sequence)
+					QueuedFrames[Frame->Ticket.Slot].reset();
+				const auto &Source = Frame->Publication->Frame;
+				TestPresentationPixels.assign(static_cast<std::size_t>(Source.ViewportWidth) * Source.ViewportHeight * 4, 0x7f);
+				return EditorViewportPresentationFrame{Frame->Ticket, {
+					.Width = Source.ViewportWidth, .Height = Source.ViewportHeight, .BgraPixels = TestPresentationPixels}};
+			}, [&] { ++AsyncCancelled; }, ApplyAsync, [&] {
+				const auto Pending = static_cast<std::uint32_t>(std::ranges::count_if(QueuedFrames, [](const auto &Frame) { return bool(Frame); }));
+				return EditorViewportPresentationReadiness{Pending < QueuedFrames.size(), AsyncRequiresFull, Pending};
+			});
+			const auto AsyncCamera = call("SetViewportCamera", {{"Position", {2.0, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+				{"FieldOfView", 70.0}, {"CameraRevision", 1000}}, "test-token");
+			(void)call("StartViewportPresentation", {{"FrameRateMode", "Uncapped"}}, "test-token");
+			const auto AsyncBefore = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+			for (int Index = 0; Index < 4; ++Index) host.PumpViewportPresentationForTesting();
+			Check(BusyFrames == 0 && BusyFullFrames == 0 && AsyncApplied == 3 &&
+				call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["ProducedFrames"] == AsyncBefore["ProducedFrames"],
+				"a held Edit image defers extraction without breaking the native publication chain or waiting");
+			const auto SubmittedCamera = AsyncCamera["Result"]["CameraRevision"];
+			const auto Frozen = *QueuedFrames[2];
+			(void)call("SetViewportCamera", {{"Position", {2.0, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+				{"FieldOfView", 70.0}, {"CameraRevision", 1001}}, "test-token");
+			CompleteFrame = Frozen;
+			host.PumpViewportPresentationForTesting();
+			const auto Delayed = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+			Check(Delayed["ProducedFrames"].get<std::uint64_t>() == AsyncBefore["ProducedFrames"].get<std::uint64_t>() + 1 &&
+				Delayed["SourceRevision"] == Frozen.Publication->Id && Delayed["CameraRevision"] == SubmittedCamera && AsyncRecoveries == 0 &&
+				!QueuedFrames[2]->Publication->FullResync,
+				"a delayed image publishes its exact capture-time camera and source, not the newest owner state");
+			const auto CancelsBeforeMotion = AsyncCancelled;
+			for (std::uint64_t Index = 0; Index < 12; ++Index) {
+				CompleteFrame = *QueuedFrames[2];
+				// Reuse the revision on alternate changed rays, then advance it.
+				(void)call("SetViewportCamera", {{"Position", {3.0 + Index, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+					{"FieldOfView", 70.0}, {"CameraRevision", 1001 + Index / 2}}, "test-token");
+				host.PumpViewportPresentationForTesting();
+				const auto Motion = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+				Check(Motion["ProducedFrames"].get<std::uint64_t>() == Delayed["ProducedFrames"].get<std::uint64_t>() + Index + 1 &&
+					call("PickPresentedViewportV1", {{"X", 1.0}, {"Y", 1.0}, {"Mailbox", LatestTransport["Result"]["Name"]},
+						{"FrameNumber", Motion["LatestSequence"]}, {"Generation", Motion["Generation"]},
+						{"CameraRevision", Motion["CameraRevision"]}}, "test-token")["Error"]["Code"] == "StaleFrame",
+					"continuous camera motion delivers completed images while denying the retired ray's pick receipt");
+			}
+			Check(AsyncCancelled == CancelsBeforeMotion,
+				"camera motion does not cancel pending images and starve presentation");
+			const auto BeforeResize = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+			const auto OldSize = *QueuedFrames[2];
+			(void)call("ConfigureViewport", {{"Width", 64}, {"Height", 32}}, "test-token");
+			CompleteFrame = OldSize;
+			host.PumpViewportPresentationForTesting();
+			Check(call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["ProducedFrames"] == BeforeResize["ProducedFrames"],
+				"a completed old-size image cannot cross the resize generation");
+			const auto BeforeStop = *QueuedFrames[2];
+			(void)call("StopViewportPresentation", Json::object(), "test-token");
+			CompleteFrame = BeforeStop;
+			host.PumpViewportPresentationForTesting();
+			Check(call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["ProducedFrames"] == BeforeResize["ProducedFrames"] && AsyncCancelled >= 2,
+				"stopped presentation retires delayed images without publishing them");
+			QueuedFrames = {};
+			(void)call("CloseViewportTransport", Json::object(), "test-token");
+			(void)call("OpenViewportTransport", {{"Transport", "LatestFrameMailbox"}, {"Version", 2}, {"PixelFormat", "BGRA8"}}, "test-token");
+			(void)call("StartViewportPresentation", {{"FrameRateMode", "Uncapped"}}, "test-token");
+			CompleteFrame = Frozen;
+			host.PumpViewportPresentationForTesting();
+			Check(call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["LatestSequence"] == 0,
+				"replacing the transport cannot reuse a retired completion receipt");
+			if (Starter != PreviewObjects.end()) {
+				const auto Screen = call("CreateInstance", {{"ClassSchemaId", SchemaId::FromNativeName("Engine", "ScreenGui").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", (*Starter)["Id"]}, {"Name", "DelayedPreviewScreen"}}, "test-token");
+				const auto Button = call("CreateInstance", {{"ClassSchemaId", SchemaId::FromNativeName("Engine", "TextButton").ToString()},
+					{"DefinitionVersion", 1}, {"Parent", Screen["Result"]["Object"]}, {"Name", "DelayedPreviewButton"},
+					{"InitialProperties", Json::array({Json{{"DeclaringClassSchemaId", SchemaId::FromNativeName("Engine", "GuiObject").ToString()},
+						{"DeclaringDefinitionVersion", 1}, {"Property", "Size"},
+						{"Value", JsonCodec::EncodeWireValue(WireUDim2{{0, 50}, {0, 40}})}}})}}, "test-token");
+				Check(Screen["Ok"] == true && Button["Ok"] == true, "delayed GUI fixture creates authored layout");
+				(void)call("SetGuiPreview", {{"Enabled", true}, {"Width", 100}, {"Height", 200}}, "test-token");
+				QueuedFrames = {};
+				host.PumpViewportPresentationForTesting();
+				const auto OldLayout = *QueuedFrames[0];
+				const auto OldLayoutRevision = call("GetProjectState", Json::object(), "test-token")["Result"]["AuthoritativeRevision"];
+				const auto ChangedSize = call("SetProperty", {{"Object", Button["Result"]["Object"]}, {"Property", "Size"},
+					{"ClassSchemaId", SchemaId::FromNativeName("Engine", "TextButton").ToString()}, {"ClassDefinitionVersion", 1},
+					{"DeclaringClassSchemaId", SchemaId::FromNativeName("Engine", "GuiObject").ToString()},
+					{"DeclaringDefinitionVersion", 1}, {"Value", JsonCodec::EncodeWireValue(WireUDim2{{0, 20}, {0, 40}})}}, "test-token");
+				Check(ChangedSize["Ok"] == true, "delayed GUI fixture applies an accepted size mutation");
+				const auto NewLayoutRevision = call("GetProjectState", Json::object(), "test-token")["Result"]["AuthoritativeRevision"];
+				host.PumpViewportPresentationForTesting();
+				const auto NewLayout = *QueuedFrames[1];
+				const auto LayoutReceipt = [&]() {
+					const auto Frame = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+					const auto Pick = call("PickGuiPreview", {{"Object", Button["Result"]["Object"]}, {"IncludeLayout", true},
+						{"FrameNumber", Frame["LatestSequence"]}, {"Generation", Frame["Generation"]}}, "test-token");
+					Check(Pick["Ok"] == true, "delayed GUI layout receipt remains available for its displayed frame");
+					return Pick["Result"];
+				};
+				CompleteFrame = OldLayout;
+				host.PumpViewportPresentationForTesting();
+				const auto OldReceipt = LayoutReceipt();
+				const auto OldWidth = OldReceipt["Bounds"]["Width"].get<float>();
+				CompleteFrame = NewLayout;
+				host.PumpViewportPresentationForTesting();
+				const auto NewReceipt = LayoutReceipt();
+				const auto NewWidth = NewReceipt["Bounds"]["Width"].get<float>();
+				const bool CorrectLayout = std::abs(OldWidth - 8.0f) < .001f && std::abs(NewWidth - 3.2f) < .001f &&
+					OldReceipt["Revision"] == OldLayoutRevision && NewReceipt["Revision"] == NewLayoutRevision && NewLayoutRevision > OldLayoutRevision;
+				if (!CorrectLayout) std::cerr << "[Renderer:DelayedGui] Mutation=" << ChangedSize.dump()
+					<< " Old=" << OldReceipt.dump() << " New=" << NewReceipt.dump() << '\n';
+				Check(CorrectLayout,
+					"delayed GUI pixels retain their captured immutable layout instead of borrowing the latest one");
+				(void)call("SetGuiPreview", {{"Enabled", false}}, "test-token");
+				(void)call("DestroyInstance", {{"Object", Screen["Result"]["Object"]}}, "test-token");
+			}
+			const auto BeforeGuiEpoch = call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["LatestSequence"];
+			(void)call("SetGuiPreview", {{"Enabled", true}}, "test-token");
+			QueuedFrames = {};
+			host.PumpViewportPresentationForTesting();
+			const auto GuiCompletion = *QueuedFrames[0];
+			(void)call("SetGuiPreview", {{"Enabled", false}}, "test-token");
+			CompleteFrame = GuiCompletion;
+			host.PumpViewportPresentationForTesting();
+			Check(call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["LatestSequence"] == BeforeGuiEpoch,
+				"a delayed GUI image cannot cross back into the scene picking epoch");
+			QueuedFrames = {}; AsyncRequiresFull = false; AsyncProjection.Clear(); AsyncAppliedIds.clear();
+			const auto AsyncPlay = call("StartPlaySession", Json::object(), "test-token");
+			Check(AsyncPlay["Ok"] == true, "async backpressure fixture starts Play");
+			for (int Index = 0; Index < 3; ++Index) host.PumpViewportPresentationForTesting();
+			const auto AppliedAtFull = AsyncAppliedIds.size();
+			const auto SubmittedAtFull = AsyncSequence;
+			const auto PreviousId = AsyncAppliedIds.back();
+			host.PumpPlaySessionForTesting(); host.PumpPlaySessionForTesting();
+			host.PumpViewportPresentationForTesting();
+			Check(AsyncAppliedIds.size() == AppliedAtFull + 3 && AsyncAppliedIds[AppliedAtFull] == PreviousId + 1 &&
+				AsyncAppliedIds.back() == PreviousId + 3 && AsyncSequence == SubmittedAtFull && AsyncRequiresFull,
+				"a full native ring consumes every ordered Play delta on CPU without submitting native work");
+			const auto RecoveriesBeforePlay = AsyncRecoveries;
+			CompleteFrame = *QueuedFrames[2];
+			host.PumpViewportPresentationForTesting(); // drains CPU before requesting one fresh full source
+			host.PumpViewportPresentationForTesting(); // next runtime step supplies that full publication
+			Check(AsyncRecoveries == RecoveriesBeforePlay + 1 && AsyncSequence == SubmittedAtFull + 1 &&
+				QueuedFrames[2]->Publication->FullResync && !AsyncRequiresFull,
+				"Play resumes native presentation from one current full publication after capacity returns");
+			QueuedFrames = {}; CompleteFrame.reset(); AsyncRequiresFull = true;
+			(void)call("ConfigureViewport", {{"Width", 80}, {"Height", 40}}, "test-token");
+			const auto RecoveriesBeforeResize = AsyncRecoveries;
+			host.PumpViewportPresentationForTesting();
+			Check(QueuedFrames[0] && QueuedFrames[0]->Publication->FullResync &&
+				QueuedFrames[0]->Publication->Frame.ViewportWidth == 80 &&
+				QueuedFrames[0]->Publication->Frame.ViewportHeight == 40 &&
+				AsyncRecoveries == RecoveriesBeforeResize + 1,
+				"Play resize admits its already queued full current-sized publication");
+			CompleteFrame = *QueuedFrames[0];
+			host.PumpViewportPresentationForTesting();
+			Check(QueuedFrames[0] && !QueuedFrames[0]->Publication->FullResync &&
+				AsyncRecoveries == RecoveriesBeforeResize + 1,
+				"the step after Play resize remains incremental instead of rebuilding a redundant full scene");
+			(void)call("StopPlaySession", {{"PlaySessionId", AsyncPlay["Result"]["PlaySessionId"]}}, "test-token");
+			(void)call("StopViewportPresentation", Json::object(), "test-token");
+			QueuedFrames = {}; CompleteFrame.reset(); AsyncRequiresFull = false; AsyncProjection.Clear();
+			host.SetViewportEditImageLimitForTesting(1);
+			(void)call("StartViewportPresentation", {{"FrameRateMode", "Uncapped"}}, "test-token");
+			host.PumpViewportPresentationForTesting();
+			const auto HeldEdit = *QueuedFrames[0];
+			const auto HeldApplied = AsyncApplied;
+			const auto HeldSequence = AsyncSequence;
+			(void)call("SetViewportCamera", {{"Position", {7.0, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+				{"FieldOfView", 70.0}, {"CameraRevision", 3000}}, "test-token");
+			host.PumpViewportPresentationForTesting();
+			Check(AsyncApplied == HeldApplied && AsyncSequence == HeldSequence && !AsyncRequiresFull,
+				"the single-image Edit profile coalesces a new camera without generating or losing a publication");
+			CompleteFrame = HeldEdit;
+			host.PumpViewportPresentationForTesting();
+			Check(AsyncSequence == HeldSequence + 1 && QueuedFrames[0] &&
+				QueuedFrames[0]->Publication->Id == HeldEdit.Publication->Id + 1 &&
+				!QueuedFrames[0]->Publication->FullResync &&
+				QueuedFrames[0]->Publication->Frame.Camera.Position == glm::vec3(7.0f, 2.0f, 10.0f),
+				"completion admits the newest Edit camera against the retained native delta base");
+			(void)call("StopViewportPresentation", Json::object(), "test-token");
+			host.SetViewportAsyncForTesting({}, {}, {});
+			// Exercise the real owner loop, including its input reader and EOF.
+			// The last admitted camera must be captured in its service turn rather
+			// than waiting behind one more old-camera render or the next request.
+			glm::vec3 LastQueuedCamera{-1.0f};
+			host.SetViewportCaptureForTesting([&](RenderPublicationPtr Publication) {
+				LastQueuedCamera = Publication->Frame.Camera.Position;
+				const auto Width = Publication->Frame.ViewportWidth;
+				const auto Height = Publication->Frame.ViewportHeight;
+				TestPresentationPixels.assign(static_cast<std::size_t>(Width) * Height * 4, 0x7f);
+				return EditorViewportCaptureView{.Width = Width, .Height = Height, .BgraPixels = TestPresentationPixels};
+			});
+			(void)call("StartViewportPresentation", {{"FrameRateMode", "Uncapped"}}, "test-token");
+			const Json QueuedCamera{{"Version", EditorHostProtocolVersion}, {"RequestId", "queued-camera"},
+				{"SessionToken", "test-token"}, {"Method", "SetViewportCamera"},
+				{"Params", {{"Position", {9.0, 2.0, 10.0}}, {"Target", {0.0, 0.0, 0.0}},
+					{"FieldOfView", 70.0}, {"CameraRevision", 10000}}}};
+			std::istringstream QueuedInput(QueuedCamera.dump() + "\n");
+			std::ostringstream QueuedOutput;
+			Check(host.Run(QueuedInput, QueuedOutput) == 0 && LastQueuedCamera == glm::vec3(9.0f, 2.0f, 10.0f) &&
+				call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["CameraRevision"] == 10000,
+				"the owner services a queued camera before recording its next image, including before EOF");
+			(void)call("StopViewportPresentation", Json::object(), "test-token");
 			host.SetViewportCaptureForTesting({});
 			(void)call("CloseViewportTransport", Json::object(), "test-token");
 		}
@@ -9359,6 +9677,51 @@ assert(debug.info(1, 'l') > 0)
 		World->Destroy();
 	}
 
+	void TestPlayStepFailureBoundary() {
+		using namespace gargantuan;
+		auto Authoring = std::make_shared<DataModel>();
+		Authoring->MarkPersistenceSubtreeArchivable();
+		std::shared_ptr<Instance> Root = Authoring;
+		const auto Before = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		for (const bool StandardException : {true, false}) {
+			PlaySession Session({7002}, Before, InstanceSerialization::InstanceFormat::Json,
+				std::filesystem::temp_directory_path(), 64, 64, 1);
+			auto Runtime = Session.GetWorld();
+			const auto RuntimeRoot = Runtime ? Runtime->GetService("Workspace") : nullptr;
+			auto Run = Runtime ? std::dynamic_pointer_cast<RunService>(Runtime->GetService("RunService")) : nullptr;
+			Check(Run && Session.GetState() == PlaySessionState::Running,
+				"native step failure fixture starts a real isolated running session");
+			if (!Run) continue;
+			(void)Session.DrainDiagnostics();
+			std::size_t Calls = 0;
+			const auto Connection = Run->PreRender->Connect([&](float) {
+				++Calls;
+				if (StandardException) throw std::length_error(std::string(4096, 'x'));
+				throw 7;
+			});
+			Session.Step();
+			Check(Session.GetState() == PlaySessionState::Failed && Calls == 1 && Session.GetWorld() == Runtime,
+				"a native step exception becomes a retained failed session instead of escaping the host pump");
+			Session.Step();
+			Check(Calls == 1, "a failed session cannot continue simulation or retry a partial native step");
+			const auto Diagnostics = Session.DrainDiagnostics();
+			Check(Diagnostics.size() == 1 && Diagnostics.front().Severity == "Error" &&
+				Diagnostics.front().Category == "Runtime" &&
+				Diagnostics.front().Message.starts_with("[Editor:PlaySession] Runtime step failed") &&
+				Diagnostics.front().Message.size() <= PlaySession::MaximumDiagnosticBytes &&
+				(!StandardException || Diagnostics.front().Message.size() == PlaySession::MaximumDiagnosticBytes),
+				"native failure remains an explicit bounded error diagnostic, including unknown exceptions");
+			Connection->Disconnect();
+			Session.Stop();
+			Check(Session.GetState() == PlaySessionState::Stopped && !Session.GetWorld() &&
+				RuntimeRoot && RuntimeRoot->GetDestroyed(),
+				"normal Stop retires the failed runtime without reader detachment or a forced process exit");
+		}
+		Check(InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root) == Before,
+			"failed runtime steps and explicit retirement leave the authoring graph unchanged");
+		Authoring->Destroy();
+	}
+
 	void TestPlayDiagnosticBounds() {
 		using namespace gargantuan;
 		auto World = std::make_shared<DataModel>();
@@ -9457,7 +9820,7 @@ namespace {
 	}
 }
 
-int main() {
+int main(int ArgumentCount, char **Arguments) {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
 	} catch (const std::exception &exception) {
@@ -9465,6 +9828,11 @@ int main() {
 		return 1;
 	}
 
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--play-step-failure") {
+		TestPlayStepFailureBoundary();
+		if (Failures == 0) std::cout << "[Editor:PlaySession] Native step failure and explicit retirement passed\n";
+		return Failures == 0 ? 0 : 1;
+	}
 	TestRuntimeWorkAccounting();
 	TestTerrainWorkspaceOwnership();
 	TestTerrainColliderQueryProjection();
@@ -9519,6 +9887,7 @@ int main() {
 	TestServerScriptDestroysEngineDataModel();
 	TestLuauEmbeddingCompatibility();
 	TestPackagedRuntimeScriptCode();
+	TestPlayStepFailureBoundary();
 	TestPlayDiagnosticBounds();
 	if (Failures == 0) std::cout << "All foundation tests passed\n";
 	return Failures == 0 ? 0 : 1;

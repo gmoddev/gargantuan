@@ -124,6 +124,10 @@ namespace gargantuan::terrain {
                 return ".gargantuan/terrain/chunks/" + Id.Digest.ToString() + ".gtch";
             case TerrainArtifactPurpose::Manifest:
                 return ".gargantuan/terrain/manifests/" + Id.Digest.ToString() + ".gtmf";
+            case TerrainArtifactPurpose::ExteriorManifest:
+                return ".gargantuan/terrain/exterior/" + Id.Digest.ToString() + ".ghm";
+            case TerrainArtifactPurpose::ExteriorPatch:
+                return ".gargantuan/terrain/exterior/" + Id.Digest.ToString() + ".ghp";
         }
         return std::nullopt;
     }

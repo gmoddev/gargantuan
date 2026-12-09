@@ -1,0 +1,708 @@
+{
+  "Metric": "Median of each independent run-reported quantile; not a pooled percentile",
+  "Trials": 3,
+  "ActivationRepetitionsPerTrial": 3,
+  "Scope": "Local Windows Release, Ryzen9 5900X, matched compiler/options, shared workstation; not a universal budget",
+  "Rows": [
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-128",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0013,
+      "P95Ms": 0.0013,
+      "P99Ms": 0.0013,
+      "MaximumMs": 0.0021
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-128",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0012,
+      "P95Ms": 0.0013,
+      "P99Ms": 0.0013,
+      "MaximumMs": 0.0019
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-256",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0019,
+      "P95Ms": 0.002,
+      "P99Ms": 0.0021,
+      "MaximumMs": 0.003
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-256",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0018,
+      "P95Ms": 0.0019,
+      "P99Ms": 0.002,
+      "MaximumMs": 0.0029
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-384",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0024,
+      "P95Ms": 0.0026,
+      "P99Ms": 0.0027,
+      "MaximumMs": 0.0045
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-384",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0025,
+      "P95Ms": 0.0026,
+      "P99Ms": 0.0028,
+      "MaximumMs": 0.0042
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-512",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0032,
+      "P95Ms": 0.0034,
+      "P99Ms": 0.0038,
+      "MaximumMs": 0.0056
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-512",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0032,
+      "P95Ms": 0.0034,
+      "P99Ms": 0.0039,
+      "MaximumMs": 0.0053
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-64",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0009,
+      "P95Ms": 0.0009,
+      "P99Ms": 0.0009,
+      "MaximumMs": 0.0012
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-disabled-touch-64",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0009,
+      "P95Ms": 0.001,
+      "P99Ms": 0.001,
+      "MaximumMs": 0.0012
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-128",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0013,
+      "P95Ms": 0.0013,
+      "P99Ms": 0.0014,
+      "MaximumMs": 0.0023
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-128",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0012,
+      "P95Ms": 0.0013,
+      "P99Ms": 0.0013,
+      "MaximumMs": 0.0018
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-256",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0019,
+      "P95Ms": 0.002,
+      "P99Ms": 0.0021,
+      "MaximumMs": 0.0041
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-256",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0019,
+      "P95Ms": 0.0019,
+      "P99Ms": 0.002,
+      "MaximumMs": 0.0031
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-384",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0025,
+      "P95Ms": 0.0027,
+      "P99Ms": 0.0032,
+      "MaximumMs": 0.0118
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-384",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0025,
+      "P95Ms": 0.0025,
+      "P99Ms": 0.0026,
+      "MaximumMs": 0.0043
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-512",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0031,
+      "P95Ms": 0.0034,
+      "P99Ms": 0.0052,
+      "MaximumMs": 0.0163
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-512",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0033,
+      "P95Ms": 0.0035,
+      "P99Ms": 0.0039,
+      "MaximumMs": 0.0078
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-64",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0009,
+      "P95Ms": 0.001,
+      "P99Ms": 0.0012,
+      "MaximumMs": 0.0017
+    },
+    {
+      "Family": "activation",
+      "Case": "anchored-touch-sensors-64",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0009,
+      "P95Ms": 0.001,
+      "P99Ms": 0.001,
+      "MaximumMs": 0.0015
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-128",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 1.6677,
+      "P95Ms": 2.3083,
+      "P99Ms": 2.5432,
+      "MaximumMs": 2.8024
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-128",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 1.5716,
+      "P95Ms": 2.1561,
+      "P99Ms": 2.5071,
+      "MaximumMs": 2.6804
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-256",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 3.4191,
+      "P95Ms": 5.6216,
+      "P99Ms": 6.7605,
+      "MaximumMs": 8.0296
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-256",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 3.2489,
+      "P95Ms": 5.2583,
+      "P99Ms": 6.4998,
+      "MaximumMs": 7.6696
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-384",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 6.0698,
+      "P95Ms": 9.1168,
+      "P99Ms": 11.6818,
+      "MaximumMs": 14.0289
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-384",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 5.8958,
+      "P95Ms": 8.6955,
+      "P99Ms": 11.1336,
+      "MaximumMs": 12.871
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-512",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 8.4061,
+      "P95Ms": 13.226,
+      "P99Ms": 16.6765,
+      "MaximumMs": 18.0612
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-512",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 7.8419,
+      "P95Ms": 12.6503,
+      "P99Ms": 15.4391,
+      "MaximumMs": 16.5974
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-64",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.7116,
+      "P95Ms": 1.2064,
+      "P99Ms": 1.3108,
+      "MaximumMs": 1.3563
+    },
+    {
+      "Family": "activation",
+      "Case": "assembly-heavy-64",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.6863,
+      "P95Ms": 1.1667,
+      "P99Ms": 1.2597,
+      "MaximumMs": 1.3352
+    },
+    {
+      "Family": "activation",
+      "Case": "non-spatial-0",
+      "Profile": "baseline",
+      "ReportedRuns": 45,
+      "P50Ms": 0.0006,
+      "P95Ms": 0.0006,
+      "P99Ms": 0.0006,
+      "MaximumMs": 0.0007
+    },
+    {
+      "Family": "activation",
+      "Case": "non-spatial-0",
+      "Profile": "candidate",
+      "ReportedRuns": 45,
+      "P50Ms": 0.0006,
+      "P95Ms": 0.0007,
+      "P99Ms": 0.0007,
+      "MaximumMs": 0.0008
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-128",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.3607,
+      "P95Ms": 0.6097,
+      "P99Ms": 0.6916,
+      "MaximumMs": 0.7157
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-128",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.3215,
+      "P95Ms": 0.7621,
+      "P99Ms": 0.9038,
+      "MaximumMs": 1.0438
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-256",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 1.0617,
+      "P95Ms": 2.1419,
+      "P99Ms": 2.4441,
+      "MaximumMs": 2.672
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-256",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.9033,
+      "P95Ms": 2.1889,
+      "P99Ms": 3.0079,
+      "MaximumMs": 3.5319
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-384",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 1.9552,
+      "P95Ms": 4.4508,
+      "P99Ms": 5.1499,
+      "MaximumMs": 5.3107
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-384",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 1.9632,
+      "P95Ms": 4.2116,
+      "P99Ms": 4.8874,
+      "MaximumMs": 5.6434
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-512",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 2.5503,
+      "P95Ms": 6.5566,
+      "P99Ms": 6.9163,
+      "MaximumMs": 7.3777
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-512",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 3.2119,
+      "P95Ms": 6.4953,
+      "P99Ms": 7.0472,
+      "MaximumMs": 7.2975
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-64",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0076,
+      "P95Ms": 0.1441,
+      "P99Ms": 0.2183,
+      "MaximumMs": 0.2748
+    },
+    {
+      "Family": "activation",
+      "Case": "representative-rigid-64",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0072,
+      "P95Ms": 0.1335,
+      "P99Ms": 0.1501,
+      "MaximumMs": 0.3478
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-128",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0134,
+      "P95Ms": 0.0739,
+      "P99Ms": 0.0828,
+      "MaximumMs": 0.1119
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-128",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0134,
+      "P95Ms": 0.074,
+      "P99Ms": 0.0772,
+      "MaximumMs": 0.1068
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-256",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0275,
+      "P95Ms": 0.1485,
+      "P99Ms": 0.1704,
+      "MaximumMs": 0.2305
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-256",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0296,
+      "P95Ms": 0.1526,
+      "P99Ms": 0.1624,
+      "MaximumMs": 0.2292
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-384",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0476,
+      "P95Ms": 0.2309,
+      "P99Ms": 0.2377,
+      "MaximumMs": 0.3424
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-384",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0457,
+      "P95Ms": 0.2242,
+      "P99Ms": 0.2345,
+      "MaximumMs": 0.3327
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-512",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0651,
+      "P95Ms": 0.3042,
+      "P99Ms": 0.3131,
+      "MaximumMs": 0.484
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-512",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0636,
+      "P95Ms": 0.3026,
+      "P99Ms": 0.3081,
+      "MaximumMs": 0.465
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-64",
+      "Profile": "baseline",
+      "ReportedRuns": 9,
+      "P50Ms": 0.007,
+      "P95Ms": 0.0365,
+      "P99Ms": 0.0381,
+      "MaximumMs": 0.0633
+    },
+    {
+      "Family": "activation",
+      "Case": "simple-rigid-64",
+      "Profile": "candidate",
+      "ReportedRuns": 9,
+      "P50Ms": 0.0073,
+      "P95Ms": 0.0365,
+      "P99Ms": 0.0388,
+      "MaximumMs": 0.0556
+    },
+    {
+      "Family": "expansion",
+      "Case": "hinge-slider-motors",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0009,
+      "P95Ms": 0.0083,
+      "P99Ms": 0.0127,
+      "MaximumMs": 0.0256
+    },
+    {
+      "Family": "expansion",
+      "Case": "hinge-slider-motors",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 0.001,
+      "P95Ms": 0.0085,
+      "P99Ms": 0.024,
+      "MaximumMs": 0.0281
+    },
+    {
+      "Family": "expansion",
+      "Case": "moving-body-ccd-off",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0061,
+      "P95Ms": 0.0078,
+      "P99Ms": 0.0433,
+      "MaximumMs": 0.0433
+    },
+    {
+      "Family": "expansion",
+      "Case": "moving-body-ccd-off",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0063,
+      "P95Ms": 0.0142,
+      "P99Ms": 0.0509,
+      "MaximumMs": 0.0509
+    },
+    {
+      "Family": "expansion",
+      "Case": "moving-body-ccd-on",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0072,
+      "P95Ms": 0.0087,
+      "P99Ms": 0.0183,
+      "MaximumMs": 0.0183
+    },
+    {
+      "Family": "expansion",
+      "Case": "moving-body-ccd-on",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0073,
+      "P95Ms": 0.0083,
+      "P99Ms": 0.0168,
+      "MaximumMs": 0.0168
+    },
+    {
+      "Family": "foundation",
+      "Case": "body-churn",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0253,
+      "P95Ms": 0.0327,
+      "P99Ms": 0.0396,
+      "MaximumMs": 0.0396
+    },
+    {
+      "Family": "foundation",
+      "Case": "body-churn",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0228,
+      "P95Ms": 0.0279,
+      "P99Ms": 0.0285,
+      "MaximumMs": 0.0285
+    },
+    {
+      "Family": "foundation",
+      "Case": "coincident-weld-assembly",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 0.5114,
+      "P95Ms": 0.5613,
+      "P99Ms": 0.8289,
+      "MaximumMs": 0.8452
+    },
+    {
+      "Family": "foundation",
+      "Case": "coincident-weld-assembly",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 0.5011,
+      "P95Ms": 0.5398,
+      "P99Ms": 0.5769,
+      "MaximumMs": 0.5954
+    },
+    {
+      "Family": "foundation",
+      "Case": "dense-contacts",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0135,
+      "P95Ms": 0.5323,
+      "P99Ms": 0.5611,
+      "MaximumMs": 0.5745
+    },
+    {
+      "Family": "foundation",
+      "Case": "dense-contacts",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 0.0132,
+      "P95Ms": 0.5153,
+      "P99Ms": 0.5658,
+      "MaximumMs": 0.5921
+    },
+    {
+      "Family": "soft-compare",
+      "Case": "Compare-4x4K-Jobified",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 3.7073,
+      "P95Ms": 3.9599,
+      "P99Ms": 4.2022,
+      "MaximumMs": 4.2022
+    },
+    {
+      "Family": "soft-compare",
+      "Case": "Compare-4x4K-Jobified",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 3.6896,
+      "P95Ms": 4.0327,
+      "P99Ms": 4.1126,
+      "MaximumMs": 4.1126
+    },
+    {
+      "Family": "soft-compare",
+      "Case": "Compare-4x4K-Synchronous",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 14.053,
+      "P95Ms": 14.7485,
+      "P99Ms": 14.8373,
+      "MaximumMs": 14.8373
+    },
+    {
+      "Family": "soft-compare",
+      "Case": "Compare-4x4K-Synchronous",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 13.2978,
+      "P95Ms": 14.1113,
+      "P99Ms": 14.1329,
+      "MaximumMs": 14.1329
+    },
+    {
+      "Family": "soft-mixed",
+      "Case": "Multi-Mixed-Cloth-Rubber",
+      "Profile": "baseline",
+      "ReportedRuns": 3,
+      "P50Ms": 3.7685,
+      "P95Ms": 4.3039,
+      "P99Ms": 4.343,
+      "MaximumMs": 4.343
+    },
+    {
+      "Family": "soft-mixed",
+      "Case": "Multi-Mixed-Cloth-Rubber",
+      "Profile": "candidate",
+      "ReportedRuns": 3,
+      "P50Ms": 3.7431,
+      "P95Ms": 4.1136,
+      "P99Ms": 4.2177,
+      "MaximumMs": 4.2177
+    }
+  ]
+}

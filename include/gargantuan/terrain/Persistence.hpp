@@ -15,7 +15,7 @@
 namespace gargantuan::terrain {
     inline constexpr std::size_t MaximumTerrainClosureBytes = 256 * 1024 * 1024;
 
-    enum class TerrainArtifactPurpose : std::uint8_t { Chunk, Manifest };
+    enum class TerrainArtifactPurpose : std::uint8_t { Chunk, Manifest, ExteriorManifest, ExteriorPatch };
 
     struct TerrainArtifactId {
         TerrainArtifactPurpose Purpose{};

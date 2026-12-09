@@ -37,5 +37,6 @@ namespace gargantuan {
 		SpatialTransferTicket,
 		ComputePool,
 		ComputeJob,
+		Population,
 	};
 }

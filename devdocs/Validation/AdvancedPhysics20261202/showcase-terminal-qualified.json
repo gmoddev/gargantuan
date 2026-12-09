@@ -1,0 +1,97 @@
+{
+  "Status": "Passed",
+  "EngineSHA256": "f0a9ecf11a4bfd64b8e4b2d712b0e52e99073963c7d2df46afd65c64274e6a01",
+  "Project": "E:/GargantuanPhysics/PhysicsLab-Qualification",
+  "ElapsedSeconds": 7.780999999959022,
+  "Diagnostics": [
+    {
+      "Sequence": 1,
+      "TimestampMilliseconds": 1796251203518,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session is running"
+    },
+    {
+      "Sequence": 2,
+      "TimestampMilliseconds": 1796251203520,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Cable] completed"
+    },
+    {
+      "Sequence": 3,
+      "TimestampMilliseconds": 1796251203521,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Mechanics] completed"
+    },
+    {
+      "Sequence": 4,
+      "TimestampMilliseconds": 1796251203521,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Wind] completed"
+    },
+    {
+      "Sequence": 5,
+      "TimestampMilliseconds": 1796251203522,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Fluid] completed"
+    },
+    {
+      "Sequence": 6,
+      "TimestampMilliseconds": 1796251203524,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Vehicle] completed"
+    },
+    {
+      "Sequence": 7,
+      "TimestampMilliseconds": 1796251203524,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Control] completed"
+    },
+    {
+      "Sequence": 8,
+      "TimestampMilliseconds": 1796251203525,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Input] completed"
+    },
+    {
+      "Sequence": 9,
+      "TimestampMilliseconds": 1796251203525,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.InteractionService.DefaultInteractionRuntime] completed"
+    },
+    {
+      "Sequence": 10,
+      "TimestampMilliseconds": 1796251210841,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics:Showcase] PASS native vehicle, cloth pins/deformation, articulated cable, buoyancy and runtime lifecycle"
+    },
+    {
+      "Severity": "Information",
+      "Message": "Native GPU Play capture saved",
+      "Width": 960,
+      "Height": 540,
+      "FrameNumber": 1,
+      "PixelSHA256": "4889dce57c8b22f78f1d7263e9a9eb57f7fc00e1620b25d9cbda4926fe19f18c"
+    },
+    {
+      "Sequence": 11,
+      "TimestampMilliseconds": 1796251211210,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session stopped"
+    },
+    {
+      "Severity": "Information",
+      "Message": "Native Play session stopped without error diagnostics"
+    }
+  ]
+}

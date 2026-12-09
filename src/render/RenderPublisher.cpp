@@ -5,6 +5,7 @@
 
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "terrain/RenderStage.hpp"
+#include "terrain/VisualMemoryPolicy.hpp"
 #include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/animation/AnimationRuntime.hpp"
 #include "gargantuan/classes/ViewportFrame.hpp"
@@ -22,6 +23,7 @@
 #include "gargantuan/classes/SpotLight.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/environment/EnvironmentSemantics.hpp"
+#include "render/RenderEnvironmentEffects.hpp"
 #include "gargantuan/environment/ReflectionProbeSemantics.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/SemanticSpatialResolver.hpp"
@@ -31,6 +33,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <map>
 #include <optional>
@@ -44,6 +47,19 @@
 namespace gargantuan {
 	namespace {
 		using ProfileClock = std::chrono::steady_clock;
+
+		void ConfigureVisualPreparation(RenderFrameState &Frame, const WorldRoot &World) {
+			if (const auto Policy = World.GetVisualPolicy()) {
+				Frame.BoundedVisualPreparation = Policy->Enabled;
+				Frame.VisualDistanceLimit = Policy->Enabled ? Policy->MaximumDistance : 0;
+				return;
+			}
+			// Detached Edit previews have no TerrainRuntime policy. Their saved
+			// blending intent still needs the existing bounded palette preparation.
+			if (const auto Setting = World.GetAttributeValue("TerrainMaterialBlending"))
+				if (const auto Enabled = std::get_if<bool>(&*Setting)) Frame.BoundedVisualPreparation = *Enabled;
+			Frame.VisualDistanceLimit = 0;
+		}
 
 		std::uint64_t ProfileNanoseconds(ProfileClock::duration Duration) {
 			return static_cast<std::uint64_t>(
@@ -79,7 +95,8 @@ namespace gargantuan {
 				Left.Fog.HorizonAngle != Right.Fog.HorizonAngle || Left.Sky.has_value() != Right.Sky.has_value() ||
 				Left.LocalLights != Right.LocalLights || Left.EnvironmentRotation != Right.EnvironmentRotation ||
 				Left.IblIntensity != Right.IblIntensity || Left.ToneMapping != Right.ToneMapping ||
-				Left.ReflectionProbes != Right.ReflectionProbes || Left.DirectionalShadows != Right.DirectionalShadows)
+				Left.ReflectionProbes != Right.ReflectionProbes || Left.DirectionalShadows != Right.DirectionalShadows ||
+				Left.PostProcessing != Right.PostProcessing || Left.Atmosphere != Right.Atmosphere || Left.Occlusion != Right.Occlusion)
 				return false;
 			if (!Left.Sky) return true;
 			if (Left.Sky->FaceDimension != Right.Sky->FaceDimension) return false;
@@ -282,6 +299,49 @@ namespace gargantuan {
 					: RenderSkeletonIdentity{}};
 		}
 
+		using MeshLodBindings=std::shared_ptr<const std::vector<RenderGeometryVariant>>;
+		template<class ObjectType> MeshLodBindings BuildMeshLodBindings(const ObjectType &Object,
+			const AssetPreparedMeshResource &Source,const MeshLodBindings &Previous={}) {
+			if (Object.Mesh!=Source.Fine || Object.Material.OpacityMode!=RenderOpacityMode::Opaque ||
+				!Object.Primitives || Object.Primitives->empty() || !Source.Levels || Source.Levels->empty() ||
+				std::ranges::any_of(*Object.Primitives,[](const auto &Range){return Range.Material.OpacityMode!=RenderOpacityMode::Opaque;})) return {};
+			// Transform-only updates retain the exact descriptor without rebuilding
+			// its vectors. Actual material/range/source changes take the cold path.
+			if (Previous && Previous->size()==Source.Levels->size()) {
+				bool Equal=true;
+				for (std::size_t I=0;I<Previous->size();++I) {
+					const auto &A=Previous->at(I);const auto &Level=Source.Levels->at(I);
+					if (!Level.Value.Mesh.Primitives || !Level.Value.Mesh.Indices || !A.Primitives) {Equal=false;break;}
+					Equal &= A.Mesh==Level.Mesh && A.TopologyRevision==1 && A.VertexRevision==1 && A.UsesProjectedError &&
+						A.FineTopologyRevision==Source.FineRevision && A.FineVertexRevision==Source.FineRevision && A.EstimatedLocalError==Level.Value.EstimatedLocalError;
+					const bool Override=Object.Primitives->size()==1 && Object.Primitives->front().FirstIndex==0 && Object.Primitives->front().IndexCount==Source.FineIndexCount;
+					if (Override) Equal &= A.Primitives->size()==1 && A.Primitives->front().FirstIndex==0 && A.Primitives->front().IndexCount==Level.Value.Mesh.Indices->size() &&
+						A.Primitives->front().Material==Object.Primitives->front().Material;
+					else if (A.Primitives->size()==Object.Primitives->size() && A.Primitives->size()==Level.Value.Mesh.Primitives->size()) {
+						for (std::size_t P=0;P<A.Primitives->size();++P) Equal &= A.Primitives->at(P).FirstIndex==Level.Value.Mesh.Primitives->at(P).FirstIndex &&
+							A.Primitives->at(P).IndexCount==Level.Value.Mesh.Primitives->at(P).IndexCount && A.Primitives->at(P).Material==Object.Primitives->at(P).Material;
+					} else Equal=false;
+				}
+				if (Equal) return Previous;
+			}
+			auto Values=std::make_shared<std::vector<RenderGeometryVariant>>();Values->reserve(Source.Levels->size());
+			for (const auto &Level:*Source.Levels) {
+				if (!Level.Value.Mesh.Primitives || !Level.Value.Mesh.Indices) return {};
+				auto Primitives=std::make_shared<std::vector<RenderPrimitiveMaterialState>>();
+				if (Object.Primitives->size()==1 && Object.Primitives->front().FirstIndex==0 && Object.Primitives->front().IndexCount==Source.FineIndexCount)
+					Primitives->push_back({0,static_cast<std::uint32_t>(Level.Value.Mesh.Indices->size()),Object.Primitives->front().Material});
+				else {
+					if (Object.Primitives->size()!=Level.Value.Mesh.Primitives->size()) return {};
+					for (std::size_t I=0;I<Object.Primitives->size();++I) {
+						const auto &Range=Level.Value.Mesh.Primitives->at(I);
+						Primitives->push_back({Range.FirstIndex,Range.IndexCount,Object.Primitives->at(I).Material});
+					}
+				}
+				const auto Floor=8.f*float(Values->size()+1);
+				Values->push_back({Level.Mesh,1,1,std::move(Primitives),Floor,Floor*.75f,Source.FineRevision,Source.FineRevision,Level.Value.EstimatedLocalError,true});
+			}
+			return Values;
+		}
 		std::shared_ptr<AssetService> FindAssetService(const WorldRoot &World) {
 			const auto Model = World.GetDataModel();
 			const auto Service = Model ? Model->FindService("AssetService") : std::nullopt;
@@ -536,7 +596,17 @@ namespace gargantuan {
 			return Left * Right;
 		}
 
+		std::size_t PreparedTextureBytes(const RenderPreparedTextureViews &Views) {
+			std::size_t Bytes = MultiplyBounded(Views.size(), sizeof(RenderPreparedTextureView));
+			for (const auto &View : Views) {
+				Bytes = AddBounded(Bytes, MultiplyBounded(View.Mips.size(), sizeof(RenderPreparedTextureMip)));
+				if (View.Bytes) Bytes = AddBounded(Bytes, View.Bytes->size());
+			}
+			return Bytes;
+		}
+
 		std::size_t EstimatePublicationBytes(const RenderPublication &Publication) {
+            terrain::trace::Scope EstimateTrace("RenderPublicationEstimate");
 			std::size_t Result = sizeof(RenderPublication);
 			const auto AddVariants=[&](const auto &Object) {
 				if (!Object.GeometryVariants) return;
@@ -603,10 +673,18 @@ namespace gargantuan {
 			for (const auto &Update : Publication.AnimationPoseUpdates)
 				if (Update.Palette.Entries) Result = AddBounded(Result,
 					MultiplyBounded(Update.Palette.Entries->size(), sizeof(RenderSkinPaletteEntry)));
-			for (const auto &Create : Publication.TextureCreates)
-				if (Create.Pixels) Result = AddBounded(Result, Create.Pixels->size());
-			for (const auto &Update : Publication.TextureUpdates)
-				if (Update.Pixels) Result = AddBounded(Result, Update.Pixels->size());
+			const auto AddTexture = [&](const auto &Value) {
+				if (Value.Pixels) Result = AddBounded(Result, Value.Pixels->size());
+				if (Value.PreparedViews) {
+					Result = AddBounded(Result, MultiplyBounded(Value.PreparedViews->size(), sizeof(RenderPreparedTextureView)));
+					for (const auto &View : *Value.PreparedViews) {
+						Result = AddBounded(Result, MultiplyBounded(View.Mips.size(), sizeof(RenderPreparedTextureMip)));
+						if (View.Bytes) Result = AddBounded(Result, View.Bytes->size());
+					}
+				}
+			};
+			for (const auto &Create : Publication.TextureCreates) AddTexture(Create);
+			for (const auto &Update : Publication.TextureUpdates) AddTexture(Update);
 			for (const auto &Batch : Publication.GetUi().Batches)
 				Result = AddBounded(
 					Result,
@@ -652,25 +730,80 @@ namespace gargantuan {
 			return Result;
 		}
 
+		void CopyTerrainPublicationWitness(RenderFrameState&Frame,const std::shared_ptr<const terrain::RenderState>&Requested,
+			const std::shared_ptr<const terrain::RenderState>&Chosen) {
+			const auto*A=Requested&&Requested->Draws?Requested->Draws.get():nullptr;
+			const auto*B=Chosen&&Chosen->Draws?Chosen->Draws.get():nullptr;
+			Frame.TerrainPublicationAvailable=true;Frame.TerrainRequestedDraws=A?A->size():0;Frame.TerrainChosenDraws=B?B->size():0;
+			const auto EqualPrimitives=[](const auto&X,const auto&Y){
+				if(X==Y)return true;if(!X||X->empty())return !Y||Y->empty();return Y&&*X==*Y;};
+			const auto EqualVariants=[&](const auto&X,const auto&Y){
+				if(X==Y)return true;if(!X||X->empty())return !Y||Y->empty();if(!Y||X->size()!=Y->size())return false;
+				for(std::size_t I=0;I<X->size();++I){const auto&U=(*X)[I];const auto&V=(*Y)[I];
+					if(U.Mesh!=V.Mesh||U.TopologyRevision!=V.TopologyRevision||U.VertexRevision!=V.VertexRevision||
+						U.EnterDistance!=V.EnterDistance||U.ExitDistance!=V.ExitDistance||
+						U.FineTopologyRevision!=V.FineTopologyRevision||U.FineVertexRevision!=V.FineVertexRevision||
+						U.EstimatedLocalError!=V.EstimatedLocalError||U.UsesProjectedError!=V.UsesProjectedError||
+						!EqualPrimitives(U.Primitives,V.Primitives))return false;}
+				return true;};
+			Frame.TerrainPublicationComplete=Frame.TerrainRequestedDraws==Frame.TerrainChosenDraws;
+			if(!Frame.TerrainPublicationComplete||A==B||!Frame.TerrainRequestedDraws)return;
+			for(std::size_t I=0;I<A->size();++I){const auto&X=(*A)[I];const auto&Y=(*B)[I];
+				if(X.Mesh!=Y.Mesh||X.Item!=Y.Item||X.Material!=Y.Material||X.Visible!=Y.Visible||X.LogicalInstance!=Y.LogicalInstance||
+					!EqualPrimitives(X.Primitives,Y.Primitives)||!EqualVariants(X.GeometryVariants,Y.GeometryVariants)){
+					Frame.TerrainPublicationComplete=false;return;}}
+		}
+
 		std::optional<std::shared_ptr<const terrain::RenderState>> AppendBoundedTerrain(
 			RenderPublication &Publication, const std::shared_ptr<const terrain::RenderState> &Before,
-			const std::shared_ptr<const terrain::RenderState> &Requested, std::size_t MaximumBytes
+			const std::shared_ptr<const terrain::RenderState> &Requested,
+			const std::optional<std::shared_ptr<const terrain::RenderState>> &Physical,
+			std::size_t BaseLimit, std::size_t MaximumBytes, bool SuppressRequested, bool ReusePhysical
 		) {
 			const auto Created = Publication.MeshCreates.size();
 			const auto Removed = Publication.MeshRemoves.size();
 			const auto Draws = Publication.TerrainDraws;
-			terrain::AppendTerrainRenderState(Publication, Before, Requested);
-			if (EstimatePublicationBytes(Publication) <= MaximumBytes) return Requested;
-			if (!Requested || Requested->VisualVariants.empty()) return std::nullopt;
-
-			// Keep the non-terrain publication and retry with the exact fine resources.
-			Publication.MeshCreates.resize(Created);
-			Publication.MeshRemoves.resize(Removed);
-			Publication.TerrainDraws = Draws;
-			auto Fine = terrain::GetFineTerrainRenderState(Requested);
-			terrain::AppendTerrainRenderState(Publication, Before, Fine);
-			if (EstimatePublicationBytes(Publication) > MaximumBytes) return std::nullopt;
-			return Fine;
+			const auto BaseBytes=EstimatePublicationBytes(Publication);
+			const auto Rollback=[&]{Publication.MeshCreates.resize(Created);Publication.MeshRemoves.resize(Removed);Publication.TerrainDraws=Draws;};
+			std::size_t RequestedBytes{};
+			if(!SuppressRequested){
+				terrain::AppendTerrainRenderState(Publication,Before,Requested);
+				RequestedBytes=EstimatePublicationBytes(Publication);
+				if(BaseBytes<=BaseLimit&&RequestedBytes<=MaximumBytes){
+					if(RequestedBytes>BaseLimit)terrain::trace::Event("RenderTerrainPublicationExtension",0,BaseBytes,
+						RequestedBytes,BaseLimit,MaximumBytes,MaximumBytes-BaseLimit);
+					return Requested;
+				}
+				Rollback();
+			}
+			// Only the owner can identify hierarchical physical geometry. Legacy
+			// callers may still derive the fine side of immutable LOD variants.
+			auto Fine=Physical;
+			if(!Fine&&Requested&&!Requested->VisualVariants.empty())
+				Fine=ReusePhysical?Before:terrain::GetFineTerrainRenderState(Requested);
+			else if(Fine&&*Fine&&!(*Fine)->VisualVariants.empty())
+				Fine=ReusePhysical?Before:terrain::GetFineTerrainRenderState(*Fine);
+			std::size_t PhysicalBytes{},PhysicalCreated{};
+			if(Fine){
+				terrain::AppendTerrainRenderState(Publication,Before,*Fine);
+				PhysicalBytes=EstimatePublicationBytes(Publication);
+				PhysicalCreated=Publication.MeshCreates.size()-Created;
+			}
+			if(!SuppressRequested||!Fine||PhysicalBytes>MaximumBytes||BaseBytes>BaseLimit){
+				if(SuppressRequested){
+					Rollback();terrain::AppendTerrainRenderState(Publication,Before,Requested);
+					RequestedBytes=EstimatePublicationBytes(Publication);Rollback();
+				}
+				terrain::trace::Event("RenderTerrainPublicationBudget",Fine.has_value(),BaseBytes,
+					RequestedBytes,PhysicalBytes,MaximumBytes,Publication.FullResync);
+				terrain::trace::Event("RenderTerrainPublicationLimits",0,BaseLimit,MaximumBytes,MaximumBytes-BaseLimit,BaseBytes,Publication.FullResync);
+				terrain::trace::Event("RenderTerrainPublicationCounts",0,Created,
+					Requested?Requested->Chunks.size():0,Requested?Requested->VisualTiles.size():0,
+					Fine&&*Fine?(*Fine)->Chunks.size():0,PhysicalCreated);
+			}
+			if(Fine&&BaseBytes<=BaseLimit&&PhysicalBytes<=MaximumBytes)return *Fine;
+			Rollback();
+			return std::nullopt;
 		}
 	}
 
@@ -761,6 +894,7 @@ namespace gargantuan {
 		: Dirty(DirtyAccumulator ? DirtyAccumulator : &RenderDirtyAccumulator::Get()),
 		  DirtyConsumer(Dirty->CreateConsumer()) {
 		PendingAnimationObjects.reserve(64);
+		const auto *Setting=std::getenv("GARGANTUAN_RENDER_MESH_LOD");MeshLodEnabled=Setting && std::string_view(Setting)=="1";
 	}
 
 	RenderPublisher::~RenderPublisher() {
@@ -922,7 +1056,7 @@ namespace gargantuan {
 				if (!Resource || (State.Source.FaceDimension && State.Source.FaceDimension != Resource->Width) ||
 					Resource->Width != Resource->Height) { Valid = false; break; }
 				State.Source.FaceDimension = Resource->Width;
-				State.Source.Faces[Face] = {Resource->Texture, Resource->ContentRevision};
+				State.Source.Faces[Face] = {Resource->Texture, Resource->TextureRevision};
 			}
 			if (Valid && IsValidReflectionProbe(State)) {
 				if (Probes.size() == MaximumRenderReflectionProbes) {
@@ -1026,6 +1160,7 @@ namespace gargantuan {
 		Result.EnvironmentColor = static_cast<glm::vec3>(LightingValue->GetEnvironmentColor());
 		Result.EnvironmentRotation = LightingValue->GetEnvironmentRotation();
 		Result.IblIntensity = LightingValue->GetIblIntensity();
+		ExtractRenderEffects(*LightingValue, Result);
 		Result.DirectionalShadows.CascadeCount = static_cast<std::uint32_t>(LightingValue->GetShadowCascadeCount());
 		Result.DirectionalShadows.Distance = LightingValue->GetShadowDistance();
 		Result.ToneMapping = LightingValue->GetToneMapping() == Enums::ToneMappingMode::Reinhard ?
@@ -1079,14 +1214,14 @@ namespace gargantuan {
 										  Image->Width != 0 && Image->Width == Image->Height
 									  ? Assets->ResolveImage(References[Index])
 									  : std::nullopt;
-			if (!Resource || !Resource->Texture.IsValid() || Resource->ContentRevision == 0 ||
+			if (!Resource || !Resource->Texture.IsValid() || Resource->TextureRevision == 0 ||
 				Resource->Width != Resource->Height || Resource->Width != Image->Width ||
 				(Candidate.FaceDimension != 0 && Candidate.FaceDimension != Resource->Width)) {
 				Valid = false;
 				break;
 			}
 			Candidate.FaceDimension = Resource->Width;
-			Candidate.Faces[Index] = {Resource->Texture, Resource->ContentRevision};
+			Candidate.Faces[Index] = {Resource->Texture, Resource->TextureRevision};
 		}
 
 		if (Valid) {
@@ -1147,6 +1282,7 @@ namespace gargantuan {
 		UiSourceGeneration = SourceGeneration;
 		PendingUi = std::move(UiFrame);
 		PendingUiGeometryBytes = Bytes;
+		CurrentUiGeometryBytes=Bytes;
 		if (Scope.IsValid()) Dirty->MarkUi(Scope, Bytes);
 	}
 
@@ -1156,6 +1292,56 @@ namespace gargantuan {
 			throw std::invalid_argument("Render publisher requires a bounded immutable viewport list");
 		CommittedViewports = std::move(Scenes);
 		ViewportsChanged = true;
+	}
+
+	void RenderPublisher::FitPendingPreparedTextures() {
+		if (AddBounded(PendingUiGeometryBytes, PendingTextureBytes) <= Dirty->GetLimits().MaximumUiBytes) return;
+		std::size_t RawBytes = 0;
+		for (const auto &Value : PendingTextureCreates) if (Value.Pixels) RawBytes = AddBounded(RawBytes, Value.Pixels->size());
+		for (const auto &Value : PendingTextureUpdates) if (Value.Pixels) RawBytes = AddBounded(RawBytes, Value.Pixels->size());
+		const auto Limit = Dirty->GetLimits().MaximumUiBytes;
+		auto Remaining = Limit - std::min(Limit, AddBounded(RawBytes, PendingUiGeometryBytes));
+		std::size_t Retained = 0;
+		const auto Fit = [&](auto &Value) {
+			if (!Value.PreparedViews) return;
+			const auto Bytes = PreparedTextureBytes(*Value.PreparedViews);
+			if (Bytes <= Remaining) { Remaining -= Bytes; Retained += Bytes; return; }
+			Value.PreparedViews.reset();
+			if (auto Found = PublishedTextures.find(Value.Texture); Found != PublishedTextures.end() &&
+				Found->second.Revision == Value.Revision) Found->second.PreparedViews.reset();
+			if (PreparedTextureFallbacks != std::numeric_limits<std::uint64_t>::max()) ++PreparedTextureFallbacks;
+		};
+		for (auto &Value : PendingTextureCreates) Fit(Value);
+		for (auto &Value : PendingTextureUpdates) Fit(Value);
+		PendingTextureBytes = AddBounded(RawBytes, Retained);
+	}
+
+	void RenderPublisher::FitPreparedTexturePublication(RenderPublication &Publication, std::size_t Limit) {
+		// No optional payload can be discarded in an ordinary publication. The
+		// caller still performs its mandatory complete publication-bound check.
+		const auto Prepared = [](const auto &Value) { return bool(Value.PreparedViews); };
+		if (std::ranges::none_of(Publication.TextureCreates, Prepared) &&
+			std::ranges::none_of(Publication.TextureUpdates, Prepared)) return;
+		const auto Total = EstimatePublicationBytes(Publication);
+		if (Total <= Limit) return;
+		std::size_t Optional = 0;
+		for (const auto &Value : Publication.TextureCreates) if (Value.PreparedViews)
+			Optional = AddBounded(Optional, PreparedTextureBytes(*Value.PreparedViews));
+		for (const auto &Value : Publication.TextureUpdates) if (Value.PreparedViews)
+			Optional = AddBounded(Optional, PreparedTextureBytes(*Value.PreparedViews));
+		// Saturation retains the previous safe all-optional fallback. The caller
+		// always rechecks the complete publication after this optional fitting.
+		const auto Raw = Total == std::numeric_limits<std::size_t>::max() ? Total : Total - Optional;
+		auto Remaining = Limit - std::min(Limit, Raw);
+		const auto Fit = [&](auto &Value) {
+			if (!Value.PreparedViews) return;
+			const auto Bytes = PreparedTextureBytes(*Value.PreparedViews);
+			if (Bytes <= Remaining) { Remaining -= Bytes; return; }
+			Value.PreparedViews.reset();
+			if (PreparedTextureFallbacks != std::numeric_limits<std::uint64_t>::max()) ++PreparedTextureFallbacks;
+		};
+		for (auto &Value : Publication.TextureCreates) Fit(Value);
+		for (auto &Value : Publication.TextureUpdates) Fit(Value);
 	}
 
 	void RenderPublisher::SetUiTextureChanges(
@@ -1176,10 +1362,12 @@ namespace gargantuan {
 			const auto Expected = static_cast<std::size_t>(Create.Width) * Create.Height * PixelBytes;
 			if (!Create.Texture.IsValid() || Create.Revision == 0 || Create.Width == 0 || Create.Height == 0 ||
 				PixelBytes == 0 || !Create.Pixels || Create.Pixels->size() != Expected ||
+				(Create.PreparedViews && (Create.Format != RenderTextureFormat::Rgba8Unorm ||
+					!ValidateRenderPreparedTextureViews(*Create.PreparedViews, Create.Width, Create.Height))) ||
 				NextTextures.contains(Create.Texture))
 				throw std::invalid_argument("Render publisher rejects an invalid or duplicate UI texture creation");
 			NextTextures.emplace(Create.Texture, PublishedTexture{
-				Create.Revision, Create.Width, Create.Height, Create.Format, Create.Pixels});
+				Create.Revision, Create.Width, Create.Height, Create.Format, Create.Pixels, Create.PreparedViews});
 			TouchedTextures.insert(Create.Texture);
 			++OperationCounts[Create.Texture];
 		}
@@ -1192,6 +1380,10 @@ namespace gargantuan {
 				Update.Width > Existing->second.Width - Update.X || Update.Height > Existing->second.Height - Update.Y ||
 				PixelBytes == 0 || !Update.Pixels || Update.Pixels->size() != Expected)
 				throw std::invalid_argument("Render publisher rejects an invalid UI texture update");
+			if (Update.PreparedViews && (Existing->second.Format != RenderTextureFormat::Rgba8Unorm ||
+				Update.X != 0 || Update.Y != 0 || Update.Width != Existing->second.Width || Update.Height != Existing->second.Height ||
+				!ValidateRenderPreparedTextureViews(*Update.PreparedViews, Update.Width, Update.Height)))
+				throw std::invalid_argument("[Renderer:PreparedTexture] Prepared views require a valid complete source update");
 			auto Pixels = std::make_shared<std::vector<std::uint8_t>>(*Existing->second.Pixels);
 			for (std::uint32_t Row = 0; Row < Update.Height; ++Row) {
 				const auto SourceOffset = static_cast<std::size_t>(Row) * Update.Width * PixelBytes;
@@ -1202,6 +1394,7 @@ namespace gargantuan {
 			}
 			Existing->second.Revision = Update.Revision;
 			Existing->second.Pixels = std::shared_ptr<const std::vector<std::uint8_t>>(std::move(Pixels));
+			Existing->second.PreparedViews = Update.PreparedViews;
 			TouchedTextures.insert(Update.Texture);
 			++OperationCounts[Update.Texture];
 			LastUpdates[Update.Texture] = Update;
@@ -1221,7 +1414,7 @@ namespace gargantuan {
 			const auto Next = NextTextures.find(Texture);
 			if (Previous == PreviousTextures.end() && Next != NextTextures.end()) {
 				const auto &Value = Next->second;
-				PendingTextureCreates.push_back({Texture, Value.Revision, Value.Width, Value.Height, Value.Format, Value.Pixels});
+				PendingTextureCreates.push_back({Texture, Value.Revision, Value.Width, Value.Height, Value.Format, Value.Pixels, Value.PreparedViews});
 				Bytes = AddBounded(Bytes, Value.Pixels ? Value.Pixels->size() : 0);
 			} else if (Previous != PreviousTextures.end() && Next == NextTextures.end()) {
 				PendingTextureRemoves.push_back({Texture});
@@ -1231,14 +1424,26 @@ namespace gargantuan {
 					Bytes = AddBounded(Bytes, LastUpdates.at(Texture).Pixels ? LastUpdates.at(Texture).Pixels->size() : 0);
 				} else {
 					const auto &Value = Next->second;
-					PendingTextureUpdates.push_back({Texture, Value.Revision, 0, 0, Value.Width, Value.Height, Value.Pixels});
+					PendingTextureUpdates.push_back({Texture, Value.Revision, 0, 0, Value.Width, Value.Height, Value.Pixels, Value.PreparedViews});
 					Bytes = AddBounded(Bytes, Value.Pixels ? Value.Pixels->size() : 0);
 				}
 			}
 		}
+		const auto RawBytes = Bytes;
 		PublishedTextures = std::move(NextTextures);
+		for (const auto Texture : OrderedTouched) {
+			const auto Next = PublishedTextures.find(Texture);
+			if (Next == PublishedTextures.end() || !Next->second.PreparedViews) continue;
+			for (const auto &View : *Next->second.PreparedViews) {
+				Bytes = AddBounded(Bytes, sizeof(View));
+				Bytes = AddBounded(Bytes, MultiplyBounded(View.Mips.size(), sizeof(RenderPreparedTextureMip)));
+				if (View.Bytes) Bytes = AddBounded(Bytes, View.Bytes->size());
+			}
+		}
 		PendingTextureBytes = Bytes;
-		if (Scope.IsValid()) Dirty->MarkUi(Scope, PendingTextureBytes);
+		// Mandatory-byte scheduling estimate only. Optional selection waits for
+		// the final UI input at Publish; no candidate is irreversibly dropped here.
+		if (Scope.IsValid()) Dirty->MarkUi(Scope, RawBytes);
 	}
 
 	void RenderPublisher::SetAssetMeshChanges(
@@ -1335,6 +1540,9 @@ namespace gargantuan {
 		AssertAuthoritativeMutation("Application presentation publication");
 		if (!Width || !Height || LastPublicationId == std::numeric_limits<RenderPublicationId>::max())
 			throw std::invalid_argument("[Render:Application] Invalid viewport or exhausted publication identity");
+		FitPendingPreparedTextures();
+		if (AddBounded(PendingUiGeometryBytes, PendingTextureBytes) > Dirty->GetLimits().MaximumUiBytes)
+			throw std::length_error("[Render:Application] GUI content exceeds its pending byte limit");
 		auto Result = std::make_shared<RenderPublication>();
 		Result->Id = LastPublicationId + 1;
 		Result->FullResync = FullResyncRequested;
@@ -1346,13 +1554,14 @@ namespace gargantuan {
 		if (FullResyncRequested || ViewportsChanged) Result->Viewports = CommittedViewports;
 		if (FullResyncRequested) {
 			for (const auto &[Texture, State] : PublishedTextures)
-				Result->TextureCreates.push_back({Texture, State.Revision, State.Width, State.Height, State.Format, State.Pixels});
+				Result->TextureCreates.push_back({Texture, State.Revision, State.Width, State.Height, State.Format, State.Pixels, State.PreparedViews});
 			std::ranges::sort(Result->TextureCreates, {}, &RenderTextureCreate::Texture);
 		} else {
 			Result->TextureCreates = PendingTextureCreates;
 			Result->TextureUpdates = PendingTextureUpdates;
 			Result->TextureRemoves = PendingTextureRemoves;
 		}
+		FitPreparedTexturePublication(*Result, Dirty->GetLimits().MaximumPublicationBytes);
 		if (EstimatePublicationBytes(*Result) > Dirty->GetLimits().MaximumPublicationBytes)
 			throw std::length_error("[Render:Application] GUI publication exceeds the renderer limit");
 		PendingTextureCreates.clear();
@@ -1416,26 +1625,81 @@ namespace gargantuan {
 			LastKnownGoodSky.reset();
 		}
 		const auto CaptureStart = ProfilingEnabled ? ProfileClock::now() : ProfileClock::time_point{};
+		FitPendingPreparedTextures();
 		const auto DirtyBatch = Dirty->Capture(Scope, DirtyConsumer);
+		// The owner revision is an O(1) availability witness. Observed revision and
+		// admitted closure advance only with a committed full publication below.
+		if (MeshLodEnabled) {
+			const auto *Owner=GetAssets();
+			if (Owner!=MeshLodOwner.lock().get() || (Owner && Owner->ReadGeometryPreparationRevision()!=MeshLodObservedRevision)) FullResyncRequested=true;
+			if (std::ranges::any_of(DirtyBatch.Records,[&](const auto &Record) {
+				if (HasRenderUpdateDomain(Record.Domains,RenderUpdateDomain::Hierarchy) || HasRenderUpdateDomain(Record.Domains,RenderUpdateDomain::Geometry)) return true;
+				if (!HasRenderUpdateDomain(Record.Domains,RenderUpdateDomain::Material) ||
+					(!NonOpaqueMeshLodObjects.contains(Record.Object) && !(MeshLodDenied && PublishedMeshLodBindings.contains(Record.Object)))) return false;
+				const auto Part=std::dynamic_pointer_cast<MeshPart>(ObjectRegistry::Get().Lookup(Record.Object));
+				RenderExtractionDiagnostic Diagnostic;const auto Value=Part?ExtractMeshPart(GetAssets(),Part,Diagnostic):std::nullopt;
+				if (!Value) return false;
+				const bool Opaque=Value->Material.OpacityMode==RenderOpacityMode::Opaque && Value->Primitives &&
+					std::ranges::all_of(*Value->Primitives,[](const auto &Range){return Range.Material.OpacityMode==RenderOpacityMode::Opaque;});
+				return (NonOpaqueMeshLodObjects.contains(Record.Object) && Opaque) ||
+					(MeshLodDenied && PublishedMeshLodBindings.contains(Record.Object) && !Opaque);
+			}) || (MeshLodDenied && PendingUi && CurrentUiGeometryBytes<MeshLodDeniedUiBytes)) FullResyncRequested=true;
+		}
 		if (ProfilingEnabled)
 			LastProfile.DirtyCaptureNanoseconds = ProfileNanoseconds(ProfileClock::now() - CaptureStart);
 		if (AddBounded(PendingUiGeometryBytes, PendingTextureBytes) > Dirty->GetLimits().MaximumUiBytes) {
 			Dirty->RequestFullResync(Scope, "Pending render UI exceeds its byte limit");
 			throw std::length_error("Pending render UI exceeds its byte limit");
 		}
+		std::size_t TerrainBaseBytes{};
+		bool TerrainSuppressed{};
+		std::shared_ptr<const terrain::RenderState> TerrainBefore;
+		const auto BasePublicationLimit=Dirty->GetLimits().MaximumPublicationBytes;
+		const auto TerrainPublicationAllowance=terrain::GetCombinedTerrainRenderLimit(World.GetVisualPolicy())-terrain::RenderStage::MaximumBytes;
+		const auto TerrainPublicationLimit=AddBounded(BasePublicationLimit,TerrainPublicationAllowance);
 		const auto PrepareTerrain = [&](RenderPublication &Publication) {
+			FitPreparedTexturePublication(Publication, BasePublicationLimit);
+			TerrainBaseBytes=EstimatePublicationBytes(Publication);TerrainBefore=PublishedTerrain;
+			const auto Limit=TerrainPublicationLimit;
+			const bool SamePhysical=CurrentPhysicalTerrain.has_value()==SuppressedPhysicalTerrain.has_value()&&
+				(!CurrentPhysicalTerrain||(!SuppressedPhysicalTerrain->owner_before(*CurrentPhysicalTerrain)&&
+					!CurrentPhysicalTerrain->owner_before(*SuppressedPhysicalTerrain)));
+			const bool ReusePhysical=!Publication.FullResync&&CurrentTerrain&&SamePhysical&&SuppressedTerrainVariants.lock()==CurrentTerrain&&
+				PublishedTerrain&&PublishedTerrain->VisualTiles.empty()&&PublishedTerrain->VisualVariants.empty();
 			const auto Suppress = !Publication.FullResync && CurrentTerrain &&
-				SuppressedTerrainVariants.lock() == CurrentTerrain;
-			return AppendBoundedTerrain(Publication, PublishedTerrain, Suppress ? PublishedTerrain : CurrentTerrain,
-				Dirty->GetLimits().MaximumPublicationBytes);
+				SuppressedTerrainVariants.lock()==CurrentTerrain&&!SuppressedTerrainBaseline.owner_before(PublishedTerrain)&&
+				!PublishedTerrain.owner_before(SuppressedTerrainBaseline)&&
+				SamePhysical&&SuppressedTerrainLimit==Limit&&TerrainBaseBytes>=SuppressedTerrainBaseBytes;
+			TerrainSuppressed=Suppress;
+			auto Chosen=AppendBoundedTerrain(Publication,PublishedTerrain,CurrentTerrain,CurrentPhysicalTerrain,BasePublicationLimit,Limit,Suppress,ReusePhysical);
+			if(Chosen)CopyTerrainPublicationWitness(Publication.Frame,CurrentTerrain,*Chosen);
+			return Chosen;
 		};
 		const auto CommitTerrain = [&](std::shared_ptr<const terrain::RenderState> Published) {
 			PublishedTerrain = std::move(Published);
-			if (PublishedTerrain == CurrentTerrain) SuppressedTerrainVariants.reset();
-			else SuppressedTerrainVariants = CurrentTerrain;
+			if (PublishedTerrain == CurrentTerrain) {
+				SuppressedTerrainVariants.reset();SuppressedTerrainBaseline.reset();SuppressedPhysicalTerrain.reset();
+			}
+			else if(!TerrainSuppressed) {
+				SuppressedTerrainVariants=CurrentTerrain;SuppressedTerrainBaseline=TerrainBefore;
+				SuppressedPhysicalTerrain.reset();if(CurrentPhysicalTerrain)SuppressedPhysicalTerrain=*CurrentPhysicalTerrain;
+				SuppressedTerrainBaseBytes=TerrainBaseBytes;SuppressedTerrainLimit=TerrainPublicationLimit;
+			}
 		};
 
 		auto FullResync = [&]() -> RenderPublicationPtr {
+			std::shared_ptr<AssetGeometryPreparationSnapshot> MeshSources,MeshAdmission;
+			if (MeshLodEnabled) {
+				MeshSources=std::make_shared<AssetGeometryPreparationSnapshot>();
+				if (GetAssets()) *MeshSources=GetAssets()->CapturePreparedMeshGeometry();
+				MeshAdmission=std::make_shared<AssetGeometryPreparationSnapshot>();MeshAdmission->Revision=MeshSources->Revision;
+			}
+			// MSVC's empty unordered containers allocate buckets/sentinels. Do not
+			// construct this optional admission scratch at all in disabled mode.
+			std::optional<std::unordered_map<ObjectId,MeshLodBindings>> MeshBindings;
+			std::optional<std::unordered_set<ObjectId>> EligibleMeshObjects,NonOpaqueMeshObjects;
+			if (MeshLodEnabled) {MeshBindings.emplace();EligibleMeshObjects.emplace();NonOpaqueMeshObjects.emplace();}
+			bool MeshDenied=false;
 			ClearVisualDependencies();
 			auto Snapshot = FullExtractor.Extract(World, CameraInput, ViewportWidth, ViewportHeight);
 			auto Result = std::make_shared<RenderPublication>();
@@ -1444,8 +1708,8 @@ namespace gargantuan {
 			Result->Diagnostics = Snapshot->Diagnostics;
 			const auto Environment = BuildEnvironmentState(World, Result->Diagnostics);
 			Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, Environment};
-			Result->Frame.BoundedVisualPreparation = World.GetVisualPolicy() && World.GetVisualPolicy()->Enabled;
-			Result->Frame.VisualDistanceLimit = Result->Frame.BoundedVisualPreparation ? World.GetVisualPolicy()->MaximumDistance : 0;
+			ConfigureVisualPreparation(Result->Frame, World);
+			Result->Frame.MeshLodEnabled=MeshLodEnabled;
 			Result->EnvironmentChanged = true;
 			for (const auto &Diagnostic : DirtyBatch.Diagnostics)
 				Result->Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow, {}, Diagnostic});
@@ -1475,6 +1739,7 @@ namespace gargantuan {
 				Result->Creates.push_back({Extracted->Item, DisplayMesh, Extracted->Material, true,
 					Extracted->Primitives});
 				Replacement.emplace(Extracted->Item.Object, Extracted->Item);
+				if (MeshLodEnabled && !Extracted->Skeleton.IsValid() && !AnimationPoses.contains(Extracted->Item.Object)) EligibleMeshObjects->insert(Extracted->Item.Object);
 			}
 			// Discover visual-only socket meshes once per full resync. The limit is above
 			// the saved scene object bound and also bounds runtime-only scenes.
@@ -1601,7 +1866,7 @@ namespace gargantuan {
 				PublishedTextures.begin(), PublishedTextures.end());
 			std::ranges::sort(OrderedTextures, {}, &std::pair<RenderTextureIdentity, PublishedTexture>::first);
 			for (const auto &[Texture, State] : OrderedTextures)
-				Result->TextureCreates.push_back({Texture, State.Revision, State.Width, State.Height, State.Format, State.Pixels});
+				Result->TextureCreates.push_back({Texture, State.Revision, State.Width, State.Height, State.Format, State.Pixels, State.PreparedViews});
 			const auto Limit = Dirty->GetLimits().MaximumPublicationBytes;
 			GridMeshes Grids;
 			if (World.HasBlockGrids()) PrepareBlockGrids(World, *Result,
@@ -1615,7 +1880,43 @@ namespace gargantuan {
 			PrepareBlockGridLods(*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),Grids);
 			LogicalTiles Logical;LogicalDescriptors Descriptors;LogicalReuseState LogicalReuse;
 			const bool LogicalChanged=PrepareLogicalBlockGrids(World,Grids,*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),Logical,Descriptors,LogicalReuse);
+			// All existing mandatory and optional policies have first choice. A whole
+			// mesh bundle must fit the ordinary ceiling; Terrain's extra allowance
+			// cannot finance it. No fine resource or prepared texture is displaced.
+			if (MeshSources) for (const auto &Source:MeshSources->Meshes) {
+				const auto Fine=std::ranges::find(Result->MeshCreates,Source.Fine,&RenderMeshCreate::Mesh);
+				if (Fine==Result->MeshCreates.end() || Fine->TopologyRevision!=Source.FineRevision || Fine->VertexRevision!=Source.FineRevision || Fine->SkinInfluences ||
+					!Source.Levels || Source.Levels->empty()) continue;
+				std::vector<std::pair<std::size_t,MeshLodBindings>> Bindings;
+				std::size_t Added=0;
+				for (std::size_t I=0;I<Result->Creates.size();++I) if (EligibleMeshObjects->contains(Result->Creates[I].Item.Object) && Result->Creates[I].Mesh==Source.Fine) {
+					auto Binding=BuildMeshLodBindings(Result->Creates[I],Source);
+					if (!Binding) {NonOpaqueMeshObjects->insert(Result->Creates[I].Item.Object);continue;}
+					Added=AddBounded(Added,Binding->size()*sizeof(RenderGeometryVariant));
+					for (const auto &Level:*Binding) Added=AddBounded(Added,Level.Primitives->size()*sizeof(RenderPrimitiveMaterialState));
+					Bindings.emplace_back(I,std::move(Binding));
+				}
+				if (Bindings.empty()) continue;
+				for (const auto &Level:*Source.Levels) Added=AddBounded(Added,sizeof(RenderMeshCreate)+
+					Level.Value.Mesh.Vertices->size()*sizeof(RenderVertex)+Level.Value.Mesh.Indices->size()*sizeof(std::uint32_t));
+				if (Added>Limit-std::min(Limit,EstimatePublicationBytes(*Result))) {MeshDenied=true;continue;}
+				for (const auto &Level:*Source.Levels) Result->MeshCreates.push_back({Level.Mesh,1,1,Level.Value.Mesh.Vertices,Level.Value.Mesh.Indices,Level.Value.Mesh.Bounds});
+				for (auto &[Position,Binding]:Bindings) {
+					Result->Creates[Position].GeometryVariants=Binding;MeshBindings->emplace(Result->Creates[Position].Item.Object,std::move(Binding));
+				}
+				MeshAdmission->Meshes.push_back(Source);
+			}
+			if(EstimatePublicationBytes(*Result)>TerrainPublicationLimit){
+				Dirty->RequestFullResync(Scope,"Render full-resync publication exceeds its effective byte limit");
+				throw std::length_error("Render full-resync publication exceeds its effective byte limit");
+			}
 			PublishedItems = std::move(Replacement);
+			PublishedMeshLods=std::move(MeshAdmission);MeshLodDenied=MeshDenied;SuppressedMeshLodObjects.clear();
+			if (MeshBindings) PublishedMeshLodBindings=std::move(*MeshBindings);else PublishedMeshLodBindings.clear();
+			if (NonOpaqueMeshObjects) NonOpaqueMeshLodObjects=std::move(*NonOpaqueMeshObjects);else NonOpaqueMeshLodObjects.clear();
+			MeshLodDeniedUiBytes=CurrentUiGeometryBytes;
+			MeshLodObservedRevision=MeshSources?MeshSources->Revision:0;
+			MeshLodOwner=MeshLodEnabled?*Assets:std::shared_ptr<AssetService>{};
 			PublishedGrids = std::move(Grids);
 			if(LogicalChanged){PublishedLogicalTiles=std::move(Logical);PublishedLogicalDescriptors=std::move(Descriptors);PublishedLogicalReuse=std::move(LogicalReuse);}
 			if(Result->BlockGridDraws)LastBlockGridDraws=Result->BlockGridDraws;
@@ -1731,8 +2032,8 @@ namespace gargantuan {
 											  LocalLightOwners.contains(Record.Object));
 									  });
 		Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, PublishedEnvironment};
-		Result->Frame.BoundedVisualPreparation = World.GetVisualPolicy() && World.GetVisualPolicy()->Enabled;
-		Result->Frame.VisualDistanceLimit = Result->Frame.BoundedVisualPreparation ? World.GetVisualPolicy()->MaximumDistance : 0;
+		ConfigureVisualPreparation(Result->Frame, World);
+		Result->Frame.MeshLodEnabled=MeshLodEnabled;
 		if (EnvironmentDirty) {
 			auto Candidate = BuildEnvironmentState(World, Result->Diagnostics);
 			if (!HasPublishedEnvironment || !Equal(Candidate, PublishedEnvironment)) {
@@ -1885,6 +2186,15 @@ namespace gargantuan {
 				else Result->Updates.push_back({
 					Object, Domains, Extracted->Item, DisplayMesh, Extracted->Material, true, Extracted->Primitives
 				});
+				if (MeshLodEnabled && PublishedMeshLods && !SuppressedMeshLodObjects.contains(Object) && !Extracted->Skeleton.IsValid() && !AnimationPoses.contains(Object)) {
+					const auto Source=std::ranges::find(PublishedMeshLods->Meshes,DisplayMesh,&AssetPreparedMeshResource::Fine);
+					if (Source!=PublishedMeshLods->Meshes.end()) {
+						const auto Prior=PublishedMeshLodBindings.find(Object);
+						const auto Old=Prior==PublishedMeshLodBindings.end()?MeshLodBindings{}:Prior->second;
+						if (Previous==PublishedItems.end()) Result->Creates.back().GeometryVariants=BuildMeshLodBindings(Result->Creates.back(),*Source,Old);
+						else Result->Updates.back().GeometryVariants=BuildMeshLodBindings(Result->Updates.back(),*Source,Old);
+					}
+				}
 				if (ProfilingEnabled)
 					LastProfile.PublicationConstructionNanoseconds +=
 						ProfileNanoseconds(ProfileClock::now() - OperationStart);
@@ -1985,6 +2295,21 @@ namespace gargantuan {
 		Result->TextureCreates = PendingTextureCreates;
 		Result->TextureUpdates = PendingTextureUpdates;
 		Result->TextureRemoves = PendingTextureRemoves;
+		std::vector<ObjectId> MeshBindingDenials;
+		// Optional descriptor bytes must not displace a prepared texture or cause
+		// mandatory fine state to fail admission. Once stripped, keep that object's
+		// omission stable until a fresh full admission, rather than resurrecting it
+		// on every transform. Already published coarse resources remain charged.
+		std::optional<std::unordered_map<ObjectId,MeshLodBindings>> IncrementalMeshBindings;
+		if (MeshLodEnabled) {
+			const auto Defer=[&](auto &Object) {
+				if (Object.GeometryVariants && Object.Mesh && Object.Mesh->Domain==RenderMeshDomain::Scene) {
+					if (!IncrementalMeshBindings) IncrementalMeshBindings.emplace();
+					IncrementalMeshBindings->emplace(Object.Item.Object,std::move(Object.GeometryVariants));
+				}
+			};
+			for (auto &Object:Result->Creates) Defer(Object);for (auto &Object:Result->Updates) Defer(Object);
+		}
 		std::optional<GridMeshes> Grids;
 		if (World.HasBlockGrids() || !PublishedGrids.empty()) {
 			const auto Limit = Dirty->GetLimits().MaximumPublicationBytes;
@@ -2004,6 +2329,21 @@ namespace gargantuan {
 			const auto Limit=Dirty->GetLimits().MaximumPublicationBytes;
 			LogicalChanged=PrepareLogicalBlockGrids(World,Grids?*Grids:PublishedGrids,*Result,Limit-std::min(Limit,EstimatePublicationBytes(*Result)),Logical,Descriptors,LogicalReuse);
 		}
+		if (IncrementalMeshBindings && !IncrementalMeshBindings->empty()) {
+			const auto Limit=Dirty->GetLimits().MaximumPublicationBytes;auto Used=EstimatePublicationBytes(*Result);
+			const auto Fit=[&](auto &Object) {
+				const auto At=IncrementalMeshBindings->find(Object.Item.Object);if (At==IncrementalMeshBindings->end()) return;
+				std::size_t Added=At->second->size()*sizeof(RenderGeometryVariant);
+				for (const auto &Level:*At->second) Added=AddBounded(Added,Level.Primitives->size()*sizeof(RenderPrimitiveMaterialState));
+				if (Added>Limit-std::min(Limit,Used)) MeshBindingDenials.push_back(Object.Item.Object);
+				else {Object.GeometryVariants=At->second;Used=AddBounded(Used,Added);}
+			};
+			for (auto &Object:Result->Creates) Fit(Object);for (auto &Object:Result->Updates) Fit(Object);
+		}
+		if(EstimatePublicationBytes(*Result)>TerrainPublicationLimit){
+			Dirty->RequestFullResync(Scope,"Incremental render publication exceeds its effective byte limit");
+			throw std::length_error("Incremental render publication exceeds its effective byte limit");
+		}
 		if (ProfilingEnabled)
 			LastProfile.PublicationConstructionNanoseconds +=
 				ProfileNanoseconds(ProfileClock::now() - FinalConstructionStart);
@@ -2011,6 +2351,21 @@ namespace gargantuan {
 		try {
 			if (!Result->Creates.empty()) PublishedItems.reserve(PublishedItems.size() + Result->Creates.size());
 			for (const auto &Remove : Result->Removes) PublishedItems.erase(Remove.Object);
+			if (MeshLodEnabled) {
+			SuppressedMeshLodObjects.insert(MeshBindingDenials.begin(),MeshBindingDenials.end());
+			if (!MeshBindingDenials.empty()) {MeshLodDenied=true;MeshLodDeniedUiBytes=CurrentUiGeometryBytes;}
+			for (const auto &Remove:Result->Removes) SuppressedMeshLodObjects.erase(Remove.Object);
+			for (const auto &Remove:Result->Removes) NonOpaqueMeshLodObjects.erase(Remove.Object);
+			for (const auto &Remove:Result->Removes) PublishedMeshLodBindings.erase(Remove.Object);
+			for (const auto &Create:Result->Creates) {
+				if (Create.GeometryVariants && Create.Mesh && Create.Mesh->Domain==RenderMeshDomain::Scene) PublishedMeshLodBindings[Create.Item.Object]=Create.GeometryVariants;
+				else PublishedMeshLodBindings.erase(Create.Item.Object);
+			}
+			for (const auto &Update:Result->Updates) {
+				if (Update.GeometryVariants && Update.Mesh && Update.Mesh->Domain==RenderMeshDomain::Scene) PublishedMeshLodBindings[Update.Object]=Update.GeometryVariants;
+				else PublishedMeshLodBindings.erase(Update.Object);
+			}
+			}
 			for (const auto &Create : Result->Creates) PublishedItems.emplace(Create.Item.Object, Create.Item);
 			for (const auto &Update : Result->Updates) PublishedItems.at(Update.Object) = Update.Item;
 			if (Grids) PublishedGrids = std::move(*Grids);

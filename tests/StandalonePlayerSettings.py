@@ -172,7 +172,7 @@ local function ExerciseModes()
     Denied({FrameRateLimit = 14}, "InvalidFrameRateLimit", "CapBelowBound")
     Denied({MasterVolume = 1.1}, "InvalidVolume", "VolumeAboveBound")
     Denied({RenderDistance = 15}, "InvalidRenderDistance", "DistanceBelowBound")
-    Denied({RenderQuality = "Ultra"}, "InvalidRenderQuality", "UnknownQuality")
+    Denied({RenderQuality = "Extreme"}, "InvalidRenderQuality", "UnknownQuality")
     Denied({UnknownOption = true}, "UnknownOption", "UnknownOption")
     local Sparse = table.create(4096, true)
     Sparse.MasterVolume = 0.5

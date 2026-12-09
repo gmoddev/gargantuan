@@ -1,6 +1,504 @@
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `0f101a4e734602d26ee0b60570ad05631e17f3c39dbac1741b75cb2809ebab88`.
+> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `f508b2b0b392471b5024914581c5826d88b0adc195e6ed1bff270dd2ea9d520f`.
 
 # Known issues
+
+## KI-INTEGRATION-003: Pending private-child hold can select a stale simulation deadline
+
+- Status: Source pacing guard corrected; installed candidate qualification pending.
+- Area: Standalone Player private pause acknowledgement and host pacing.
+- Relevant code: `src/host/player/StandalonePlayer.cpp`.
+
+A private-child Pause parks the gameplay clock while its acknowledgement is
+pending, before the broker commits its paused state. Simulation stepping and
+source preparation already exclude this `ChangingHold` phase; simulation-deadline
+selection previously did not. A due deadline on the parked clock can replace the
+ordinary host wait, rapidly consuming host opportunities and the requested frame
+limit without admitted simulation work. This is a source-level pacing defect.
+
+The retained installed failure reaches a fresh Player's second private Pause and
+reports `Retired` and the requested frame limit. That is consistent with this
+path; no retained frame/clock trace proves the exact interleaving dynamically.
+The correction excludes `ChangingHold` from simulation-deadline selection, keeping
+the existing host cadence. It does not alter child acknowledgement, pause
+ownership, logical or monotonic clocks, frame limits, admission deadlines,
+write/drain status or fixture assertions. The complete installed multiplayer
+fixture, timing/timeline controls and new-Player GNS qualification remain required.
+See `devdocs/CurrentArchitecture/EngineIntegration2.md`.
+
+## KI-INTEGRATION-002: Standalone lifecycle fixtures violate current admission contracts
+
+- Status: Fixture corrections implemented; corrected native cases await qualification.
+- Area: GNS-enabled standalone test fixtures.
+- Relevant code: `tests/StandaloneMultiplayer.py`, `tests/StandaloneSpatialSession.py`.
+
+The host fixture aborts on a legitimate catalog `Busy` result while session
+last-played maintenance is pending. It now uses the existing bounded, Busy-only
+catalog read pattern and still requires the guest completion record before Leave.
+The spatial fixture erased the generator's explicit public material/image audience,
+preventing verified grid delivery. It now preserves that policy and validates the
+paired shared-asset pins. Runtime authority, private-asset exclusion, native time
+limits, spatial verification and normal retirement checks are unchanged.
+
+Original failed runs remain evidence. These test-input corrections do not change
+Engine runtime semantics or establish general multiplayer/hosting readiness. See
+`devdocs/CurrentArchitecture/EngineIntegration2.md`.
+
+## KI-INTEGRATION-001: Population movement callback can retire its borrowed binding
+
+- Status: Corrected and verified in composed native and focused instrumented runtime controls; broader product qualification is tracked separately.
+- Priority: High.
+- Area: Population callback lifetime / Engine shutdown.
+- Relevant code: `src/scripting/LibPopulation.cpp::ProcessEmbodiments`.
+
+A supported Server movement callback can call `game:Destroy()`. Engine shutdown
+resets `ScriptEngine::Populations` while the caller still holds a borrowed binding
+reference for its elapsed-work debit. Pinning only the VM or population does not
+keep that binding alive. This is an integration acceptance blocker in the inherited
+AI implementation, not a performance limitation.
+
+The integration correction pins the exact binding across the callback and checks
+VM, binding and population retirement before quota debit or diagnostics. Retired
+callbacks return `Stopped`; an error left by a retired callback is removed from
+the Lua stack. The live regression admits one real body and destroys the game
+inside the movement callback while retaining only the VM. The composed Windows
+native callback/lifecycle controls passed at `84fce4fa6`. The corresponding
+Linux ASan/UBSan/LSan controls passed against the same production runtime source,
+including the full traced source-residency run with zero dropped records. This
+closes the callback lifetime defect within the selected composition; it does
+not establish whole-Engine or product coverage. See
+`devdocs/CurrentArchitecture/EngineIntegration1.md`.
+
+## Rendering Foundation 12 isolated composed qualification (2026-12-08)
+
+F12 preserves accepted F10 defaults and F11 rejection. It consolidates inactive
+legacy shadow-image ownership, with native runtime/editor lifecycle and five
+pixel-exact default comparisons, and documents Performance/Balanced/High Quality
+recipes through existing settings. These are explicit FXAA configurations;
+TAA and geometry LOD remain optional. No default promotion is authorized.
+
+Gallery's chosen LOD triangles fall21.09% while fine/coarse device and staging
+payload coexist. Woodland still has no useful prepared coarse geometry and
+retains bounded cooking fallbacks. TAA retains canopy stippling/detail softening.
+F9 camera tails and F10's unattributed Woodland resize adverse remain scoped
+controls; F12's16mailbox runs do not establish their causes or elimination.
+GPU timestamps, physical VRAM/retirement, complete nested-owner accounting,
+production humanoid art, installed Studio interaction and arbitrary Terrain/AI
+pairings remain unqualified. Static recipes do not imply automatic hardware
+selection; adaptive quality is deferred. See the
+[composed record](devdocs/Validation/RenderingFoundation12.md).
+
+## Rendering Foundation 11 screen-diffuse research was rejected (2026-12-08)
+
+Two bounded current-frame estimators failed locked native transport energy/error
+gates. The final correction improved spatial correlation but retained roughly41%
+of the independent reference energy and adverse mottled darkening in authored
+motion. All experimental production code, settings, shaders and tests were
+restored to accepted F10; this is a preserved research failure, not a new enabled
+renderer capability or defect attributed to the F10 checkpoint. Conditional SSR
+and adoption qualification were deferred. See
+[the negative-result record](devdocs/Research/Rendering11/README.md).
+
+## Rendering Foundation 10 native TAA is opt-in (2026-12-07)
+
+The isolated continuation from `5d0d73e37` adds submitted-frame history and
+native-resolution TAA. Off/FXAA and Foundation 9 mesh LOD defaults remain
+unchanged. Camera reprojection is supported for unchanged surfaces; changed
+rigid, skinned, deformed, transparent and variant-bearing surfaces use explicit
+conservative rejection. Full dynamic velocity and prior skin palettes are open.
+
+Matched native motion and a linear-HDR reference demonstrate useful stability,
+with visible fine-detail softening and remaining thin-geometry dashes. The
+silhouette depth anchor is a proxy, not exact geometry. History is 24 B/pixel
+plus mask/staging and bounded CPU capacity; sampled scene depth replacement and
+deferred retirement have separate costs. Physical VRAM, bandwidth and GPU
+timestamps are not established. Temporal upscaling is deferred.
+
+The 24-run host cohort retains adverse Woodland resize medians: matched F9
+81.9852 ms, current FXAA with TAA disabled 93.81635 ms, TAA 109.5764 ms. Ranges
+overlap, four runs per arm/place do not establish a cause, and the focused
+independent source review found no substantial unintended ongoing disabled-path
+temporal work. This finding does not close historical F9 HostOff21/Host18.
+The F10 package verifier requires the new 31-shader closure; unchanged numeric
+compatibility fields do not make an F9 30-shader package compatible with it.
+See [the temporal architecture and qualification scope](devdocs/CurrentArchitecture/RendererFoundation10.md).
+
+## Rendering Foundation 9 remains opt-in with latency and compatibility limits (2026-12-05)
+
+The isolated geometry continuation from qualified `461d90896` adds bounded
+ordinary static MeshPart LOD, with focused ownership/publication/native/package
+qualification. Default Off avoids optional snapshots, candidate traversal and
+local hash-container construction. The final affected host cohort still has
+adverse camera tails: median-of-run P95 is 36.06115 ms base versus 39.96635 ms
+candidate, with all four candidate P95 runs above the base run range. Earlier
+adverse resize observations remain historical evidence. No causal allocator
+latency fix or universal timing preservation is established.
+
+The authored gallery reduces camera/depth triangles 39,596 to 31,244 with 828
+draw calls unchanged; repeated central Draw time is effectively unchanged and
+four other scenes have no effective LOD benefit. Optional fine/coarse backing
+adds upload and residency costs. Packages declaring prepared mesh records require
+the matching Foundation 9 verifier/runtime; RuntimeCompatibility value 1 does
+not negotiate that capability. See
+[the current geometry foundation record](devdocs/CurrentArchitecture/RendererFoundation9.md).
+Default promotion, broader hardware and general performance acceleration remain
+unqualified. The prior Foundation 8B resize-recovery gate stays closed only within
+its original retained scope; this continuation does not rewrite its receipts.
+
+## Foundation 8B prepared resize gate closed in qualified scope (2026-12-05)
+
+The continuation from sealed `39f6d65a2` corrects redundant Play full recovery:
+resize's queued current-sized full is admitted before another source full is
+requested. Both admission and final recovery submission guard current dimensions;
+ordered CPU deltas, slot policy and captured-frame retirement remain intact.
+Independent native traces verify two distinct full projections becoming one full
+plus incremental. The following Play step remains incremental in the regression
+fixture. All 52 native controls, two focused retained-source ASan controls and
+original/relocated offline package checks pass; both fresh native Gallery image
+pairs are RGB-exact.
+
+The main six-run-per-arm prepared comparison is 95.2004→75.9068 ms; a predefined
+confirmation is 73.57905→64.6944 ms with all six pairs favoring the correction.
+All 48 qualification host runs have zero unmatched images. The original camera
+median-of-P95 adverse (+4.07315 ms), original placement association, combined
+camera adverse (+1.26675 ms) and prepared Draw adverse (+0.1642 ms) remain explicit.
+The initial camera adverse does not repeat in confirmation. There is no universal
+per-run improvement, GPU/codec diagnosis or physical display latency claim.
+
+Independent review supports closing the specific Foundation 9 advancement gate
+within RX 7900 XT/Vulkan qualification. Secondary hardware remains unavailable;
+creator limits, compression capabilities, resource ownership and other handoffs
+retain their established scopes. See
+[resize recovery qualification](devdocs/Validation/RenderingFoundation8BResizeRecovery.md).
+The earlier source/reports/archives and adverse observations remain historical.
+
+## Historical 39f6d65 resource closure and retained latency gate (2026-12-05)
+
+The isolated continuation from `0544cc296` qualifies useful material-root
+preparation, quota-free warm reuse, finite default-batch tail progress, weak
+unchanged-admission denial witnesses, current-source reservations, and coalesced
+undrained full image replacements. Current-record and pending prepared backings
+are included in the existing ledger. Whole prepared bundles that fit final UI
+input retain the existing 32 MiB/64 MiB bounds; Gallery no longer loses all
+optional chains to slight aggregate overflow. F8's historical register is intact.
+
+All 52 composed native controls, two focused current-header ASan controls,
+five ordinary pixel-preservation comparisons, Industrial Night repeats and
+closed relocated offline package controls pass within their recorded scope.
+The eight-texture benefit under the existing 4 MiB allowance remains available.
+Small measured categorical duplication does not justify a new sharing owner;
+creator image limits and normal/MASK/HDR/Terrain compression remain unchanged.
+
+**At sealed 39f6d65, Foundation 9 promotion was held.** Its six-run-per-arm host cohort has
+prepared F8B resize median 101.554 ms versus frozen prepared F8 74.004 ms, with
+zero unmatched images. Ordinary medians overlap. Crossed runtime/input controls
+and traces identify request service/dispatch and observed completion spans but
+do not establish an exact codec/runtime cause or a safe causal correction.
+The original historical adverse observations remain valid. Neither an isolated
+GPU-time claim nor universal latency preservation follows. See
+[the scoped closure](devdocs/Validation/RenderingFoundation8BClosure.md).
+
+Physical evidence remains RX 7900 XT/Vulkan. The secondary SSH route timed out;
+independent Terrain Visual hardware evidence does not qualify this pairing.
+
+## Foundation 8 prepared resource checkpoint (2026-12-04)
+
+The isolated resource continuation adds optional complete prepared texture views,
+scalar BC7 color/data cooking through existing asset workers/store, strict native
+layout/publication bounds, package closure, shared immutable backend indices and
+the existing ledger's extended attribution. All 14 focused and 38 inherited
+native controls pass on Resources08. The 48-run matched scene matrix preserves
+20 exact default comparisons and all same-arm repeats; positive compressed views
+reduce actual optional payload/upload. Four native held-camera routes and closed
+relocated headless packaging pass within their recorded scope.
+
+The latency-preservation criterion is mixed. Twelve host ABBA runs plus one
+independently requested unchanged Woodland720 ABBA repeat have no unmatched
+camera images and pass functional gates. Camera tails vary; the repeat retains
+adverse resize-to-first-current latency (F8 about 115–127 ms versus old 86–94 ms).
+Uncooked frame tails also include adverse observations. No source cause or
+universal equal responsiveness is claimed; no speculative pipeline/default tuning
+was introduced. This remains a P2 integration risk in the scoped local acceptance.
+
+Preparation is a bounded optional subset. Warm entries consume sorted selection
+quota; repeated default calls do not guarantee fair whole-catalog drain. Gallery
+cooks/stores optional content but selects no compressed view in the actual study.
+Cold CPU and extra encoded/payload storage are explicit costs. Normal/MASK/HDR
+and Terrain compression remain withheld; creator import stays at 1024/4 MiB.
+Direct 4096 backend sampling does not enlarge ordinary source/publication limits.
+Partial upload is not sparse physical residency. Logical payload, capacity,
+process samples and driver allocation/residency remain separate measurements.
+
+Physical authored coverage is RX 7900 XT/Vulkan. Lower-end/cross-vendor hardware,
+isolated GPU timing, full physical VRAM/retirement, installed Studio interaction
+and visible packaged Player remain unqualified. See the
+[resource architecture](devdocs/CurrentArchitecture/RenderingFoundation8Resources.md)
+and [qualification record](devdocs/Validation/RenderingFoundation8Qualification.md).
+
+## Foundation 7B execution stabilization checkpoint (2026-12-04)
+
+The isolated continuation accepts conservative fixed-anchor translation maintenance,
+current-value validation of optional contiguous instance groups, earlier queued
+request service and one-image Edit admission. All 38 final native controls, 69
+actual Engine ABBA groups, 42 CPU crossover processes/1,176 rows, focused ASan,
+60 exact authored image comparisons, paired Studio bitmap/protocol controls,
+current-source private held-orbit checks and bounded packaged startup pass within
+their recorded scope. Frozen F6/F7 sources, assets, evidence and deliveries remain.
+
+Linear visibility remains default. Current Indexed still loses for fully moving
+10K/50K and all-visible controls, although it improves against F7's indexed dynamic
+path. Small/mild-dynamic version results include adverse observations. Structural
+ordinal refresh remains O(N); unknown geometry, deformation and reinsertion retain
+full fallback. No adaptive threshold or actual 100K Engine support is claimed.
+
+Instance validation saves preparation under stable camera/structure/compatibility,
+with additional bounded CPU metadata and unchanged instance upload traffic.
+Camera/pose publications still broadly invalidate groups: composed Relay missions
+exercise indexing/instanced draws but record zero revalidations. Small-scene
+shadow-index queries remain skipped by existing policy. Shadow elapsed results
+do not justify a new grouping/backend or default promotion.
+
+Woodland command-to-matching-mailbox latency improves materially at 720p/4K;
+smaller scenes, readiness, resize and refresh can regress under reduced overlap.
+Two final camera requests are shutdown-censored. Native storage remains three
+fenced slots plus a separate explicit slot; Play keeps its existing semantic
+delta/recovery policy. Exact captured identity, completion ownership and stale
+pick denial remain. Bitmap publication is not physical display latency.
+
+Physical coverage remains RX 7900 XT/Vulkan. Isolated GPU timing, full VRAM,
+cross-vendor/backend qualification, physical input/display and a complete creator
+pointer/manipulation workflow remain unavailable. Original harness/path failures
+and unsuitable optional fixture profiles are retained separately from renderer
+regressions. See the [current contract](devdocs/CurrentArchitecture/RenderingFoundation7B.md)
+and [qualification record](devdocs/Validation/RenderingFoundation7BQualification.md).
+
+## Foundation 7 execution checkpoint (2026-12-04)
+
+The isolated Foundation 7 composition retains Linear visibility by default and
+opt-in instancing/shadow indexing. Its incremental AABB tree preserves the exact
+local-frustum oracle, legacy order and conservative unknown bounds. Native,
+sanitizer, actual-Engine and exact still controls qualify the optional paths;
+sparse/static benefits coexist with all-visible and fully dynamic regressions.
+Structural ordering refresh remains O(N). Automatic's size-only threshold is
+not a generally qualified policy. Actual 100,000-added-object admission hit the
+existing DataModel cap; the independent CPU index fixture's 100k pass is separate.
+
+Routine editor images use three bounded asynchronous fence/transfer slots.
+Busy images skip native uploads while CPU semantic deltas continue, followed by
+fresh complete recovery. Exact weak immutable mesh witnesses preserve unchanged
+residency across that recovery. This corrects the actual Woodland preparation
+timeout/upload amplification. Healthy explicit HDR setup failures retire their
+own proven-complete fence and permit exact HDR/BGRA retries. Device-loss recovery
+and aggregate SDL/driver retirement memory remain unqualified.
+
+The corrected native corpus passes 33 commands and actual Woodland Edit/Play
+mailbox controls pass eight matched 720p/4K runs. Request/resize timing improves,
+while camera-command to observed-image latency regresses; one final request is
+unobserved at shutdown. No Studio display, true Play input-to-visible-pose,
+isolated GPU timing or universal frame-rate improvement is claimed. CPU worker
+experiments do not justify a production render thread or frame pipeline.
+
+See [execution architecture](devdocs/CurrentArchitecture/RenderingFoundation7.md),
+[mesh recovery](devdocs/CurrentArchitecture/RenderingFoundation7MeshRecovery.md)
+and [explicit capture recovery](devdocs/CurrentArchitecture/RenderingFoundation7ExplicitCaptureRecovery.md).
+Terrain/Physics ownership and all original Foundation 6 evidence remain intact.
+
+## Renderer architecture audit continuation (historical 2026-12-03 scope)
+
+The isolated `Foundation/Rendering6-Audit-20261203` preserves qualified2307247c/
+Native09 and its five authored projects/evidence. Eight independent audit lanes
+completed before source remediation. Bounded candidate corrections address
+near-plane animation overvisibility, unused transparent-depth preparation,
+irrelevant spotlight depth invalidation, optional compact-cache rebuilds,
+empty deferred scratch allocation, unused shader calculations and exact
+zero-spread bloom levels; actual-project device identity is recorded separately
+from host/fence clocks. Independent review and native qualification belong to
+the [audit record](devdocs/Validation/RendererArchitectureAudit20261203.md).
+Source implementation alone does not establish native or visual acceptance.
+
+Remaining limits include single-machine current timing, no public pinned-SDL
+GPU timestamps/full VRAM accounting, serial owner render preparation and linear
+generic visibility, capped lights/fixed shadow capacity, no generic ordinary
+foliage LOD/temporal history, uncompressed base texture publications and fixed
+upper cache budgets. Existing fine foliage shimmer, small contact fringes and
+residual rock motifs remain bounded visual limitations. This does not amend
+Groundwork's independently active coverage/generation/residency checkpoint or
+the separately qualified Physics candidate.
+
+Q-01 was a pre-existing IndustrialNight fresh-process repeatability limit in
+Native09 and the Foundation 6 correction runtime. Foundation 7 actual-device
+A/B captures localized six empty Probe0 irradiance-array faces in the darker
+state, while both live source cubes were correct. The exact same-format
+cube-to-array copy path replaces nearest blits. Six corrected diagnostic cold
+processes have 3,690 raw parts bit-exact to the source-correct state; two ordinary
+processes and four baseline/trial reflection-Off controls agree under unchanged
+warmup, lighting and shader policy. This qualifies a bounded correction on
+RX 7900 XT/Vulkan; the underlying old-blit mechanism and other vendor/backend
+coverage remain unknown. No driver/compiler defect is diagnosed. Original
+failures and all Foundation 6 evidence remain preserved. See the
+[copy protocol and scoped qualification](devdocs/CurrentArchitecture/RenderingFoundation7ProbeCopies.md).
+
+## Active large-world completion checkpoint (2026-12-02)
+
+This checkpoint supersedes overlapping status statements in the dated historical
+campaign entries below; their failures and original qualification limits remain
+retained. The campaign is active, Computer Use is off, and nothing is merged or
+published by this continuation.
+
+Latest completed Native46 Journey25 FAILS Far after413.0s, with natural host exit0.
+Outbound2052.355m/109.109s reaches18.81m/s versus32 requested; far edits, return
+and reopen are unreached. Ground has420 actual Terrain draws. Elevated's raw
+PASS is visually invalid: only9 fine draws remain and distant scenery floats.
+Exact requested publication71,106,340B exceeds64MiB; physical fallback succeeds
+but omits the distant closure. Whole-run CPU EngineStep p99/max68.596/151.480ms
+and private peak2,284,961,792B remain adverse evidence. This is a product visual
+and throughput failure, not a Computer Use limitation.
+
+Reviewed2d3ddd2c0 adds immutable requested/chosen draw-value coherence to existing
+frame diagnostics and reuses the explicit profile's converted allowance, capped
+at96MiB above unchanged64MiB base. Nonterrain base hard bound, later BlockGrid
+original remaining budget and final pre-ACK guard are preserved. Native and
+corrected actual-game qualification are pending. Far continues unique numerical
+acquisition/refinement; measured isolated execution39.406s CPU/40.601s elapsed
+does not establish whole-process utilization or a two-VM speedup.
+
+The following frozen sourcee8789d841 is Native45 with1191 verified inputs and current
+runtime closures. Focused optional/composed display1024, physical512, projection,
+instance and mixed lifecycle controls pass. Actual edited Journey22 nevertheless
+FAILS179.625s with unforced native exit3221226505 (0xC0000409), after Ground57.844s
+and short movement pass. Elevated and later gates do not pass. Stderr is empty;
+the primary host-response loss precedes CloseInput OSError22 cleanup. This is a
+demonstrated native failure, not an infrastructure-only limitation. No
+buffer-overrun or count-specific cause is asserted. The unchanged executable's
+headless diagnostic24 captures subcode7 FAST_FAIL_FATAL_APP_EXIT: original-image
+throw message/type identify std::length_error at the incremental publication
+byte gate, followed by joinable EditorHost reader destruction during unwind.
+Its legacy fallback misses hierarchical VisualTiles; the explicit-current-
+physical fallback and exact budget measurement correction are in progress.
+Journey21 remains unclassified due to missing exit evidence. Fresh ASan08 passes12
+affected mixed-object controls;
+remaining Engine/vendor objects and container annotations are not covered. One
+unchanged-executable headless diagnostic completes with an owned dump and natural
+debugger retirement. Engine0a7a5f2b8 contains managed step exceptions as Failed
+sessions with bounded diagnostics and explicit Stop. Test-only3419c9249 corrects
+the Workspace lifetime expectation; affected native control and existing
+Foundation pass0.157s/2.719s. No product symbols, whole diagnostic-map equivalence
+or successful composed full journey is claimed.
+
+The following Native43 paragraphs retain their original checkpoint scope.
+Source8873c7924 is frozen as Native43 with1191 verified inputs.
+Build187, actual ordering and combined procedural/baked mixed lifecycle gates
+pass. The typed completion guard corrects the demonstrated Plan/generic collector
+race; the later512-M run has no Ready/missing-height event. That run still FAILS
+90s coverage at source-plus-planner-scratch headroom, not a new worker expiry.
+
+Edited Journey19/Native43 with Game preparation24/8MiB passes Ground56.344s and
+short movement, then FAILS Elevated60s. Its previous byte-envelope barrier is
+removed, exposing status15 RenderChunksExceeded at437optional+79rawfine records.
+The old joint512 check is deliberately conservative; the exact presented fine
+count is unrecorded. A bounded correction is under review, preserving per-stage
+and actual renderer limits, raw resource accounting and critical fine fallback.
+No complete journey, return/reopen or supported512/1024m claim follows. The new
+High resident256/Terrain192/scenery64 profile is a measured configuration trial
+within existing native ceilings; its next complete-world acceptance is pending.
+
+The following Native41 paragraphs are retained checkpoint evidence.
+
+Current Native41/Engine b4a162fa8 has1191 verified native inputs. Procedural
+withdrawal/recovery and combined procedural/baked mixed-owner checks pass.
+Journey17 FAILS Ground60.078s on the unchanged edited stage. Its only complete
+world sample arrives at the boundary; the final host Step crosses it before the
+required display witness is collected. The failure is retained, with no
+retroactive pass or relaxed deadline. No native source-work expiry or derived
+reprepare event occurs in this run. Complete edited travel,
+larger-distance convergence and matched Hybrid/Volume costs are still open.
+Native40 Journey16 passed Ground world gates after35s pause, then failed
+Elevated60s because dependency-valid geometry had neither CPU output nor an
+admitted draw and was not reconstructed. The reviewed correction separates
+validity from availability and uses exact retained base input; its actual-game
+recovery is not yet qualified. Eight-view/GVM5 GPU controls, fresh affected
+eight-ABI ASan02 and Native39 unedited forest256 held-renderer coverage pass in
+their exact recorded scopes. Affected ASan06 also passes helper, strict surface,
+deadline and mixed lifecycle controls, recompiling only four named TUs with37
+original instrumented objects verified; no whole-Engine sanitizer claim.
+
+A bounded lifecycle architecture audit found no additional concrete defect or
+false-ready grant. It identifies the demonstrated combined Tile-state hotspot
+and the missing matched representation comparison; it does not justify another
+renderer rewrite. Scope/independence and full receipt are retained in Groundwork
+Docs/TerrainArchitectureReview.md. Successive unedited p99 improvements are
+across checkpoints, not proof of a hybrid cost advantage or displayed smoothness.
+
+Retained Native37 checkpoint:1190 native inputs and passing
+affected procedural/baked mixed-owner, query and pure-helper controls. Actual
+seed871904 Journey13 still fails Ground coverage after60s, before travel, despite
+successful controls,35s pause/resume, flight/landing and initial edits. The trace
+identifies25 level-zero rejections at the four-material-master reservation and
+eight boundary-capture NeedsVolume rejections. These are product convergence
+failures under investigation, without resource-capacity denial. Compared with
+matched Journey12, CPU EngineStep p95/p99/max improves12.971/23.565/34.164ms to
+9.166/11.324/30.322ms; TerrainPoll maximum27.129ms to7.355ms. Unequal convergence
+and run lengths preclude a universal frame-performance claim.
+
+Native35's separate unedited forest-seed Hybrid256 two-pose coverage check passes
+the unchanged35s gates with complete roots/collars/scenery and matching renderer
+counts after a held-pose capture correction. That does not close the edited-route
+failure,512/1024m coverage or sustained travel. A game-side bounded original-claim
+drain/retry correction passes seven scheduler cases; complete native pause
+recovery is not established. Current statuses below retain earlier measurements
+and are superseded where they overlap this paragraph.
+
+Continuous categorical material reconstruction corrects the reproduced871904
+path boundary mechanism with unchanged density/geometry. Native real-library
+canopy entry/interior/exit controls also correct the identified coplanar-face
+mechanism. These do not universally close every historical protrusion, mixed
+LOD appearance or physical-motion report.
+
+Procedural/authored logical BlockGrid sources and hierarchical Terrain visuals
+are implemented under the shared bounded owner; they are no longer only a
+distant-source handoff. Actual whole-scene coverage remains a product limitation.
+The latest frozen Native31 Journey10 reaches 2.05 km outbound at 22.105 m/s,
+then fails Far coverage at 25/27 roots despite 33/33 collars and 18/18 scenery.
+Construction acknowledgement samples of 491 ms and the retained CPU tail remain
+adverse evidence; remote edits, return and reopen are not reached. Earlier
+Native30 one-VM and private two-VM failures remain retained. Extra workers are
+not adopted as a demonstrated solution.
+Exact source/runtime identities and all failed receipts remain in the Groundwork
+acceptance register and campaign evidence ledger.
+
+The complete Journey09 trace shows active newly discovered refinement cohorts,
+not a stopped stream or repeated extraction of one address. An exact preflight
+now requests the same disappearing-component refinement earlier from current
+face certificates; focused native topology, canonical collar, two-request and
+public binding checks and six affected scoped sanitizer controls pass. Native31's
+actual-game result does not satisfy complete coverage or travel acceptance.
+No contour, authority, collision or resource criterion is
+relaxed. See [the precise mechanism](devdocs/Validation/VisualTransitionPreflight.md).
+
+The retained playable package still uses volumetric distant extraction. The typed
+direct heightfield source and complete mixed heightfield/volume publication now
+pass procedural/baked native admission, exact interfaces, paint/durable replay,
+reuse and lifecycle controls. Focused scoped sanitizer checks pass as well;
+the instrumented source test needed a separately retained test-only wait
+correction. The development game source selects HybridExterior, while preserved
+installed launchers remain unchanged. This does not establish whole-game success:
+Native32 Hybrid256 prepares resources but never publishes a complete mixed cover
+in the bounded two-pose acceptance. Its worst107.409ms CPU step includes100.362ms
+Terrain polling. Repeated exact-currentness evaluation inside Poll is under
+correction. The matched Volume256/512/1024 controls also retain missed coverage
+deadlines; at1024m native scenery draw-closure assembly causes a separate37ms
+spike. No capacity denial was reported in these cases. Numerical budget increases
+cannot substitute for correcting these measured computation/convergence defects.
+No general near-height authority switch is implemented.
+The first direct-top mesh is faster on15eligible recorded tiles but nearly
+doubles their geometry, so it is not adopted. Compiler-header optimization also
+preserves exact samples but shows no gain and remains unadopted.
+
+Earlier frozen root runtime closures retained an old DefaultLocomotion script
+despite current nested distributions. Native30 corrects all three copies and
+pins their hashes. Earlier observations remain scoped to their actual closure;
+they do not qualify the corrected shipped root script. The1440p compatibility
+capture rejection is a separate test-infrastructure limitation; physical
+foreground, temporal AA and long irregular/moving-support motion remain manual.
 
 ## Continuous Terrain material reconstruction candidate (2026-12-01)
 
@@ -52,6 +550,54 @@ and fine previews may fill nonresident inner-radius gaps. Focused native tests
 pass, but actual512/1024m captures remain sparse. No complete distant-scenery claim.
 Further blend conversion CPU reduction is measured with higher observed memory;
 hitches remain. See [scoped results and concrete distant-source handoff](devdocs/Validation/GroundworkVisualFollowup.md).
+
+## AI2D navigation projection qualification (2026-12-05)
+
+AI2C's recurring game policy projected full records, body userdata and route paths.
+AI2D adds targeted current dependencies and a route summary without full Points or
+Character userdata. Eight native/authored/package controls and 109 same-binary/
+independent-factor cases pass. At R100k/A100/C100/Q100 continuous demand, median
+Step p95 falls 2079.2→1828.6 µs and total ready p95 248.8→214.3 ms with matched
+delivered work. C500 full/summary movement admissions vary; its timing changes do
+not establish equal-work improvement. See `devdocs/Validation/AI2DQualification.md`.
+General latency/capacity, a new Studio consumer, broader geometry, independent
+review and new sanitizer coverage remain unqualified.
+
+The prior AI1/AI2A/AI2B/AI2C evidence and adverse measurements retain their original
+identities. Existing subsystem ownership and budgets remain unchanged.
+
+## AI2C bounded route demand qualification (2026-12-05)
+
+AI2B's observed C500/Q100 native queue p95 of325.71ms motivated explicit bounded
+demand admission. AI2C adds replaceable game-owned priorities/deadlines/coalescing,
+dependency-gated retry and full demand-to-ready observations. Final seven native/
+authored/package controls and89 selected cases pass. The policy adds CPU and total
+latency over bare raw admission in these fixtures; smaller native queues do not
+establish an overall latency win. Tables/verdict are in `devdocs/Validation/AI2CQualification.md`.
+
+Corrections close queued-intent supersession, simultaneous geometry/intent masking,
+changed-geometry recovery locking, map-end completion deferral with unused visit
+budget, and idle worker retention past binding teardown with a pinned VM/owner.
+Actual delayed worker/completion and retained-owner worker-count2→0 controls pass.
+
+Source Terrain, general walkability, crowds, hard real-time behavior and the
+existing-owner Studio consumer remain separate unqualified boundaries. No new
+Explorer, Properties or native controller is introduced to close those gaps.
+
+## AI2B resident navigation boundary (2026-12-05)
+
+The authored save/reopen and compiled-package controls exposed actor removal
+notifications arriving after Parent detachment. AI2B now retains bounded exact
+actor membership so ordinary body retirement does not invalidate other routes;
+separate static membership preserves invalidation on static-to-actor reparenting.
+Focused regressions and both repeated settlement executions pass. This closes that
+demonstrated defect within the new resident navigation slice.
+
+Navigation remains limited to one finite flat grid/capsule profile per population,
+fully resident unrotated anchored Box Parts and conservative four-neighbor travel.
+Terrain/source residency, crowds, slopes, general walkability, runtime Studio
+consumers and hard real-time service remain unqualified. See
+`devdocs/Validation/AI2BQualification.md` for measured costs and precise limits.
 
 ## Groundwork stabilization limits (2026-11-30)
 
@@ -422,6 +968,34 @@ baseline uses a noncolliding coincident weld assembly and verifies its actual
 behavior. Use `JointConstraint` with explicit Attachment frames for new authored
 mechanisms. Correcting legacy Weld requires a separate compatibility decision,
 offset-preservation fixtures and persistence/lifecycle qualification.
+
+## KI-PHY-002: Native break thresholds exclude axial servo spring load
+
+- Status: Verified pinned-backend measurement limitation.
+- Area: Box3D `joint.c::b3GetJointReaction`, native JointConstraint threshold events.
+
+The pinned backend omits `springImpulse` from a slider's axial reaction force
+and a hinge's axial reaction torque. BreakForce/BreakTorque use those native
+reported reactions, so they are not total position-servo overload fuses. A
+spring-only regression records motion without threshold events; ordinary loaded
+distance, weld and motor/support breakage remain separate mandatory fixtures.
+No vendor solver or reaction correction is claimed. See
+[the constraint contract](devdocs/CurrentArchitecture/PhysicsFoundationConstraints.md).
+
+## KI-PHY-003: Advanced physical workloads retain explicit qualification limits
+
+The mechanical foundation adds native servo tuning, reaction-threshold breakage,
+rigid cloth targets, area-based wind and Box buoyancy. Dedicated ropes,
+self-collision, tearing, two-way soft/rigid feedback, arbitrary-shape displaced
+volume, fluid sleep optimization, dedicated Studio force/limit visualization and
+real networked vehicle driving remain outside the implemented/qualified scope.
+The eight-cell fluid path admits 128 boxes/1,024 samples per step; rotated and
+shoreline displacement remain approximate. The existing SDL Cylinder render
+provider still selects Block geometry despite corrected native cylinder collision.
+Simulated structural/pose transport does not establish physical GNS, prediction,
+internet latency or cross-platform vehicle behavior. See
+[the source-backed inventory](devdocs/CurrentArchitecture/AdvancedPhysicsMechanicalFoundation.md)
+and the campaign's exact-source validation receipt for what was actually run.
 
 ## KI-3M-001: Packaged mesh coarse bounds need conservative geometry metadata
 
@@ -2745,6 +3319,20 @@ gates. Foundation 3M remains blocked.
 - Keep planned features in the roadmap and security findings in their security
   workflow rather than duplicating them here.
 
+## Compute persistent-heap pacing qualification (2026-12-02)
+
+The actual large-world Journey03 exhausted its 64 MiB Compute VM quota after
+about 1.37 km of flight. Its retained trace was truncated before the warning;
+the exact failing input sequence is unavailable. A reconstructed 2,699-request
+address corpus reproduced quota exhaustion at request 1120 with the stock GC
+goal. Native-owned paced GC completed that corpus exactly without a quota
+increase in an isolated measurement arm. The production implementation and
+long-lived heap regression pass affected native Compute controls, exact
+597-request numerical replay and a scoped Compute ASan refresh. Actual gameplay
+recovery remains open. Do not treat the
+isolated replay as closure of the failed gameplay journey. See
+[Compute runtime](devdocs/CurrentArchitecture/ComputeRuntime.md).
+
 ## Application profile maturity candidate (2026-11-28)
 
 The isolated creator-maturity candidate adds bounded application preferences and
@@ -2763,3 +3351,67 @@ Spatial pooled ReliableService remains rejected. Separately installed packages,
 the current world-candidate codecs, physical non-loopback traffic and internet
 deployment remain independent qualification gates. See the
 [authenticated spatial architecture](devdocs/CurrentArchitecture/AuthenticatedSpatialSessions.md).
+
+## Rendering Foundation 6 candidate limitations
+
+### Visual Maturity continuation (2026-12-03)
+
+The isolated five-place continuation preserves the original 601 native images.
+It adds bounded alpha-coverage mip prefixes and optional world-projected surface
+variation, corrects nonuniform Terrain texture derivatives, and improves
+screen-contact gap coverage. Native fixture/regression passes do not establish
+universal visual maturity. Thin foliage cards/subpixel geometry still alias;
+whole-atlas coverage does not guarantee every UV island. Contact edges remain
+  scalloped or thick. The small wedge-face patch has a valid neighboring-box
+  caster; the earlier description of it as false was unsupported. No
+history, motion-vector contract or temporal AA is introduced.
+
+The subsequent shader-only Native09 refinement removes the large Gallery comb
+and reviewed grazing-strip hatching, preserves the real neighboring shadow,
+modestly smooths foliage and reduces aligned High-mode rock striation. Fine
+foliage aliasing, one-to-two-pixel shadow fringes and simple geometry remain.
+Contact quality adds measured work, particularly at Ultra. See
+[refinement qualification](devdocs/Validation/RenderingFoundation6Refinement.md)
+for matched native evidence, strict false-floor controls and physical scope.
+
+The offline scene-radiance producer reuses existing probes. Its room trial
+improves selected ceiling bounce but retains strong shadows, single-point
+visibility and manual source/preset validity. It provides no dynamic GI, diffuse
+grid, automatic bake dependency tracking or general leakage prevention. Invalid
+below-Terrain Woodland captures are rejected rather than used as evidence.
+Optional surface variation can soften contrast/double motifs, doubles eligible
+map samples, and defaults Off. Imported MeshPart hard material ranges and simple
+rock geometry remain asset/authoring limits, without a Terrain-infrastructure
+diagnosis. See the indirect-lighting and surface-variation current architecture
+documents and the final Visual Maturity evidence manifest for exact scope.
+
+Actual Architecture motion exposed a one-frame loss of room probe lighting.
+A fixed-camera consumer-pause control and native two-ready-probe fixture reproduce
+it: full texture resync changed the global residency generation, leaving only
+one probe eligible on the first preparation draw. Exact full-set byte-proven
+texture reuse corrects that reproduced mechanism without raising the one-source
+preprocessing budget or changing source/volume identities. Missing witnesses or
+genuinely changed source data retain normal recreation and preparation latency;
+seamless arbitrary scene/source replacement is not promised. The failed Native05
+route/control and corrected Native06 evidence remain separately retained.
+
+The isolated Foundation 6 candidate extends frozen Terrain integration source
+`9139dec79`; it does not close that campaign's Terrain coverage or exploration
+acceptance gaps. See [composition and evidence scope](devdocs/CurrentArchitecture/RenderingFoundation6.md).
+GUI ViewportFrame continues its opaque SDR path and does not run bloom, grading
+or automatic exposure. Screen AO/contact visibility cannot recover offscreen
+occluders and needs application-specific foliage/thin-geometry motion review.
+Atmospheric sky is a bounded single-scatter LUT; geometry aerial perspective is
+analytic, without atmosphere-derived IBL or genuine shadowed volumetric lighting.
+The pinned SDL public API exposes no isolated GPU timestamps. These limits must
+remain visible alongside measured candidate qualification, not be described as
+released universal behavior.
+
+Final native/physical qualification and 58-case measurement are recorded in
+[the candidate receipt](devdocs/Validation/RenderingFoundation6Qualification.md).
+Disabled optional targets/passes are zero, but pooled median frame latency still
+exceeds the frozen renderer by 0.026 ms at 720p and 0.014 ms at 1080p in the small
+outdoor fixture. Do not advertise zero disabled overhead. Editor captures use
+AA Off; runtime FXAA is measured separately. The Landscape retains foliage
+aliasing, visible texture repetition and shadow-pattern observations. Imported
+MeshPart material boundaries are not a native Terrain blending diagnosis.

@@ -4,10 +4,13 @@
 #include "render/sdl/SDLPipelineBuilder.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
+#include "render/sdl/SDLAtmosphere.hpp"
+#include "render/sdl/SDLIblDeviceCapture.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <array>
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <memory>
@@ -26,10 +29,13 @@ namespace gargantuan {
 			glm::vec4 LinearFaceFlags1;
 			glm::vec4 FogColorEnabled;
 			glm::vec4 FogHorizon;
+			glm::vec4 AtmosphereSunDirection;
+			glm::vec4 AtmosphereSunRadiance;
+			glm::vec4 AtmosphereParameters;
 		};
 
 		SkyPass(SDL_GPUDevice *Gpu, SDL_GPUTextureFormat SwapchainFormat, SDLRendererMetrics *Metrics)
-			: ImageBasedLighting(Gpu), ReflectionProbes(Gpu) {
+			: ImageBasedLighting(Gpu), ReflectionProbes(Gpu), Atmosphere(Gpu) {
 			try {
 				Shader.VertexFilepath = GetSDLShaderPath("sky.vert");
 				Shader.VertexUniformBufferCount = 1;
@@ -65,6 +71,7 @@ namespace gargantuan {
 		}
 
 		void Destroy(SDL_GPUDevice *Gpu) override {
+			Atmosphere.Destroy();
 			ReflectionProbes.Destroy();
 			ImageBasedLighting.Destroy();
 			if (Sampler) SDL_ReleaseGPUSampler(Gpu, Sampler);
@@ -86,8 +93,12 @@ namespace gargantuan {
 			} else {
 				Bindings.fill({Context.TextureResources->GetWhiteTexture(), Sampler});
 			}
+			const auto AtmosphereBinding = Atmosphere.Prepare(Context);
+			if (AtmosphereBinding.texture) Bindings[0] = AtmosphereBinding;
 			const auto Before = Context.Metrics ? Context.Metrics->IblBuilds : 0;
-			Context.EnvironmentLighting = ImageBasedLighting.Prepare(Environment.Sky, *Context.TextureResources, Context.Metrics);
+			Context.EnvironmentLighting = ImageBasedLighting.Prepare(
+				Context.EffectsQuality.Reflections ? Environment.Sky : std::nullopt,
+				*Context.TextureResources, Context.Metrics);
 			const bool GlobalBuilt = Context.Metrics && Context.Metrics->IblBuilds != Before;
 			Context.ReflectionProbes = ReflectionProbes.Prepare(Context, !GlobalBuilt && ImageBasedLighting.PollPreparation());
 			if (Context.ReflectionProbes.BrdfLut.texture)
@@ -127,6 +138,11 @@ namespace gargantuan {
 				.LinearFaceFlags1 = glm::vec4(LinearFaceFlags[4], LinearFaceFlags[5], 0.0f, 0.0f),
 				.FogColorEnabled = glm::vec4(Environment.Fog.Color, Environment.Fog.Enabled && Environment.Fog.SkyEnabled ? 1.0f : 0.0f),
 				.FogHorizon = glm::vec4(std::sin(glm::radians(Environment.Fog.HorizonAngle)), 0.0f, 0.0f, 0.0f),
+				.AtmosphereSunDirection = glm::vec4(Environment.SunDirection, AtmosphereBinding.texture ? 1.0f : 0.0f),
+				.AtmosphereSunRadiance = glm::vec4(Environment.SunColor *
+					(Environment.SunIntensity / std::max(Environment.SunDirection.y, 0.01f)), 0.0f),
+				.AtmosphereParameters = glm::vec4(Environment.Atmosphere.Density, Environment.Atmosphere.Rayleigh,
+					Environment.Atmosphere.Mie, Environment.Atmosphere.Anisotropy),
 			};
 			SDL_PushGPUVertexUniformData(Context.Commands, 0, &SkyUniforms, sizeof(SkyUniforms));
 			SDL_PushGPUFragmentUniformData(Context.Commands, 0, &SkyUniforms, sizeof(SkyUniforms));
@@ -141,10 +157,15 @@ namespace gargantuan {
 	  private:
 		SDLImageBasedLighting ImageBasedLighting;
 		SDLReflectionProbes ReflectionProbes;
+		SDLAtmosphere Atmosphere;
 		SDL_GPUSampler *Sampler = nullptr;
 	  public:
-		void OnFrameSubmitted() override { ReflectionProbes.OnFrameSubmitted(); }
-		void OnFrameAborted() override { ReflectionProbes.OnFrameAborted(); }
+		void OnFrameSubmitted() override { ReflectionProbes.OnFrameSubmitted(); Atmosphere.OnFrameSubmitted(); }
+		void OnFrameAborted() override { ReflectionProbes.OnFrameAborted(); Atmosphere.OnFrameAborted(); }
+		void CollectIblDeviceCapture(SDLIblDeviceCapture &Capture, SDL_GPUCommandBuffer *Commands) const override {
+			ImageBasedLighting.CollectIblDeviceCapture(Capture, Commands, "Global");
+			ReflectionProbes.CollectIblDeviceCapture(Capture, Commands);
+		}
 	};
 
 	std::unique_ptr<SDLRenderPass> CreateSkyPass(

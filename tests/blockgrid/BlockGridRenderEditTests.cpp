@@ -10,8 +10,10 @@
 #include "gargantuan/runtime/MutationGateway.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "render/BlockGridFaceMaterial.hpp"
+#include "render/LogicalDrawOrder.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 
@@ -43,13 +45,17 @@ namespace gargantuan {
 			if(Changed){Publisher.PublishedLogicalTiles=std::move(Next);Publisher.PublishedLogicalDescriptors=std::move(Descriptors);Publisher.PublishedLogicalReuse=std::move(Reuse);}
 			if(Packet.BlockGridDraws)Publisher.LastBlockGridDraws=Packet.BlockGridDraws;return Changed;
 		}
-		static const void *Instances(const RenderPublisher &Publisher){return Publisher.PublishedLogicalTiles.empty()?nullptr:Publisher.PublishedLogicalTiles.begin()->second.Instances.data();}
-		static std::size_t InstanceCapacity(const RenderPublisher &Publisher){std::size_t Count{};for(const auto &[Key,T]:Publisher.PublishedLogicalTiles)Count+=T.Instances.capacity();return Count;}
+		static const void *Instances(const RenderPublisher &Publisher){return Publisher.PublishedLogicalTiles.empty()?nullptr:Publisher.PublishedLogicalTiles.begin()->second.GetInstances().data();}
+		static std::size_t InstanceCapacity(const RenderPublisher &Publisher){std::size_t Count{};for(const auto &[Key,T]:Publisher.PublishedLogicalTiles)if(T.Instances)Count+=T.Instances->capacity();return Count;}
+		static std::weak_ptr<const RenderTerrainDraws> InstanceOwner(const RenderPublisher &Publisher){return Publisher.PublishedLogicalTiles.empty()?std::weak_ptr<const RenderTerrainDraws>{}:std::weak_ptr<const RenderTerrainDraws>(Publisher.PublishedLogicalTiles.begin()->second.Instances);}
+		static bool DescriptorsCoverInstances(const RenderPublisher &Publisher){for(const auto &[Key,T]:Publisher.PublishedLogicalTiles)for(const auto &I:T.GetInstances())if(!I.Mesh||!T.DescriptorMeshes.contains(*I.Mesh))return false;return true;}
 		static bool Complete(const RenderPublisher &Publisher){return Publisher.PublishedLogicalReuse&&Publisher.PublishedLogicalReuse->Complete;}
 		static bool Retrying(const RenderPublisher &Publisher){return Publisher.PublishedLogicalReuse&&Publisher.PublishedLogicalReuse->RetryWithoutChange;}
 		static std::size_t EmptyProofs(const RenderPublisher&Publisher){return std::ranges::count_if(Publisher.PublishedLogicalDescriptors,[](const auto&V){return V.second.Empty;});}
 		static std::size_t ProofBytes(const RenderPublisher&Publisher){std::size_t N{};for(const auto&[K,D]:Publisher.PublishedLogicalDescriptors)if(D.Empty)N+=D.Bytes;return N;}
 		static bool CapacityDenied(std::span<const RenderExtractionDiagnostic> Denials,ObjectId Owner){return RenderPublisher::HasLogicalCapacityDenial(Denials,Owner);}
+		static auto Draws(const RenderPublisher&Publisher){return Publisher.LastBlockGridDraws;}
+		static std::size_t RequiredPublicationBudget(const RenderPublisher&Publisher){return Publisher.PublishedLogicalReuse?Publisher.PublishedLogicalReuse->RequiredPublicationBudget:0;}
 	};
 }
 
@@ -154,6 +160,44 @@ namespace {
 		Require(Joined->MeshCreates.size() == 1 && Joined->MeshVertexUpdates.empty(),"new shared faces need a topology rebuild");
 		Game->Destroy();
 	}
+	void LogicalAggregateCapacity(){
+		constexpr std::size_t MiB=1024u*1024u;
+		auto Game=std::make_shared<DataModel>();auto Space=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		WorldVisualPolicy Policy;Policy.Enabled=true;Policy.BlockGridLod=true;Policy.ResidentGeometryBudget=224*MiB;
+		Policy.TerrainResidentGeometryBudget=160*MiB;Policy.PreparedGeometryBudget=32*MiB;Policy.TerrainPreparedGeometryBudget=16*MiB;
+		WorldRootTestAccess::Visuals(*Space,Policy);
+		auto Grid=std::make_shared<BlockGrid>();Grid->SetCanCollide(false);Grid->SetCanQuery(false);Grid->SetParent(Space);
+		auto Source=std::make_shared<blockgrid::VisualSource>(blockgrid::VisualSourceConfiguration{"Procedural","aggregate-capacity","871904",""});
+		VisualTilePlan Plan;Plan.Roots=Plan.Leaves={{0,0,0,2},{1,0,0,2},{2,0,0,2},{3,0,0,2}};
+		const auto Now=blockgrid::VisualSource::Clock::now();Source->SetDemand(&Plan,1,Now);const SpatialResidencyAudience Issuer{Grid->GetObjectId(),1};
+		// Source recipe preparation has its own8MiB /384 piece bound (21845),
+		// independent of the renderer's65536 Boolean bound. Four18432-part
+		// recipes preserve the same exact73728 aggregate display acceptance.
+		for(unsigned Tile=0;Tile<4;++Tile)for(std::size_t Start=0;Start<18432;Start+=4096){
+			const auto R=Source->Take(Issuer,Now);Require(bool(R),"aggregate bounded-tile request missing");
+			auto Result=std::make_shared<blockgrid::VisualSourceResult>();Result->Token=R->Token;Result->More=Start+4096<18432;
+			const auto Min=glm::vec3(R->Key.Minimum(1));
+			for(auto I=Start;I<std::min(Start+4096,std::size_t(18432));++I){const glm::vec3 P=Min+glm::vec3(float(I%32)*2+1,float(I/(32*32))*2+1,float((I/32)%32)*2+1);
+				Result->Features.push_back({P,P+glm::vec3(1),{blockgrid::Stone,0}});}
+			Require(Source->Complete(Result,Issuer,Grid->GetField(),Now).empty(),"aggregate bounded-tile source admission failed");
+		}
+		const auto SourceInfo=Source->GetInfo();
+		std::cout<<"[BlockGrid:LogicalAggregateSource] Ready="<<SourceInfo.Ready<<" Failed="<<SourceInfo.Failed
+			<<" Features="<<SourceInfo.DisplayFeatures<<" LastFailure="<<SourceInfo.LastFailure<<'\n';
+		Require(SourceInfo.Ready==4&&SourceInfo.Failed==0&&SourceInfo.DisplayFeatures==73728,
+			"aggregate source preparation was not ready before renderer-count acceptance");
+		LogicalVisualPublicationTestAccess::Bind(*Grid,Source,*Space);RenderPublisher Publisher;std::shared_ptr<const RenderTerrainDraws> Draws;
+		for(unsigned I=0;I<4;++I){RenderPublication Packet;(void)LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Packet);
+			if(Packet.BlockGridDraws)Draws=Packet.BlockGridDraws;if(LogicalVisualPublicationTestAccess::Complete(Publisher))break;}
+		Require(LogicalVisualPublicationTestAccess::Complete(Publisher)&&Draws&&Draws->size()==73728&&
+			LogicalVisualPublicationTestAccess::DescriptorsCoverInstances(Publisher),"aggregate logical capacity did not admit four independently bounded tiles");
+		Require(Policy.GetBlockGridResidentGeometryBudget()==64*MiB&&MaximumRenderLogicalBlockGridTileParts==65536,
+			"aggregate fixture borrowed Terrain budget or raised per-tile Boolean work");
+		std::cout<<"[BlockGrid:LogicalAggregateCapacity] Tiles=4 PartsPerTile=18432 Instances="<<Draws->size()
+			<<" InstanceValueBytes="<<sizeof(RenderObjectCreate)<<" DrawValues="<<Draws->size()*sizeof(RenderObjectCreate)
+			<<" ResidentLimit="<<Policy.GetBlockGridResidentGeometryBudget()<<" TintFixtureOnly=1\n";
+		Game->Destroy();
+	}
 	void LogicalReuse() {
 		auto Game=std::make_shared<DataModel>();auto Space=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
 		WorldVisualPolicy Policy;Policy.Enabled=true;Policy.BlockGridLod=true;WorldRootTestAccess::Visuals(*Space,Policy);
@@ -178,10 +222,17 @@ namespace {
 		Require(Warm.LogicalBlockGridCoverage&&Warm.LogicalBlockGridCoverage->Required==2&&Warm.LogicalBlockGridCoverage->Held==2&&Warm.LogicalBlockGridCoverage->Incomplete==0,"certified empty root was missing from actual held renderer coverage");
 		Require(LogicalVisualPublicationTestAccess::Complete(Publisher),"prepared logical closure was not reusable");
 		Require(LogicalVisualPublicationTestAccess::InstanceCapacity(Publisher)==20480,"known cube closure retained avoidable geometric capacity padding");
+		const auto *InitialInstances=LogicalVisualPublicationTestAccess::Instances(Publisher);
+		const auto InitialInstanceOwner=LogicalVisualPublicationTestAccess::InstanceOwner(Publisher);
+		Require(LogicalVisualPublicationTestAccess::DescriptorsCoverInstances(Publisher),"immutable descriptor witness omitted an instance mesh");
 		Plan.Roots.push_back({2,0,0,2});Plan.Leaves=Plan.Roots;Source->SetDemand(&Plan,1,blockgrid::VisualSource::Clock::now());RenderPublication SourcePending;
 		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,SourcePending)&&SourcePending.LogicalBlockGridCoverage&&SourcePending.LogicalBlockGridCoverage->Required==3&&SourcePending.LogicalBlockGridCoverage->Held==2&&SourcePending.LogicalBlockGridCoverage->Incomplete==1&&SourcePending.LogicalBlockGridCoverage->CapacityBlocked==0,"renderer coverage mistook pending source demand for held or capacity-blocked geometry");
+		Require(!SourcePending.BlockGridDraws&&LogicalVisualPublicationTestAccess::Instances(Publisher)==InitialInstances&&!InitialInstanceOwner.expired(),
+			"unrelated pending source demand copied or rebound the retained20480-instance array");
 		Plan.Roots.pop_back();Plan.Leaves=Plan.Roots;Source->SetDemand(&Plan,1,blockgrid::VisualSource::Clock::now());RenderPublication DemandRetire;
 		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,DemandRetire)&&DemandRetire.LogicalBlockGridCoverage->Required==2&&DemandRetire.LogicalBlockGridCoverage->Held==2,"source-demand retirement did not update copied coverage");
+		Require(!DemandRetire.BlockGridDraws&&LogicalVisualPublicationTestAccess::Instances(Publisher)==InitialInstances,
+			"unrelated demand retirement copied the immutable selected array");
 		const auto *Instances=LogicalVisualPublicationTestAccess::Instances(Publisher);
 		for(unsigned I=0;I<100;++I){RenderPublication Quiet;
 			Require(!LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Quiet)&&!Quiet.BlockGridDraws&&Quiet.MeshCreates.empty()&&Quiet.MeshRemoves.empty()&&LogicalVisualPublicationTestAccess::Instances(Publisher)==Instances,
@@ -200,6 +251,8 @@ namespace {
 		auto Resident=std::make_shared<BlockGrid>();Resident->SetCanCollide(false);Resident->SetCanQuery(false);Resident->SetParent(Space);
 		LogicalVisualPublicationTestAccess::Resident(*Grid,Resident);RenderPublication Clipped;
 		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Clipped)&&Clipped.BlockGridDraws&&Clipped.BlockGridDraws->size()==20416,"new exact resident bounds failed to invalidate logical reuse");
+		Require(InitialInstanceOwner.expired()&&Warm.BlockGridDraws->size()==20480&&LogicalVisualPublicationTestAccess::DescriptorsCoverInstances(Publisher),
+			"replacement retained retired private backing or invalidated a prior immutable publication");
 		Resident->Destroy();RenderPublication Unclipped;
 		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Unclipped)&&Unclipped.BlockGridDraws&&Unclipped.BlockGridDraws->size()==20480,"retired exact owner left cached suppression");
 		Policy.DetailedDistance=64;WorldRootTestAccess::Visuals(*Space,Policy);RenderPublication PolicyChange;
@@ -232,7 +285,202 @@ namespace {
 		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,StaleMembership)&&!StaleMembership.BlockGridDraws,"reassigned source bypassed native membership context");
 		LogicalVisualPublicationTestAccess::Bind(*Grid,Source,*Space);RenderPublication Rebind;
 		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Rebind)&&Rebind.BlockGridDraws&&Rebind.BlockGridDraws->size()==1,"valid rebind failed to leave the stale membership cache");
+		const auto PreviousX=Rebind.BlockGridDraws->front().Item.ModelMatrix[3].x;
+		auto Pose=Grid->GetCFrame();Pose.Position.x+=8;Grid->SetCFrame(Pose);RenderPublication StalePose;
+		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,StalePose)&&StalePose.BlockGridDraws&&StalePose.BlockGridDraws->empty(),"changed grid pose reused stale logical draw ownership");
+		LogicalVisualPublicationTestAccess::Bind(*Grid,Source,*Space);RenderPublication Moved;
+		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Moved)&&Moved.BlockGridDraws&&Moved.BlockGridDraws->size()==1&&Moved.BlockGridDraws->front().Item.ModelMatrix[3].x==PreviousX+8,
+			"fresh grid pose did not rebind logical transforms");
+		Require(Rebind.BlockGridDraws->front().Item.ModelMatrix[3].x==PreviousX,"grid pose change mutated an older publication");
+		const auto PreviousSize=Grid->GetCellSize(),NextSize=PreviousSize==2.f?1.f:2.f;
+		Grid->SetCellSize(NextSize);RenderPublication StaleSize;
+		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,StaleSize)&&StaleSize.BlockGridDraws&&StaleSize.BlockGridDraws->empty(),"changed cell size retained stale logical draw ownership");
+		// The trusted Bind fixture does not perform the native demand updater's
+		// context invalidation. Observe stale-owner withdrawal before rebinding,
+		// exactly as the pose control above, so prepared old transforms cannot
+		// be mistaken for freshly admitted source-context content.
+		LogicalVisualPublicationTestAccess::Bind(*Grid,Source,*Space);RenderPublication Resized;
+		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Resized)&&Resized.BlockGridDraws&&Resized.BlockGridDraws->size()==1&&
+			glm::vec3(Resized.BlockGridDraws->front().Item.ModelMatrix[0])==glm::vec3(Moved.BlockGridDraws->front().Item.ModelMatrix[0])*(NextSize/PreviousSize),"cell size change reused stale logical transform");
+		Grid->SetVisible(false);RenderPublication Hidden;
+		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Hidden)&&Hidden.BlockGridDraws&&Hidden.BlockGridDraws->empty(),"hidden grid retained shared logical draw closure");
+		Grid->SetVisible(true);LogicalVisualPublicationTestAccess::Bind(*Grid,Source,*Space);RenderPublication Shown;
+		Require(LogicalVisualPublicationTestAccess::Prepare(Publisher,*Space,Shown)&&Shown.BlockGridDraws&&Shown.BlockGridDraws->size()==1,"visible grid failed to rebind current logical closure");
 		Game->Destroy();std::cout<<"[BlockGrid:RenderReuse] stable20480-instance closure, ordinary deltas, resync, policy, budgets, edits and retirement passed\n";
+	}
+	void LogicalRunOrdering() {
+		for (unsigned Pattern = 0; Pattern < 5; ++Pattern) {
+			RenderTerrainDraws Values(257);
+			for (std::size_t I = 0; I < Values.size(); ++I) {
+				auto &V = Values[I]; const auto Id = Pattern == 0 ? I : Pattern == 1 ? 256 - I : (I * 113) % 257;
+				V.Mesh = RenderMeshIdentity{Id + 1, 1, RenderMeshDomain::BlockGrid};
+				V.LogicalInstance = Pattern == 3 && I % 3 == 0 ? 0 : Id + 1;
+				if (Pattern == 4) V.LogicalInstance = 0;
+			}
+			std::vector<const RenderObjectCreate *> Order; for (const auto &V : Values) Order.push_back(&V);
+			RenderTerrainDraws Expected = Values, Actual; Actual.reserve(Values.size());
+			std::vector<LogicalDrawOrder::Run> Runs(Values.size());
+			std::ranges::sort(Expected, LogicalDrawOrder::Before);
+			LogicalDrawOrder::Copy(Order, Runs, Actual);
+			Require(std::ranges::equal(Expected, Actual, [](const auto &A, const auto &B) { return A.Mesh == B.Mesh && A.LogicalInstance == B.LogicalInstance; }),
+				"natural-run merge differs from publication reference ordering");
+		}
+		RenderTerrainDraws Values(65536); std::vector<const RenderObjectCreate *> Order; Order.reserve(Values.size());
+		for (std::size_t Tile = 0; Tile < 128; ++Tile) for (std::size_t I = 0; I < 512; ++I) {
+			auto &V = Values[Tile * 512 + I]; V.LogicalInstance = ((Tile * 37) % 128) * 512 + I + 1; Order.push_back(&V);
+		}
+		std::vector<LogicalDrawOrder::Run> Runs(128); RenderTerrainDraws Actual; Actual.reserve(Values.size());
+		std::vector<const RenderObjectCreate *> Reference; Reference.reserve(Values.size());
+		using Clock = std::chrono::steady_clock; double ReferenceMs{}, MergeMs{};
+		for (unsigned Repeat = 0; Repeat < 12; ++Repeat) {
+			Actual.clear(); const auto Start = Clock::now(); Reference = Order;
+			std::ranges::sort(Reference, [](auto A, auto B) { return LogicalDrawOrder::Before(*A, *B); });
+			for (auto V : Reference) Actual.push_back(*V);
+			ReferenceMs += std::chrono::duration<double, std::milli>(Clock::now() - Start).count();
+			Actual.clear(); const auto MergeStart = Clock::now(); LogicalDrawOrder::Copy(Order, Runs, Actual);
+			MergeMs += std::chrono::duration<double, std::milli>(Clock::now() - MergeStart).count();
+			Require(Actual.size() == Reference.size() && std::ranges::equal(Actual, Reference, [](const auto &A, auto B) { return A.LogicalInstance == B->LogicalInstance; }),
+				"large bounded run merge lost or reordered a logical binding");
+		}
+		RenderTerrainDraws Empty; LogicalDrawOrder::Copy({}, {}, Empty);
+		std::cout << "[BlockGrid:DrawOrder] 65536 bindings,12 repetitions reference_ms=" << ReferenceMs << " merge_ms=" << MergeMs << '\n';
+	}
+	void LogicalClosureOrdering() {
+		auto Game = std::make_shared<DataModel>();
+		auto Space = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		WorldVisualPolicy Policy;
+		Policy.Enabled = true;
+		Policy.BlockGridLod = true;
+		WorldRootTestAccess::Visuals(*Space, Policy);
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetCanCollide(false);
+		Grid->SetCanQuery(false);
+		Grid->SetParent(Space);
+		auto Source = std::make_shared<blockgrid::VisualSource>(
+			blockgrid::VisualSourceConfiguration{"Procedural", "closure-order", "seed", "fixture"}
+		);
+		VisualTilePlan Plan;
+		Plan.Roots = Plan.Leaves = {{0, 0, 0, 0}};
+		const SpatialResidencyAudience Issuer{Grid->GetObjectId(), 1};
+		const auto Fill = [&](unsigned Count) {
+			const auto Now = blockgrid::VisualSource::Clock::now();
+			Source->SetDemand(&Plan, 1, Now);
+			const auto R = Source->Take(Issuer, Now);
+			Require(bool(R), "ordered closure source request missing");
+			auto V = std::make_shared<blockgrid::VisualSourceResult>();
+			V->Token = R->Token;
+			for (unsigned I = 0; I < Count; ++I) {
+				const auto P = glm::vec3(R->Key.Minimum(1)) + glm::vec3(1 + 2 * I, 1, 1);
+				V->Features.push_back({P, P + glm::vec3(1), {blockgrid::Stone, 0}});
+			}
+			Require(Source->Complete(V, Issuer, Grid->GetField(), Now).empty(), "ordered closure source rejected");
+		};
+		Fill(3);
+		LogicalVisualPublicationTestAccess::Bind(*Grid, Source, *Space);
+		RenderPublisher Publisher;
+		for (unsigned I = 0; I < 8 && !LogicalVisualPublicationTestAccess::Complete(Publisher); ++I) {
+			RenderPublication P;
+			LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, P);
+		}
+		auto Initial = LogicalVisualPublicationTestAccess::Draws(Publisher);
+		Require(Initial && Initial->size() == 3, "ordered closure fixture did not prepare logical inputs");
+		auto Ranges = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+			std::vector<RenderPrimitiveMaterialState>{{0, 3, {}}}
+		);
+		std::weak_ptr<const std::vector<RenderPrimitiveMaterialState>> RangeLife = Ranges;
+		RenderObjectCreate High, Low;
+		High.Item.Object = Low.Item.Object = Grid->GetObjectId();
+		High.Mesh = RenderMeshIdentity{900002, 1, RenderMeshDomain::BlockGrid};
+		Low.Mesh = RenderMeshIdentity{900001, 1, RenderMeshDomain::BlockGrid};
+		High.Primitives = Low.Primitives = Ranges;
+		High.Visible = false;
+		High.Item.ModelMatrix[3].x = 17;
+		High.Item.InverseModelMatrix[3].x = -17;
+		RenderTerrainDraws Expected{High, Low};
+		Expected.insert(Expected.end(), Initial->begin(), Initial->end());
+		const auto Before = [](const auto &A, const auto &B) {
+			if (bool(A.LogicalInstance) != bool(B.LogicalInstance)) return !A.LogicalInstance;
+			return A.LogicalInstance ? A.LogicalInstance < B.LogicalInstance : *A.Mesh < *B.Mesh;
+		};
+		std::ranges::sort(Expected, Before);
+		const auto Same = [](const auto &A, const auto &B) {
+			return A.Item == B.Item && A.Mesh == B.Mesh && A.Material == B.Material && A.Visible == B.Visible &&
+				   A.Primitives == B.Primitives && A.GeometryVariants == B.GeometryVariants &&
+				   A.LogicalInstance == B.LogicalInstance;
+		};
+		RenderPublication Full;
+		Full.FullResync = true;
+		Full.BlockGridDraws = std::make_shared<const RenderTerrainDraws>(RenderTerrainDraws{High, Low});
+		Require(
+			LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, Full) && Full.BlockGridDraws &&
+				Full.MeshCreates.size() == 1 && std::ranges::equal(*Full.BlockGridDraws, Expected, Same) &&
+				Full.BlockGridDraws->capacity() == Full.BlockGridDraws->size(),
+			"reference ordering/full resync changed exact mixed draw values or retained growth slack"
+		);
+		auto Held = Full.BlockGridDraws;
+		RenderPublication Quiet;
+		Require(
+			!LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, Quiet) && !Quiet.BlockGridDraws,
+			"ordered complete closure failed stable reuse"
+		);
+		const auto Bytes = [](const auto &D) {
+			return sizeof(RenderObjectCreate) +
+				   (D.Primitives ? D.Primitives->size() * sizeof(RenderPrimitiveMaterialState) : 0);
+		};
+		std::size_t ExactBindings = Bytes(Initial->front());
+		for (const auto &D : *Held)
+			ExactBindings += Bytes(D);
+		Plan.Roots.push_back({1, 0, 0, 0});
+		Plan.Leaves = Plan.Roots;
+		Fill(1);
+		const auto Ready=Source->GetInfo();
+		Require(Ready.Ready==2&&Ready.Failed==0&&Ready.DisplayFeatures==4,"ordering fixture source recipes were not ready before publication-budget control");
+		RenderPublication ScratchDenied;
+		Require(
+			LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, ScratchDenied, ExactBindings) &&
+				!ScratchDenied.BlockGridDraws && LogicalVisualPublicationTestAccess::Draws(Publisher) == Held &&
+				!LogicalVisualPublicationTestAccess::Complete(Publisher),
+			"unfunded ordering scratch replaced or invalidated a valid owned closure"
+		);
+		Require(
+			LogicalVisualPublicationTestAccess::RequiredPublicationBudget(Publisher) ==
+				ExactBindings + 6 * sizeof(const RenderObjectCreate *) + 4 * sizeof(void *) + sizeof(LogicalDrawOrder::Run),
+			"temporary ordering allocation was not charged to the exact publication denial/retry bound"
+		);
+		RenderPublication StillDenied;
+		Require(
+			!LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, StillDenied, ExactBindings) &&
+				!StillDenied.Diagnostics.empty(),
+			"unchanged ordering denial rebuilt or hid its incomplete state"
+		);
+		for (unsigned I = 0; I < 8 && !LogicalVisualPublicationTestAccess::Complete(Publisher); ++I) {
+			RenderPublication P;
+			LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, P);
+		}
+		Require(
+			LogicalVisualPublicationTestAccess::Complete(Publisher) &&
+				LogicalVisualPublicationTestAccess::Draws(Publisher)->size() == 6 && Held->size() == 5,
+			"funded ordering retry lost new geometry or mutated an older mixed packet"
+		);
+		RenderPublication RemoveOrdinary;
+		RemoveOrdinary.BlockGridDraws = std::make_shared<const RenderTerrainDraws>();
+		LogicalVisualPublicationTestAccess::Prepare(Publisher, *Space, RemoveOrdinary);
+		Require(
+			RemoveOrdinary.BlockGridDraws && RemoveOrdinary.BlockGridDraws->size() == 4,
+			"ordinary removal changed logical selection"
+		);
+		Full.BlockGridDraws.reset();
+		Expected.clear();
+		High.Primitives.reset();
+		Low.Primitives.reset();
+		Ranges.reset();
+		Require(
+			!RangeLife.expired() && Held->front().Primitives,
+			"older packet lost its immutable material pin after reference scratch was freed"
+		);
+		Held.reset();
+		Require(RangeLife.expired(), "operation-local ordering references retained an obsolete material owner");
+		Game->Destroy();
 	}
 	void RegionalVisualEdit(){
 		auto Game=std::make_shared<DataModel>();auto Space=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
@@ -410,6 +658,6 @@ namespace {
 }
 
 int main() {
-	try { Run(); LogicalReuse(); RegionalVisualEdit(); RefinedRegionalVisualEdit(); LogicalRotationContinuity(); LogicalApproachContinuity(); LogicalPrefetchReuse(); AuthoredExactVisual(); EmptyDescriptorProgress(); return 0; }
+	try { Run(); LogicalReuse(); LogicalRunOrdering(); LogicalClosureOrdering(); LogicalAggregateCapacity(); RegionalVisualEdit(); RefinedRegionalVisualEdit(); LogicalRotationContinuity(); LogicalApproachContinuity(); LogicalPrefetchReuse(); AuthoredExactVisual(); EmptyDescriptorProgress(); return 0; }
 	catch (const std::exception &Error) { std::cerr << "[BlockGrid:RenderTest] " << Error.what() << '\n'; return 1; }
 }

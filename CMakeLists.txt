@@ -93,6 +93,10 @@ set(GARGANTUAN_RUNTIME_LUAU_MODULES
 	"DefaultPlayerRuntime.luau"
 	"DefaultNetworkClientRuntime.luau"
 	"DefaultNetworkServerRuntime.luau"
+	"PopulationLocomotion.luau"
+	"PopulationEmbodimentPolicy.luau"
+	"PopulationNavigation.luau"
+	"PopulationNavigationDemand.luau"
 )
 foreach(GARGANTUAN_RUNTIME_LUAU_MODULE IN LISTS GARGANTUAN_RUNTIME_LUAU_MODULES)
 	configure_file(
@@ -233,7 +237,7 @@ if(FT_DISABLE_ZLIB)
 endif()
 add_subdirectory(vendor/sdl_ttf SYSTEM)
 
-# Shipped dependency diagnostics retain source-relative file names.
+# Shipped runtime diagnostics retain source-relative file names.
 function(GargantuanMapRuntimeSourcePaths Target)
 	if(MSVC)
 		target_compile_options(${Target} PRIVATE /experimental:deterministic)
@@ -246,6 +250,12 @@ function(GargantuanMapRuntimeSourcePaths Target)
 	endforeach()
 endfunction()
 GargantuanMapRuntimeSourcePaths(SDL3-shared)
+if(GargantuanSanitizerAliasDirectory)
+	# SDL's generated PCH embeds absolute header includes. Sanitizer metadata
+	# bypasses prefix mapping for these includes; use the existing relative
+	# source launcher directly for this traced dependency instead.
+	set_property(TARGET SDL3-shared PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
+endif()
 
 set(GARGANTUAN_GUI_RUNTIME_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/runtime")
 file(MAKE_DIRECTORY "${GARGANTUAN_GUI_RUNTIME_DIRECTORY}")
@@ -457,9 +467,11 @@ list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/network/Gam
 list(REMOVE_ITEM GARGANTUAN_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/platform/SteamCreatorPlatform.cpp")
 
 include(cmake/Manifold.cmake)
+include(cmake/Meshoptimizer.cmake)
 add_library(gargantuan_core OBJECT ${GARGANTUAN_SOURCES})
+GargantuanMapRuntimeSourcePaths(gargantuan_core)
 include(cmake/Steamworks.cmake)
-target_link_libraries(gargantuan_core PUBLIC GargantuanManifold)
+target_link_libraries(gargantuan_core PUBLIC GargantuanManifold GargantuanMeshoptimizer)
 find_package(OpenSSL 3.0...<4.0 QUIET COMPONENTS Crypto)
 set(GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION "${OpenSSL_VERSION}")
 if(NOT GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_VERSION)
@@ -561,6 +573,16 @@ target_link_libraries(gargantuan_server PRIVATE gargantuan_server_host gargantua
 add_executable(gargantuan_packager "tools/PackagerMain.cpp")
 set_target_properties(gargantuan_packager PROPERTIES OUTPUT_NAME "gargantuan-packager")
 target_link_libraries(gargantuan_packager PRIVATE gargantuan_core nlohmann_json ${CMAKE_DL_LIBS})
+add_executable(gargantuan_probe_baker "tools/ProbeBakerMain.cpp")
+set_target_properties(gargantuan_probe_baker PROPERTIES OUTPUT_NAME "gargantuan-probe-baker")
+target_link_libraries(gargantuan_probe_baker PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+add_dependencies(gargantuan_probe_baker gargantuan_shaders)
+if(WIN32)
+	add_custom_command(TARGET gargantuan_probe_baker POST_BUILD
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:SDL3::SDL3>" "$<TARGET_FILE_DIR:gargantuan_probe_baker>"
+		COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_BINARY_DIR}/runtime" "$<TARGET_FILE_DIR:gargantuan_probe_baker>/runtime"
+		VERBATIM)
+endif()
 
 # Shader generation and executable-local staging are separate dependencies.
 if(GARGANTUAN_HEADLESS_GEOMETRY_QUALIFICATION)
@@ -759,6 +781,8 @@ target_include_directories(gargantuan_core PUBLIC
 	"include"
 	"${CMAKE_CURRENT_BINARY_DIR}/generated"
 )
+target_include_directories(gargantuan_core PRIVATE "src/assets/third_party/bc7enc")
+target_compile_definitions(gargantuan_core PRIVATE GARGANTUAN_WITH_BC7_ENCODER=1)
 
 if(GARGANTUAN_WITH_FILAMENT)
 	set(FILAMENT_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/filament")
@@ -885,6 +909,63 @@ if(BUILD_TESTING)
 			"${CMAKE_CURRENT_SOURCE_DIR}/cmake/ClangSanitizerPaths.cmake" "${CMAKE_CXX_COMPILER}" "${CMAKE_GENERATOR}")
 		set_tests_properties(gargantuan_clang_sanitizer_paths PROPERTIES LABELS "build;sanitizer-safety" TIMEOUT 90)
 	endif()
+	foreach(PreparedTextureTest IN ITEMS Artifact Publisher Asset)
+		string(TOLOWER "${PreparedTextureTest}" PreparedTextureTestName)
+		add_executable(gargantuan_prepared_texture_${PreparedTextureTestName}_tests
+			"tests/PreparedTexture${PreparedTextureTest}Tests.cpp")
+		target_link_libraries(gargantuan_prepared_texture_${PreparedTextureTestName}_tests PRIVATE gargantuan_core nlohmann_json)
+		target_include_directories(gargantuan_prepared_texture_${PreparedTextureTestName}_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		add_test(NAME gargantuan_prepared_texture_${PreparedTextureTestName}
+			COMMAND gargantuan_prepared_texture_${PreparedTextureTestName}_tests)
+		set_tests_properties(gargantuan_prepared_texture_${PreparedTextureTestName}
+			PROPERTIES LABELS "assets;rendering;prepared-textures" TIMEOUT 30)
+	endforeach()
+	foreach(PreparedTextureTest IN ITEMS Tests CodecTests GpuTests)
+		if(PreparedTextureTest STREQUAL "GpuTests" AND NOT GARGANTUAN_BUILD_RENDERER_BENCHMARKS)
+			continue()
+		endif()
+		string(TOLOWER "${PreparedTextureTest}" PreparedTextureTestName)
+		add_executable(gargantuan_renderer_prepared_texture_${PreparedTextureTestName}
+			"tests/RendererPreparedTexture${PreparedTextureTest}.cpp")
+		target_link_libraries(gargantuan_renderer_prepared_texture_${PreparedTextureTestName} PRIVATE gargantuan_core)
+		add_test(NAME gargantuan_renderer_prepared_texture_${PreparedTextureTestName}
+			COMMAND gargantuan_renderer_prepared_texture_${PreparedTextureTestName})
+		set_tests_properties(gargantuan_renderer_prepared_texture_${PreparedTextureTestName}
+			PROPERTIES LABELS "assets;rendering;prepared-textures" TIMEOUT 60)
+		if(PreparedTextureTest STREQUAL "GpuTests")
+			set_tests_properties(gargantuan_renderer_prepared_texture_${PreparedTextureTestName}
+				PROPERTIES LABELS "assets;rendering;gpu;prepared-textures")
+		endif()
+	endforeach()
+	target_sources(gargantuan_renderer_prepared_texture_codectests PRIVATE "tests/third_party/bc7decomp/bc7decomp.cpp")
+	if(TARGET gargantuan_renderer_prepared_texture_gputests)
+		target_sources(gargantuan_renderer_prepared_texture_gputests PRIVATE "tests/third_party/bc7decomp/bc7decomp.cpp")
+		find_program(GARGANTUAN_PREPARED_TEST_SHADER_PYTHON NAMES python3 python REQUIRED)
+		set(PreparedTestSource "${CMAKE_CURRENT_SOURCE_DIR}/tests/PreparedTextureTestShaders")
+		set(PreparedTestBuild "${CMAKE_CURRENT_BINARY_DIR}/PreparedTextureTestShaders")
+		set(PreparedTestHeader "${PreparedTestBuild}/PreparedTextureTestShaders.hpp")
+		add_custom_command(OUTPUT "${PreparedTestHeader}"
+			COMMAND "${CMAKE_COMMAND}" -E make_directory "${PreparedTestBuild}"
+			COMMAND "${GARGANTUAN_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -fshader-stage=vert
+				"${PreparedTestSource}/Sample.vert" -o "${PreparedTestBuild}/Sample.vert.spv"
+			COMMAND "${GARGANTUAN_GLSLC_EXECUTABLE}" --target-env=vulkan1.0 -fshader-stage=frag
+				"${PreparedTestSource}/Sample.frag" -o "${PreparedTestBuild}/Sample.frag.spv"
+			COMMAND "${GARGANTUAN_PREPARED_TEST_SHADER_PYTHON}" "${PreparedTestSource}/Embed.py"
+				"${PreparedTestBuild}/Sample.vert.spv" "${PreparedTestBuild}/Sample.frag.spv" "${PreparedTestHeader}"
+			DEPENDS "${PreparedTestSource}/Sample.vert" "${PreparedTestSource}/Sample.frag" "${PreparedTestSource}/Embed.py"
+			BYPRODUCTS "${PreparedTestBuild}/Sample.vert.spv" "${PreparedTestBuild}/Sample.frag.spv"
+			COMMENT "Compiling and embedding test-only prepared texture sampling shaders" VERBATIM)
+		target_sources(gargantuan_renderer_prepared_texture_gputests PRIVATE "${PreparedTestHeader}")
+		target_include_directories(gargantuan_renderer_prepared_texture_gputests PRIVATE "${PreparedTestBuild}")
+	endif()
+	if(GARGANTUAN_BUILD_RENDERER_BENCHMARKS)
+		# Manual explicit-input CPU assessment; never an implicit CTest workload.
+		add_executable(gargantuan_renderer_texture_corpus_assessment
+			"tests/RendererTextureCorpusAssessment.cpp" "tests/third_party/bc7decomp/bc7decomp.cpp")
+		target_link_libraries(gargantuan_renderer_texture_corpus_assessment PRIVATE
+			gargantuan_core nlohmann_json SDL3_image-static)
+		target_include_directories(gargantuan_renderer_texture_corpus_assessment PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	endif()
 	foreach(TerrainTest IN ITEMS
 		"tests/terrain/TerrainFieldTests.cpp"
 		"tests/terrain/TerrainCoordinatorTests.cpp"
@@ -893,6 +974,8 @@ if(BUILD_TESTING)
 		"tests/terrain/TerrainResidencyTests.cpp"
 		"tests/terrain/SourceResidencyTests.cpp"
 		"tests/terrain/SourceBindingTests.cpp"
+		"tests/terrain/ExteriorHeightSourceTests.cpp"
+		"tests/terrain/ExteriorHeightArchiveTests.cpp"
 		"tests/terrain/SourceAuthoringTests.cpp"
 		"tests/terrain/lod/TerrainVisualDensityRender.cpp"
 		"tests/terrain/storage/HeightColumnQualification.cpp"
@@ -912,11 +995,62 @@ if(BUILD_TESTING)
 		add_test(NAME "${TerrainTarget}" COMMAND "${TerrainTarget}")
 		set_tests_properties("${TerrainTarget}" PROPERTIES LABELS "terrain;headless" TIMEOUT 60)
 	endforeach()
+	add_test(NAME gargantuan_terrain_legacy_startup_controls COMMAND gargantuan_sourceresidencytests --legacy-startup-controls)
+	set_tests_properties(gargantuan_terrain_legacy_startup_controls PROPERTIES LABELS "terrain;headless;authority;lifecycle" TIMEOUT 60)
+	if(GARGANTUAN_WORK_TRACE)
+		add_test(NAME gargantuan_terrain_source_status
+			COMMAND ${CMAKE_COMMAND}
+				"-DGARGANTUAN_SOURCE_BINDING_TEST=$<TARGET_FILE:gargantuan_sourcebindingtests>"
+				"-DGARGANTUAN_TEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/Testing/TerrainSourceStatus"
+				-P "${CMAKE_CURRENT_SOURCE_DIR}/tests/cmake/TerrainSourceStatusTests.cmake")
+		set_tests_properties(gargantuan_terrain_source_status PROPERTIES LABELS "terrain;headless;authority;source;work-trace" TIMEOUT 60)
+	endif()
 	add_test(NAME gargantuan_terrain_moving_residency COMMAND gargantuan_terrainresidencytests --moving-window)
 	target_link_libraries(gargantuan_regionsourcetests PRIVATE nlohmann_json)
+	target_link_libraries(gargantuan_exteriorheightarchivetests PRIVATE nlohmann_json)
 	add_dependencies(gargantuan_sourceauthoringtests gargantuan_packager)
+	add_executable(gargantuan_exterior_height_project_package_tests EXCLUDE_FROM_ALL "tests/terrain/ExteriorHeightProjectPackageTests.cpp")
+	target_include_directories(gargantuan_exterior_height_project_package_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_exterior_height_project_package_tests PRIVATE gargantuan_core)
+	add_dependencies(gargantuan_exterior_height_project_package_tests gargantuan_packager)
 	set_tests_properties(gargantuan_terrain_moving_residency PROPERTIES LABELS "terrain;headless;residency" TIMEOUT 300)
 	add_executable(gargantuan_terrainlodqualification "tests/terrain/lod/TerrainLodQualification.cpp")
+	add_executable(gargantuan_height_surface_tests EXCLUDE_FROM_ALL "tests/terrain/surface/HeightSurfaceTests.cpp")
+	target_include_directories(gargantuan_height_surface_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_height_surface_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_height_boundary_tests EXCLUDE_FROM_ALL "tests/terrain/surface/HeightBoundaryCaptureTests.cpp")
+	target_include_directories(gargantuan_height_boundary_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_height_boundary_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_exterior_height_cover_tests EXCLUDE_FROM_ALL "tests/terrain/surface/ExteriorHeightCoverTests.cpp")
+	target_include_directories(gargantuan_exterior_height_cover_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_exterior_height_cover_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_exterior_mixed_baked_fixture_tests EXCLUDE_FROM_ALL "tests/terrain/ExteriorMixedBakedFixtureTests.cpp")
+	target_include_directories(gargantuan_exterior_mixed_baked_fixture_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_exterior_mixed_baked_fixture_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_exterior_volume_plan_tests EXCLUDE_FROM_ALL "tests/terrain/ExteriorVolumePlanTests.cpp")
+	target_include_directories(gargantuan_exterior_volume_plan_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_exterior_volume_plan_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_source_visual_frontier_tests EXCLUDE_FROM_ALL "tests/terrain/SourceVisualFrontierTests.cpp")
+	target_include_directories(gargantuan_source_visual_frontier_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_source_visual_frontier_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_source_exterior_planning_tests EXCLUDE_FROM_ALL "tests/terrain/SourceExteriorPlanningTests.cpp")
+	add_executable(gargantuan_regional_visual_selection_tests EXCLUDE_FROM_ALL "tests/terrain/RegionalVisualSelectionTests.cpp")
+	target_include_directories(gargantuan_regional_visual_selection_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_regional_visual_selection_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_source_exterior_planning_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_source_exterior_planning_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_visual_payload_accounting_tests EXCLUDE_FROM_ALL "tests/terrain/VisualPayloadAccountingTests.cpp")
+	add_executable(gargantuan_regional_visual_reads_tests EXCLUDE_FROM_ALL "tests/terrain/RegionalVisualReadsTests.cpp")
+	add_executable(gargantuan_regional_numeric_wait_tests EXCLUDE_FROM_ALL "tests/terrain/RegionalNumericReadWaitTests.cpp")
+	add_executable(gargantuan_exterior_demand_retirement_tests EXCLUDE_FROM_ALL "tests/terrain/ExteriorDemandRetirementTests.cpp")
+	target_include_directories(gargantuan_exterior_demand_retirement_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_exterior_demand_retirement_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_regional_numeric_wait_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_regional_numeric_wait_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_regional_visual_reads_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_regional_visual_reads_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_visual_payload_accounting_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_visual_payload_accounting_tests PRIVATE gargantuan_core)
 	target_include_directories(gargantuan_terrainlodqualification PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 	target_link_libraries(gargantuan_terrainlodqualification PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_terrainlodqualification COMMAND gargantuan_terrainlodqualification --compare-indexed)
@@ -1006,6 +1140,83 @@ if(BUILD_TESTING)
 		add_test(NAME GlazeSerializationTests COMMAND gargantuan_glaze_serialization_tests)
 	endif()
 	add_executable(gargantuan_foundation_tests "tests/FoundationTests.cpp")
+	add_executable(gargantuan_population_foundation_tests "tests/PopulationFoundationTests.cpp"
+		"src/population/PopulationRuntime.cpp" "src/population/GameplayZones.cpp")
+	target_include_directories(gargantuan_population_foundation_tests PRIVATE "include")
+	add_test(NAME gargantuan_population_foundation COMMAND gargantuan_population_foundation_tests)
+	set_tests_properties(gargantuan_population_foundation PROPERTIES LABELS "population;headless" TIMEOUT 60)
+	add_executable(gargantuan_population_engine_tests "tests/PopulationEngineTests.cpp")
+	add_executable(gargantuan_population_runtime_benchmark "tests/PopulationRuntimeBenchmark.cpp")
+	target_link_libraries(gargantuan_population_runtime_benchmark PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	if(WIN32)
+		target_link_libraries(gargantuan_population_runtime_benchmark PRIVATE psapi)
+	endif()
+	target_link_libraries(gargantuan_population_engine_tests PRIVATE gargantuan_core)
+	target_compile_definitions(gargantuan_population_engine_tests PRIVATE AI1_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_test(NAME gargantuan_population_engine COMMAND gargantuan_population_engine_tests)
+	set_tests_properties(gargantuan_population_engine PROPERTIES LABELS "population;headless;luau" TIMEOUT 120)
+	add_executable(gargantuan_population_embodiment_tests "tests/PopulationEmbodimentTests.cpp")
+	add_executable(gargantuan_population_navigation_tests "tests/PopulationNavigationTests.cpp")
+	add_executable(gargantuan_population_demand_tests "tests/PopulationDemandTests.cpp")
+	add_executable(gargantuan_population_navigation_read_tests "tests/PopulationNavigationReadTests.cpp")
+	target_link_libraries(gargantuan_population_navigation_read_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_navigation_read_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_test(NAME gargantuan_population_navigation_read COMMAND gargantuan_population_navigation_read_tests)
+	set_tests_properties(gargantuan_population_navigation_read PROPERTIES LABELS "population;navigation;reads;headless;luau" TIMEOUT 180)
+	add_executable(gargantuan_population_demand_authored_tests "tests/PopulationDemandAuthoredTests.cpp")
+	add_executable(gargantuan_population_demand_benchmark "tests/PopulationDemandBenchmark.cpp")
+	target_link_libraries(gargantuan_population_demand_benchmark PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_demand_benchmark PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	target_link_libraries(gargantuan_population_demand_authored_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_demand_authored_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	target_link_libraries(gargantuan_population_demand_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_demand_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_test(NAME gargantuan_population_demand COMMAND gargantuan_population_demand_tests)
+	set_tests_properties(gargantuan_population_demand PROPERTIES LABELS "population;navigation;demand;headless;luau" TIMEOUT 180)
+	add_executable(gargantuan_population_navigation_authored_tests "tests/PopulationNavigationAuthoredTests.cpp")
+	target_link_libraries(gargantuan_population_navigation_authored_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_navigation_authored_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_executable(gargantuan_population_navigation_benchmark "tests/PopulationNavigationBenchmark.cpp")
+	target_link_libraries(gargantuan_population_navigation_benchmark PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_navigation_benchmark PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	target_link_libraries(gargantuan_population_navigation_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_navigation_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_test(NAME gargantuan_population_navigation COMMAND gargantuan_population_navigation_tests)
+	set_tests_properties(gargantuan_population_navigation PROPERTIES LABELS "population;navigation;headless;luau" TIMEOUT 180)
+	target_link_libraries(gargantuan_population_embodiment_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_embodiment_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_test(NAME gargantuan_population_embodiment COMMAND gargantuan_population_embodiment_tests)
+	set_tests_properties(gargantuan_population_embodiment PROPERTIES LABELS "population;embodiment;headless;luau" TIMEOUT 180)
+	add_executable(gargantuan_population_embodiment_network_tests "tests/PopulationEmbodimentNetworkTests.cpp")
+	target_link_libraries(gargantuan_population_embodiment_network_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_embodiment_network_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_test(NAME gargantuan_population_embodiment_network COMMAND gargantuan_population_embodiment_network_tests)
+	set_tests_properties(gargantuan_population_embodiment_network PROPERTIES LABELS "population;embodiment;headless;network" TIMEOUT 180)
+	add_executable(gargantuan_population_embodiment_package_tests "tests/PopulationEmbodimentPackageTests.cpp")
+	target_link_libraries(gargantuan_population_embodiment_package_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_embodiment_package_tests PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	add_executable(gargantuan_population_embodiment_benchmark "tests/PopulationEmbodimentBenchmark.cpp")
+	target_link_libraries(gargantuan_population_embodiment_benchmark PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+	target_compile_definitions(gargantuan_population_embodiment_benchmark PRIVATE AI2A_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}")
+	if(WIN32)
+		target_link_libraries(gargantuan_population_embodiment_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_navigation_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_demand_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_navigation_read_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_demand_authored_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_demand_benchmark PRIVATE psapi)
+		target_link_libraries(gargantuan_population_navigation_authored_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_navigation_benchmark PRIVATE psapi)
+		target_link_libraries(gargantuan_population_embodiment_network_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_embodiment_package_tests PRIVATE psapi)
+		target_link_libraries(gargantuan_population_embodiment_benchmark PRIVATE psapi)
+	endif()
+	add_executable(gargantuan_population_foundation_benchmark "tests/PopulationFoundationBenchmark.cpp"
+		"src/population/PopulationRuntime.cpp" "src/population/GameplayZones.cpp")
+	target_include_directories(gargantuan_population_foundation_benchmark PRIVATE "include")
+	if(WIN32)
+		target_link_libraries(gargantuan_population_foundation_benchmark PRIVATE psapi)
+	endif()
 	add_executable(gargantuan_simulation_timeline_tests "tests/SimulationTimelineTests.cpp")
 	target_include_directories(gargantuan_simulation_timeline_tests PRIVATE "include")
 	add_test(NAME gargantuan_simulation_timeline COMMAND gargantuan_simulation_timeline_tests)
@@ -1332,6 +1543,23 @@ if(BUILD_TESTING)
 	target_include_directories(gargantuan_renderer_material_mip_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 	add_test(NAME gargantuan_renderer_material_mips COMMAND gargantuan_renderer_material_mip_tests)
 	set_tests_properties(gargantuan_renderer_material_mips PROPERTIES LABELS "renderer;assets")
+	add_executable(gargantuan_renderer_visibility_index_tests "tests/RendererVisibilityIndexTests.cpp")
+	find_package(Threads REQUIRED)
+	add_executable(gargantuan_renderer_execution_experiment
+		"tests/RendererExecutionExperiment.cpp" "src/runtime/JobSystem.cpp" "src/runtime/ExecutionDomain.cpp")
+	target_include_directories(gargantuan_renderer_execution_experiment PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_link_libraries(gargantuan_renderer_execution_experiment PRIVATE glm::glm Threads::Threads)
+	target_compile_features(gargantuan_renderer_execution_experiment PRIVATE cxx_std_23)
+	add_test(NAME gargantuan_renderer_execution_component COMMAND gargantuan_renderer_execution_experiment --quick --repetitions=1)
+	set_tests_properties(gargantuan_renderer_execution_component PROPERTIES LABELS "renderer;execution;experimental" TIMEOUT 60)
+	target_include_directories(gargantuan_renderer_visibility_index_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_link_libraries(gargantuan_renderer_visibility_index_tests PRIVATE glm::glm)
+	add_test(NAME gargantuan_renderer_visibility_index COMMAND gargantuan_renderer_visibility_index_tests)
+	set_tests_properties(gargantuan_renderer_visibility_index PROPERTIES LABELS "renderer;visibility" TIMEOUT 60)
+	add_executable(gargantuan_renderer_alpha_coverage_mip_tests "tests/RendererAlphaCoverageMipTests.cpp")
+	target_include_directories(gargantuan_renderer_alpha_coverage_mip_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	add_test(NAME gargantuan_renderer_alpha_coverage_mips COMMAND gargantuan_renderer_alpha_coverage_mip_tests)
+	set_tests_properties(gargantuan_renderer_alpha_coverage_mips PROPERTIES LABELS "renderer;assets" TIMEOUT 30)
 	add_executable(gargantuan_directional_shadow_cache_tests "tests/DirectionalShadowCacheTests.cpp")
 	target_link_libraries(gargantuan_directional_shadow_cache_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_directional_shadow_cache COMMAND gargantuan_directional_shadow_cache_tests)
@@ -1355,6 +1583,33 @@ if(BUILD_TESTING)
 	endif()
 	add_executable(gargantuan_physics_backend_tests "tests/PhysicsBackendTests.cpp")
 	target_link_libraries(gargantuan_physics_backend_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_fluid_forces_tests "tests/FluidForcesTests.cpp")
+	target_link_libraries(gargantuan_fluid_forces_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_fluid_forces COMMAND gargantuan_fluid_forces_tests)
+	set_tests_properties(gargantuan_fluid_forces PROPERTIES LABELS "physics;fluid;runtime;headless" TIMEOUT 120)
+	add_executable(gargantuan_physics_quality_tests "tests/PhysicsQualityTests.cpp")
+	target_link_libraries(gargantuan_physics_quality_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_physics_quality COMMAND gargantuan_physics_quality_tests)
+	set_tests_properties(gargantuan_physics_quality PROPERTIES LABELS "physics;configuration;runtime;headless" TIMEOUT 120)
+	add_executable(gargantuan_mechanical_vehicle_tests "tests/MechanicalVehicleTests.cpp")
+	target_link_libraries(gargantuan_mechanical_vehicle_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_mechanical_vehicle COMMAND gargantuan_mechanical_vehicle_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/examples/physical-vehicle.luau")
+	set_tests_properties(gargantuan_mechanical_vehicle PROPERTIES LABELS "physics;vehicle;runtime;headless" TIMEOUT 180)
+	add_executable(gargantuan_mechanical_replication_tests "tests/MechanicalReplicationTests.cpp")
+	target_link_libraries(gargantuan_mechanical_replication_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_mechanical_replication COMMAND gargantuan_mechanical_replication_tests)
+	set_tests_properties(gargantuan_mechanical_replication PROPERTIES LABELS "physics;network;authority;headless" TIMEOUT 180)
+	add_executable(gargantuan_sample_control_lifecycle_tests "tests/SampleControlLifecycleTests.cpp")
+	target_link_libraries(gargantuan_sample_control_lifecycle_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_sample_control_lifecycle COMMAND gargantuan_sample_control_lifecycle_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/samples/PhysicsMechanicalSystems/Control.luau")
+	set_tests_properties(gargantuan_sample_control_lifecycle PROPERTIES LABELS "physics;sample;authority;lifecycle;headless" TIMEOUT 120)
+	add_executable(gargantuan_articulated_cable_tests "tests/ArticulatedCableTests.cpp")
+	target_link_libraries(gargantuan_articulated_cable_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_articulated_cable COMMAND gargantuan_articulated_cable_tests
+		"${CMAKE_CURRENT_SOURCE_DIR}/assets/examples/articulated-cable.luau")
+	set_tests_properties(gargantuan_articulated_cable PROPERTIES LABELS "physics;cable;runtime;lifecycle;headless" TIMEOUT 120)
 	add_executable(gargantuan_runtime6_readback_fault_tests "tests/Runtime6ReadbackFaultTests.cpp")
 	target_link_libraries(gargantuan_runtime6_readback_fault_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_runtime6_readback_fault COMMAND gargantuan_runtime6_readback_fault_tests)
@@ -1725,6 +1980,7 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_remote_luau_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_compute_runtime_tests "tests/ComputeRuntimeTests.cpp")
 	target_link_libraries(gargantuan_compute_runtime_tests PRIVATE gargantuan_core)
+	target_include_directories(gargantuan_compute_runtime_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/luau/VM/src")
 	add_test(NAME gargantuan_compute_runtime COMMAND gargantuan_compute_runtime_tests)
 	set_tests_properties(gargantuan_compute_runtime PROPERTIES LABELS "scripting;security;headless" TIMEOUT 30)
 	add_executable(gargantuan_runtime6_luau_mutation_benchmark "tests/Runtime6LuauMutationBenchmark.cpp")
@@ -2000,19 +2256,89 @@ if(BUILD_TESTING)
 		add_dependencies(gargantuan_first_complete_game_gpu_tests
 			gargantuan_shaders gargantuan_packager gargantuan_runtime_distribution)
 		add_executable(gargantuan_editor_viewport_smoke "tests/EditorViewportSmoke.cpp")
+		add_executable(gargantuan_surface_variation_gpu_tests "tests/SurfaceVariationGpuTests.cpp")
+		target_link_libraries(gargantuan_surface_variation_gpu_tests PRIVATE gargantuan_core)
+		target_include_directories(gargantuan_surface_variation_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		add_dependencies(gargantuan_surface_variation_gpu_tests gargantuan_shaders)
+		add_test(NAME gargantuan_surface_variation_gpu COMMAND gargantuan_surface_variation_gpu_tests)
+		set_tests_properties(gargantuan_surface_variation_gpu PROPERTIES LABELS "renderer;materials;gpu" TIMEOUT 120)
+		add_executable(gargantuan_renderer_alpha_coverage_cache_gpu_tests
+			"tests/RendererAlphaCoverageCacheGpuTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
+		target_link_libraries(gargantuan_renderer_alpha_coverage_cache_gpu_tests PRIVATE gargantuan_core)
+		target_include_directories(gargantuan_renderer_alpha_coverage_cache_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		add_test(NAME gargantuan_renderer_alpha_coverage_cache_gpu COMMAND gargantuan_renderer_alpha_coverage_cache_gpu_tests)
+		set_tests_properties(gargantuan_renderer_alpha_coverage_cache_gpu PROPERTIES LABELS "renderer;assets;gpu" TIMEOUT 120)
 		add_executable(gargantuan_ibl_gpu_tests "tests/ImageBasedLightingGpuTests.cpp")
 		add_executable(gargantuan_reflection_probe_gpu_tests "tests/ReflectionProbeGpuTests.cpp")
 		target_link_libraries(gargantuan_reflection_probe_gpu_tests PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_reflection_probe_gpu_tests gargantuan_shaders)
 		add_executable(gargantuan_shadow_foundation5_gpu_tests "tests/ShadowFoundation5GpuTests.cpp")
+		add_executable(gargantuan_shadow_visibility_tests "tests/SDLShadowVisibilityTests.cpp")
+		target_link_libraries(gargantuan_shadow_visibility_tests PRIVATE gargantuan_core)
+		add_test(NAME gargantuan_shadow_visibility COMMAND gargantuan_shadow_visibility_tests)
+		set_tests_properties(gargantuan_shadow_visibility PROPERTIES LABELS "renderer;shadow;cpu" TIMEOUT 120)
 		target_link_libraries(gargantuan_shadow_foundation5_gpu_tests PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_shadow_foundation5_gpu_tests gargantuan_shaders)
-		target_link_libraries(gargantuan_ibl_gpu_tests PRIVATE gargantuan_core)
+		target_link_libraries(gargantuan_ibl_gpu_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
 		add_dependencies(gargantuan_ibl_gpu_tests gargantuan_shaders)
 		add_executable(gargantuan_renderer_depth_tests "tests/RendererDepthTests.cpp")
+		add_executable(gargantuan_renderer_geometry_lod_tests "tests/RendererGeometryLodTests.cpp")
+		add_executable(gargantuan_renderer_temporal_state_tests "tests/RendererTemporalStateTests.cpp")
+		target_include_directories(gargantuan_renderer_temporal_state_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_link_libraries(gargantuan_renderer_temporal_state_tests PRIVATE gargantuan_core)
+		add_test(NAME gargantuan_renderer_temporal_state COMMAND gargantuan_renderer_temporal_state_tests)
+		set_tests_properties(gargantuan_renderer_temporal_state PROPERTIES LABELS "renderer;temporal;cpu;lifecycle" TIMEOUT 60)
+		add_executable(gargantuan_temporal_reconstruction_tests "tests/TemporalReconstructionTests.cpp")
+		target_link_libraries(gargantuan_temporal_reconstruction_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+		add_dependencies(gargantuan_temporal_reconstruction_tests gargantuan_shaders)
+		add_executable(gargantuan_temporal_viewport_lifecycle_tests "tests/TemporalViewportLifecycleTests.cpp")
+		target_link_libraries(gargantuan_temporal_viewport_lifecycle_tests PRIVATE gargantuan_core)
+		add_dependencies(gargantuan_temporal_viewport_lifecycle_tests gargantuan_shaders)
+		add_executable(gargantuan_temporal_representation_tests "tests/TemporalRepresentationTests.cpp")
+		target_link_libraries(gargantuan_temporal_representation_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+		add_dependencies(gargantuan_temporal_representation_tests gargantuan_shaders)
+		add_executable(gargantuan_prepared_mesh_asset_tests "tests/PreparedMeshAssetTests.cpp")
+		add_executable(gargantuan_prepared_mesh_workload "tests/PreparedMeshWorkload.cpp")
+		target_link_libraries(gargantuan_prepared_mesh_workload PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+		add_dependencies(gargantuan_prepared_mesh_workload gargantuan_shaders)
+		target_include_directories(gargantuan_prepared_mesh_asset_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+		target_link_libraries(gargantuan_prepared_mesh_asset_tests PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+		add_executable(gargantuan_prepared_mesh_cooker_tests "tests/PreparedMeshCookerTests.cpp"
+			"src/assets/PreparedMeshCooker.cpp" "src/assets/PreparedMeshArtifact.cpp" "src/assets/AssetTypes.cpp")
+		target_include_directories(gargantuan_prepared_mesh_cooker_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+		target_link_libraries(gargantuan_prepared_mesh_cooker_tests PRIVATE GargantuanMeshoptimizer glm::glm)
+		add_test(NAME gargantuan_prepared_mesh_cooker COMMAND gargantuan_prepared_mesh_cooker_tests)
+		set_tests_properties(gargantuan_prepared_mesh_cooker PROPERTIES LABELS "renderer;assets;cpu" TIMEOUT 60)
+		add_test(NAME gargantuan_prepared_mesh_asset COMMAND gargantuan_prepared_mesh_asset_tests)
+		set_tests_properties(gargantuan_prepared_mesh_asset PROPERTIES LABELS "renderer;assets;cpu" TIMEOUT 120)
+		add_test(NAME gargantuan_renderer_geometry_lod_cpu COMMAND gargantuan_renderer_geometry_lod_tests --cpu-only)
+		set_tests_properties(gargantuan_renderer_geometry_lod_cpu PROPERTIES LABELS "renderer;cpu" TIMEOUT 60)
+		add_test(NAME gargantuan_renderer_geometry_lod_gpu COMMAND gargantuan_renderer_geometry_lod_tests)
+		set_tests_properties(gargantuan_renderer_geometry_lod_gpu PROPERTIES LABELS "renderer;gpu" TIMEOUT 120)
+		target_link_libraries(gargantuan_renderer_geometry_lod_tests PRIVATE gargantuan_core)
+		add_dependencies(gargantuan_renderer_geometry_lod_tests gargantuan_shaders)
+		add_executable(gargantuan_project_workload "tools/rendering-foundation6/ProjectWorkload.cpp")
+		target_link_libraries(gargantuan_project_workload PRIVATE gargantuan_core nlohmann_json::nlohmann_json)
+		add_dependencies(gargantuan_project_workload gargantuan_shaders)
+		foreach(EffectTarget IN ITEMS atmosphere screen_occlusion post_processing rendering_foundation6)
+			if(EffectTarget STREQUAL "atmosphere")
+				set(EffectSource "AtmosphereGpuTests")
+			elseif(EffectTarget STREQUAL "screen_occlusion")
+				set(EffectSource "ScreenOcclusionGpuTests")
+			elseif(EffectTarget STREQUAL "post_processing")
+				set(EffectSource "PostProcessingGpuTests")
+			else()
+				set(EffectSource "RenderingFoundation6Workload")
+			endif()
+			add_executable(gargantuan_${EffectTarget}_gpu_tests "tests/${EffectSource}.cpp")
+			target_link_libraries(gargantuan_${EffectTarget}_gpu_tests PRIVATE gargantuan_core)
+			target_include_directories(gargantuan_${EffectTarget}_gpu_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+			add_dependencies(gargantuan_${EffectTarget}_gpu_tests gargantuan_shaders)
+		endforeach()
 		target_link_libraries(gargantuan_renderer_depth_tests PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_renderer_depth_tests gargantuan_shaders)
 		target_link_libraries(gargantuan_editor_viewport_smoke PRIVATE gargantuan_core)
+		target_include_directories(gargantuan_editor_viewport_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 		add_dependencies(gargantuan_editor_viewport_smoke gargantuan_shaders)
 		add_executable(gargantuan_editor_viewport_presentation_benchmark
 			"tests/EditorViewportPresentationBenchmark.cpp")
@@ -2074,6 +2400,11 @@ if(BUILD_TESTING)
 		)
 		set(GARGANTUAN_SDL_RUNTIME_TARGETS
 			gargantuan
+			gargantuan_prepared_texture_artifact_tests
+			gargantuan_prepared_texture_publisher_tests
+			gargantuan_prepared_texture_asset_tests
+			gargantuan_renderer_prepared_texture_tests
+			gargantuan_renderer_prepared_texture_codectests
 			gargantuan_spatial_construction_integration_tests
 			gargantuan_foundation_tests
 			gargantuan_runtime_package_crypto_tests
@@ -2100,6 +2431,12 @@ if(BUILD_TESTING)
 			gargantuan_replicated_storage_session_tests
 			gargantuan_attributes_tags_profile
 			gargantuan_physics_backend_tests
+			gargantuan_fluid_forces_tests
+			gargantuan_physics_quality_tests
+			gargantuan_mechanical_vehicle_tests
+			gargantuan_mechanical_replication_tests
+			gargantuan_sample_control_lifecycle_tests
+			gargantuan_articulated_cable_tests
 			gargantuan_runtime6_readback_fault_tests
 			gargantuan_runtime6_dirty_insert_fault_tests
 			gargantuan_runtime6_physics_listener_probe
@@ -2238,6 +2575,10 @@ if(BUILD_TESTING)
 		endif()
 		if(GARGANTUAN_BUILD_RENDERER_BENCHMARKS)
 			list(APPEND GARGANTUAN_SDL_RUNTIME_TARGETS
+				gargantuan_renderer_texture_corpus_assessment
+				gargantuan_renderer_prepared_texture_gputests
+				gargantuan_renderer_alpha_coverage_cache_gpu_tests
+				gargantuan_surface_variation_gpu_tests
 				gargantuan_renderer_benchmark
 				gargantuan_renderer_foundation2_benchmark
 				gargantuan_runtime_foundation6_benchmark
@@ -2511,8 +2852,14 @@ if(BUILD_TESTING)
 	set_tests_properties(gargantuan_first_complete_game PROPERTIES
 		LABELS "game;sample;studio;assets;audio;player;physics;gui;interaction;headless" TIMEOUT 180
 	)
+	set(GargantuanPackagingTestTimeout 240)
+	if(GargantuanSanitizerAliasDirectory)
+		# The instrumented full package/privacy control took 348 seconds on the
+		# qualified Linux worker. Keep the ordinary test deadline unchanged.
+		set(GargantuanPackagingTestTimeout 480)
+	endif()
 	set_tests_properties(gargantuan_packaging PROPERTIES
-		LABELS "packaging;runtime;assets;audio;security;headless" TIMEOUT 240
+		LABELS "packaging;runtime;assets;audio;security;headless" TIMEOUT ${GargantuanPackagingTestTimeout}
 	)
 	set_tests_properties(gargantuan_packaging_editor_host PROPERTIES
 		LABELS "packaging;editorhost;protocol;studio;runtime;headless" TIMEOUT 120

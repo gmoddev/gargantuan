@@ -1,0 +1,51 @@
+{
+  "Source": "C:\\Groundwork\\Development\\Hybrid-StreamingCheckpoint-20261207\\Docs",
+  "Files": [
+    {
+      "Name": "Assumptions.md",
+      "Bytes": 18841,
+      "Sha256": "0044ff3d273fdeef2851352e3f79531bd1ba84ae822c041b850cc2c628fba0d0"
+    },
+    {
+      "Name": "CreatorDeficiencies.md",
+      "Bytes": 215310,
+      "Sha256": "6dc809000b92b8715a5da77b3364f72d1a156362594725a630d11c0ede6392c0"
+    },
+    {
+      "Name": "CurrentAcceptance.md",
+      "Bytes": 181582,
+      "Sha256": "723fc9e65a73cc6945c92a14ad37e69d962105d76db0e79f7f25b580af49ae0a"
+    },
+    {
+      "Name": "PerformanceComparisons.md",
+      "Bytes": 25714,
+      "Sha256": "b5ab4614bd9b49d7660670aac14fd0122b120416eece18d08f09f4077bc3b497"
+    },
+    {
+      "Name": "ProgressiveAcceptance.md",
+      "Bytes": 6797,
+      "Sha256": "dd669737eda39b52d8abf270175c0b0eeccb736c9f93dbcfe5377cf46b937bee"
+    },
+    {
+      "Name": "ProgressiveAvailability.md",
+      "Bytes": 4087,
+      "Sha256": "eb45dd1c196295f69038d851739c7a5cea5ad9e429a42815ce2dbcf4a7c136fa"
+    },
+    {
+      "Name": "SourceProducerPipeline.md",
+      "Bytes": 25679,
+      "Sha256": "a7cbec30c13fb481eb434e5e04f2107d5b4b69ab9e572380b6a4687e7c149055"
+    },
+    {
+      "Name": "StreamingServicePolicy.md",
+      "Bytes": 23685,
+      "Sha256": "1037b36c35c504bb02ebb08bef3be03043a1cbd79f4a7a7915f2b4216e4bf10f"
+    },
+    {
+      "Name": "StreamingServiceResults.md",
+      "Bytes": 8989,
+      "Sha256": "bc2f05199057e130dca8b2a374941184973d553a007cf475e2c9623ff8e80b73"
+    }
+  ],
+  "Disposition": "Historical source witness, byte-exact; original statuses are revision-scoped. EngineIntegration1 Legacy successor and final composed receipts determine current selection, not historical Progressive research."
+}

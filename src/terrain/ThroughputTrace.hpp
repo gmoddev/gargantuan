@@ -70,14 +70,26 @@ public:
     std::vector<Entry> Records;
     std::atomic<std::size_t> Used{};
     const std::uint64_t Origin = Now();
+    std::uint64_t StartDelayNs{}, CaptureStart = Origin;
     Store() {
         const char *File = std::getenv("GARGANTUAN_TERRAIN_TRACE_FILE");
         if (!File || !*File) return;
+        if (const char *Text = std::getenv("GARGANTUAN_TERRAIN_TRACE_START_SECONDS"); Text && *Text) {
+            const std::string_view Value(Text); std::uint64_t Seconds{};
+            const auto [End, Error] = std::from_chars(Value.data(), Value.data() + Value.size(), Seconds);
+            if (Error != std::errc{} || End != Value.data() + Value.size() || Seconds > 3600) {
+                std::cerr << "[Terrain:Trace] Invalid bounded trace start delay\n"; return;
+            }
+            StartDelayNs = Seconds * 1'000'000'000; CaptureStart = Origin + StartDelayNs;
+        }
         std::size_t Capacity = 131'072;
         if (const char *Text = std::getenv("GARGANTUAN_TERRAIN_TRACE_CAPACITY")) {
             const std::string_view Value(Text);
             const auto [End, Error] = std::from_chars(Value.data(), Value.data() + Value.size(), Capacity);
-            if (Error != std::errc{} || End != Value.data() + Value.size() || !Capacity || Capacity > 262'144) {
+            // Trusted opt-in native diagnostics can retain a complete four-case
+            // convergence witness. Default131072 is unchanged; the explicit
+            // ceiling remains finite (2Mi entries,176MiB with88byte Entry).
+            if (Error != std::errc{} || End != Value.data() + Value.size() || !Capacity || Capacity > 2'097'152) {
                 std::cerr << "[Terrain:Trace] Invalid bounded trace capacity\n"; return;
             }
         }
@@ -92,6 +104,8 @@ public:
             const auto Total = Used.load(std::memory_order_acquire), Count = std::min(Total, Records.size());
             Out << "{\"schema\":\"TerrainThroughput1\",\"origin_ns\":" << Origin
                 << ",\"records\":" << Count << ",\"dropped\":" << Total - Count
+                << ",\"start_delay_ns\":" << StartDelayNs << ",\"capture_start_ns\":" << CaptureStart
+                << ",\"capture_end_ns\":" << Now()
                 << ",\"buffer_bytes\":" << Records.capacity() * sizeof(Entry) << "}\n";
             for (std::size_t I = 0; I < Count; ++I) {
                 const auto &E = Records[I];
@@ -103,11 +117,18 @@ public:
         } catch (...) { std::cerr << "[Terrain:Trace] Diagnostic export failed\n"; }
     }
     void Append(Entry Value) noexcept {
+        // Selection uses the span's start: a pre-window span is omitted in
+        // full, even when it completes after the window opens. No drop charge.
+        if (Value.Start < CaptureStart) return;
         const auto At = Used.fetch_add(1, std::memory_order_relaxed);
         if (At < Records.size()) Records[At] = Value;
     }
+    [[nodiscard]] bool Recording(std::uint64_t At) const noexcept {
+        return !Records.empty() && At >= CaptureStart && Used.load(std::memory_order_relaxed) < Records.size();
+    }
 };
 inline Store &Owner() { static Store Value; return Value; }
+[[nodiscard]] inline bool Recording() { auto &Collector = Owner(); return !Collector.Records.empty() && Collector.Recording(Now()); }
 inline thread_local std::uint64_t WorkId{};
 class Scope final {
     Store *Sink{};
@@ -120,8 +141,9 @@ public:
     Scope(const char *Name, std::uint64_t Id = 0, std::uint64_t Related = 0,
         std::int64_t X = 0, std::int64_t Y = 0, std::int64_t Z = 0, std::uint64_t Units = 0) {
         auto &Collector = Owner(); if (Collector.Records.empty()) return;
+        const auto Started = Now(); if (Started < Collector.CaptureStart) return;
         Sink = &Collector; PreviousId = WorkId; if (Id) WorkId = Id;
-        Value = {Name, Now(), 0, 0, ThreadId(), WorkId, Related, Units, X, Y, Z}; StartedCpu = Cpu();
+        Value = {Name, Started, 0, 0, ThreadId(), WorkId, Related, Units, X, Y, Z}; StartedCpu = Cpu();
     }
     ~Scope() {
         if (!Sink) return;
@@ -132,11 +154,13 @@ public:
 inline void Event(const char *Name, std::uint64_t Id, std::uint64_t Related = 0,
     std::int64_t X = 0, std::int64_t Y = 0, std::int64_t Z = 0, std::uint64_t Units = 0) {
     auto &Collector = Owner(); if (Collector.Records.empty()) return;
-    Collector.Append({Name, Now(), 0, 0, ThreadId(), Id, Related, Units, X, Y, Z});
+    const auto Started = Now(); if (Started < Collector.CaptureStart) return;
+    Collector.Append({Name, Started, 0, 0, ThreadId(), Id, Related, Units, X, Y, Z});
 }
 }
 #else
 namespace gargantuan::terrain::trace {
+[[nodiscard]] inline bool Recording() noexcept { return false; }
 struct Scope { template<class... T> explicit Scope(T&&...) noexcept {} };
 template<class... T> inline void Event(T&&...) noexcept {}
 }

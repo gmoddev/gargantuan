@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -77,8 +78,11 @@ namespace {
 
 	class RelayGpuRenderer final : public BaseRenderer {
 	  public:
-		explicit RelayGpuRenderer(const Vector2 &Size)
-			: Backend(Size, {.Offscreen = true, .WaitForGpuCompletion = true, .DebugDevice = false}) {}
+		explicit RelayGpuRenderer(const Vector2 &Size, bool UseComposed)
+			: Backend(Size, {.Offscreen = true, .WaitForGpuCompletion = true, .DebugDevice = false,
+				.VisibilityMode = UseComposed ? RenderVisibilityMode::Indexed : RenderVisibilityMode::Linear,
+				.EnableInstancing = UseComposed, .UseContiguousInstancing = UseComposed,
+				.EnableShadowVisibilityIndex = UseComposed}), Composed(UseComposed) {}
 
 		void Draw(RenderPublicationPtr Publication) override {
 			const auto Began = Clock::now();
@@ -92,6 +96,7 @@ namespace {
 			PreviousStart = Began;
 			Submission[Frames] = Metrics.LastSubmissionNanoseconds;
 			CompletionWait[Frames] = Metrics.LastGpuCompletionWaitNanoseconds;
+			IndexedFrames += Metrics.Visibility.UsedIndex;
 			++Frames;
 			Camera = Publication->Frame.Camera.Position;
 			if (!WatchedDrone) return;
@@ -123,10 +128,22 @@ namespace {
 			Require(Frames > 1 && Metrics.DrawCalls > 0 && Metrics.UiBatches > 0 && Metrics.PaletteUploads > 1 &&
 				Metrics.CpuSkinnedVertexUploads == 0 && Metrics.MainShadowPoseMismatches == 0,
 				"relay offscreen GPU journey requires rendered world, HUD and animated assets");
+			if (Composed)
+				Require(IndexedFrames > 1 && Metrics.Visibility.MaintenanceFailures == 0,
+					"composed Relay journey must execute indexed visibility without maintenance failure");
+			const auto Device = Backend.GetDeviceInfo();
+			std::cout << "[Gameplay:RelayDevice] peer=" << Role << " adapter=" << std::quoted(Device.AdapterName)
+				<< " driver=" << std::quoted(Device.DriverName) << '\n';
 			std::cout << "[Gameplay:RelayGpu] target=offscreen peer=" << Role << " driver=" << Backend.GetDriverName()
+				<< " profile=" << (Composed ? "Composed" : "Default") << " indexed_frames=" << IndexedFrames
 				<< " frames=" << Frames << " draw_calls=" << Metrics.DrawCalls
 				<< " hud_batches=" << Metrics.UiBatches << " palette_uploads=" << Metrics.PaletteUploads
-				<< " drone_transforms=" << DroneTransforms << " drone_retired=" << DroneRetired;
+				<< " drone_transforms=" << DroneTransforms << " drone_retired=" << DroneRetired
+				<< " instanced_objects=" << Metrics.InstancedObjects
+				<< " instance_builds=" << Metrics.InstancePreparationBuilds
+				<< " instance_revalidations=" << Metrics.InstancePreparationRevalidations
+				<< " shadow_index_queries=" << Metrics.ShadowIndexQueries
+				<< " translation_retained=" << Metrics.Visibility.TranslationRetained;
 			ReportTiming("interval", Intervals, Frames - 1);
 			ReportTiming("submit", Submission, Frames);
 			ReportTiming("fence_wait", CompletionWait, Frames);
@@ -146,11 +163,13 @@ namespace {
 		}
 
 		SDLRenderer Backend;
+		bool Composed = false;
 		FrameTimes Intervals{};
 		FrameTimes Submission{};
 		FrameTimes CompletionWait{};
 		Clock::time_point PreviousStart;
 		std::size_t Frames = 0;
+		std::size_t IndexedFrames = 0;
 		std::optional<ObjectId> WatchedDrone;
 		std::size_t DroneTransforms = 0;
 		bool DroneRetired = false;
@@ -222,7 +241,7 @@ namespace {
 	}
 
 	void RunRelayRescue(bool UseGns, bool RenderGpu, bool EnableAudio, const std::filesystem::path &ProjectRoot,
-		const std::optional<std::filesystem::path> &GasPlacePath, bool CustomCharacter, bool RequireProgression) {
+		const std::optional<std::filesystem::path> &GasPlacePath, bool CustomCharacter, bool RequireProgression, bool ComposedGpu) {
 		auto Network = UseGns ? nullptr : SimulatedNetwork::Create({.BaseLatency = 6ms});
 		const auto CreateTransport = [&]() -> std::shared_ptr<IGameTransport> {
 			if (Network) return Network->CreateTransport();
@@ -331,7 +350,7 @@ namespace {
 						ClientAssets->LoadRuntimeAssetSnapshot(AssetSnapshot);
 						Require(PackageBuilder::HydrateClientCode(TrustedWorld, World) == 1,
 							"replica hydrates the saved RelayClient script");
-						if (RenderGpu) Peer.Renderer = std::make_unique<RelayGpuRenderer>(Vector2(320, 240));
+						if (RenderGpu) Peer.Renderer = std::make_unique<RelayGpuRenderer>(Vector2(320, 240), ComposedGpu);
 						else Peer.Renderer = std::make_unique<HeadlessRenderer>(Vector2(320, 240));
 						Peer.Runtime = std::make_unique<Engine>(World, Peer.Renderer.get(), ReportError,
 								EngineProviderConfiguration{.AudioEnabled = EnableAudio, .Mode = RuntimeMode::NetworkClient});
@@ -673,6 +692,7 @@ int main(int ArgumentCount, char **Arguments) {
 	try {
 		bool UseGns = false;
 		bool RenderGpu = false;
+		bool ComposedGpu = false;
 		bool EnableAudio = false;
 		bool CustomCharacter = false;
 		bool RequireProgression = false;
@@ -683,6 +703,9 @@ int main(int ArgumentCount, char **Arguments) {
 			if (Argument == "--gns" || Argument == "--gns-gpu") {
 				UseGns = true;
 				RenderGpu = RenderGpu || Argument == "--gns-gpu";
+			} else if (Argument == "--gpu" || Argument == "--gpu-composed") {
+				RenderGpu = true;
+				ComposedGpu = ComposedGpu || Argument == "--gpu-composed";
 			} else if (Argument == "--audio")
 				EnableAudio = true;
 			else if (Argument == "--custom-character")
@@ -693,7 +716,7 @@ int main(int ArgumentCount, char **Arguments) {
 				ProjectRoot = std::filesystem::absolute(Arguments[++Index]);
 			else if (Argument == "--gasp" && Index + 1 < ArgumentCount)
 				GasPlacePath = std::filesystem::absolute(Arguments[++Index]);
-			else throw std::invalid_argument("Use --gns, --gns-gpu, --audio, --custom-character, --require-relay-progression, --project <root>, or --gasp <file>");
+			else throw std::invalid_argument("Use --gns, --gns-gpu, --gpu, --gpu-composed, --audio, --custom-character, --require-relay-progression, --project <root>, or --gasp <file>");
 		}
 		struct SdlLifetime {
 			bool Active;
@@ -705,7 +728,7 @@ int main(int ArgumentCount, char **Arguments) {
 			gargantuan::BootstrapPackagedRuntimeSchema(gargantuan::ReadProjectPreRunSource(ProjectRoot));
 		else
 			gargantuan::BootstrapNativeRuntimeSchema();
-		RunRelayRescue(UseGns, RenderGpu, EnableAudio, ProjectRoot, GasPlacePath, CustomCharacter, RequireProgression);
+		RunRelayRescue(UseGns, RenderGpu, EnableAudio, ProjectRoot, GasPlacePath, CustomCharacter, RequireProgression, ComposedGpu);
 		std::cout << "[Gameplay:Relay] Saved two-player mission passed\n";
 		return 0;
 	} catch (const std::exception &Error) {

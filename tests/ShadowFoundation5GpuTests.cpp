@@ -23,6 +23,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -34,13 +35,25 @@ namespace gargantuan {
 		static void SetSolidShadowDepthExperiment(SDLRenderer &Renderer, bool Enabled) {
 			Renderer.SetSolidShadowDepthExperimentForTesting(Enabled);
 		}
+		static void InjectLegacyAllocationFailure(SDLRenderer &Renderer) {
+			Renderer.InjectLegacyShadowAllocationFailureForTesting();
+		}
+		static void InjectPostShadowFailure(SDLRenderer &Renderer) {
+			Renderer.InjectPostShadowFailureForTesting();
+		}
 	};
 	struct EditorViewportRendererTestAccess {
+		static void SetShadowVisibilityIndex(EditorViewportRenderer &Renderer, bool Enabled) {
+			Renderer.SetShadowVisibilityIndexForTesting(Enabled);
+		}
 		static void SetSolidShadowDepthExperiment(EditorViewportRenderer &Renderer, bool Enabled) {
 			Renderer.SetSolidShadowDepthExperimentForTesting(Enabled);
 		}
 		static void InjectPostShadowFailure(EditorViewportRenderer &Renderer) {
 			Renderer.InjectPostShadowFailureForTesting();
+		}
+		static void InjectLegacyAllocationFailure(EditorViewportRenderer &Renderer) {
+			Renderer.InjectLegacyShadowAllocationFailureForTesting();
 		}
 		static SDLRendererMetrics GetMetrics(const EditorViewportRenderer &Renderer) {
 			return Renderer.GetMetricsForTesting();
@@ -610,6 +623,57 @@ namespace {
 			"large-coordinate warm cascade changed exact pixels");
 	}
 
+	void CheckIndexedShadowDiscovery() {
+		for (const bool Spot : {false, true}) for (const bool Distant : {false, true}) {
+			CurrentCase = std::format("indexed-discovery-{}-{}", Spot ? "spot" : "cascade", Distant ? "distant" : "local");
+			EditorViewportRenderer Indexed(Size, Size), Linear(Size, Size);
+			EditorViewportRendererTestAccess::SetShadowVisibilityIndex(Indexed, true);
+			const glm::vec3 Origin = Distant ? glm::vec3(900000, 2000, -900000) : glm::vec3(0);
+			auto Initial = Scene(1, true, !Spot, Spot, Origin);
+			auto &Camera = Initial->Frame.Camera;
+			Camera.VerticalFieldOfView = 3.f;
+			Camera.ProjectionMatrix = glm::perspectiveRH_ZO(glm::radians(3.f), 1.f, Camera.NearPlane, Camera.FarPlane);
+			Camera.ViewProjectionMatrix = Camera.ProjectionMatrix * Camera.ViewMatrix;
+			const auto Caster = Initial->Creates.back();
+			const auto Left = Camera.ViewProjectionMatrix * Caster.Item.ModelMatrix * glm::vec4(-1, 0, 0, 1);
+			if (!Distant) Require(Left.w > 0 && Left.x > Left.w, "indexed shadow fixture caster is not off-camera");
+			for (std::uint32_t I = 0; I < 16; ++I) {
+				auto Far = Caster;
+				Far.Item.Object = {1000 + I, 1};
+				Far.Item.ModelMatrix[3] += glm::vec4(100.f + I * 10.f, 0, 0, 0);
+				Far.Item.InverseModelMatrix = glm::inverse(Far.Item.ModelMatrix);
+				Far.Material.OpacityMode = RenderOpacityMode::Opaque;
+				Initial->Creates.push_back(Far);
+			}
+			const auto Equal = [&](std::string_view Stage, const std::shared_ptr<RenderPublication> &Value) {
+				CurrentCase = std::format("indexed-{}-{}-{}", Spot ? "spot" : "cascade", Distant ? "distant" : "local", Stage);
+				const auto A = Capture(Indexed, Value), B = Capture(Linear, Value);
+				Require(A.RgbPixels == B.RgbPixels, "indexed shadow discovery changed exact native pixels");
+				return A;
+			};
+			const auto Dark = Equal("off-camera-caster", Initial);
+			Require(EditorViewportRendererTestAccess::GetMetrics(Indexed).ShadowIndexQueries > 0,
+				"indexed shadow control did not execute a native light query");
+			Equal("warm", Delta(2, 1, Initial->Frame));
+			auto Cutout = Delta(3, 2, Initial->Frame);
+			Cutout->TextureUpdates.push_back({Mask, 2, 0, 0, 1, 1,
+				std::make_shared<const std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{255,255,255,0})});
+			const auto Bright = Equal("alpha-replacement", Cutout);
+			Require(RedCenter(Bright) > RedCenter(Dark) + 12, "off-camera caster did not produce a visible shadow control");
+			auto Restore = Delta(4, 3, Initial->Frame);
+			Restore->TextureUpdates.push_back({Mask, 3, 0, 0, 1, 1,
+				std::make_shared<const std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{255,255,255,255})});
+			Require(Equal("alpha-restore", Restore).RgbPixels == Dark.RgbPixels, "indexed alpha restore changed pixels");
+			auto Moved = Delta(5, 4, Initial->Frame);
+			auto Item = Caster.Item;
+			Item.ModelMatrix[3].x += 20.f;
+			Item.InverseModelMatrix = glm::inverse(Item.ModelMatrix);
+			Moved->Updates.push_back({.Object = Item.Object, .Domains = RenderUpdateDomain::Transform,
+				.Item = Item, .Mesh = Caster.Mesh, .Material = Caster.Material, .Visible = true});
+			Equal("moving-caster", Moved);
+		}
+	}
+
 	std::shared_ptr<RenderPublication> OutdoorResolutionScene(RenderPublicationId Id, bool Caster,
 		std::uint32_t Resolution) {
 		// Preserve the near fixture's screen-space layout at view depth 200:
@@ -842,6 +906,60 @@ namespace {
 			"large-coordinate spotlight map changed exact warm pixels");
 	}
 
+	void CheckSpotCasterMaterialCache() {
+		CurrentCase = "spot-caster-material-cache";
+		EditorViewportRenderer Renderer(Size, Size), FreshRenderer(Size, Size);
+		auto Initial = Scene(1, true, false, true);
+		const auto InitialPixels = Capture(Renderer, Initial).RgbPixels;
+		const auto Cold = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		const auto WarmPixels = Capture(Renderer, Delta(2, 1, Initial->Frame)).RgbPixels;
+		const auto Warm = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		Require(WarmPixels == InitialPixels && Warm.ShadowMapPasses == Cold.ShadowMapPasses,
+			"spot caster-material fixture failed to warm an unchanged depth map");
+		auto Material = Initial->Creates.back().Material;
+		Material.BaseColorFactor = {.3f, .6f, .9f, 1};
+		Material.Roughness = .2f; Material.Metallic = .6f; Material.EmissiveFactor = {.03f, .02f, .01f};
+		const auto MaterialDelta = [&](RenderPublicationId Id, RenderPublicationId Base,
+			const RenderMaterialState &Next) {
+			auto Value = Delta(Id, Base, Initial->Frame);
+			const auto &Caster = Initial->Creates.back();
+			Value->Updates.push_back({.Object = CasterObject, .Domains = RenderUpdateDomain::Material,
+				.Item = Caster.Item, .Mesh = Caster.Mesh, .Material = Next,
+				.Visible = Caster.Visible, .Primitives = Caster.Primitives});
+			return Value;
+		};
+		const auto EditedPixels = Capture(Renderer, MaterialDelta(3, 2, Material)).RgbPixels;
+		const auto Edited = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		Require(Edited.ShadowMapPasses == Warm.ShadowMapPasses &&
+			Edited.ShadowCasterDraws == Warm.ShadowCasterDraws,
+			"caster RGB/PBR/emission-only edit unnecessarily redrew spotlight depth");
+		auto FreshEdited = Scene(1, true, false, true);
+		FreshEdited->Creates.back().Material = Material;
+		Require(Capture(FreshRenderer, FreshEdited).RgbPixels == EditedPixels,
+			"cached spotlight after caster RGB/PBR/emission edit differs from a fresh edited scene");
+		Material.BaseColorFactor.a = 0;
+		const auto AlphaPixels = Capture(Renderer, MaterialDelta(4, 3, Material)).RgbPixels;
+		const auto Alpha = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		Require(Alpha.ShadowMapPasses == Edited.ShadowMapPasses + 1,
+			"masked caster alpha edit did not redraw exactly its spotlight layer");
+		auto FreshAlpha = Scene(2, true, false, true);
+		FreshAlpha->Creates.back().Material = Material;
+		Require(Capture(FreshRenderer, FreshAlpha).RgbPixels == AlphaPixels,
+			"invalidated spotlight after masked alpha edit differs from a fresh edited scene");
+		Require(RedCenter(AlphaPixels) > RedCenter(EditedPixels) + 20,
+			"masked alpha negative control did not remove the receiver shadow");
+		Require(Capture(Renderer, Delta(5, 4, Initial->Frame)).RgbPixels == AlphaPixels &&
+			EditorViewportRendererTestAccess::GetMetrics(Renderer).ShadowMapPasses == Alpha.ShadowMapPasses,
+			"edited empty spotlight depth did not return to exact cache reuse");
+		Material.BaseColorFactor.a = 1;
+		Require(Capture(Renderer, MaterialDelta(6, 5, Material)).RgbPixels == EditedPixels &&
+			EditorViewportRendererTestAccess::GetMetrics(Renderer).ShadowMapPasses == Alpha.ShadowMapPasses + 1,
+			"restored caster alpha did not rebuild and restore exact spotlight pixels");
+		std::cout << "[Render:SpotMaterialCache] warm=" << Warm.ShadowMapPasses
+			<< " material=" << Edited.ShadowMapPasses << " alpha=" << Alpha.ShadowMapPasses
+			<< " cachedFreshPixels=exact captures=8\n";
+	}
+
 	void CheckCachedSkinPoseReceipts() {
 		CurrentCase = "cached-skin-pose";
 		for (const bool Spot : {false, true}) {
@@ -884,6 +1002,205 @@ namespace {
 		const auto Warm = Renderer.GetMetrics();
 		Require(Warm.ShadowMapPasses == Cold.ShadowMapPasses && Warm.ShadowCacheHits > Cold.ShadowCacheHits,
 			"legacy static depth did not reuse its submitted cache");
+	}
+
+	template<class View> SDLRendererMetrics ShadowResourceMetrics(const View &Renderer) {
+		if constexpr (std::is_same_v<View, SDLRenderer>) return Renderer.GetMetrics();
+		else return EditorViewportRendererTestAccess::GetMetrics(Renderer);
+	}
+	template<class View> void ShadowResourceQuality(View &Renderer, bool Off) {
+		PlayerGraphicsSettings Settings;
+		Settings.ShadowQuality = Off ? "Off" : "Authored";
+		if constexpr (std::is_same_v<View, SDLRenderer>) Renderer.SetPlayerGraphicsSettings(Settings);
+		else Renderer.SetGraphicsQuality(Settings);
+	}
+	template<class View> void DenyLegacyShadow(View &Renderer) {
+		if constexpr (std::is_same_v<View, SDLRenderer>) SDLRendererTestAccess::InjectLegacyAllocationFailure(Renderer);
+		else EditorViewportRendererTestAccess::InjectLegacyAllocationFailure(Renderer);
+	}
+	template<class View> void AbortShadow(View &Renderer) {
+		if constexpr (std::is_same_v<View, SDLRenderer>) SDLRendererTestAccess::InjectPostShadowFailure(Renderer);
+		else EditorViewportRendererTestAccess::InjectPostShadowFailure(Renderer);
+	}
+	template<class View> std::vector<std::uint8_t> ObserveShadowResources(View &Renderer,
+		const std::shared_ptr<RenderPublication> &Publication) {
+		std::vector<std::uint8_t> Pixels;
+		if constexpr (std::is_same_v<View, SDLRenderer>) Draw(Renderer, Publication);
+		else Pixels = Capture(Renderer, Publication).RgbPixels;
+		const auto M = ShadowResourceMetrics(Renderer);
+		Require(M.ShadowTargetBytes == M.LegacyShadowBytes + M.CascadeShadowBytes + M.LocalShadowBytes + M.ShadowFallbackBytes,
+			"shadow owner aggregate double counted or omitted a target");
+		EvidenceReceipt << "resources," << CurrentCase << ',' << ++EvidenceSerial << ',' << Publication->Id
+			<< ",,0,0,0,0," << M.ShadowMapPasses << ',' << M.ShadowCasterDraws
+			<< ",logical_bytes=" << M.ShadowTargetBytes << ";legacy=" << M.LegacyShadowBytes
+			<< ";cascade=" << M.CascadeShadowBytes << ";local=" << M.LocalShadowBytes
+			<< ";fallback=" << M.ShadowFallbackBytes << ";allocations=" << M.ShadowTargetAllocations
+			<< ";releases=" << M.ShadowTargetReleases << ";denials=" << M.ShadowTargetDenials << '\n' << std::flush;
+		return Pixels;
+	}
+
+	template<class View> void CheckShadowResourceLifecycle(View &Renderer) {
+		CurrentCase = std::is_same_v<View, SDLRenderer> ? "runtime-shadow-resources" : "editor-shadow-resources";
+		constexpr std::uint64_t LegacyBytes = 2048ull * 2048 * 4;
+		constexpr std::uint64_t LocalBytes = 1024ull * 1024 * 8 * 4;
+		Require(ShadowResourceMetrics(Renderer).ShadowTargetBytes == 0,
+			"cold owner eagerly allocated shadow targets before policy was known");
+		RenderPublicationId Id = 1;
+		ShadowResourceQuality(Renderer, true);
+		auto Initial = Scene(Id++, true, false);
+		(void)ObserveShadowResources(Renderer, Initial);
+		const auto Off = ShadowResourceMetrics(Renderer);
+		Require(Off.LegacyShadowBytes == 0 && Off.CascadeShadowBytes == 0 && Off.LocalShadowBytes == 0 &&
+			Off.ShadowFallbackBytes == 8 && Off.ShadowTargetAllocations == 2 && Off.ShadowMapPasses == 0,
+			"cold Off failed initialized tiny fallback ownership or allocated a large target");
+		(void)ObserveShadowResources(Renderer, Delta(Id, Id - 1, Initial->Frame)); ++Id;
+		Require(ShadowResourceMetrics(Renderer).ShadowTargetAllocations == Off.ShadowTargetAllocations,
+			"warm Off reallocated shadow fallback resources");
+
+		ShadowResourceQuality(Renderer, false);
+		auto Legacy = Scene(Id++, true, false);
+		const auto OriginalPixels = ObserveShadowResources(Renderer, Legacy);
+		const auto Cold = ShadowResourceMetrics(Renderer);
+		Require(Cold.LegacyShadowBytes == LegacyBytes && Cold.CascadeShadowBytes == 0 && Cold.ShadowMapPasses == 1,
+			"legacy admission did not own/record exactly the established target");
+		(void)ObserveShadowResources(Renderer, Delta(Id, Id - 1, Legacy->Frame)); ++Id;
+		const auto Warm = ShadowResourceMetrics(Renderer);
+		Require(Warm.ShadowTargetAllocations == Cold.ShadowTargetAllocations && Warm.ShadowMapPasses == Cold.ShadowMapPasses &&
+			Warm.ShadowCacheHits > Cold.ShadowCacheHits, "warm legacy target did not reuse its submitted contents");
+
+		auto Cascades = Delta(Id, Id - 1, Legacy->Frame); ++Id;
+		Cascades->Frame.Environment.DirectionalShadows.CascadeCount = 4;
+		Cascades->EnvironmentChanged = true;
+		(void)ObserveShadowResources(Renderer, Cascades);
+		const auto Cascade = ShadowResourceMetrics(Renderer);
+		Require(Cascade.LegacyShadowBytes == 0 && Cascade.CascadeShadowBytes == 512ull * 512 * 4 * 4 &&
+			Cascade.ShadowTargetReleases == Warm.ShadowTargetReleases + 1,
+			"cascade selection retained the inactive legacy allocation");
+		auto Return = Delta(Id, Id - 1, Legacy->Frame); ++Id; Return->EnvironmentChanged = true;
+		const auto ReturnedPixels = ObserveShadowResources(Renderer, Return);
+		const auto Returned = ShadowResourceMetrics(Renderer);
+		Require(Returned.LegacyShadowBytes == LegacyBytes && Returned.CascadeShadowBytes == 0 &&
+			Returned.ShadowMapPasses == Cascade.ShadowMapPasses + 1 && ReturnedPixels == OriginalPixels,
+			"return to a fresh legacy target reused stale cache contents or changed exact pixels");
+		(void)ObserveShadowResources(Renderer, Delta(Id, Id - 1, Legacy->Frame)); ++Id;
+		const auto BeforeResize = ShadowResourceMetrics(Renderer);
+		Renderer.Resize(Size + 16, Size + 16);
+		auto Resized = Scene(Id++, true, false);
+		Resized->Frame.ViewportWidth = Resized->Frame.ViewportHeight = Size + 16;
+		(void)ObserveShadowResources(Renderer, Resized);
+		Require(ShadowResourceMetrics(Renderer).ShadowTargetAllocations == BeforeResize.ShadowTargetAllocations &&
+			ShadowResourceMetrics(Renderer).LegacyShadowBytes == LegacyBytes,
+			"scene resize recreated an unchanged legacy shadow allocation");
+		Renderer.Resize(Size, Size);
+		auto Canceled = Scene(Id++, true, false);
+		AbortShadow(Renderer);
+		const auto BeforeAbort = ShadowResourceMetrics(Renderer);
+		bool Failed = false;
+		try { (void)ObserveShadowResources(Renderer, Canceled); }
+		catch (const std::runtime_error &Error) {
+			Failed = std::string_view(Error.what()).find("injected post-shadow failure") != std::string_view::npos;
+		}
+		Require(Failed, "legacy cancellation control did not abort the actual recorded command buffer");
+		(void)ObserveShadowResources(Renderer, Delta(Id, Id - 1, Canceled->Frame)); ++Id;
+		const auto Resumed = ShadowResourceMetrics(Renderer);
+		Require(Resumed.ShadowMapPasses == BeforeAbort.ShadowMapPasses + 2 &&
+			Resumed.FramesSubmitted == BeforeAbort.FramesSubmitted + 1 &&
+			Resumed.ShadowTargetAllocations == BeforeAbort.ShadowTargetAllocations,
+			"canceled legacy contents were acknowledged or target ownership changed on resume");
+
+		ShadowResourceQuality(Renderer, true);
+		(void)ObserveShadowResources(Renderer, Scene(Id++, true, false));
+		Require(ShadowResourceMetrics(Renderer).ShadowTargetBytes == 8,
+			"legacy Off retained its inactive large target");
+		DenyLegacyShadow(Renderer);
+		ShadowResourceQuality(Renderer, false);
+		auto DeniedScene = Scene(Id++, true, false);
+		const auto DeniedPixels = ObserveShadowResources(Renderer, DeniedScene);
+		const auto Denied = ShadowResourceMetrics(Renderer);
+		Require(Denied.LegacyShadowBytes == 0 && Denied.ShadowTargetDenials == 1 &&
+			Denied.ShadowMapPasses == Resumed.ShadowMapPasses && Denied.FramesSubmitted > Resumed.FramesSubmitted,
+			"optional legacy denial aborted direct rendering or recorded a missing target");
+		(void)ObserveShadowResources(Renderer, Delta(Id, Id - 1, DeniedScene->Frame)); ++Id;
+		Require(ShadowResourceMetrics(Renderer).ShadowTargetDenials == Denied.ShadowTargetDenials &&
+			ShadowResourceMetrics(Renderer).ShadowTargetAllocations == Denied.ShadowTargetAllocations,
+			"unchanged legacy denial retried admission every frame");
+		Renderer.Resize(Size + 16, Size + 16);
+		auto DeniedResize = Scene(Id++, true, false);
+		DeniedResize->Frame.ViewportWidth = DeniedResize->Frame.ViewportHeight = Size + 16;
+		(void)ObserveShadowResources(Renderer, DeniedResize);
+		Renderer.Resize(Size, Size);
+		(void)ObserveShadowResources(Renderer, Scene(Id++, true, false));
+		Require(ShadowResourceMetrics(Renderer).ShadowTargetDenials == Denied.ShadowTargetDenials &&
+			ShadowResourceMetrics(Renderer).ShadowTargetAllocations == Denied.ShadowTargetAllocations,
+			"scene resize reset a still-active legacy admission failure latch");
+		if constexpr (std::is_same_v<View, EditorViewportRenderer>) {
+			EditorViewportRenderer Fresh(Size, Size);
+			ShadowResourceQuality(Fresh, true);
+			Require(Capture(Fresh, Scene(1, true, false)).RgbPixels == DeniedPixels &&
+				std::ranges::any_of(DeniedPixels, [](auto Value) { return Value > 0; }),
+				"optional shadow denial changed direct pixels from the initialized Off fallback");
+		}
+		auto Spot = Scene(Id++, true, false, true);
+		const auto SpotPixels = ObserveShadowResources(Renderer, Spot);
+		const auto Local = ShadowResourceMetrics(Renderer);
+		Require(Local.LegacyShadowBytes == 0 && Local.LocalShadowBytes == LocalBytes &&
+			Local.ShadowMapPasses == Denied.ShadowMapPasses + 1 && Local.ShadowTargetDenials == 1,
+			"legacy denial suppressed local spotlight shadows or lost its bounded latch");
+		if constexpr (std::is_same_v<View, EditorViewportRenderer>) {
+			EditorViewportRenderer Fresh(Size, Size);
+			Require(Capture(Fresh, Scene(1, true, false, true)).RgbPixels == SpotPixels,
+				"legacy denial changed local spotlight pixels");
+		}
+		ShadowResourceQuality(Renderer, true);
+		(void)ObserveShadowResources(Renderer, Scene(Id++, true, false));
+		ShadowResourceQuality(Renderer, false);
+		(void)ObserveShadowResources(Renderer, Scene(Id++, true, false));
+		Require(ShadowResourceMetrics(Renderer).LegacyShadowBytes == LegacyBytes &&
+			ShadowResourceMetrics(Renderer).ShadowTargetDenials == 1,
+			"inactive legacy request did not clear the failure latch for a successful later admission");
+	}
+
+	void CheckShadowResourceOwners() {
+		{
+			SDLRenderer Runtime(Vector2(Size, Size), {.Offscreen = true, .WaitForGpuCompletion = true, .DebugDevice = false});
+			CheckShadowResourceLifecycle(Runtime);
+			Runtime.Destroy();
+			const auto Released = Runtime.GetMetrics();
+			Require(Released.ShadowTargetBytes == 0 && Released.ShadowTargetAllocations == Released.ShadowTargetReleases,
+				"runtime shadow owner destruction retained a logical target");
+		}
+		{
+			EditorViewportRenderer Editor(Size, Size);
+			CheckShadowResourceLifecycle(Editor);
+		}
+		CurrentCase = "simultaneous-shadow-owners";
+		SDLRenderer Runtime(Vector2(Size, Size), {.Offscreen = true, .WaitForGpuCompletion = true, .DebugDevice = false});
+		EditorViewportRenderer Editor(Size, Size);
+		ShadowResourceQuality(Runtime, true);
+		(void)ObserveShadowResources(Runtime, Scene(1, true, false));
+		auto ColdCascade = Scene(1, true);
+		(void)ObserveShadowResources(Editor, ColdCascade);
+		Require(ShadowResourceMetrics(Editor).LegacyShadowBytes == 0 &&
+			ShadowResourceMetrics(Editor).CascadeShadowBytes == 512ull * 512 * 4 * 4,
+			"cold cascaded owner unnecessarily admitted legacy depth");
+		auto EditorLegacy = Delta(2, 1, ColdCascade->Frame);
+		EditorLegacy->Frame.Environment.DirectionalShadows.CascadeCount = 0;
+		EditorLegacy->EnvironmentChanged = true;
+		(void)ObserveShadowResources(Editor, EditorLegacy);
+		const auto RuntimeOff = Runtime.GetMetrics();
+		const auto EditorOn = ShadowResourceMetrics(Editor);
+		Require(RuntimeOff.ShadowTargetBytes + EditorOn.ShadowTargetBytes == 2048ull * 2048 * 4 + 16,
+			"simultaneously alive owners did not sum their actual local targets once");
+		Runtime.Destroy();
+		Require(Runtime.GetMetrics().ShadowTargetBytes == 0 &&
+			ShadowResourceMetrics(Editor).ShadowTargetBytes == EditorOn.ShadowTargetBytes,
+			"retiring one device owner changed another owner's shadow resources");
+		Editor.Resize(Size + 16, Size + 16);
+		auto Resized = Scene(3, true, false);
+		Resized->Frame.ViewportWidth = Resized->Frame.ViewportHeight = Size + 16;
+		(void)ObserveShadowResources(Editor, Resized);
+		Require(ShadowResourceMetrics(Editor).ShadowTargetAllocations == EditorOn.ShadowTargetAllocations,
+			"another owner's retirement or editor resize recreated a live legacy target");
 	}
 
 	void CheckEmptyDirectionalCoverage() {
@@ -1147,6 +1464,17 @@ namespace {
 
 int main(int ArgumentCount, char **Arguments) try {
 	const SDLVideoReference Video;
+	if (ArgumentCount > 1 && std::string_view(Arguments[1]) == "--resource-lifecycle") {
+		if (ArgumentCount != 3) throw std::invalid_argument("--resource-lifecycle requires an evidence directory");
+		EvidenceDirectory = Arguments[2];
+		std::filesystem::create_directories(EvidenceDirectory);
+		EvidenceReceipt.open(EvidenceDirectory / "shadow-receipt.csv", std::ios::trunc);
+		if (!EvidenceReceipt) throw std::runtime_error("could not open shadow resource receipt");
+		EvidenceReceipt << "kind,case,iteration,publication_id,image,width,height,center_red,rgb_fingerprint,shadow_passes,shadow_caster_draws,outcome\n";
+		CheckShadowResourceOwners();
+		RecordResult("passed", "logical-local-owner-resource-lifecycle");
+		return 0;
+	}
 	PointCostMode = ArgumentCount > 1 && std::string_view(Arguments[1]) == "--point-cost";
 	std::uint32_t PointCostCasters = 1;
 	bool SolidDepthExperiment = false;
@@ -1192,6 +1520,7 @@ int main(int ArgumentCount, char **Arguments) try {
 	if (!EvidenceReceipt) throw std::runtime_error("could not open shadow evidence receipt");
 	EvidenceReceipt << "kind,case,iteration,publication_id,image,width,height,center_red,rgb_fingerprint,shadow_passes,shadow_caster_draws,outcome\n" << std::flush;
 	CheckSolidDepthPixelParity();
+	CheckIndexedShadowDiscovery();
 	if (PointCostMode) {
 		CurrentCase = "point-cost";
 		CheckPointCostGate(EvidenceDirectory, PointCostCasters, SolidDepthExperiment, OpaquePointCostMaterial);
@@ -1207,8 +1536,10 @@ int main(int ArgumentCount, char **Arguments) try {
 	CheckMaskAndDeformable();
 	CheckCascadePasses();
 	CheckSpotPixels();
+	CheckSpotCasterMaterialCache();
 	CheckCachedSkinPoseReceipts();
 	CheckLegacyStaticCompatibility();
+	CheckShadowResourceOwners();
 	CheckEmptyDirectionalCoverage();
 	CheckCanceledShadowCandidate();
 	CheckIncomingDynamicCasters();

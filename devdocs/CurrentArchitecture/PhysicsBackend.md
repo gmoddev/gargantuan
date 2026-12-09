@@ -210,6 +210,20 @@ primitive admission or any residency-demand policy.
 
 ## Main-domain safe points
 
+AI2A adds a narrow native `WorldRoot::HasCurrentPartCollision` admission proof.
+It accepts a bounded list of required resident Parts, applies the existing pending
+safe point once and verifies live same-world generation-safe bodies with no failed
+dirty update. It does not make ordinary graph presence synonymous with collision
+readiness or expose backend IDs to population code. Population placement uses it
+before its bounded cast/clearance queries; a missing or failed body denies admission.
+
+Native-only RaycastParams fields select existing Character-controller query
+semantics (`CanCollide` and the backend's default controller filter) and one exact support-body
+exclusion. These fields are absent from the explicit Luau property registry.
+The support exclusion is valid only for an Exclude-mode native Character query;
+it never excludes that Part's independent descendant colliders. Ordinary Luau
+RaycastParams and public query semantics retain their existing behavior.
+
 Generated setters commit authoritative Instance state and then fire their normal
 property signal. For a tracked `BasePart`, `WorldRoot` observes `CFrame`, `Size`,
 `Anchored`, `Kinematic`, `CanCollide`, `CanTouch`, `CollisionGroup`,
@@ -242,7 +256,7 @@ concurrently with `IPhysicsBackend::Step`.
 
 `Constraint`, `WeldConstraint` and `JointConstraint` expose neutral constraint
 descriptions only. `JointConstraint` resolves direct-child attachment frames and
-supports ball sockets, limited/motorized hinges, limited/motorized sliders and
+supports attachment-frame welds, ball sockets, limited/motorized or position-servo hinges and sliders, and
 rigid or spring distance joints. See
 [Physics constraint expansion](PhysicsFoundationConstraints.md) for exact
 authoring fields, units and failure behavior.
@@ -255,7 +269,11 @@ parameters are queued for the pre-step safe point. Native admission is capped
 at 4,096 live joints per world by default; `PhysicsWorldConfig::ConstraintLimit`
 may lower that cap. `TryCreateConstraint` returns a structured `ResourceLimit`
 result when full, while the older ID-returning `CreateConstraint` remains a
-compatibility wrapper. Replacement creates a candidate before destroying its
+compatibility wrapper. Live tuning uses the neutral `UpdateConstraint` operation
+without consuming another joint slot or changing identity. Complete validation
+precedes native writes; changed motor/servo tuning wakes the connected bodies,
+and identical tuning preserves sleeping state. Changes to joint kind, endpoints
+or attachment frames use replacement. Replacement creates a candidate before destroying its
 predecessor, so a full world retains the old joint until capacity becomes
 available. WorldRoot logs one bounded diagnostic for a failed authored update.
 Body shape replacement preserves the Box3D body and attached joint. Body removal
@@ -263,10 +281,24 @@ causes the backend to invalidate attached constraint IDs; `WorldRoot` then drops
 the stale association and can reconcile a still-live constraint if its endpoints
 later become valid again.
 
+Opt-in `JointConstraint` reaction thresholds use native joint events, copied as
+sorted unique generation-safe `PhysicsStepResult::BrokenConstraints` values.
+The adapter retires the native joints after copying the bounded batch; Main
+then disables still-matching authored constraints through ordinary setters
+before motion/contact callbacks. It checks both object and joint generations
+when callbacks reconstruct a mechanism. No native solver pointer crosses the
+boundary. See the constraint contract for thresholds, bounds, observer failure
+and persistence semantics.
+
 ## Step and publication
 
-`WorldRoot` retains the existing 60 Hz fixed step, four substeps, four-step
-per-frame cap, and accumulator reset after the cap. World advancement is a
+`WorldRoot` retains the existing 60 Hz fixed step, four-step
+per-frame cap, and accumulator reset after the cap. `RigidSubsteps` is an
+authoritative, saved and replicated integer in `[1, 16]`, defaulting to the
+previous four subdivisions. It changes rigid contact/constraint solving work,
+not the fixed clock, soft resolution or rendering quality. See
+[the mechanical foundation](AdvancedPhysicsMechanicalFoundation.md) for cost,
+acceptance and integration boundaries. World advancement is a
 native Main-domain operation. Luau observes the Engine's simulation phase
 through `RunService.PreSimulation` and `RunService.PostSimulation` and queues body
 controls for the existing safe point. The native entry point rejects non-finite
@@ -467,8 +499,8 @@ physics implementation choice.
 
 ## Deliberately deferred
 
-This rigid boundary does not implement another rigid engine, constraint
-breakage, dynamic concave collision, a native character motor, projectiles, terrain
+This rigid boundary does not implement another rigid engine,
+dynamic concave collision, a native character motor, projectiles, terrain
 physics, physics networking, ownership, interpolation, prediction, or rollback.
 Deformation is implemented only through the sibling boundary documented above.
 Rendering has no dependency on either physics backend's native handles.

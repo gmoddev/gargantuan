@@ -50,6 +50,10 @@ vec3 ProbeReflectionDirection(ReflectionProbe Probe, vec3 Position, vec3 Ray) {
 
 vec3 EvaluateSpatialEnvironment(vec3 Base, vec3 Normal, vec3 View, float Metallic, float Roughness) {
     vec3 Ambient = Base * (1.0 - Metallic) * world.AmbientExposure.rgb;
+    int Count = clamp(int(world.ProbeLighting.x + 0.5), 0, 12);
+    bool GlobalEnabled = world.EnvironmentLighting.x > 0.5 && world.EnvironmentLighting.z > 0.0;
+    // Local probes can illuminate a receiver even with global IBL disabled.
+    if (!GlobalEnabled && Count == 0) return Ambient;
     vec3 F0 = mix(vec3(0.04), Base, Metallic);
     float NoV = clamp(dot(Normal, View), 0.0, 1.0);
     vec3 GrazingFresnel = max(vec3(1.0 - Roughness), F0);
@@ -59,7 +63,7 @@ vec3 EvaluateSpatialEnvironment(vec3 Base, vec3 Normal, vec3 View, float Metalli
     vec2 Brdf = texture(EnvironmentBrdf, vec2(NoV, Roughness)).rg;
     vec3 SpecularFactor = F0 * Brdf.x + Brdf.y;
     vec3 Global = vec3(0.0);
-    if (world.EnvironmentLighting.x > 0.5 && world.EnvironmentLighting.z > 0.0) {
+    if (GlobalEnabled) {
         vec3 Diffuse = texture(EnvironmentIrradiance, EnvironmentSampleDirection(Normal, world.EnvironmentRotationTone.xy)).rgb;
         vec3 Radiance = textureLod(EnvironmentReflections,
             EnvironmentSampleDirection(ReflectionRay, world.EnvironmentRotationTone.xy), Roughness * world.EnvironmentLighting.y).rgb;
@@ -68,7 +72,6 @@ vec3 EvaluateSpatialEnvironment(vec3 Base, vec3 Normal, vec3 View, float Metalli
     int Selected[2] = int[](0, 0);
     vec2 Weights = vec2(0.0);
     vec2 Priorities = vec2(-2048.0);
-    int Count = clamp(int(world.ProbeLighting.x + 0.5), 0, 12);
     for (int Candidate = 0; Candidate < Count; ++Candidate) {
         ReflectionProbe Probe = ReflectionProbes[Candidate];
         float Weight = ProbeWeight(Probe, WorldPosition.xyz);

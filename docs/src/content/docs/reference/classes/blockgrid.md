@@ -212,6 +212,40 @@ Clears a half-open grid-local box atomically.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### BlockGrid.CompleteVisualRequest
+
+'Completes a versioned logical visual tile with at most4096 ordered fill/clear boxes per batch. More continues atomically without publishing an incomplete recipe. Stale results are rejected.'
+
+```text
+(self: BlockGrid, Token: string, Result: {Features: {{Min: Vector3, MaxExclusive: Vector3, Definition: string?, Orientation: { Up: string, Front: string }?, Clear: boolean?}}, Bindings: {[string]: string}, More: boolean?}) -> (boolean, string?)
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.ConfigureVisualSource
+
+'Binds a render-only source. Optional paired cell-space Y bounds permit bounded finer scenery tiles. Authored captures SourceGrid; procedural uses requests. Offline server only.'
+
+```text
+(self: BlockGrid, Configuration: {Kind: "Authored" | "Procedural", Version: string, Seed: string?, Configuration: string?, SourceGrid: BlockGrid?, MinY: number?, MaxExclusiveY: number?}) -> ()
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### BlockGrid.DefineBlock
 
 Registers a project definition and returns the current grid revision.
@@ -252,6 +286,23 @@ Transfers up to 4096 cells into a new static sibling and preserves world positio
 
 ```text
 (self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Expected: string) -> BlockGrid
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.FailVisualRequest
+
+'Marks only the current logical scenery request failed; missing content never becomes air.'
+
+```text
+(self: BlockGrid, Token: string) -> boolean
 ```
 
 ```json
@@ -416,6 +467,57 @@ Reads a typed value from an occupied cell.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### BlockGrid.GetVisualSourceInfo
+
+'Reports source preparation, retained work, required versus prefetched content and derived recipe counts. Source readiness grants no renderer, physical or query coverage.'
+
+```text
+(self: BlockGrid) -> {Configured: boolean, Requested: number, Generating: number, Preparing: number, PreparationBytes: number, GlobalPreparationJobs: number, GlobalPreparationBytes: number, Ready: number, Failed: number, Bytes: number, Visible: number, Revision: number, LastFailure: string, CapacityLimited: boolean, VariantPending: number, VariantPreparing: number, VariantReady: number, VariantBytes: number, ExactFeatures: number, DisplayFeatures: number, RequiredTiles: number, RequiredReady: number, RequiredPending: number, OptionalTiles: number, AuthoredRawFeatures: number, AuthoredExactFeatures: number}
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.InvalidateVisualRegion
+
+'Withdraws only source tiles intersecting an acknowledged half-open cell-space edit. Unrelated tile identities, callbacks and native preparation remain valid. Offline server only.'
+
+```text
+(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ()
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.InvalidateVisualSource
+
+'Withdraws derived scenery after an acknowledged logical edit; old source results cannot return.'
+
+```text
+(self: BlockGrid) -> ()
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### BlockGrid.IsRegionAvailable
 
 Reports whether every cell in a half-open local region has installed content, including verified air.
@@ -496,6 +598,23 @@ Returns matching occupied cells in Z, Y, X order with X varying fastest.
 {
   "AsLuau": true,
   "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.RegisterVisualResident
+
+'Registers ready exact near-region coverage including air. Derived boxes are clipped at these native generation-bound bounds.'
+
+```text
+(self: BlockGrid, Grid: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ()
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
 }
 ```
 
@@ -592,6 +711,40 @@ Splits a moving convex grid into two nonempty moving siblings with inherited rig
 
 ```text
 (self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Expected: string) -> BlockGrid
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.TakeVisualRequest
+
+'Takes one bounded logical scenery request from native visual demand. Batch is zero-based. No collision or authoritative cells are admitted.'
+
+```text
+(self: BlockGrid) -> {Token: string, Min: Vector3, MaxExclusive: Vector3, Level: number, Stride: number, Batch: number, Version: string, Seed: string, Configuration: string}?
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.UnregisterVisualResident
+
+'Withdraws one exact near-region association; grid retirement also invalidates every association for its lifetime.'
+
+```text
+(self: BlockGrid, Grid: BlockGrid, Min: Vector3, MaxExclusive: Vector3) -> ()
 ```
 
 ```json

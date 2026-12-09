@@ -1,0 +1,25 @@
+[0/2] Re-checking globbed directories...
+[1/25] Staging the shared SDL3 and Luau runtimes once for Windows executables
+[2/25] Building CXX object CMakeFiles\gargantuan_physics_backend_tests.dir\tests\PhysicsBackendTests.cpp.obj
+[3/25] Building CXX object CMakeFiles\gargantuan_core.dir\src\classes\WorldRoot.cpp.obj
+[4/25] Linking CXX executable gargantuan_physics_backend_tests.exe
+[5/25] Linking CXX executable gargantuan_spatial_construction_integration_tests.exe
+[6/25] Linking CXX executable gargantuan.exe
+[7/25] Linking CXX executable gargantuan_physics_editorhost_tests.exe
+[8/25] Linking CXX executable gargantuan_fluid_forces_tests.exe
+[9/25] Linking CXX executable gargantuan_foundation_tests.exe
+[10/25] Linking CXX executable gargantuan_physics_quality_tests.exe
+[11/25] Linking CXX executable gargantuan_mechanical_vehicle_tests.exe
+[12/25] Linking CXX executable gargantuan_mechanical_replication_tests.exe
+[13/25] Linking CXX executable gargantuan_physics_imported_mesh_tests.exe
+[14/25] Linking CXX executable gargantuan_sample_control_lifecycle_tests.exe
+[15/25] Linking CXX executable gargantuan_physics_query_benchmark.exe
+[16/25] Linking CXX executable gargantuan_physics_activation_benchmark.exe
+[17/25] Linking CXX executable gargantuan_physics_foundation_benchmark.exe
+[18/25] Linking CXX executable gargantuan_physics_expansion_benchmark.exe
+[19/25] Linking CXX executable gargantuan_soft_body_physics_tests.exe
+[20/25] Linking CXX executable gargantuan_soft_body_physics_benchmark.exe
+[21/25] Linking CXX executable gargantuan_replication_tests.exe
+[22/25] Linking CXX executable gargantuan_spatial_domain_tests.exe
+[23/25] Linking CXX executable gargantuan_spatial_transfer_tests.exe
+[24/25] Linking CXX executable gargantuan_game_session_tests.exe

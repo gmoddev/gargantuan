@@ -1,0 +1,2 @@
+[Physics:Cable] Bodies=14 Joints=13 Frames=420 MaximumAttachmentError=0.0154839 HangingY=3.15777 ImpulseDisplacement=0.723653
+All articulated cable tests passed

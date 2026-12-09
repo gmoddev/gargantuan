@@ -1163,6 +1163,10 @@ namespace {
 			"all opt-in terrain churn operations committed, rolled, and retained bounded regional resources");
 	}
 
+#endif
+
+	// Authentication-provider admission is transport-neutral and uses only the
+	// deterministic simulator below. Keep it in no-GNS builds as well.
 	void TestAuthenticatedAdmission() {
 		const auto Provider = std::make_shared<ManualGameAdmissionProvider>();
 		Provider->RejectRepeatedProofs = true;
@@ -1353,6 +1357,7 @@ namespace {
 		}
 	}
 
+#if defined(GARGANTUAN_WITH_GNS)
 	void TestNetworkTerrainBootstrap(bool NarrowQueue = false, unsigned ChurnCycles = 0) {
 		auto Field = std::make_unique<terrain::Field>();
 		for (const auto X : {12.0, 76.0, 140.0}) {

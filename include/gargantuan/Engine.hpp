@@ -92,6 +92,8 @@ namespace gargantuan {
 		void Step();
 		// Trusted host Main safe point after presentation; no simulation or Luau.
 		void PollSourcePreparation();
+		// Trusted host pause edge: revoke external source claims, not accepted work.
+		void SuspendSourceGeneration();
 		// The enclosing host can pump application events between startup steps.
 		[[nodiscard]] bool AdvanceStartup();
 		void SetDevelopmentClock(std::function<std::chrono::steady_clock::time_point()> Clock);
@@ -104,7 +106,9 @@ namespace gargantuan {
 		void SetStreamingDiagnosticsEnabled(bool Enabled);
 		// Trusted host Main only. No reflected API or source/collision authority.
 		[[nodiscard]] bool SetPlayerVisualDistance(double Requested) noexcept;
-		[[nodiscard]] PlayerVisualDistanceState GetPlayerVisualDistanceState() const { return PlayerVisualDistance; }
+		[[nodiscard]] PlayerVisualDistanceState GetPlayerVisualDistanceState() const { return PlayerVisualObservation.Observe(); }
+		// Cheap host copy; full diagnostics are pulled only by an explicit observer.
+		[[nodiscard]] PlayerVisualDistanceObservation GetPlayerVisualDistanceObservation() const;
 		[[nodiscard]] StreamingDiagnostics GetStreamingDiagnostics(ResidencyDiagnosticQuery Query = {}) const;
 		[[nodiscard]] CharacterRootMotionMetrics GetCharacterRootMotionMetrics() const {
 			return RootMotionMetrics;
@@ -120,7 +124,7 @@ namespace gargantuan {
 		std::function<std::chrono::steady_clock::time_point()> DevelopmentClock;
 		bool Destroyed = false;
 		double RequestedPlayerVisualDistance{};
-		PlayerVisualDistanceState PlayerVisualDistance;
+		PlayerVisualDistanceObservation PlayerVisualObservation;
 		std::optional<RuntimeMode> StartupMode;
 		bool PreloadContent = false;
 		std::chrono::steady_clock::time_point StartupDeadline;

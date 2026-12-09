@@ -57,6 +57,9 @@
 
 namespace {
 	using Clock = std::chrono::steady_clock;
+	using gargantuan::RenderVisibilityMode;
+	using gargantuan::RenderVisibilityStatistics;
+	constexpr std::string_view VisibilityColumns=",SdlVisibilityMode,ChangedPercent,VisibilityUsed,VisibilityObjects,VisibilityNodesVisited,VisibilityBroadPlaneTests,VisibilityCandidates,VisibilitySelected,VisibilityLocalFrustumTests,VisibilityRejected,VisibilityLastQueryNs,VisibilityLastBuildNs,VisibilityLastMaintenanceNs,VisibilityEstimatedCapacityBytes,VisibilityUpdatesTotal,VisibilityReinsertionsTotal,VisibilityFailuresTotal";
 
 	enum class FrameSynchronization { Completion, Queued, BoundedPair };
 
@@ -77,8 +80,11 @@ namespace {
 		bool SdlOpaqueGrouping = true;
 		bool SdlProfileDetailed = false;
 		bool SdlCompactTraversal = false;
+		RenderVisibilityMode SdlVisibilityMode = RenderVisibilityMode::Linear;
+		std::optional<std::uint32_t> ChangedPercent;
 		bool SdlInstancing = false;
 		bool SdlContiguousInstancing = false;
+		bool SdlReuseInstancePreparation = true;
 		bool SdlInstancingOrderSpecified = false;
 		bool SdlSceneEnvelope = false;
 		std::uint32_t CulledPercent = 50;
@@ -97,10 +103,10 @@ namespace {
 		"CameraVisitedObjects", "CameraHiddenObjects", "CameraFrustumTests",
 		"CameraMeshLookups", "WorldPrimitiveDraws"
 	};
-	constexpr std::array<std::string_view, 9> InstanceCounterNames{
+	constexpr std::array<std::string_view, 11> InstanceCounterNames{
 		"InstancedDrawCalls", "InstancedObjects", "InstanceUploadBytes", "VisibleIndexUploadBytes",
 		"InstanceSampleObjects", "InstanceSampleCullTests", "InstanceSampleEligibilityChecks",
-		"InstanceSampleSlotLookups", "InstanceSampleBatchAdmissions"
+		"InstanceSampleSlotLookups", "InstanceSampleBatchAdmissions", "InstancePreparationBuilds", "InstancePreparationReuses"
 	};
 	constexpr std::array<std::string_view, 11> InstancePhaseNames{
 		"InstanceApplication", "InstanceUpload", "InstancePreparation",
@@ -113,6 +119,17 @@ namespace {
 		std::string Name;
 		std::size_t Count = 0;
 	};
+
+	void WriteVisibility(std::ostream &Output,const Options &Settings,const RenderVisibilityStatistics *Stats) {
+		Output<<','<<(Stats?(Settings.SdlVisibilityMode==RenderVisibilityMode::Linear?"linear":
+			Settings.SdlVisibilityMode==RenderVisibilityMode::Automatic?"automatic":"indexed"):"NA")
+			<<','<<(Settings.ChangedPercent?std::to_string(*Settings.ChangedPercent):"scenario");
+		if (!Stats) { for (unsigned I=0;I<15;++I) Output<<",NA"; return; }
+		for (const auto Value:std::array<std::uint64_t,15>{Stats->UsedIndex,Stats->IndexedObjects,Stats->NodesVisited,
+			Stats->BroadPlaneTests,Stats->Candidates,Stats->SelectedObjects,Stats->LocalFrustumTests,Stats->RejectedObjects,
+			Stats->QueryNanoseconds,Stats->BuildNanoseconds,Stats->LastMaintenanceNanoseconds,Stats->CapacityBytes,
+			Stats->Updates,Stats->Reinsertions,Stats->MaintenanceFailures}) Output<<','<<Value;
+	}
 
 	struct Fixture {
 		std::shared_ptr<gargantuan::DataModel> Game;
@@ -160,7 +177,9 @@ namespace {
 					"[--sdl-hdr=on|off] [--sdl-opaque-grouping=off] [--sdl-profile=on|off] "
 					"[--sdl-compact-traversal=on|off] [--sdl-instancing=on|off] "
 					"[--sdl-instancing-order=proof|contiguous] "
-					"[--sdl-scene-envelope=on|off] [--scenario=culled --culled-percent=0|50|100 [--camera-away]] "
+					"[--sdl-instance-reuse=on|off] "
+					"[--sdl-visibility=linear|automatic|indexed] [--changed-percent=0|1|100] "
+					"[--sdl-scene-envelope=on|off] [--scenario=culled --culled-percent=0|50|90|99|100 [--camera-away]] "
 					"[--scenario=local-lights --lights=N [--static-lights]]\n";
 				std::exit(0);
 			} else if (auto ParsedValue = Value("--backend=")) ParsedOptions.Backend = *ParsedValue;
@@ -178,8 +197,22 @@ namespace {
 			else if (Argument == "--sdl-profile=off") ParsedOptions.SdlProfileDetailed = false;
 			else if (Argument == "--sdl-compact-traversal=on") ParsedOptions.SdlCompactTraversal = true;
 			else if (Argument == "--sdl-compact-traversal=off") ParsedOptions.SdlCompactTraversal = false;
+			else if (auto ParsedValue = Value("--sdl-visibility=")) {
+				if (*ParsedValue=="linear") ParsedOptions.SdlVisibilityMode=RenderVisibilityMode::Linear;
+				else if (*ParsedValue=="automatic") ParsedOptions.SdlVisibilityMode=RenderVisibilityMode::Automatic;
+				else if (*ParsedValue=="indexed") ParsedOptions.SdlVisibilityMode=RenderVisibilityMode::Indexed;
+				else throw std::invalid_argument("SDL visibility must be linear, automatic or indexed");
+			}
+			else if (auto ParsedValue = Value("--changed-percent=")) {
+				if (*ParsedValue=="0") ParsedOptions.ChangedPercent=0;
+				else if (*ParsedValue=="1") ParsedOptions.ChangedPercent=1;
+				else if (*ParsedValue=="100") ParsedOptions.ChangedPercent=100;
+				else throw std::invalid_argument("changed percent must be 0, 1 or 100");
+			}
 			else if (Argument == "--sdl-instancing=on") ParsedOptions.SdlInstancing = true;
 			else if (Argument == "--sdl-instancing=off") ParsedOptions.SdlInstancing = false;
+			else if (Argument == "--sdl-instance-reuse=off") ParsedOptions.SdlReuseInstancePreparation = false;
+			else if (Argument == "--sdl-instance-reuse=on") ParsedOptions.SdlReuseInstancePreparation = true;
 			else if (Argument == "--sdl-instancing-order=proof") {
 				ParsedOptions.SdlInstancingOrderSpecified = true;
 				ParsedOptions.SdlContiguousInstancing = false;
@@ -194,8 +227,10 @@ namespace {
 			else if (auto ParsedValue = Value("--culled-percent=")) {
 				if (*ParsedValue == "0") ParsedOptions.CulledPercent = 0;
 				else if (*ParsedValue == "50") ParsedOptions.CulledPercent = 50;
+				else if (*ParsedValue == "90") ParsedOptions.CulledPercent = 90;
+				else if (*ParsedValue == "99") ParsedOptions.CulledPercent = 99;
 				else if (*ParsedValue == "100") ParsedOptions.CulledPercent = 100;
-				else throw std::invalid_argument("culled percent must be 0, 50 or 100");
+				else throw std::invalid_argument("culled percent must be 0, 50, 90, 99 or 100");
 			}
 			else if (auto ParsedValue = Value("--capture=")) {
 				if (ParsedValue->empty()) throw std::invalid_argument("capture prefix must not be empty");
@@ -229,6 +264,10 @@ namespace {
 			throw std::invalid_argument("--sdl-profile requires an incremental SDL timing workload");
 		if (ParsedOptions.SdlCompactTraversal && (!ParsedOptions.Incremental || ParsedOptions.Backend != "sdl"))
 			throw std::invalid_argument("--sdl-compact-traversal requires an incremental SDL timing workload");
+		if ((ParsedOptions.SdlVisibilityMode!=RenderVisibilityMode::Linear || ParsedOptions.ChangedPercent) &&
+			(!ParsedOptions.Incremental || ParsedOptions.Backend!="sdl" ||
+			 ParsedOptions.Scenario=="material-check" || ParsedOptions.Scenario=="material-extensions"))
+			throw std::invalid_argument("visibility/changed controls require an incremental SDL timing workload");
 		if (ParsedOptions.SdlInstancing && (!ParsedOptions.Incremental || ParsedOptions.Backend != "sdl"))
 			throw std::invalid_argument("--sdl-instancing requires an incremental SDL timing workload");
 		if (ParsedOptions.SdlInstancingOrderSpecified && !ParsedOptions.SdlInstancing)
@@ -619,7 +658,8 @@ namespace {
 		Initial.Creates.reserve(Scenario.Count);
 		for (std::size_t Index = 0; Index < Scenario.Count; ++Index) {
 			const bool BehindCamera = Scenario.Name == "culled" && !Settings.CameraAway &&
-				(Settings.CulledPercent == 100 || (Settings.CulledPercent == 50 && Index % 2 != 0));
+				(Settings.CulledPercent == 100 || (Settings.CulledPercent == 50 && Index % 2 != 0) ||
+				 ((Settings.CulledPercent==90 || Settings.CulledPercent==99) && Index%100>=100-Settings.CulledPercent));
 			const glm::vec3 Position{2.0f * static_cast<float>(Index % Side) - (Span - 2.0f) * 0.5f,
 				2.0f * static_cast<float>(Index / Side) - (Span - 2.0f) * 0.5f,
 				BehindCamera ? Distance + 5.0f : 0.0f};
@@ -645,13 +685,13 @@ namespace {
 			Delta.EnvironmentChanged = true;
 		}
 		const bool MostlyStatic = Scenario.Name == "mostly-static" || Scenario.Name == "mixed";
-		const auto Count = Scenario.Name == "dynamic" ? Scenario.Count :
-			MostlyStatic ? std::max<std::size_t>(1, Scenario.Count / 100) : 0;
+		const auto Count = Settings.ChangedPercent ? Scenario.Count * *Settings.ChangedPercent/100 :
+			Scenario.Name == "dynamic" ? Scenario.Count : MostlyStatic ? std::max<std::size_t>(1, Scenario.Count / 100) : 0;
 		Delta.Updates.reserve(Count);
 		for (std::size_t Index = 0; Index < Count; ++Index) {
 			const auto &InitialObject = Initial.Creates[(Index + (MostlyStatic ? Frame * Count : 0)) % Scenario.Count];
 			auto Item = InitialObject.Item;
-			Item.ModelMatrix[3].z = 0.05f * static_cast<float>(Frame % 7 + 1);
+			Item.ModelMatrix[3].z = InitialObject.Item.ModelMatrix[3].z + 0.05f * static_cast<float>(Frame % 7 + 1);
 			Item.InverseModelMatrix[3].z = -Item.ModelMatrix[3].z;
 			Delta.Updates.push_back({.Object = Item.Object, .Domains = RenderUpdateDomain::Transform,
 				.Item = Item, .Mesh = InitialObject.Mesh, .Material = InitialObject.Material,
@@ -749,11 +789,16 @@ namespace {
 				.EnableOpaqueGrouping = Settings.SdlOpaqueGrouping,
 				.ProfileDetailed = Settings.SdlProfileDetailed,
 				.UseCompactTraversal = Settings.SdlCompactTraversal,
+				.VisibilityMode = Settings.SdlVisibilityMode,
 				.EnableInstancing = Settings.SdlInstancing,
 				.EnableSceneEnvelope = Settings.SdlSceneEnvelope,
 				.UseContiguousInstancing = Settings.SdlContiguousInstancing,
+				.ReuseInstancePreparation = Settings.SdlReuseInstancePreparation,
 			});
 			Sdl = Renderer.get();
+			const auto Device = Sdl->GetDeviceInfo();
+			std::cerr << "[Renderer:Benchmark] Adapter=" << Device.AdapterName << " Backend=" << Sdl->GetDriverName()
+				<< " Driver=" << Device.DriverName << " Version=" << Device.DriverVersion << " Info=" << Device.DriverInfo << '\n';
 			Backend = std::move(Renderer);
 		} else if (Settings.Backend == "headless") Backend = std::make_unique<HeadlessRenderer>(Viewport);
 #if defined(GARGANTUAN_WITH_FILAMENT)
@@ -802,6 +847,7 @@ namespace {
 		auto DetailedPrevious = DetailedBaseline;
 		auto InstancePrevious = DetailedBaseline;
 		std::vector<double> FixtureTimes, FrameTimes, ProjectionTimes, ApplyTimes, SubmitTimes, WaitTimes;
+		std::vector<RenderVisibilityStatistics> VisibilitySamples;
 #if defined(GARGANTUAN_BENCHMARK_ALLOCATION_PROBE)
 		std::vector<BenchmarkAllocationProbe::Counts> FixtureAllocations, DrawAllocations;
 		BenchmarkAllocationProbe::Counts FixtureAllocationTotals, DrawAllocationTotals;
@@ -863,6 +909,7 @@ namespace {
 			if (CompletePairs) WaitTimes.push_back(DrainFrame ? Milliseconds(EndFrame - EndDraw) : 0.0);
 			if (Sdl) {
 				const auto Metrics = Sdl->GetMetrics();
+				VisibilitySamples.push_back(Metrics.Visibility);
 				const std::array<std::uint64_t, 3> EnvelopeValues{
 					Metrics.EnvelopeRejections, Metrics.EnvelopeBuildNanoseconds, Metrics.EnvelopeRebuilds};
 				const std::array<std::uint64_t, 3> PreviousEnvelopeValues{
@@ -897,15 +944,16 @@ namespace {
 					Metrics.InstanceUploadBytes, Metrics.VisibleIndexUploadBytes,
 					Metrics.InstanceSampleObjects, Metrics.InstanceSampleCullTests,
 					Metrics.InstanceSampleEligibilityChecks, Metrics.InstanceSampleSlotLookups,
-					Metrics.InstanceSampleBatchAdmissions};
+					Metrics.InstanceSampleBatchAdmissions, Metrics.InstancePreparationBuilds, Metrics.InstancePreparationReuses};
 				const std::array<std::uint64_t, InstanceCounterNames.size()> PreviousInstanceValues{
 					InstancePrevious->InstancedDrawCalls, InstancePrevious->InstancedObjects,
 					InstancePrevious->InstanceUploadBytes, InstancePrevious->VisibleIndexUploadBytes,
 					InstancePrevious->InstanceSampleObjects, InstancePrevious->InstanceSampleCullTests,
 					InstancePrevious->InstanceSampleEligibilityChecks, InstancePrevious->InstanceSampleSlotLookups,
-					InstancePrevious->InstanceSampleBatchAdmissions};
+					InstancePrevious->InstanceSampleBatchAdmissions, InstancePrevious->InstancePreparationBuilds,
+					InstancePrevious->InstancePreparationReuses};
 				for (std::size_t Index = 0; Index < InstanceValues.size(); ++Index) {
-					if (Index >= 4 && !Settings.SdlProfileDetailed) continue;
+					if (Index >= 4 && Index < 9 && !Settings.SdlProfileDetailed) continue;
 					if (InstanceValues[Index] < PreviousInstanceValues[Index])
 						throw std::logic_error("instance counter decreased");
 					InstanceCounts[Index].push_back(InstanceValues[Index] - PreviousInstanceValues[Index]);
@@ -972,7 +1020,9 @@ namespace {
 		const auto Skipped = CounterDelta(Baseline.Skipped, Final.Skipped);
 		const auto Resyncs = CounterDelta(Baseline.Resyncs, Final.Resyncs);
 		const auto ExpectedCameraCull = Scenario.Name != "culled" ? 0 : Settings.Frames *
-			(Settings.CulledPercent == 100 ? Scenario.Count : Settings.CulledPercent == 50 ? Scenario.Count / 2 : 0);
+			(Settings.CulledPercent == 100 ? Scenario.Count : Settings.CulledPercent == 50 ? Scenario.Count / 2 :
+			 (Settings.CulledPercent==90 || Settings.CulledPercent==99) ? Scenario.Count/100*Settings.CulledPercent+
+			 std::max<std::size_t>(Scenario.Count%100,100-Settings.CulledPercent)-(100-Settings.CulledPercent) : 0);
 		const auto ObservedCameraCull = CounterDelta(Baseline.CameraCulledObjects, Final.CameraCulledObjects);
 		const bool CullMeasured = ObservedCameraCull != "NA";
 		const bool CullGate = !CullMeasured || ObservedCameraCull == std::to_string(ExpectedCameraCull);
@@ -1059,6 +1109,7 @@ namespace {
 		if (ContiguousCounts[0].empty()) std::cout << ",NA,NA";
 		else std::cout << ',' << std::accumulate(ContiguousCounts[0].begin(), ContiguousCounts[0].end(), std::uint64_t{})
 			<< ',' << ContiguousCounts[1].back();
+		WriteVisibility(std::cout,Settings,VisibilitySamples.empty()?nullptr:&VisibilitySamples.back());
 #if defined(GARGANTUAN_BENCHMARK_ALLOCATION_PROBE)
 		std::cout << ',' << FixtureAllocationTotals.Calls << ',' << FixtureAllocationTotals.Bytes
 			<< ',' << DrawAllocationTotals.Calls << ',' << DrawAllocationTotals.Bytes;
@@ -1111,6 +1162,7 @@ namespace {
 					if (Frame < Counts.size()) *Samples << Counts[Frame];
 					else *Samples << "NA";
 				}
+				WriteVisibility(*Samples,Settings,Frame<VisibilitySamples.size()?&VisibilitySamples[Frame]:nullptr);
 #if defined(GARGANTUAN_BENCHMARK_ALLOCATION_PROBE)
 				*Samples << ',' << FixtureAllocations[Frame].Calls << ',' << FixtureAllocations[Frame].Bytes
 					<< ',' << DrawAllocations[Frame].Calls << ',' << DrawAllocations[Frame].Bytes;
@@ -1397,6 +1449,7 @@ int main(int ArgumentCount, char **Arguments) {
 			for (const auto Name : InstancePhaseNames) std::cout << ',' << Name << "MeanMs";
 			std::cout << ",EnvelopeRejections,EnvelopeBuildNs,EnvelopeRebuilds";
 			std::cout << ",ContiguousInstancedDrawCalls,MaximumInstancedBatchSize";
+			std::cout << VisibilityColumns;
 #if defined(GARGANTUAN_BENCHMARK_ALLOCATION_PROBE)
 			std::cout << ",FixtureNewCalls,FixtureNewBytes,DrawNewCalls,DrawNewBytes";
 #endif
@@ -1414,6 +1467,7 @@ int main(int ArgumentCount, char **Arguments) {
 				for (const auto Name : InstanceCounterNames) Samples << ',' << Name;
 				for (const auto Name : InstancePhaseNames) Samples << ',' << Name << "Ms";
 				Samples << ",CulledPercent,SdlCompactTraversal,SdlInstancing,SdlSceneEnvelope,CameraAway,SdlInstancingOrder,EnvelopeRejections,EnvelopeBuildNs,EnvelopeRebuilds,ContiguousInstancedDrawCalls,MaximumInstancedBatchSize";
+				Samples << VisibilityColumns;
 #if defined(GARGANTUAN_BENCHMARK_ALLOCATION_PROBE)
 			Samples << ",FixtureNewCalls,FixtureNewBytes,DrawNewCalls,DrawNewBytes";
 #endif

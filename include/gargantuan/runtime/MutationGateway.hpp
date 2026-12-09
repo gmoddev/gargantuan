@@ -20,7 +20,7 @@
 
 namespace gargantuan {
 	namespace Gas { struct Document; }
-	namespace terrain { struct TerrainMutation; struct SourceConfiguration; struct SourceResult; }
+	namespace terrain { struct TerrainMutation; struct SourceConfiguration; struct SourceResult; struct ExteriorHeightDefinition; }
 	namespace blockgrid { struct EditRequest; }
 	namespace blockgrid {struct VisualSourceConfiguration;struct VisualSourceResult;}
 	struct BlockGridVisualSourceCommand {
@@ -134,6 +134,10 @@ namespace gargantuan {
 		ObjectId ExpectedScope;
 		std::shared_ptr<const terrain::SourceResult> Result;
 	};
+	struct ConfigureTerrainVisualSourceCommand {
+		ObjectId Object;ObjectId ExpectedScope;
+		std::shared_ptr<const terrain::ExteriorHeightDefinition> Configuration;
+	};
 	struct ConfigureWorldVisualsCommand {
 		ObjectId Object;
 		ObjectId ExpectedScope;
@@ -172,6 +176,7 @@ namespace gargantuan {
 		SubmitTerrainEditCommand,
 		CancelTerrainEditCommand,
 		ConfigureTerrainSourceCommand,
+		ConfigureTerrainVisualSourceCommand,
 		CompleteTerrainSourceCommand,
 		ConfigureWorldVisualsCommand,
 		SubmitBlockGridEditCommand,

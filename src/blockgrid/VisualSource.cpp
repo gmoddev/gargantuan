@@ -60,6 +60,7 @@ namespace gargantuan::blockgrid {
         std::atomic_uint64_t NextEpoch{1};
         std::atomic_size_t PreparationJobs{},PreparationBytes{},PreparationLeases{};
         constexpr std::size_t WorkBytes=8*1024*1024,MaximumWorkBytes=2*WorkBytes;
+        constexpr std::size_t MaximumSourceRequests=2;
         constexpr unsigned VariantTiers=11;
         std::optional<std::uint64_t> AllocateIdentity(std::uint64_t Count=1){auto Current=NextEpoch.load();
             while(Count&&Current<=std::numeric_limits<std::uint64_t>::max()-Count)if(NextEpoch.compare_exchange_weak(Current,Current+Count))return Current;
@@ -357,7 +358,10 @@ namespace gargantuan::blockgrid {
         Expire(Now);Collect();
         if(Paused||Configuration.Kind=="Authored")return {};
         if(!Issuer.Owner.IsValid()||!Issuer.Epoch||(CurrentIssuer&&!CurrentIssuer(Issuer)))return {};
-        if(std::ranges::any_of(Records,[](const auto &P){return P.second.State==Life::Generating;}))return {};
+        // Independent tiles may overlap creator I/O and recipe slices. Tokens
+        // remain attached to distinct records; completion/expiry/issuer checks
+        // and the shared retained/preparation ledgers are unchanged.
+        if(std::ranges::count_if(Records,[](const auto &P){return P.second.State==Life::Generating;})>=MaximumSourceRequests)return {};
         const bool RequiredPending=std::ranges::any_of(Records,[&](const auto &P){return P.second.State==Life::Requested&&!P.second.PreserveRefinedChildren&&RequiredSourceKeys.contains(P.first);});
         auto Best=Records.end();
         for(auto It=Records.begin();It!=Records.end();++It)if(It->second.State==Life::Requested&&!It->second.PreserveRefinedChildren&&

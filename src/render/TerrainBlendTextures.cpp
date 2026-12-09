@@ -56,6 +56,7 @@ namespace gargantuan {
     }
 
     void SDLTextureCache::DestroyTerrainPalette(TerrainPaletteView &View) {
+		if (std::ranges::any_of(View.Ready.Textures, [](auto *Texture) { return Texture != nullptr; })) BumpMaterialViewGeneration();
         CancelTerrainPalette(View);
         for (auto *Texture : View.Ready.Textures) if (Texture) {
             SDL_ReleaseGPUTexture(Gpu, Texture);
@@ -89,6 +90,7 @@ namespace gargantuan {
             auto Ready = std::move(View.Preparing);
             DestroyTerrainPalette(View);
             View.Ready.Textures = Ready->Textures;
+			BumpMaterialViewGeneration();
             View.Ready.Samplers = Ready->Samplers;
             View.ReadyBytes = Ready->TextureBytes;
             for (unsigned Channel = 0; Channel < 5; ++Channel) {

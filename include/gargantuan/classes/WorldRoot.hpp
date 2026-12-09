@@ -8,6 +8,7 @@
 #include "gargantuan/classes/generated/WorldRoot.hpp"
 #include "gargantuan/datatypes/RaycastParams.hpp"
 #include "gargantuan/physics/PhysicsBackend.hpp"
+#include "gargantuan/physics/FluidForces.hpp"
 #include "gargantuan/physics/SoftBodyBackend.hpp"
 #include "gargantuan/runtime/RuntimeMode.hpp"
 #include "gargantuan/runtime/SpatialDestination.hpp"
@@ -53,6 +54,7 @@ namespace gargantuan {
 		struct ChunkPublicationCandidate;
 		struct TerrainMutation;
 		struct SourceConfiguration;
+		struct ExteriorHeightDefinition;
 		struct RenderState;
         struct SourceVisualInfo;
 	}
@@ -85,7 +87,6 @@ namespace gargantuan {
 
 		static constexpr int MAX_STEPS_PER_FRAME = 4;
 		static constexpr float STEP_INTERVAL = 1.0f / 60.0f;
-		static constexpr int SUB_STEP_COUNT = 4;
 		static constexpr std::size_t MaximumRaycastFilterTraversal = 16'384;
 
 		WorldRoot();
@@ -113,6 +114,7 @@ namespace gargantuan {
 
 		PhysicsWorld Physics;
 		SoftBodyWorld Deformables;
+		glm::vec3 WindVelocity{0.0f};
 		float StepAccumulator = 0.0f;
 		bool SteppingPhysics = false;
 		std::vector<std::shared_ptr<BasePart>> Parts;
@@ -164,6 +166,7 @@ namespace gargantuan {
 		CFrameDirtyCallbackProfile CFrameDirtyProfile;
 		std::unordered_set<ObjectId> FailedMeshUpdatesLogged;
 		std::unordered_set<ObjectId> DirtyDeformables;
+		std::unordered_set<ObjectId> RigidSoftBodyAttachmentOwners;
 		std::unordered_set<ObjectId> DirtyConstraints;
 		std::unordered_set<ObjectId> FailedConstraintUpdatesLogged;
 		SignalConnection::Pointer GravityConnection;
@@ -212,15 +215,22 @@ namespace gargantuan {
 			[[nodiscard]] bool Succeeded() const { return Status == PhysicsOperationStatus::Success; }
 		};
 		[[nodiscard]] OverlapResult ResolveOverlap(const PhysicsQueryShape &Shape, const RaycastParams &Params = {}, std::size_t MaxResults = MaximumPhysicsOverlapResults);
+		// Native bounded admission proof for resident Part placement. Flush once;
+		// unavailable or failed current collision is distinct from empty space.
+		[[nodiscard]] bool HasCurrentPartCollision(std::span<const std::shared_ptr<BasePart>> RequiredParts);
 		[[nodiscard]] std::optional<SoftBodyState> GetDeformableState(ObjectId Object) const;
 		[[nodiscard]] std::optional<SoftBodyInspection> GetDeformableInspection(ObjectId Object) const;
 		[[nodiscard]] std::optional<glm::vec3> GetDeformableVertex(ObjectId Object, std::size_t VertexIndex) const;
 		[[nodiscard]] const SoftBodyStepProfile &GetLastSoftBodyProfile() const { return LastSoftBodyProfile; }
+		[[nodiscard]] const FluidStepProfile &GetLastFluidProfile() const { return LastFluidProfile; }
+		// Trusted native provider installation on Main; nullptr restores the authored flat provider.
+		void SetFluidProvider(std::shared_ptr<const IFluidProvider> Provider);
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<LocalLight>> &GetLocalLights() const { return LocalLights; }
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<ReflectionProbe>> &GetReflectionProbes() const { return ReflectionProbes; }
 		[[nodiscard]] std::shared_ptr<Terrain> GetOwnedTerrain() const;
 		void RestoreTerrainField(std::unique_ptr<terrain::Field> Restored, std::shared_ptr<terrain::RegionSource> Source = {});
 		[[nodiscard]] std::shared_ptr<const terrain::RenderState> GetTerrainRenderState() const noexcept;
+		[[nodiscard]] std::optional<std::shared_ptr<const terrain::RenderState>> GetPhysicalTerrainRenderState() const noexcept;
         [[nodiscard]] terrain::SourceVisualInfo GetTerrainVisualInfo() const;
 		[[nodiscard]] bool IsTerrainCollisionReady() const noexcept { return HasTerrainRuntime(); }
 		[[nodiscard]] const WorldVisualPolicy *GetVisualPolicy() const noexcept { return VisualPolicy.get(); }
@@ -230,6 +240,10 @@ namespace gargantuan {
 		std::unique_ptr<const WorldVisualPolicy> VisualPolicy;
         [[nodiscard]] std::string ApplyVisualPolicy(const WorldVisualPolicy &Policy);
 		std::uint64_t VisualPolicyRevision = 0;
+		std::shared_ptr<const IFluidProvider> FluidProvider;
+		FluidStepProfile LastFluidProfile;
+		double FluidSimulationTime = 0.0;
+		void ApplyFluidForces();
 		[[nodiscard]] static bool FindEffectiveWorld(
 			const Instance &Member, std::shared_ptr<WorldRoot> &World, const Instance *RequiredAncestor = nullptr);
 		[[nodiscard]] bool ResolveLocalSpatialWorld(std::shared_ptr<WorldRoot> &World) const override;
@@ -284,7 +298,7 @@ namespace gargantuan {
 		static int RunShapeQuery(lua_State *L, Instance *Value, PhysicsQueryShapeKind Kind, bool IsOverlap);
 		friend struct WorldRootTestAccess;
 		[[nodiscard]] PhysicsBodyDesc DescribePart(const BasePart &Part);
-		[[nodiscard]] SoftBodyDefinition DescribeDeformable(DeformableBody &Body) const;
+		[[nodiscard]] SoftBodyDefinition DescribeDeformable(DeformableBody &Body);
 		[[nodiscard]] PhysicsBodyId CreatePartBody(const std::shared_ptr<BasePart> &Part);
 		void SyncDynamicReadback(const std::shared_ptr<BasePart> &Part, PhysicsBodyId Body);
 		void RemoveDynamicReadback(ObjectId Object);
@@ -312,6 +326,8 @@ namespace gargantuan {
 		void RemoveSoftBodyMaterial(const std::shared_ptr<SoftBodyMaterial> &Material);
 		void RemoveConstraint(const std::shared_ptr<Constraint> &Constraint);
 		void ApplyPendingPhysicsChanges();
+		void ApplyPendingDeformableChanges();
+		void RefreshRigidSoftBodyAttachments();
 		void ObserveCollisionAssetChanges();
 		void ApplyPendingImpulses();
 		void ApplyPendingDeformableForces();
@@ -329,6 +345,7 @@ namespace gargantuan {
 		void PollTerrainWork(bool DiscoverDemand = true);
 		void BindTerrainSource(const std::shared_ptr<PersistenceRuntime> &Persistence);
 		[[nodiscard]] std::string ConfigureTerrainSource(const Terrain &Owner, const terrain::SourceConfiguration &Configuration);
+		[[nodiscard]] std::string ConfigureTerrainVisualSource(const Terrain &Owner,const terrain::ExteriorHeightDefinition &Configuration);
 		void UpdateTerrainSourceDemand();
 		void CollectSpatialCollisionDemand(std::vector<SpatialDestinationBounds> &Areas);
 		[[nodiscard]] bool IsTerrainSimulationCovered() const;

@@ -1,0 +1,974 @@
+[
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-tests.xml",
+    "Retained": "qualified-tests.xml",
+    "Bytes": 14502,
+    "SHA256": "fd1468d3ab67b7ed95d46b8766167014c86752d783ccabfebe4ea5f149c5b727"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-tests.log",
+    "Retained": "qualified-tests.txt",
+    "Bytes": 4240,
+    "SHA256": "e92c8dc05e036d05665b851247de9a2f9c8e16565d4185347c696b7a6b5887dd"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\first-tests.xml",
+    "Retained": "first-tests.xml",
+    "Bytes": 4858,
+    "SHA256": "4de2d546021fee338879416720079b0e2a327f756859eaebaec337f5d06f8835"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\first-tests.log",
+    "Retained": "first-tests.txt",
+    "Bytes": 2468,
+    "SHA256": "705e45140be382d1846c9ef269411c9e73836878a095585e2fc882ea63bd39e2"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\showcase-terminal-qualified.json",
+    "Retained": "showcase-terminal-qualified.json",
+    "Bytes": 3043,
+    "SHA256": "11f8ccaca92b2fa3ca61a20dc442dbbd441b18baafd139d314280b2226150107"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\showcase-terminal-qualified.png",
+    "Retained": "showcase-terminal-qualified.png",
+    "Bytes": 11501,
+    "SHA256": "0360b0f4e6f128d65d464a743ba7141bad1431206244793f6dffa9a3569bb234"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\showcase-first.json",
+    "Retained": "showcase-first.json",
+    "Bytes": 2127,
+    "SHA256": "b435d1941e714e0f0ddec66d53846b5be02216cddcd13cc4d937601497dc3ffe"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\mechanical-replication-diagnostics.log",
+    "Retained": "mechanical-replication-diagnostics.txt",
+    "Bytes": 1011,
+    "SHA256": "30af1b852fe56b2c058fb326505a025f903fb1a8f2b0fd2fe0ab6637aefc1f6a"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\mechanical-replication-gravity-control.log",
+    "Retained": "mechanical-replication-gravity-control.txt",
+    "Bytes": 1595,
+    "SHA256": "a6f4fe96e86a73e8c4b8716092b8b4c2e8595993cee0747a3e1d096c6262b3b2"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\mechanical-replication-gravity-fixed.log",
+    "Retained": "mechanical-replication-gravity-fixed.txt",
+    "Bytes": 277,
+    "SHA256": "b2e803100f02d7c9736fed48daef42b1f232d15c8ce0ec82e88b3e50b1fcca3b"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\mechanical-replication-final.log",
+    "Retained": "mechanical-replication-final.txt",
+    "Bytes": 277,
+    "SHA256": "b2e803100f02d7c9736fed48daef42b1f232d15c8ce0ec82e88b3e50b1fcca3b"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\cable-test.log",
+    "Retained": "cable-test.txt",
+    "Bytes": 163,
+    "SHA256": "c586759062cde6959dbfdbcecf77384ef4d2a2a2a706bc6bc14a5548f5f64cfa"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\control-lifecycle-test.log",
+    "Retained": "control-lifecycle-test.txt",
+    "Bytes": 60,
+    "SHA256": "fd91c904ef9fe1b35adf27130bd4ae884124fcfe2804f8711d9d3821c7f3f011"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\frozen-build.log",
+    "Retained": "frozen-build.txt",
+    "Bytes": 1801,
+    "SHA256": "a8e63488c13aa8a5ce810af34c4671ff9fb978649b623c7762c87826a1cb7e20"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\docs-final.log",
+    "Retained": "docs-final.txt",
+    "Bytes": 97,
+    "SHA256": "9b85f0f59638b01c834dd06a4adfec3797ed72f1aa1a5f67eb0d5cd6ec6a0f65"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\baseline-build.log",
+    "Retained": "baseline-build.txt",
+    "Bytes": 115477,
+    "SHA256": "37732b53f8d0055f2525528cb0a1fc5daeb62e41d791f65d3cb0dd0a9252c724"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\baseline-configure.log",
+    "Retained": "baseline-configure.txt",
+    "Bytes": 19561,
+    "SHA256": "8a02b755e346bfca09feefe81bb86c46761007cc8feeffce218e3cffa2604551"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\source-boundaries.txt",
+    "Retained": "source-boundaries.txt",
+    "Bytes": 1809,
+    "SHA256": "7cb85d8d220ccfec864a55ec79a8aea1f8a8a8b7f08bd0dd5a32ec9538c2b6ac"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-invalid0.txt",
+    "Retained": "workers-invalid0.txt",
+    "Bytes": 76,
+    "SHA256": "ae16d23c29ae460c0a6330e90ed3402e9473384eb8297590eba58723fe602e07"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-invalid9.txt",
+    "Retained": "workers-invalid9.txt",
+    "Bytes": 76,
+    "SHA256": "ae16d23c29ae460c0a6330e90ed3402e9473384eb8297590eba58723fe602e07"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-invalidtext.txt",
+    "Retained": "workers-invalidtext.txt",
+    "Bytes": 76,
+    "SHA256": "ae16d23c29ae460c0a6330e90ed3402e9473384eb8297590eba58723fe602e07"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\format-check.txt",
+    "Retained": "format-check.txt",
+    "Bytes": 1791187,
+    "SHA256": "d875a58b485a1e60328886f6b434a714f490fedc51d33ec1420498e095ae3fbe"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\docs-packaging.log",
+    "Retained": "docs-packaging.txt",
+    "Bytes": 97,
+    "SHA256": "65e47ae728da4148f2df8d63094cdc7cb3bd36d0c7cc58d424e424d0e3a92141"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-final-1.jsonl",
+    "Retained": "workers-final-1.jsonl",
+    "Bytes": 3409,
+    "SHA256": "5135f7ec20ee355ecf5bff3fd1f5b13bdcf8bb88efa36a166b5a71399b98fed8"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-final-2.jsonl",
+    "Retained": "workers-final-2.jsonl",
+    "Bytes": 3405,
+    "SHA256": "1c2d39d6718f00f6beed191751521fead0065c0ada9faa8e8204253d5789ed77"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-final-4.jsonl",
+    "Retained": "workers-final-4.jsonl",
+    "Bytes": 3394,
+    "SHA256": "7d3ccbdab3f8b884c428940e349d085d2a8db1d66e30eec433b5e69fcba9f73f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\workers-final-8.jsonl",
+    "Retained": "workers-final-8.jsonl",
+    "Bytes": 3409,
+    "SHA256": "aced8503f68df088216b01eb10ddee5bb0ca1780470316ef76ff66a58d7fb9a1"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-baseline-activation.log",
+    "Retained": "initial-performance/perf-1-baseline-activation.txt",
+    "Bytes": 27504,
+    "SHA256": "894579f91ec0db3403c29665dd49e61ebf10218fac8c4fc16dddbeefde32d4c6"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-baseline-expansion.log",
+    "Retained": "initial-performance/perf-1-baseline-expansion.txt",
+    "Bytes": 2384,
+    "SHA256": "40e48e58191e5df46ec42e4b2ce38af74712bbe205d22ece38f3c9c478bb135c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-baseline-foundation.log",
+    "Retained": "initial-performance/perf-1-baseline-foundation.txt",
+    "Bytes": 2084,
+    "SHA256": "37abf3975c62e71796c24b50e2f82ef92fbb3f11d5a1e5b929961164a84f234e"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-baseline-soft-compare.log",
+    "Retained": "initial-performance/perf-1-baseline-soft-compare.txt",
+    "Bytes": 3356,
+    "SHA256": "d25a1388ba8c9b4694f0c4015cb93eaf3775967f81bcfd813f730663cb8bc694"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-baseline-soft-mixed.log",
+    "Retained": "initial-performance/perf-1-baseline-soft-mixed.txt",
+    "Bytes": 1823,
+    "SHA256": "3634108d76c194b80770ce0d8fbe5f3700f72237253918cdbcdd4d03ac56d79c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-candidate-activation.log",
+    "Retained": "initial-performance/perf-1-candidate-activation.txt",
+    "Bytes": 27511,
+    "SHA256": "74ab8f7ad92031c6bd41edd6192442203b92d4f14f5434ebf824fe2f5d38eca1"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-candidate-expansion.log",
+    "Retained": "initial-performance/perf-1-candidate-expansion.txt",
+    "Bytes": 2379,
+    "SHA256": "35cd70a79f30508975b378f9e30b058267619aebaaff537d11e29d4ad87c9cbc"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-candidate-foundation.log",
+    "Retained": "initial-performance/perf-1-candidate-foundation.txt",
+    "Bytes": 2085,
+    "SHA256": "5a91199904b5b116ced7ba1720bd296d37bdc24b5d9bd6177a5e31e060550c3f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-candidate-soft-compare.log",
+    "Retained": "initial-performance/perf-1-candidate-soft-compare.txt",
+    "Bytes": 3329,
+    "SHA256": "1c3e78f3b53f9a4333177929db67e74c75dcf496e864989e44dc46aecd89592b"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-1-candidate-soft-mixed.log",
+    "Retained": "initial-performance/perf-1-candidate-soft-mixed.txt",
+    "Bytes": 1804,
+    "SHA256": "d5a03623dc8a305ac33d1f38deb4ab17a012fd4ef3f17203d58d1c1190605839"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-baseline-activation.log",
+    "Retained": "initial-performance/perf-2-baseline-activation.txt",
+    "Bytes": 27514,
+    "SHA256": "9ba7b2b3f75ddc3c1547135b1dcf264d63ba325d2317a980bd43400d98d6c6b2"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-baseline-expansion.log",
+    "Retained": "initial-performance/perf-2-baseline-expansion.txt",
+    "Bytes": 2385,
+    "SHA256": "2273cbff23d37e6e0395e9f0920fed69e8a88245722b06db9b9767c19f1ae1e4"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-baseline-foundation.log",
+    "Retained": "initial-performance/perf-2-baseline-foundation.txt",
+    "Bytes": 2083,
+    "SHA256": "d1aa910276f63ec6f44548bdcd8982d6474ecd060973aafd5f0bfa41d198bd9f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-baseline-soft-compare.log",
+    "Retained": "initial-performance/perf-2-baseline-soft-compare.txt",
+    "Bytes": 3348,
+    "SHA256": "c3eafa8c07775461693ab08b2a02530e12c4c8aefbc0e83c5fde0252f55cf272"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-baseline-soft-mixed.log",
+    "Retained": "initial-performance/perf-2-baseline-soft-mixed.txt",
+    "Bytes": 1806,
+    "SHA256": "4b5209de9b42e864cb115fc4d32a550a54cdd8995366b8e259e0c7bfd4af4cee"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-candidate-activation.log",
+    "Retained": "initial-performance/perf-2-candidate-activation.txt",
+    "Bytes": 27520,
+    "SHA256": "40809d617f04c7103ce7c66d794428249b49f267211ad1c78542019391dbc59e"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-candidate-expansion.log",
+    "Retained": "initial-performance/perf-2-candidate-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "d9855012f73dd1aa4e2d8bdbafea8912bbb71ca1bcfe4707c21a719a0060857b"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-candidate-foundation.log",
+    "Retained": "initial-performance/perf-2-candidate-foundation.txt",
+    "Bytes": 2082,
+    "SHA256": "3eed35d035ff3f10101696ec4f86fb3d85dccc8a8c47bdcf7a1f1ee68417cc6b"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-candidate-soft-compare.log",
+    "Retained": "initial-performance/perf-2-candidate-soft-compare.txt",
+    "Bytes": 3368,
+    "SHA256": "6065e6ec40136a942851a9f9fd88313c71c56ad3d6027a7624eba0eedd06ae0d"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-2-candidate-soft-mixed.log",
+    "Retained": "initial-performance/perf-2-candidate-soft-mixed.txt",
+    "Bytes": 1822,
+    "SHA256": "79dc0700b84009c9f089f6549e17d738b492df3004cd93b3d877be942428613c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-baseline-activation.log",
+    "Retained": "initial-performance/perf-3-baseline-activation.txt",
+    "Bytes": 27516,
+    "SHA256": "c974a012af695214ae6bdadc0d60f95dec48eae78dacc97b996a11a42da6ca66"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-baseline-expansion.log",
+    "Retained": "initial-performance/perf-3-baseline-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "b527dd8164c1522e34e6fcebaee176c1f989b8819e70ec2671cbafc3313266c5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-baseline-foundation.log",
+    "Retained": "initial-performance/perf-3-baseline-foundation.txt",
+    "Bytes": 2085,
+    "SHA256": "e10186308e7971a04a98b568067878d9869b464adea567fef369fbe8b3be38d9"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-baseline-soft-compare.log",
+    "Retained": "initial-performance/perf-3-baseline-soft-compare.txt",
+    "Bytes": 3363,
+    "SHA256": "789365b6a6291ed1077dea322aa354daf7548630cdec0d40b2ad8b7e1a139a29"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-baseline-soft-mixed.log",
+    "Retained": "initial-performance/perf-3-baseline-soft-mixed.txt",
+    "Bytes": 1790,
+    "SHA256": "bd24924eda1bc50993077b504344a141df1e79cad07ec06a1f5858ac6d0e9bf9"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-candidate-activation.log",
+    "Retained": "initial-performance/perf-3-candidate-activation.txt",
+    "Bytes": 27507,
+    "SHA256": "f341a91c79cf59bdf20a134f55beca7dd3f75d682bc290566f824a26d3cd67e5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-candidate-expansion.log",
+    "Retained": "initial-performance/perf-3-candidate-expansion.txt",
+    "Bytes": 2382,
+    "SHA256": "929615c487024a890832e28619fe3900fe193ae485b35bbaa96524952d94dc29"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-candidate-foundation.log",
+    "Retained": "initial-performance/perf-3-candidate-foundation.txt",
+    "Bytes": 2085,
+    "SHA256": "db846d3f14af65e9a552ecd0b58e530058a248ea2af8d90139f85648eee8c6d0"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-candidate-soft-compare.log",
+    "Retained": "initial-performance/perf-3-candidate-soft-compare.txt",
+    "Bytes": 3340,
+    "SHA256": "34674e49d7199dbd1933412821dda1e66160387bce6aaf920e489281041ce04c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\perf-3-candidate-soft-mixed.log",
+    "Retained": "initial-performance/perf-3-candidate-soft-mixed.txt",
+    "Bytes": 1819,
+    "SHA256": "848624ddc99b18b2b715dce846a6a7feaf534fa58ba84a9df2f479037f5fff5b"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\performance-runs.jsonl",
+    "Retained": "initial-performance/performance-runs.jsonl",
+    "Bytes": 12087,
+    "SHA256": "8ffc3445aa6eff8289351abf97c0a0ae9665c8d8f7ea6f4610f988094f0d6ee6"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\performance-run-summary.json",
+    "Retained": "initial-performance/performance-run-summary.json",
+    "Bytes": 14204,
+    "SHA256": "923232a2a07f9b1361ce7da4a821b1d3bec9622aeaa0dde5ee88905071df40d4"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\performance-summary.json",
+    "Retained": "initial-performance/performance-summary.json",
+    "Bytes": 17183,
+    "SHA256": "ba5185bd8cfd540288371e7951647b9554c9de5ff5b674054fc535f94241abac"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-baseline-activation.log",
+    "Retained": "legacy-control/perf-1-baseline-activation.txt",
+    "Bytes": 27529,
+    "SHA256": "3bda2a8926e4784436a5cdfeb107fdada4d53552c9fef2a9992c93b6fa2afdfa"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-baseline-expansion.log",
+    "Retained": "legacy-control/perf-1-baseline-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "a2cfdc9fb14ca9d24a2a6dfbd3b6729e0c187f5b2f0a34b66d096ebc519728fe"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-baseline-foundation.log",
+    "Retained": "legacy-control/perf-1-baseline-foundation.txt",
+    "Bytes": 2086,
+    "SHA256": "f16be0f116e54d70f07bf92e1e006c85d71ca552f20df3bd29bdede57990b8d4"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-baseline-soft-compare.log",
+    "Retained": "legacy-control/perf-1-baseline-soft-compare.txt",
+    "Bytes": 3381,
+    "SHA256": "7f60aa15a4269a124c892d26f47ed3ddd8c26a5114b895f512533cd309e46cc1"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-baseline-soft-mixed.log",
+    "Retained": "legacy-control/perf-1-baseline-soft-mixed.txt",
+    "Bytes": 1807,
+    "SHA256": "97e96467bda6a3f8ed4b82b9b0519587942d62b494e8fbba7bdadd267d142451"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-candidate-activation.log",
+    "Retained": "legacy-control/perf-1-candidate-activation.txt",
+    "Bytes": 27505,
+    "SHA256": "c838f3a26792b85584e0b8be68a3e3a4706d3665e62268a7ae70723d7dd23ca3"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-candidate-expansion.log",
+    "Retained": "legacy-control/perf-1-candidate-expansion.txt",
+    "Bytes": 2384,
+    "SHA256": "6cfbb3a006d4d9306f344f7a42013c4f9361fff199009290ec1d869e99eb4d9f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-candidate-foundation.log",
+    "Retained": "legacy-control/perf-1-candidate-foundation.txt",
+    "Bytes": 2083,
+    "SHA256": "ba5bc4bd5f204fde18493ca65677fff4033f44682a1f902674833aceebc5e8da"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-candidate-soft-compare.log",
+    "Retained": "legacy-control/perf-1-candidate-soft-compare.txt",
+    "Bytes": 3372,
+    "SHA256": "e5c8abcc52c7f84f49d0589982293443861070c785926902a94db3196ffa9654"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-1-candidate-soft-mixed.log",
+    "Retained": "legacy-control/perf-1-candidate-soft-mixed.txt",
+    "Bytes": 1851,
+    "SHA256": "606a9ae46ddf3bc4a719f23371117c747641ece7b050ddf04a5620504a83fd99"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-baseline-activation.log",
+    "Retained": "legacy-control/perf-2-baseline-activation.txt",
+    "Bytes": 27491,
+    "SHA256": "07db065bfde3daa77eb68721a19da7560e19bccd277da8db5c1461c27190ae37"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-baseline-expansion.log",
+    "Retained": "legacy-control/perf-2-baseline-expansion.txt",
+    "Bytes": 2384,
+    "SHA256": "b4af25de89bd08e236cc4aede01aae13d321459b0e97fb7812c98a3bc135d971"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-baseline-foundation.log",
+    "Retained": "legacy-control/perf-2-baseline-foundation.txt",
+    "Bytes": 2083,
+    "SHA256": "f280503bde98b6a7088f366085c68a7c06b2ca32e64733512788743c69309e8c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-baseline-soft-compare.log",
+    "Retained": "legacy-control/perf-2-baseline-soft-compare.txt",
+    "Bytes": 3330,
+    "SHA256": "6c55e7fc9844e2a7d0892f7aacda13902f1bcad6cb1dae1a21823a4d3c64fc39"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-baseline-soft-mixed.log",
+    "Retained": "legacy-control/perf-2-baseline-soft-mixed.txt",
+    "Bytes": 1813,
+    "SHA256": "39b17038bdd1ddaf319b0cc6bd415029e30371138ee1426ca95e415d1e1c5e19"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-candidate-activation.log",
+    "Retained": "legacy-control/perf-2-candidate-activation.txt",
+    "Bytes": 27506,
+    "SHA256": "c7a6b290c21cbbaf415fd1087dc437d0082b1cb9246fc95206c90a3fab587647"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-candidate-expansion.log",
+    "Retained": "legacy-control/perf-2-candidate-expansion.txt",
+    "Bytes": 2379,
+    "SHA256": "9aecc38d2179dcc4134c0ff4574405c00b8e7862161837330cd0ae2fb5c1cc69"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-candidate-foundation.log",
+    "Retained": "legacy-control/perf-2-candidate-foundation.txt",
+    "Bytes": 2084,
+    "SHA256": "b15bc122c5d4a19bc859bf6a86b0221c9b35a666e76f1c3a62f83a16964c0fac"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-candidate-soft-compare.log",
+    "Retained": "legacy-control/perf-2-candidate-soft-compare.txt",
+    "Bytes": 3413,
+    "SHA256": "0660038892e514c32048d4ebe66b7c21f21816cfd531b641629579d3389ae3ba"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-2-candidate-soft-mixed.log",
+    "Retained": "legacy-control/perf-2-candidate-soft-mixed.txt",
+    "Bytes": 1850,
+    "SHA256": "750a07a9998a8b34b34ca2b593867266dca5acde91fb046600a424955548b850"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-baseline-activation.log",
+    "Retained": "legacy-control/perf-3-baseline-activation.txt",
+    "Bytes": 27526,
+    "SHA256": "72d74500cfc988388831ac3486fa1e18146cd2022c5c002c2daab8d03edc14ae"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-baseline-expansion.log",
+    "Retained": "legacy-control/perf-3-baseline-expansion.txt",
+    "Bytes": 2382,
+    "SHA256": "a00b10f1027f7057ed8a1ce2ac30dc02a329ead6bcd899a397904e6a7499c59c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-baseline-foundation.log",
+    "Retained": "legacy-control/perf-3-baseline-foundation.txt",
+    "Bytes": 2084,
+    "SHA256": "36b15373c8bfb4d567311299e0b827b45e3cb4c3e6d567eca7ade008b8c75a07"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-baseline-soft-compare.log",
+    "Retained": "legacy-control/perf-3-baseline-soft-compare.txt",
+    "Bytes": 3382,
+    "SHA256": "e9110bcbb7dc936241bde4fb975f93f4b0e5482afa855ba0dc43d5891006ef43"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-baseline-soft-mixed.log",
+    "Retained": "legacy-control/perf-3-baseline-soft-mixed.txt",
+    "Bytes": 1826,
+    "SHA256": "b0c869392c159bc8b72164a3efd87cbd7aa5447137f228e20f84b8fbdb1c4dcf"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-candidate-activation.log",
+    "Retained": "legacy-control/perf-3-candidate-activation.txt",
+    "Bytes": 27509,
+    "SHA256": "c5d70dfb0b76933ddd59d3a835450058e2d6e798282e8b6928f48a21eb2df528"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-candidate-expansion.log",
+    "Retained": "legacy-control/perf-3-candidate-expansion.txt",
+    "Bytes": 2381,
+    "SHA256": "a9fb900a79d26b9f819513956e24e0bee2b9f89048cbcbf524abb533fc43a1b2"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-candidate-foundation.log",
+    "Retained": "legacy-control/perf-3-candidate-foundation.txt",
+    "Bytes": 2086,
+    "SHA256": "97377d448289de047fe22e4193b5df300fdffb11c0b273b548bb82cb2df30789"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-candidate-soft-compare.log",
+    "Retained": "legacy-control/perf-3-candidate-soft-compare.txt",
+    "Bytes": 3407,
+    "SHA256": "a9bc080aa2f56a54420e4fabbbf9f31cbdaa7dff073f6d954aa00ad6883ecb78"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\perf-3-candidate-soft-mixed.log",
+    "Retained": "legacy-control/perf-3-candidate-soft-mixed.txt",
+    "Bytes": 1814,
+    "SHA256": "59d3e43b8c6270442840448d2d51ae179695121f58adfa67e38adfaca7d8a278"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\performance-runs.jsonl",
+    "Retained": "legacy-control/performance-runs.jsonl",
+    "Bytes": 12651,
+    "SHA256": "6199151e645f4f54c77939a4905b54973e18515a68744aec76370c6a1d757925"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\performance-run-summary.json",
+    "Retained": "legacy-control/performance-run-summary.json",
+    "Bytes": 14768,
+    "SHA256": "45aed7a84fc04de600da84e384f3ee6abec647057984e426c7b5628a5346d984"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\final-performance\\performance-summary.json",
+    "Retained": "legacy-control/performance-summary.json",
+    "Bytes": 17173,
+    "SHA256": "bd351cbd374e340544f92d9bbd86ad730762c1958a91bc4f8117ff94dab8e2b1"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-baseline-activation.log",
+    "Retained": "exploratory-performance/perf-1-baseline-activation.txt",
+    "Bytes": 27513,
+    "SHA256": "11dfed2bad37cafbe5600d8df38b74930f76d690f9768827d4edde4b23da34ee"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-baseline-expansion.log",
+    "Retained": "exploratory-performance/perf-1-baseline-expansion.txt",
+    "Bytes": 2381,
+    "SHA256": "f9e208ab5a4f224143d5798c935568c0e1eafe32ec8ac3f48bb8c4dfc2ca24a5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-baseline-foundation.log",
+    "Retained": "exploratory-performance/perf-1-baseline-foundation.txt",
+    "Bytes": 2083,
+    "SHA256": "750057dd8425a9efa61b3117391ab088dcd01da5b2cca6e1381a77be23d01265"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-baseline-soft-compare.log",
+    "Retained": "exploratory-performance/perf-1-baseline-soft-compare.txt",
+    "Bytes": 3393,
+    "SHA256": "6938e292a9e9d9e0ce3707a96f2a8da0f286a743d64b58f193516251f5a60ec5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-baseline-soft-mixed.log",
+    "Retained": "exploratory-performance/perf-1-baseline-soft-mixed.txt",
+    "Bytes": 1818,
+    "SHA256": "dff453e69e8bab44b90d7cf65044ddae93426ca70a35b37e89a997578d29ceaf"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-candidate-activation.log",
+    "Retained": "exploratory-performance/perf-1-candidate-activation.txt",
+    "Bytes": 27515,
+    "SHA256": "47b696ee2b50471b9c308e5ee0851d1704e11349b1e0d1ed22c621abd2b4230e"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-candidate-expansion.log",
+    "Retained": "exploratory-performance/perf-1-candidate-expansion.txt",
+    "Bytes": 2386,
+    "SHA256": "18ed097be1647e75a7117f8f7cc46ca3ebfbb2cd03e4590eb7e3b31037231267"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-candidate-foundation.log",
+    "Retained": "exploratory-performance/perf-1-candidate-foundation.txt",
+    "Bytes": 2082,
+    "SHA256": "fdce22d040c122de8bfa443e8e7a4ba3b54f61aa5b3a302431fd5ee830b26b24"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-candidate-soft-compare.log",
+    "Retained": "exploratory-performance/perf-1-candidate-soft-compare.txt",
+    "Bytes": 3408,
+    "SHA256": "1ac94585f64066bb5a23cc0a6b31d447e0e01b875b8ab328c3f26a1dbc2b11cc"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-1-candidate-soft-mixed.log",
+    "Retained": "exploratory-performance/perf-1-candidate-soft-mixed.txt",
+    "Bytes": 1835,
+    "SHA256": "dc1a1532294d8e438e90e8032693b5402899b90dc14036828cfff1f765c51532"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-baseline-activation.log",
+    "Retained": "exploratory-performance/perf-2-baseline-activation.txt",
+    "Bytes": 27520,
+    "SHA256": "696c5211835e9d9e40c1b53350e2d1cabe729648ca9fd77614de6a5803261ccf"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-baseline-expansion.log",
+    "Retained": "exploratory-performance/perf-2-baseline-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "cc71611fc51a01955893693d29c78e31f213bf340bd409878c7f5653e1f523d9"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-baseline-foundation.log",
+    "Retained": "exploratory-performance/perf-2-baseline-foundation.txt",
+    "Bytes": 2082,
+    "SHA256": "a23e14d7d7406db1d5725f8c0714182beff856ed793666783fe778dfa820b3e5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-baseline-soft-compare.log",
+    "Retained": "exploratory-performance/perf-2-baseline-soft-compare.txt",
+    "Bytes": 3336,
+    "SHA256": "b30dda006608429c6f25fca32ab5e75cbdd689786c9436df42347921e535b9df"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-baseline-soft-mixed.log",
+    "Retained": "exploratory-performance/perf-2-baseline-soft-mixed.txt",
+    "Bytes": 1808,
+    "SHA256": "765096ea484481acc15b5629af4569287d8261ff7f991c549d35834094b65211"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-candidate-activation.log",
+    "Retained": "exploratory-performance/perf-2-candidate-activation.txt",
+    "Bytes": 27512,
+    "SHA256": "5e754628729545df179a636f8b03281cef6cb1bc967e6f5463156b65ad0dc3a8"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-candidate-expansion.log",
+    "Retained": "exploratory-performance/perf-2-candidate-expansion.txt",
+    "Bytes": 2380,
+    "SHA256": "bbef1ef92020d659f25b673891c98a4da6a1858cfc6ed1cb0abda6413508dc43"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-candidate-foundation.log",
+    "Retained": "exploratory-performance/perf-2-candidate-foundation.txt",
+    "Bytes": 2084,
+    "SHA256": "0c6a0748987ba09ce467074733d0b88918cbfb6b060d007adea39dad6c04fb55"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-candidate-soft-compare.log",
+    "Retained": "exploratory-performance/perf-2-candidate-soft-compare.txt",
+    "Bytes": 3404,
+    "SHA256": "b0e4a128ffde7b34601500444b805926a455520080e4836048c57990c562399d"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-2-candidate-soft-mixed.log",
+    "Retained": "exploratory-performance/perf-2-candidate-soft-mixed.txt",
+    "Bytes": 1824,
+    "SHA256": "3db263e93bd0d80f09675a8c75a6719beb5dead278ca0c1b58ccdf0a09a1c90f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-baseline-activation.log",
+    "Retained": "exploratory-performance/perf-3-baseline-activation.txt",
+    "Bytes": 27524,
+    "SHA256": "d818f5ec434343a89b2c8e6a346046757e1c12788b575ca6dd637c1ea85eb1c5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-baseline-expansion.log",
+    "Retained": "exploratory-performance/perf-3-baseline-expansion.txt",
+    "Bytes": 2384,
+    "SHA256": "b50dc42924f446f6e640bd2cdc362ecb461d78a68822be4348b722e848ae2412"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-baseline-foundation.log",
+    "Retained": "exploratory-performance/perf-3-baseline-foundation.txt",
+    "Bytes": 2087,
+    "SHA256": "693fedbdc7658df0db95f1cf634c37a306d1981c697e0c497da146f88ca4e79a"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-baseline-soft-compare.log",
+    "Retained": "exploratory-performance/perf-3-baseline-soft-compare.txt",
+    "Bytes": 3351,
+    "SHA256": "26cac6be2b2602087d6349f5219e2102be77b3572647b1e444b6439e579ea899"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-baseline-soft-mixed.log",
+    "Retained": "exploratory-performance/perf-3-baseline-soft-mixed.txt",
+    "Bytes": 1811,
+    "SHA256": "3dfc54b02558916555afa0d66fd06f53a59044f93458ad4de89d8980122c896d"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-candidate-activation.log",
+    "Retained": "exploratory-performance/perf-3-candidate-activation.txt",
+    "Bytes": 27487,
+    "SHA256": "e40d12e13e46786aef06ab989a51b71fe766d2db19585a74f744c9ff7625cd4d"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-candidate-expansion.log",
+    "Retained": "exploratory-performance/perf-3-candidate-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "6e7c3bf5bb630ac4311d36a55a094f35c0abb25bbd289a9c13172996830d4c0f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-candidate-foundation.log",
+    "Retained": "exploratory-performance/perf-3-candidate-foundation.txt",
+    "Bytes": 2084,
+    "SHA256": "ec14444eb49f866d2ba97647f4b5d9d4452c37cf2520a1f0dded52b77f02352a"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-candidate-soft-compare.log",
+    "Retained": "exploratory-performance/perf-3-candidate-soft-compare.txt",
+    "Bytes": 3360,
+    "SHA256": "8a173cdfc38d08793525f934247e0eb62057a3cd467831c54cf98c70ec164c59"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\perf-3-candidate-soft-mixed.log",
+    "Retained": "exploratory-performance/perf-3-candidate-soft-mixed.txt",
+    "Bytes": 1836,
+    "SHA256": "628e83a347ec812d1e57f396f3b33d88f0b198eeedd94c1ab0883e975ef571be"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\performance-runs.jsonl",
+    "Retained": "exploratory-performance/performance-runs.jsonl",
+    "Bytes": 12746,
+    "SHA256": "88efd506a16d9c2929f52bf31a6035f65a3de54b58853c91f8a771a332e3db47"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\performance-run-summary.json",
+    "Retained": "exploratory-performance/performance-run-summary.json",
+    "Bytes": 14863,
+    "SHA256": "6fdad339fc8ef93bfd7552ae800740abe0ee713df07f78d983f5a04188cb6215"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\qualified-performance\\performance-summary.json",
+    "Retained": "exploratory-performance/performance-summary.json",
+    "Bytes": 17196,
+    "SHA256": "d2856f8f3a92373787eb85e36d0b49638d5121f3769d0eb1ff400ce385996adf"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-baseline-activation.log",
+    "Retained": "final-performance/perf-1-baseline-activation.txt",
+    "Bytes": 27505,
+    "SHA256": "f2b2bd73d9797e949cdada74448b6945357efbf0564c0891918f8f55b3d0b3dd"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-baseline-expansion.log",
+    "Retained": "final-performance/perf-1-baseline-expansion.txt",
+    "Bytes": 2385,
+    "SHA256": "f80ca7c926debdb39633b7f3551a6170b13b625b7efa83efd92a92cdd1b15556"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-baseline-foundation.log",
+    "Retained": "final-performance/perf-1-baseline-foundation.txt",
+    "Bytes": 2082,
+    "SHA256": "1428a59d1e048282eb0397daf51d7236e6c9b8fb428660ece5a936b75e0e4193"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-baseline-soft-compare.log",
+    "Retained": "final-performance/perf-1-baseline-soft-compare.txt",
+    "Bytes": 3367,
+    "SHA256": "666114f93400a7179ff5013eb01d8fb539a93d999200681663ebfb2f2cddc03f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-baseline-soft-mixed.log",
+    "Retained": "final-performance/perf-1-baseline-soft-mixed.txt",
+    "Bytes": 1819,
+    "SHA256": "4d319b0c484d4eecd7e3e7a5ab10f45da970f7bd8957986f6ed5252c966eb7d3"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-candidate-activation.log",
+    "Retained": "final-performance/perf-1-candidate-activation.txt",
+    "Bytes": 27510,
+    "SHA256": "188f86ea23a1e82628f5963bd71f0c3e3f79bcaac1149c4fcae2d0a82511c1f8"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-candidate-expansion.log",
+    "Retained": "final-performance/perf-1-candidate-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "8e1fe26ae2c3998c4779bf9264328be9360434bf81416cbe3deebfc8b369c925"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-candidate-foundation.log",
+    "Retained": "final-performance/perf-1-candidate-foundation.txt",
+    "Bytes": 2087,
+    "SHA256": "b904aad6ae1902fc8a915c801e1721170b4b12a2f1f0c79cf0075a22f9f6a7ca"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-candidate-soft-compare.log",
+    "Retained": "final-performance/perf-1-candidate-soft-compare.txt",
+    "Bytes": 3424,
+    "SHA256": "7ef8c158ffa695c64b51b3e453e5802a9e43e71a9c875b0a9e5edb346ea1b0ce"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-1-candidate-soft-mixed.log",
+    "Retained": "final-performance/perf-1-candidate-soft-mixed.txt",
+    "Bytes": 1836,
+    "SHA256": "c5bc249f9ff81e16fad2db9b9926fa1df678a6b9fcc63ce511f278da254270ee"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-baseline-activation.log",
+    "Retained": "final-performance/perf-2-baseline-activation.txt",
+    "Bytes": 27506,
+    "SHA256": "94344da98819b899327f129dfead6007f4b66867c056e4fc6ead48a4cb4cd18a"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-baseline-expansion.log",
+    "Retained": "final-performance/perf-2-baseline-expansion.txt",
+    "Bytes": 2384,
+    "SHA256": "bde9a3b6042ddb5b949697834e66c24ebf02c3856687855b03c69275e3ba9dcc"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-baseline-foundation.log",
+    "Retained": "final-performance/perf-2-baseline-foundation.txt",
+    "Bytes": 2079,
+    "SHA256": "10cf4519eb54bf6c630a0936c42735f8462057f30fd1a57068fa84dae91b0751"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-baseline-soft-compare.log",
+    "Retained": "final-performance/perf-2-baseline-soft-compare.txt",
+    "Bytes": 3383,
+    "SHA256": "1f11554b69fed4223e7d93c462c08eba13935408d1df069bb968b50819ddc653"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-baseline-soft-mixed.log",
+    "Retained": "final-performance/perf-2-baseline-soft-mixed.txt",
+    "Bytes": 1829,
+    "SHA256": "878279e0204b43625fc8bf06de20a88580d86907f9ba084216743d94d191382e"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-candidate-activation.log",
+    "Retained": "final-performance/perf-2-candidate-activation.txt",
+    "Bytes": 27522,
+    "SHA256": "a8156b1e05367a1e34a5a417c453e30722a20bf3fb31e1c40e18466a83e3d84f"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-candidate-expansion.log",
+    "Retained": "final-performance/perf-2-candidate-expansion.txt",
+    "Bytes": 2384,
+    "SHA256": "37f4bfd8fd95baf6e8c8c9ae9854e5c14fbb8f49b49d2d2102af3e481a7a5edb"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-candidate-foundation.log",
+    "Retained": "final-performance/perf-2-candidate-foundation.txt",
+    "Bytes": 2083,
+    "SHA256": "d9ee2ea265decfd1b2b8f3c0d508b15679800d376ba47ebe30479cb19c4934b0"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-candidate-soft-compare.log",
+    "Retained": "final-performance/perf-2-candidate-soft-compare.txt",
+    "Bytes": 3375,
+    "SHA256": "eba4b6e06091168ef74a8fdd15819db2e13105ac59d2a81ccf8432e97b42ea97"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-2-candidate-soft-mixed.log",
+    "Retained": "final-performance/perf-2-candidate-soft-mixed.txt",
+    "Bytes": 1829,
+    "SHA256": "4e4ea8c6c7ddf7b73aeb6f0f33ea4043f6bf00293ec2d7b00faaba3dd5488832"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-baseline-activation.log",
+    "Retained": "final-performance/perf-3-baseline-activation.txt",
+    "Bytes": 27491,
+    "SHA256": "c0b3248ffaa2c731584c3e962f04d266bee6c48a08e9fd5b8e881c7e1ae82c24"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-baseline-expansion.log",
+    "Retained": "final-performance/perf-3-baseline-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "c02ee21320baba3ccd6fbac550c70d527a4a5f5f103c44229f12711f1ff3fb76"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-baseline-foundation.log",
+    "Retained": "final-performance/perf-3-baseline-foundation.txt",
+    "Bytes": 2084,
+    "SHA256": "6443a55f281bf51f8d0e225bb362ff86682a8285532ea57805d7c05f39ce89a5"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-baseline-soft-compare.log",
+    "Retained": "final-performance/perf-3-baseline-soft-compare.txt",
+    "Bytes": 3368,
+    "SHA256": "4b1e6a5d9289142d0aba29ab45913acaa35a8f07f35da572402402382dabcdde"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-baseline-soft-mixed.log",
+    "Retained": "final-performance/perf-3-baseline-soft-mixed.txt",
+    "Bytes": 1818,
+    "SHA256": "214fab52ccaa18ff0cf8fdcb314ac584007a31243add313b45fff351501f6047"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-candidate-activation.log",
+    "Retained": "final-performance/perf-3-candidate-activation.txt",
+    "Bytes": 27523,
+    "SHA256": "0fcdce869cb55651e2fd66d676afdded4336171b12a21948ad680b826ae3ca1c"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-candidate-expansion.log",
+    "Retained": "final-performance/perf-3-candidate-expansion.txt",
+    "Bytes": 2383,
+    "SHA256": "417ffa6ec1d854a719059d6d549fc4dbd19e7e1a6c8cef852883a86810fce5ec"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-candidate-foundation.log",
+    "Retained": "final-performance/perf-3-candidate-foundation.txt",
+    "Bytes": 2083,
+    "SHA256": "45b184fb6ff64fe2e017bce03c33122bc860ea001afdf4c02030387a92929b27"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-candidate-soft-compare.log",
+    "Retained": "final-performance/perf-3-candidate-soft-compare.txt",
+    "Bytes": 3379,
+    "SHA256": "da34dbc9c5eb3ef8a9734f57b4362005c8444f28bfd5cc19396cf5960550c349"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\perf-3-candidate-soft-mixed.log",
+    "Retained": "final-performance/perf-3-candidate-soft-mixed.txt",
+    "Bytes": 1854,
+    "SHA256": "94482e0d2f53bbd852c6818f9c7b81ff75fe3c8cd1d5b95e10c7de281dae6a82"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\performance-runs.jsonl",
+    "Retained": "final-performance/performance-runs.jsonl",
+    "Bytes": 12619,
+    "SHA256": "bfdeef1bddf85e03c527ff930e3664638bd9b35cfa1ad7d4741351f6bbf9ccbc"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\performance-run-summary.json",
+    "Retained": "final-performance/performance-run-summary.json",
+    "Bytes": 14736,
+    "SHA256": "8274f7e417bb8a722e133e824109f6598401571141a59f35666122dae0b6c164"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\idle-performance\\performance-summary.json",
+    "Retained": "final-performance/performance-summary.json",
+    "Bytes": 17181,
+    "SHA256": "28e7bfae7f2cc4b162a6f653539fe66115e40b1f550cb11b00212c7a56f138ac"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\MeasureIdlePerformance.py",
+    "Retained": "method/MeasureIdlePerformance.py",
+    "Bytes": 1787,
+    "SHA256": "8b3219cb2001d501f90862df3ffbccf38a5222b8ea20fdb26bbccfcb55aa93a3"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\SummarizeIdlePerformance.py",
+    "Retained": "method/SummarizeIdlePerformance.py",
+    "Bytes": 1854,
+    "SHA256": "7b46a15a4ab2f6fa548a84c54ed23f04c8c1db28667a5d8803e55d6ba206743d"
+  },
+  {
+    "Original": "E:\\GargantuanPhysics\\tools\\CMake.cmd",
+    "Retained": "method/CMake.cmd",
+    "Bytes": 812,
+    "SHA256": "768c82e9582ec830851a3d0dd1722d5323cf53adfb97f2c1308c9cee2b0c75f4"
+  }
+]

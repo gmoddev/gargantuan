@@ -15,6 +15,10 @@ related_adrs: []
 
 # Physics foundation soft-body control
 
+The [native wind and rigid attachment extension](PhysicsWindAndRigidSoftAttachments.md)
+adds opt-in material air response, an authoritative air field, and live rigid
+targets through the same ownership and attachment-update path.
+
 This slice extends the existing [Foundation 2](SoftBodyPhysicsFoundation2.md)
 contract. `SoftBodyAttachment.Position`, `Enabled`, and `VertexIndex` remain
 serializable, replicated semantic properties. `WorldRoot` still gathers enabled

@@ -37,6 +37,7 @@ namespace gargantuan {
 		void OnFrameSubmitted();
 		void OnFrameAborted();
 		void Destroy();
+		void CollectIblDeviceCapture(SDLIblDeviceCapture &Capture, SDL_GPUCommandBuffer *Commands) const;
 	  private:
 		struct Slot {
 			ObjectId Object;

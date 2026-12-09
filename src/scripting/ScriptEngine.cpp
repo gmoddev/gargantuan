@@ -1,5 +1,6 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/scripting/ComputeRuntime.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
 #include "gargantuan/blockgrid/RuntimeHandles.hpp"
@@ -27,6 +28,7 @@
 #include "gargantuan/datatypes/Vector2.hpp"
 #include "gargantuan/gui/PlayerGuiScope.hpp"
 #include "gargantuan/persistence/PersistenceRuntime.hpp"
+#include "gargantuan/population/PopulationBindings.hpp"
 #include "gargantuan/scripting/ThreadEngine.hpp"
 #include "gargantuan/scripting/UserdataTag.hpp"
 #include "gargantuan/services/DataStoreService.hpp"
@@ -92,6 +94,7 @@ namespace gargantuan {
 		{"Require", OpenLibRequire},
 		{"Task", OpenLibTask},
 		{"Compute", OpenLibCompute},
+		{"Population", OpenLibPopulation},
 	};
 
 	ScriptEngine::ScriptEngine(
@@ -196,6 +199,7 @@ namespace gargantuan {
 	void ScriptEngine::ShutdownRuntime() {
 		if (Stopping) return;
 		Stopping = true;
+		StopPopulationBindings(*this);
 		if(Compute)Compute->Shutdown();
 		Compute.reset();
 		BlockGridHandles.reset();

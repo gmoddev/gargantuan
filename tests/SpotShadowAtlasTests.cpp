@@ -11,10 +11,122 @@ namespace {
 	void Require(bool Condition, const char *Message) {
 		if (!Condition) throw std::runtime_error(Message);
 	}
+
+	void CheckCasterMaterialInvalidation() {
+		using namespace gargantuan;
+		const ObjectId Caster{100, 1}, Noncaster{101, 1};
+		const RenderMeshIdentity Mesh{100, 1};
+		const RenderTextureIdentity Mask{100, 1};
+		for (const bool PrimitiveRanges : {false, true}) {
+			RenderPublication Scene{.Id = 1, .FullResync = true,
+				.Frame = {.ViewportWidth = 1280, .ViewportHeight = 720}};
+			Scene.Frame.Camera.ProjectionMatrix = glm::perspectiveRH_ZO(glm::radians(70.0f), 16.0f / 9.0f, .1f, 100.0f);
+			Scene.Frame.Camera.ViewProjectionMatrix = Scene.Frame.Camera.ProjectionMatrix;
+			RenderLocalLightState Light;
+			Light.Object = {1, 1}; Light.Kind = RenderLocalLightKind::Spot; Light.ShadowEnabled = true;
+			Scene.Frame.Environment.LocalLights = std::make_shared<const std::vector<RenderLocalLightState>>(1, Light);
+			Scene.MeshCreates.push_back({Mesh, 1, 1,
+				std::make_shared<const std::vector<RenderVertex>>(
+					std::initializer_list<RenderVertex>{{{-.5f, -.5f, 0}}, {{.5f, -.5f, 0}}, {{0, .5f, 0}}}),
+				std::make_shared<const std::vector<std::uint32_t>>(
+					std::initializer_list<std::uint32_t>{0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2}),
+				{{-.5f, -.5f, 0}, {.5f, .5f, 0}}});
+			Scene.TextureCreates.push_back({Mask, 1, 1, 1, RenderTextureFormat::Rgba8Unorm,
+				std::make_shared<const std::vector<std::uint8_t>>(4, 255)});
+			RenderObjectCreate Object;
+			Object.Item.Object = Caster; Object.Item.ModelMatrix[3].z = -4; Object.Item.InverseModelMatrix[3].z = 4;
+			Object.Mesh = Mesh; Object.Material.OpacityMode = RenderOpacityMode::Masked;
+			Object.Material.BaseColorTexture = Mask;
+			if (PrimitiveRanges) {
+				auto Solid = Object.Material; Solid.OpacityMode = RenderOpacityMode::Opaque;
+				auto Blend = Object.Material; Blend.OpacityMode = RenderOpacityMode::Transparent;
+				Object.Primitives = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+					std::initializer_list<RenderPrimitiveMaterialState>{{0, 3, Solid}, {6, 3, Object.Material}, {9, 3, Blend}});
+			}
+			Scene.Creates.push_back(Object);
+			auto Hidden = Object; Hidden.Item.Object = Noncaster; Hidden.Item.CastShadow = false;
+			Scene.Creates.push_back(Hidden);
+			RenderProjection Projection;
+			(void)Projection.Apply(Scene);
+			SDLSpotShadowAtlas Atlas;
+			const auto CheckUpdate = [&](const RenderObjectUpdate &Update, bool ExpectedReuse, const char *Message) {
+				Atlas.Invalidate(); Atlas.Prepare(Scene.Frame, nullptr);
+				Require(Atlas.GetAssignments().size() == 1, "caster-material fixture must admit one spotlight");
+				const auto Layer = Atlas.GetAssignments().front().Layer;
+				Atlas.BeginRecording(Layer); Atlas.DependOnMesh(Layer, Mesh); Atlas.DependOnMask(Layer, Mask);
+				Atlas.FinishRecording(Layer, true, true);
+				Require(Atlas.OnFrameSubmitted() == 1, "caster-material fixture must warm its submitted map");
+				RenderPublication Delta{.Id = 2, .BaseId = 1, .Frame = Scene.Frame};
+				Delta.Updates.push_back(Update);
+				Atlas.ApplyPublication(Projection, Delta); Atlas.Prepare(Delta.Frame, nullptr);
+				Require(Atlas.GetAssignments().size() == 1 &&
+					!Atlas.GetAssignments().front().Dirty == ExpectedReuse, Message);
+			};
+			const auto UpdateObject = [&] {
+				return RenderObjectUpdate{Caster, RenderUpdateDomain::Material, Object.Item, Object.Mesh,
+					Object.Material, Object.Visible, Object.Primitives};
+			};
+			const auto EditMaterials = [&](RenderObjectUpdate &Update, auto Edit) {
+				if (!Update.Primitives) { Edit(Update.Material); return; }
+				auto Ranges = std::make_shared<std::vector<RenderPrimitiveMaterialState>>(*Update.Primitives);
+				for (auto &Range : *Ranges) Edit(Range.Material);
+				Update.Primitives = std::move(Ranges);
+			};
+			auto Update = UpdateObject();
+			EditMaterials(Update, [](auto &Material) {
+				Material.BaseColorFactor.r = .25f; Material.Roughness = .1f;
+				Material.Metallic = .8f; Material.EmissiveFactor = {.5f, .25f, .1f};
+			});
+			CheckUpdate(Update, true, "caster RGB, roughness, metal and emission preserve spotlight depth");
+			Update = UpdateObject();
+			EditMaterials(Update, [](auto &Material) { Material.BaseColorFactor.a = .75f; });
+			CheckUpdate(Update, false, "masked caster alpha invalidates spotlight depth");
+			Update = UpdateObject();
+			EditMaterials(Update, [](auto &Material) { Material.AlphaCutoff = .25f; });
+			CheckUpdate(Update, false, "masked caster cutoff invalidates spotlight depth");
+			Update = UpdateObject();
+			EditMaterials(Update, [](auto &Material) { Material.TextureSamplers[0].WrapU = RenderTextureWrap::ClampToEdge; });
+			CheckUpdate(Update, false, "masked caster sampler invalidates spotlight depth");
+			Update = UpdateObject();
+			EditMaterials(Update, [](auto &Material) { Material.BaseColorTexture = RenderTextureIdentity{101, 1}; });
+			CheckUpdate(Update, false, "masked caster texture binding invalidates spotlight depth");
+			Update = UpdateObject();
+			EditMaterials(Update, [](auto &Material) { Material.DoubleSided = !Material.DoubleSided; });
+			CheckUpdate(Update, false, "caster sidedness invalidates spotlight depth");
+			Update = UpdateObject(); Update.Item.ModelMatrix[3].x += .1f;
+			CheckUpdate(Update, false, "caster movement invalidates spotlight depth");
+			Update = UpdateObject(); Update.Visible = false;
+			CheckUpdate(Update, false, "caster visibility invalidates spotlight depth");
+			Update = UpdateObject(); Update.Item.CastShadow = false;
+			CheckUpdate(Update, false, "caster participation invalidates spotlight depth");
+			Update = UpdateObject(); Update.Mesh = RenderMeshIdentity{101, 1};
+			CheckUpdate(Update, false, "caster mesh binding invalidates spotlight depth");
+			Update = UpdateObject(); Update.Item.Geometry = RenderGeometry::Ball;
+			CheckUpdate(Update, false, "caster primitive geometry invalidates spotlight depth");
+			Update = UpdateObject(); Update.Object = Noncaster; Update.Item = Hidden.Item;
+			Update.Item.ModelMatrix[3].x += .1f;
+			CheckUpdate(Update, true, "noncaster changes preserve spotlight depth");
+			if (PrimitiveRanges) {
+				Update = UpdateObject();
+				auto Ranges = std::make_shared<std::vector<RenderPrimitiveMaterialState>>(*Object.Primitives);
+				Ranges->at(0).Material.OpacityMode = RenderOpacityMode::Transparent;
+				Ranges->at(2).Material.BaseColorFactor.a = .2f;
+				Update.Primitives = Ranges;
+				CheckUpdate(Update, true, "transparent and opaque ranges retain the same solid-shadow coverage policy");
+				Ranges = std::make_shared<std::vector<RenderPrimitiveMaterialState>>(*Object.Primitives);
+				Ranges->at(1).FirstIndex = 3; Update.Primitives = Ranges;
+				CheckUpdate(Update, false, "caster primitive range offset invalidates spotlight depth");
+				Ranges = std::make_shared<std::vector<RenderPrimitiveMaterialState>>(*Object.Primitives);
+				Ranges->at(0).IndexCount = 6; Update.Primitives = Ranges;
+				CheckUpdate(Update, false, "caster primitive range count invalidates spotlight depth");
+			}
+		}
+	}
 }
 
 int main() try {
 	using namespace gargantuan;
+	CheckCasterMaterialInvalidation();
 	RenderFrameState Frame;
 	Frame.ViewportWidth = 1280;
 	Frame.ViewportHeight = 720;

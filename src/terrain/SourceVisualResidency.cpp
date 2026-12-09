@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "terrain/SourceVisualResidency.hpp"
 #include "terrain/SourceVisualHierarchy.hpp"
+#include "terrain/SourceVisualWork.hpp"
 #include "terrain/VisualDensity.hpp"
 #include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
@@ -58,10 +59,10 @@ namespace gargantuan::terrain {
             std::shared_ptr<const std::vector<Sample>> Dense;
         };
         struct Target { bool Prepared{}; std::shared_ptr<const SurfaceMesh> Mesh; bool BudgetBlocked{}; };
-        struct Work {
+        struct Work : SourceVisualWorkCompletion {
             ChunkKey Key; std::uint64_t Generation{}, Epoch{}; Revision SourceRevision{};
-            std::stop_source Stop; std::atomic<bool> Finished{};
-            std::size_t Charge{}; bool Geometry{}, Success{};
+            std::stop_source Stop;
+            std::size_t Charge{}; bool Geometry{}, Success{}, SubmissionRejected{};
             Clock::time_point Deadline;
             std::shared_ptr<const std::vector<Sample>> Dense;
             std::shared_ptr<const SurfaceMesh> Mesh;
@@ -69,6 +70,8 @@ namespace gargantuan::terrain {
         std::shared_ptr<RegionSource> Source;
         std::shared_ptr<SourceDurability> Durable;
         Field &FieldValue; TerrainRuntime &Runtime; SourceResidency::IssuerCheck Check;
+        TimeSource Time;
+        Clock::time_point ReadTime() const { return Time ? Time() : Clock::now(); }
         std::optional<WorldVisualPolicy> Policy;
         std::uint64_t PolicyRevision{}, Epoch{1}, Sequence{};
         Revision SourceRevision{};
@@ -188,7 +191,17 @@ namespace gargantuan::terrain {
                 constexpr std::array<ChunkKey,6> Neighbors{{{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}}};
                 for (const auto &[Key,Value]:Seeds) {
                     static_cast<void>(Value);
-                    for (const auto Offset:Neighbors) Add({Key.X+Offset.X,Key.Y+Offset.Y,Key.Z+Offset.Z});
+                    for (const auto Offset:Neighbors) {
+                        const ChunkKey Next{Key.X+Offset.X,Key.Y+Offset.Y,Key.Z+Offset.Z};
+                        Add(Next);
+                        // Verified fine presentation excludes its one-chunk
+                        // materialized support halo. That halo cannot become
+                        // an optional target, but must not trap discovery at
+                        // the visible interior seed. Propose one further cell;
+                        // it still requires the ordinary exact source/halo path.
+                        if(IsValid(Next)&&FieldValue.IsMaterialized(Next).value_or(false))
+                            Add({Next.X+Offset.X,Next.Y+Offset.Y,Next.Z+Offset.Z});
+                    }
                 }
             }
             if (Source->GetDefinition().Kind == RegionSourceKind::Authored) {
@@ -249,24 +262,35 @@ namespace gargantuan::terrain {
             }
             if (Active && ((!Active->Geometry && !Leaves.contains(Active->Key)) || (Active->Geometry && !Targets.contains(Active->Key)))) Active->Stop.request_stop();
         }
-        void Submit(const std::shared_ptr<Work> &Job, std::function<void(Work&)> Compute) {
-            Job->Deadline=Clock::now()+Lifetime;
+        template<class Compute> void Submit(const std::shared_ptr<Work> &Job, Compute &&Run) {
+            Job->Deadline=ReadTime()+Lifetime;
             Active=Job;
-            Runtime.QueueSourceRead([Job,Compute=std::move(Compute)] {
-                try { if (!Job->Stop.stop_requested()) Compute(*Job); } catch (...) { Job->Success=false; }
-                Job->Finished.store(true,std::memory_order_release);
+            // Closure/function construction and queue admission are inside the
+            // same fence after Active owns the captured reservation.
+            SubmitSourceVisualWork([&] {
+                Runtime.QueueSourceVisualRead([Job,Run=std::forward<Compute>(Run),Time=Time] {
+                    try { if (!Job->Stop.stop_requested()) Run(*Job); } catch (...) { Job->Success=false; }
+                    Job->Finish(Time ? Time() : Clock::now());
+                },[Job]()noexcept{Job->SubmissionRejected=true;Job->Success=false;Job->Stop.request_stop();Job->Finish();});
+            },[&]() noexcept {
+                Job->SubmissionRejected=true;Job->Success=false;
+                Job->Stop.request_stop();Job->Finish();
             });
         }
         Leaf *Owned(std::string_view Token,SpatialResidencyAudience Issuer) {
             if (!Policy || !Check(Issuer)) return nullptr;
             for (auto &[Key,Value]:Leaves) if (Value.State==Status::Generating && Value.Issuer==Issuer &&
-                Token==TokenEpoch+std::to_string(Value.Generation) && Clock::now()<Value.Deadline) return &Value;
+                Token==TokenEpoch+std::to_string(Value.Generation) && ReadTime()<Value.Deadline) return &Value;
             return nullptr;
         }
         void Collect() {
-            if (!Active || !Active->Finished.load(std::memory_order_acquire)) return;
+            if (!Active) return;
+            if (Active->Expired(Active->Deadline,ReadTime())) Active->Stop.request_stop();
+            if (!Active->Done.load(std::memory_order_acquire)) return;
             auto Job=std::move(Active);
-            if (Job->Stop.stop_requested() || Job->Epoch!=Epoch || Job->SourceRevision!=Source->GetRevision()) { ++Counters.Stale; return; }
+            // A rejected submission has no worker and cannot be successful;
+            // consume its failed outcome through the normal current-owner path.
+            if ((Job->Stop.stop_requested() && !Job->SubmissionRejected) || Job->Epoch!=Epoch || Job->SourceRevision!=Source->GetRevision()) { ++Counters.Stale; return; }
             if (Job->Geometry) {
                 const auto At=Targets.find(Job->Key); if (At==Targets.end()) {++Counters.Stale;return;}
                 At->second.Prepared=true;
@@ -299,8 +323,8 @@ namespace gargantuan::terrain {
                 const auto At=Leaves.find(Dependency); if (At==Leaves.end() || At->second.State!=Status::Ready) return;
                 Inputs.emplace(Dependency,At->second.Dense);
             }
-            const auto Budget=Policy->GetTerrainPreparedGeometryBudget();
-            if (Budget<1024*1024 || Bytes()>MaximumBytes-Budget) return;
+            const auto Budget=std::min(Policy->GetTerrainPreparedGeometryBudget(),MaximumWorkBytes);
+            if (Budget<1024*1024 || Budget>MaximumBytes || Bytes()>MaximumBytes-Budget) return;
             auto Job=std::make_shared<Work>();Job->Key=Key;Job->Epoch=Epoch;Job->SourceRevision=SourceRevision;Job->Geometry=true;Job->Charge=Budget;
             const auto Grid=Source->GetDefinition().Grid;
             const auto Span=ChunkSide*Grid.GetSpacing();
@@ -341,15 +365,17 @@ namespace gargantuan::terrain {
         }
     };
     SourceVisualResidency::SourceVisualResidency(std::shared_ptr<RegionSource> Source,std::shared_ptr<SourceDurability> Durable,
-        Field &Field,TerrainRuntime &Runtime,SourceResidency::IssuerCheck Check)
-        :State(std::make_unique<Impl>(Impl{.Source=Source,.Durable=Durable,.FieldValue=Field,.Runtime=Runtime,.Check=Check})),
-         Hierarchy(std::make_unique<SourceVisualHierarchy>(std::move(Source),std::move(Durable),Field,Runtime,std::move(Check))) {}
+        Field &Field,TerrainRuntime &Runtime,SourceResidency::IssuerCheck Check,
+        std::function<std::optional<Sample>(SamplePoint)> ReadVerified,std::function<bool(ExteriorHeightKey)> PhysicalContact,TimeSource Time,
+        std::function<std::optional<Sample>(SamplePoint)> ReadCommitted)
+        :State(std::make_unique<Impl>(Impl{.Source=Source,.Durable=Durable,.FieldValue=Field,.Runtime=Runtime,.Check=Check,.Time=std::move(Time)})),
+         Hierarchy(std::make_unique<SourceVisualHierarchy>(std::move(Source),std::move(Durable),Field,Runtime,std::move(Check),std::move(ReadVerified),std::move(PhysicalContact),std::move(ReadCommitted))) {}
     SourceVisualResidency::~SourceVisualResidency(){if(State->Active)State->Active->Stop.request_stop();}
     void SourceVisualResidency::Update(const RenderCameraInput &Camera,std::uint32_t Width,std::uint32_t Height,
         const WorldVisualPolicy *Policy,std::uint64_t Revision) {
         const bool Next=Policy&&Policy->Enabled&&Policy->TerrainLod&&Policy->HierarchicalTerrain;
         if(Next!=Hierarchical){State->Reset();Hierarchical=Next;}
-        Hierarchy->Update(Camera,Next?Policy:nullptr,Revision);
+        Hierarchy->Update(Camera,Next?Policy:nullptr,Revision,Width,Height);
         if(Hierarchical)return;
         if(Revision!=State->PolicyRevision || State->SourceRevision!=State->Source->GetRevision()) {
             State->Reset();State->PolicyRevision=Revision;State->SourceRevision=State->Source->GetRevision();State->Policy.reset();
@@ -357,6 +383,17 @@ namespace gargantuan::terrain {
         }
         State->Counters.PreparationUnsupported=State->Policy && State->Policy->GetTerrainPreparedGeometryBudget()<=1024*1024;
         if(State->Policy && !State->Counters.PreparationUnsupported && State->Durable->IsInitialized()) State->Discover(Camera,Width,Height);
+    }
+    void SourceVisualResidency::SuspendSourceGeneration() {
+        Hierarchy->SuspendSourceGeneration();
+        for (auto &[Key, Leaf] : State->Leaves) {
+            if (Leaf.State != Impl::Status::Generating) continue;
+            Leaf.Issuer={}; Leaf.Deadline={};
+            if (State->Sequence == UINT64_MAX) { Leaf.State=Impl::Status::Failed; ++State->Counters.Failures; }
+            else { Leaf.Generation=++State->Sequence; Leaf.State=Impl::Status::Requested; }
+            ++State->Counters.Stale;
+            trace::Event("SourceVisualGenerationSuspended",Leaf.Generation,0,Key.X,Key.Y,Key.Z);
+        }
     }
     void SourceVisualResidency::SetPhysicalBusy(bool Value) {
         Hierarchy->SetPhysicalBusy(Value);
@@ -379,7 +416,6 @@ namespace gargantuan::terrain {
         if(Hierarchy->GetInfo().Jobs)return;
         SetPhysicalBusy(PhysicalBusy);
         if(State->SourceRevision!=State->Source->GetRevision()){State->Reset();State->SourceRevision=State->Source->GetRevision();}
-        if(State->Active && Clock::now()>=State->Active->Deadline)State->Active->Stop.request_stop();
         State->Collect(); if(!State->Policy || State->Counters.PreparationUnsupported || !State->Durable->IsInitialized()) return;
         const bool CapacityChanged=State->CapacityRevision!=State->Runtime.GetVisualCapacityRevision();
         State->CapacityRevision=State->Runtime.GetVisualCapacityRevision();
@@ -387,7 +423,7 @@ namespace gargantuan::terrain {
             if(Value.Mesh && !State->Runtime.HasDistantVisual(Key,Value.Mesh) && (!Value.BudgetBlocked || CapacityChanged)) Value.Prepared=false;
             else if(Value.BudgetBlocked && CapacityChanged) Value.Prepared=false;
         }
-        for(auto &[Key,Value]:State->Leaves) if((Value.State==Impl::Status::Generating || Value.State==Impl::Status::Loading) && Clock::now()>=Value.Deadline){Value.State=Impl::Status::Failed;++State->Counters.Failures;}
+        for(auto &[Key,Value]:State->Leaves) if((Value.State==Impl::Status::Generating || Value.State==Impl::Status::Loading) && State->ReadTime()>=Value.Deadline){Value.State=Impl::Status::Failed;++State->Counters.Failures;}
         if(State->Active) return;
         if(PhysicalBusy) return;
         for(auto &[Key,Value]:State->Targets) if(!Value.Prepared){
@@ -406,7 +442,7 @@ namespace gargantuan::terrain {
             const auto Override=State->Source->ReadOverride(Key);
             if(!Override && State->Source->GetDefinition().Kind!=RegionSourceKind::Authored)continue;
             auto Job=std::make_shared<Impl::Work>();Job->Key=Key;Job->Generation=Value.Generation;Job->Epoch=State->Epoch;Job->SourceRevision=State->SourceRevision;Job->Charge=DecodeCharge;
-            Value.State=Impl::Status::Loading;Value.Deadline=Clock::now()+Lifetime;
+            Value.State=Impl::Status::Loading;Value.Deadline=State->ReadTime()+Lifetime;
             const auto Source=State->Source;const auto Grid=Source->GetDefinition().Grid;
             State->Submit(Job,[Source,Override,Grid](Impl::Work &Job){
                 auto Region=Override?std::expected<SourceRegion,RegionSourceError>(*Override):Source->ReadAuthored(Job.Key);
@@ -425,7 +461,7 @@ namespace gargantuan::terrain {
         if(!State->Policy || State->Counters.PreparationUnsupported || State->Source->GetDefinition().Kind!=RegionSourceKind::Procedural || State->PhysicalBusy || State->Active || !State->Durable->IsInitialized() || !State->Check(Issuer) || State->Bytes()>MaximumBytes-DecodeCharge)return {};
         for(auto &[Key,Value]:State->Leaves)if(Value.State==Impl::Status::Generating)return {};
         for(auto &[Key,Value]:State->Leaves)if(Value.State==Impl::Status::Requested && !State->Source->ReadOverride(Key)) {
-            Value.State=Impl::Status::Generating;Value.Issuer=Issuer;Value.Deadline=Clock::now()+Lifetime;
+            Value.State=Impl::Status::Generating;Value.Issuer=Issuer;Value.Deadline=State->ReadTime()+Lifetime;
             return SourceGenerationRequest{State->TokenEpoch+std::to_string(Value.Generation),Bounds(Key)};
         }
         return {};
@@ -465,6 +501,7 @@ namespace gargantuan::terrain {
         Info.Targets=State->Targets.size();Info.EmptyTargets=State->EmptyTargets.size();
         Info.EffectiveDistance=Info.Configured?State->ViewDistance:0;Info.Leaves=State->Leaves.size();
         Info.Bytes=State->Bytes()+HierarchyInfo.Bytes;Info.Jobs=(State->Active!=nullptr)+HierarchyInfo.Jobs;
+        Info.ExteriorPlanBuildJobs=HierarchyInfo.ExteriorPlanBuildJobs;
         Info.PublicationJobs=HierarchyInfo.PublicationJobs;Info.PublicationPreparedBytes=HierarchyInfo.PublicationPreparedBytes;
         Info.PublicationReservedBytes=HierarchyInfo.PublicationReservedBytes;
         Info.PublicationDenials=HierarchyInfo.PublicationDenials;Info.PublicationSuppressed=HierarchyInfo.PublicationSuppressed;

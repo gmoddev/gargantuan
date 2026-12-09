@@ -26,7 +26,15 @@ namespace gargantuan::terrain {
         std::shared_ptr<const RenderTerrainBlendPalette> Palette, std::size_t MaximumBytes) {
         if (!Palette || Palette->Layers.empty() || Palette->Layers.size() > RenderTerrainBlendPalette::MaximumLayers ||
             Surface.Indices.empty() || Surface.Indices.size() % 3 ||
+            !IsTerrainMaterialFieldMode(Surface.MaterialMode) ||
+            (IsSurfaceMaterialField(Surface.MaterialMode)&&!GetSurfaceMaterialFieldSize(Surface)) ||
+            (IsSurfaceMaterialField(Surface.MaterialMode)&&(!std::isfinite(Surface.Spacing)||Surface.Spacing<.5||Surface.Spacing>1048576.)) ||
+            ((Surface.MaterialMode==TerrainMaterialFieldMode::SurfaceLayersTransitionV1)!=bool(Surface.MaterialTransitions)) ||
+            (Surface.MaterialTransitions&&!IsSurfaceMaterialTransitionsValid(*Surface.MaterialTransitions,Surface.Spacing)) ||
             Surface.Indices.size() > MaximumBytes / sizeof(std::uint32_t)) return std::unexpected(EditStatus::InvalidInput);
+        if(Surface.MaterialTransitions&&(!std::ranges::all_of(Surface.Indices,[&](auto Index){return Index<Surface.Vertices.size();})||
+            !IsTerrainMaterialTransitionGeometryValid(Surface.MaterialTransitions->Layout,Surface.Spacing,Surface.MaterialTransitions->Views.size(),Surface.Indices.size(),
+                [&](auto I)->const auto&{return Surface.MaterialTransitions->Views[I].Chart;},[&](auto I){const auto&P=Surface.Vertices[Surface.Indices[I]].Position;return std::array<double,3>{P.X,P.Y,P.Z};})))return std::unexpected(EditStatus::InvalidInput);
         try {
             struct Tuple {
                 std::array<std::uint8_t, 3> Layers{};
@@ -43,17 +51,24 @@ namespace gargantuan::terrain {
                 return std::unexpected(EditStatus::InvalidInput);
             if (GetSurfaceMaterialFieldSize(Surface)) {
                 const auto &Extent=Surface.MaterialExtent;
-                if (std::ranges::any_of(Extent,[](auto Size){return Size<4 || Size>35;}) ||
-                    std::size_t(Extent[0])*Extent[1]*Extent[2]!=GetSurfaceMaterialFieldSize(Surface) ||
+                if (!IsTerrainMaterialFieldShape(Surface.MaterialMode,Extent[0],Extent[1],Extent[2],GetSurfaceMaterialFieldSize(Surface)) ||
                     !std::isfinite(Surface.Spacing) || Surface.Spacing<=0) return std::unexpected(EditStatus::InvalidInput);
                 FieldBytes=GetSurfaceMaterialFieldSize(Surface);
+                if(Surface.MaterialTransitions){std::size_t Rows=1;for(const auto&View:Surface.MaterialTransitions->Views)Rows+=View.Chart.Extent[1];FieldBytes=35*Rows*35;}
                 if(FieldBytes>MaximumBytes) return std::unexpected(EditStatus::RenderBytesExceeded);
-                MaterialField=std::make_shared<std::vector<std::uint8_t>>();MaterialField->reserve(FieldBytes);
-                for(std::size_t Index=0;Index<FieldBytes;++Index) {const auto Id=GetSurfaceMaterial(Surface,Index);
-                    if(!Id) MaterialField->push_back(255);
-                    else if(const auto Found=Slots.find(Id);Found!=Slots.end()) MaterialField->push_back(Found->second);
-                    else return std::unexpected(EditStatus::Unavailable);
+                MaterialField=std::make_shared<std::vector<std::uint8_t>>(FieldBytes,255);
+                const auto SlotFor=[&](MaterialId Id)->std::optional<std::uint8_t>{if(!Id)return 255;if(const auto Found=Slots.find(Id);Found!=Slots.end())return Found->second;return {};};
+                const auto Rows=Surface.MaterialTransitions?FieldBytes/(35*35):Surface.MaterialExtent[1];
+                for(std::size_t Index=0;Index<GetSurfaceMaterialFieldSize(Surface);++Index){const auto Slot=SlotFor(GetSurfaceMaterial(Surface,Index));if(!Slot)return std::unexpected(EditStatus::Unavailable);
+                    const auto Destination=Surface.MaterialTransitions?Index%35+35*Rows*(Index/35):Index;(*MaterialField)[Destination]=*Slot;}
+                if(Surface.MaterialTransitions){std::size_t Y=1;
+                    for(const auto&View:Surface.MaterialTransitions->Views){const auto&E=View.Chart.Extent;
+                        for(std::size_t Z=0;Z<E[2];++Z)for(std::size_t V=0;V<E[1];++V)for(std::size_t X=0;X<E[0];++X){const auto Slot=SlotFor(View.Field->Get(X+E[0]*(V+E[1]*Z)));
+                            if(!Slot)return std::unexpected(EditStatus::Unavailable);(*MaterialField)[X+35*(Y+V+Rows*Z)]=*Slot;}
+                        Y+=E[1];
+                    }
                 }
+                FieldBytes=MaterialField->capacity();if(FieldBytes>MaximumBytes)return std::unexpected(EditStatus::RenderBytesExceeded);
             }
             std::map<Tuple, std::vector<std::uint32_t>> Groups;
             for (std::size_t Triangle = 0; Triangle < Surface.Indices.size(); Triangle += 3) {
@@ -83,6 +98,13 @@ namespace gargantuan::terrain {
             Blend->MaterialField=std::move(MaterialField);
             Blend->MaterialExtent={Surface.MaterialExtent[0],Surface.MaterialExtent[1],Surface.MaterialExtent[2]};
             Blend->MaterialSpacing=static_cast<float>(Surface.Spacing);
+            Blend->MaterialMode=Surface.MaterialMode;
+            if(Surface.MaterialTransitions){Blend->TransitionLayout=Surface.MaterialTransitions->Layout;
+                Blend->TransitionViewCount=static_cast<std::uint8_t>(Surface.MaterialTransitions->Views.size());
+                std::uint32_t Y=1;for(unsigned I=0;I<Blend->TransitionViewCount;++I){const auto&View=Surface.MaterialTransitions->Views[I];
+                    Blend->TransitionViews[I]=View.Chart;Blend->TransitionAtlasY[I]=Y;Y+=View.Chart.Extent[1];}
+                Blend->MaterialExtent={35,Y,35};
+            }
             Blend->Ranges.reserve(Groups.size());
             Indices->reserve(Surface.Indices.size());
             const auto FixedBytes = FieldBytes + sizeof(RenderTerrainBlend) + Blend->Ranges.capacity() * sizeof(RenderTerrainBlendRange) +

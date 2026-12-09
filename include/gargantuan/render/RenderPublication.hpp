@@ -7,6 +7,8 @@
 
 #include "gargantuan/render/RenderEnvironment.hpp"
 #include "gargantuan/render/RenderSnapshot.hpp"
+#include "gargantuan/render/RenderPreparedTexture.hpp"
+#include "gargantuan/runtime/TerrainMaterialField.hpp"
 
 #include <algorithm>
 #include <array>
@@ -33,6 +35,12 @@ namespace gargantuan {
 		// Copied native world policy ceiling, for presentation-only fog scaling.
 		// Zero preserves authored fog in worlds without a visual residency policy.
 		double VisualDistanceLimit = 0;
+		// Copied publication intent, not GPU/upload/raster coverage readiness.
+		bool TerrainPublicationAvailable = false;
+		bool TerrainPublicationComplete = false;
+		std::uint64_t TerrainRequestedDraws = 0, TerrainChosenDraws = 0;
+		// Independent native experimental mesh policy; no Terrain demand authority.
+		bool MeshLodEnabled = false;
 	};
 
 	enum class RenderUpdateDomain : std::uint32_t {
@@ -55,7 +63,10 @@ namespace gargantuan {
 		return (static_cast<std::uint32_t>(Value) & static_cast<std::uint32_t>(Domain)) != 0;
 	}
 
-	enum class RenderMeshDomain : std::uint8_t { Scene, Terrain, BlockGrid };
+	enum class RenderMeshDomain : std::uint8_t { Scene, Terrain, BlockGrid, PreparedMesh0, PreparedMesh1 };
+	[[nodiscard]] inline bool IsPreparedMeshDomain(RenderMeshDomain Domain) {
+		return Domain==RenderMeshDomain::PreparedMesh0 || Domain==RenderMeshDomain::PreparedMesh1;
+	}
 
 	struct RenderMeshIdentity {
 		std::uint64_t Slot = 0;
@@ -65,7 +76,7 @@ namespace gargantuan {
 		[[nodiscard]] bool IsValid() const {
 			return Slot != 0 && Generation != 0 &&
 				(Domain == RenderMeshDomain::Scene || Domain == RenderMeshDomain::Terrain ||
-				 Domain == RenderMeshDomain::BlockGrid);
+				 Domain == RenderMeshDomain::BlockGrid || IsPreparedMeshDomain(Domain));
 		}
 	};
 
@@ -83,6 +94,7 @@ namespace gargantuan {
 		std::uint32_t Height = 0;
 		RenderTextureFormat Format = RenderTextureFormat::Rgba8Unorm;
 		std::shared_ptr<const std::vector<std::uint8_t>> Pixels;
+		std::shared_ptr<const RenderPreparedTextureViews> PreparedViews;
 	};
 
 	struct RenderTextureUpdate {
@@ -93,6 +105,7 @@ namespace gargantuan {
 		std::uint32_t Width = 0;
 		std::uint32_t Height = 0;
 		std::shared_ptr<const std::vector<std::uint8_t>> Pixels;
+		std::shared_ptr<const RenderPreparedTextureViews> PreparedViews;
 	};
 
 	struct RenderTextureRemove { RenderTextureIdentity Texture; };
@@ -158,6 +171,11 @@ namespace gargantuan {
 		std::uint64_t TopologyRevision{}, VertexRevision{};
 		std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
 		float EnterDistance{}, ExitDistance{};
+		// Legacy distance variants leave these zero. Projected-error variants
+		// additionally bind the exact fine source and require a per-view estimate.
+		std::uint64_t FineTopologyRevision{}, FineVertexRevision{};
+		float EstimatedLocalError{};
+		bool UsesProjectedError = false;
 	};
 	inline constexpr std::size_t MaximumRenderGeometryVariants = 2;
 
@@ -250,6 +268,11 @@ namespace gargantuan {
 		std::shared_ptr<const std::vector<std::uint8_t>> MaterialField;
 		glm::uvec3 MaterialExtent{};
 		float MaterialSpacing = 1.f;
+		TerrainMaterialFieldMode MaterialMode{TerrainMaterialFieldMode::VolumeV1};
+		TerrainMaterialTransitionLayout TransitionLayout;
+		std::array<TerrainMaterialFieldView,MaximumTerrainMaterialTransitionViews> TransitionViews{};
+		std::array<std::uint32_t,MaximumTerrainMaterialTransitionViews> TransitionAtlasY{};
+		std::uint8_t TransitionViewCount{};
 	};
 
 	struct RenderSkinPalette {
@@ -389,12 +412,19 @@ namespace gargantuan {
 		std::shared_ptr<const RenderViewportGeometry> Geometry;
 	};
 	using RenderViewportScenes = std::vector<std::shared_ptr<const RenderViewportScene>>;
-	inline constexpr std::size_t MaximumRenderTerrainChunks = 512;
+	// Display records, including independently derived distant visuals. This is
+	// not the physical Terrain/Field admission count.
+	// Actual1024m mixed coverage exceeds the historical1024 display records.
+	// Byte admission and physical512 limits remain independent and unchanged.
+	inline constexpr std::size_t MaximumRenderTerrainChunks = 4096;
 	// Item.Object is the common Terrain shell. Each draw has its own terrain
 	// mesh identity and remains outside the ordinary Instance projection.
 	using RenderTerrainDraws = std::vector<RenderObjectCreate>;
 	inline constexpr std::size_t MaximumRenderBlockGridPages = 4096;
-	inline constexpr std::size_t MaximumRenderLogicalBlockGridInstances = 65'536;
+	inline constexpr std::size_t MaximumRenderLogicalBlockGridInstances = 131'072;
+	// Per-tile Boolean preparation remains separately bounded on Main. Raising
+	// aggregate display capacity must not double one tile's clipping workload.
+	inline constexpr std::size_t MaximumRenderLogicalBlockGridTileParts = 65'536;
 	// Copied renderer observations, never source/physics readiness or authority.
 	struct RenderLogicalBlockGridSourceCoverage {
 		ObjectId Source;

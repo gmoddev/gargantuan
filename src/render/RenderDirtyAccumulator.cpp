@@ -62,6 +62,11 @@ namespace gargantuan {
 			Property->PropertyName == "ExposureCompensation" || Property->PropertyName == "EnvironmentColor" ||
 			Property->PropertyName == "EnvironmentRotation" || Property->PropertyName == "IblIntensity" ||
 			Property->PropertyName == "ToneMapping" ||
+			Property->PropertyName.starts_with("Bloom") || Property->PropertyName.starts_with("ColorSaturation") ||
+			Property->PropertyName == "ColorContrast" || Property->PropertyName == "ColorBalance" ||
+			Property->PropertyName.starts_with("AutoExposure") || Property->PropertyName.starts_with("Atmosphere") ||
+			Property->PropertyName.starts_with("HeightFog") || Property->PropertyName.starts_with("AmbientOcclusion") ||
+			Property->PropertyName.starts_with("ContactShadow") ||
 			Property->PropertyName.starts_with("Probe") || Property->PropertyName.starts_with("Shadow") ||
 			Property->PropertyName == "FogEnabled" || Property->PropertyName == "FogColor" ||
 			Property->PropertyName == "FogStart" || Property->PropertyName == "FogEnd" ||

@@ -3,6 +3,7 @@
 #pragma once
 
 #include "gargantuan/terrain/Types.hpp"
+#include "gargantuan/runtime/TerrainMaterialField.hpp"
 
 #include <cstdint>
 #include <array>
@@ -55,6 +56,28 @@ namespace gargantuan::terrain {
 	[[nodiscard]] inline std::size_t GetSharedSurfaceMaterialFieldBytes(const SurfaceMaterialField &Field){
 		return sizeof(Field)+Field.Palette.capacity()*sizeof(MaterialId)+Field.Indices.capacity()+Field.Direct.capacity()*sizeof(MaterialId);
 	}
+	struct SurfaceMaterialTransitionView {
+		TerrainMaterialFieldView Chart;
+		std::shared_ptr<const SurfaceMaterialField> Field;
+	};
+	struct SurfaceMaterialTransitions {
+		TerrainMaterialTransitionLayout Layout;
+		std::vector<SurfaceMaterialTransitionView> Views;
+	};
+	[[nodiscard]] inline bool IsSurfaceMaterialTransitionsValid(const SurfaceMaterialTransitions&Value,double Spacing){
+		if(!IsTerrainMaterialTransitionLayoutValid(Value.Layout,Value.Views.size(),Spacing))return false;
+		for(std::size_t I=0;I<Value.Views.size();++I){const auto&View=Value.Views[I];
+            if(!View.Field||!View.Field->IsValid()||!IsTerrainMaterialViewValid(View.Chart,View.Field->Size())||!IsTerrainMaterialRegionWidthValid(Value.Layout.Widths[I],View.Chart)||
+				(I&&!TerrainMaterialViewBefore(Value.Views[I-1].Chart,View.Chart)))return false;}
+		return true;
+	}
+	[[nodiscard]] inline std::size_t GetSurfaceMaterialTransitionBytes(const SurfaceMaterialTransitions&Value){
+		std::size_t Bytes=sizeof(Value)+Value.Views.capacity()*sizeof(SurfaceMaterialTransitionView);
+		for(std::size_t I=0;I<Value.Views.size();++I){bool Seen=false;
+			for(std::size_t J=0;J<I;++J)Seen|=Value.Views[I].Field==Value.Views[J].Field;
+			if(!Seen&&Value.Views[I].Field)Bytes+=GetSharedSurfaceMaterialFieldBytes(*Value.Views[I].Field);
+		}return Bytes;
+	}
 	struct SurfaceMesh {
 		std::vector<SurfaceVertex> Vertices;
 		std::vector<std::uint32_t> Indices;
@@ -64,12 +87,23 @@ namespace gargantuan::terrain {
 		std::vector<MaterialId> MaterialField;
 		std::array<std::uint32_t, 3> MaterialExtent{};
 		std::shared_ptr<const SurfaceMaterialField> SharedMaterialField;
+		TerrainMaterialFieldMode MaterialMode{TerrainMaterialFieldMode::VolumeV1};
+		std::shared_ptr<const SurfaceMaterialTransitions> MaterialTransitions;
 	};
 	[[nodiscard]] inline std::size_t GetSurfaceMaterialFieldSize(const SurfaceMesh &Mesh){return Mesh.SharedMaterialField?Mesh.SharedMaterialField->Size():Mesh.MaterialField.size();}
 	[[nodiscard]] inline MaterialId GetSurfaceMaterial(const SurfaceMesh &Mesh,std::size_t Index){return Mesh.SharedMaterialField?Mesh.SharedMaterialField->Get(Index):Mesh.MaterialField[Index];}
-	[[nodiscard]] inline std::size_t GetSurfaceMaterialFieldBytes(const SurfaceMesh &Mesh){return Mesh.MaterialField.capacity()*sizeof(MaterialId)+(Mesh.SharedMaterialField?GetSharedSurfaceMaterialFieldBytes(*Mesh.SharedMaterialField):0);}
+	[[nodiscard]] inline std::size_t GetSurfaceMaterialFieldBytes(const SurfaceMesh &Mesh){return Mesh.MaterialField.capacity()*sizeof(MaterialId)+(Mesh.SharedMaterialField?GetSharedSurfaceMaterialFieldBytes(*Mesh.SharedMaterialField):0)+(Mesh.MaterialTransitions?GetSurfaceMaterialTransitionBytes(*Mesh.MaterialTransitions):0);}
 	[[nodiscard]] inline bool AreSurfaceMaterialFieldsEqual(const SurfaceMesh &A,const SurfaceMesh &B){
-		if(A.MaterialExtent!=B.MaterialExtent||GetSurfaceMaterialFieldSize(A)!=GetSurfaceMaterialFieldSize(B))return false;
+		if(bool(A.MaterialTransitions)!=bool(B.MaterialTransitions))return false;
+		if(A.MaterialTransitions!=B.MaterialTransitions&&A.MaterialTransitions){const auto&X=*A.MaterialTransitions;const auto&Y=*B.MaterialTransitions;
+			if(X.Layout!=Y.Layout||X.Views.size()!=Y.Views.size())return false;
+			for(std::size_t I=0;I<X.Views.size();++I){const auto&U=X.Views[I];const auto&V=Y.Views[I];
+				if(U.Chart!=V.Chart||bool(U.Field)!=bool(V.Field))return false;
+				if(U.Field!=V.Field&&U.Field){if(!U.Field->IsValid()||!V.Field->IsValid()||U.Field->Size()!=V.Field->Size())return false;
+					for(std::size_t J=0;J<U.Field->Size();++J)if(U.Field->Get(J)!=V.Field->Get(J))return false;}
+			}
+		}
+		if(A.MaterialMode!=B.MaterialMode||A.MaterialExtent!=B.MaterialExtent||GetSurfaceMaterialFieldSize(A)!=GetSurfaceMaterialFieldSize(B))return false;
 		if(A.SharedMaterialField==B.SharedMaterialField&&A.MaterialField==B.MaterialField)return true;
 		for(std::size_t I=0;I<GetSurfaceMaterialFieldSize(A);++I)if(GetSurfaceMaterial(A,I)!=GetSurfaceMaterial(B,I))return false;
 		return true;

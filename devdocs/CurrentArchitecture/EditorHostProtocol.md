@@ -13,6 +13,76 @@ published package. Signing and content keys are native provider inputs.
 
 ## Implemented boundary
 
+### Optional viewport graphics capture quality v1
+
+Discover `ViewportGraphicsQualityV1` in the handshake before sending
+`ConfigureViewport.GraphicsQuality`. This transient, closed object accepts eleven
+strings of at most 16 bytes: `RenderQuality`, `BloomQuality`,
+`AmbientOcclusionQuality`, `AtmosphereQuality`, `ContactShadowQuality`,
+`ReflectionQuality`, `AutoExposure`, `Antialiasing`, `ShadowQuality`,
+`SurfaceVariation` and `FoliageFiltering`.
+The latter two use `Off | High` (default Off) and `Authored | Off` (default
+Authored), respectively. The retained EffectsQuality form accepts these same
+two optional fields. Omitted fields retain their previous values; clients must
+compare accepted normalized policy rather than partial request dictionaries.
+The seven effect values use the existing public player-quality value sets.
+`Antialiasing` is `Off` or `FXAA`; `ShadowQuality` is `Authored`, `Off`, `Low`,
+`Medium`, or `High`. Effective shadows use the ordinary RenderQuality ceiling.
+Fog and render distance are not accepted by this capture object; their native
+capture values remain `Authored` and zero respectively. Platform/window/audio
+settings are not part of the object.
+
+Omission preserves the current override. An object partially updates the last
+accepted override, beginning with the retained EffectsQualityV1 policy plus
+AA Off and authored shadows when none exists. An AA-only update consequently
+preserves the existing effect choices. An empty object preserves that starting policy.
+`null` clears the override and restores the retained EffectsQualityV1 policy,
+AA Off, and authored shadows. EffectsQuality and GraphicsQuality cannot both be
+present in a request, including null. While a graphics override exists it takes
+precedence over the retained legacy effect policy. The original seven
+EffectsQualityV1 fields retain their omission behavior, errors and defaults;
+the two surface controls extend the accepted closed field set.
+
+Unknown fields, non-string/overlong entries and mixed objects reject with
+`MalformedRequest`; unsupported values reject with `InvalidGraphicsQuality`,
+before dimensions, policy or generation change. If an existing native renderer
+lacks HDR resolve, FXAA rejects with `UnsupportedAntialiasing`. Configuration
+does not create a GPU device. With lazy creation, unsupported FXAA is rejected
+by the native renderer at capture as `ViewportUnavailable`; it is never silently
+reported as enabled. The ordinary ViewportControl gate, dimension limits and
+capture failure boundary still apply.
+
+A changed or cleared graphics override advances the existing viewport generation,
+retires presented edit frames and requests the existing full-publication resync.
+No source ID is invented. `ConfigureViewport` and `GetViewportPresentationState`
+return `GraphicsQuality` as the accepted eleven-field object or null. Presentation
+state additionally returns `CaptureGraphics` as null until a native renderer
+exists, otherwise `{OverrideActive, Antialiasing, ShadowQuality}` for the effective
+native policy. Both explicit capture response forms return the same
+`CaptureGraphics` for their actual frame. These policy values are not proof of
+pass activity or GPU timing.
+
+The native viewport copies immutable frame state through the existing
+PlayerGraphicsOverlay and uses the actual SDL shadow admission and FXAA resolve
+flags. No screenshot filter, shader substitute, new scene authority, serialized
+preference, document revision/history edit or Play mutation is introduced.
+GUI remains after world FXAA. Secondary GUI ViewportFrame remains ordinary SDR.
+
+### Bounded Terrain sample authoring
+
+`SubmitTerrainBrush` additionally accepts `Brush.Shape="Samples"` with exactly
+`Min`, `MaxExclusive` (integer lattice coordinates) and `Values`. Values contains
+one `[Density, Material]` pair per point, X fastest, then Y, then Z. The existing
+4096-point footprint ceiling also bounds this replacement operation. Density is
+an integer in -32767..32767; Material is uint32, nonzero exactly when Density is
+negative. Invalid bounds, counts, tuples and extra fields reject before admission.
+The path uses the same scoped Studio capabilities, expected terrain/project
+revision, mutation gateway, asynchronous native collision/mesh commit, cancel,
+single-edit undo/redo and native project/GASP persistence as primitive brushes.
+It adds no filesystem access, runtime save-back or alternate terrain format.
+This permits creator tools to author sampled geography without thousands of
+overlapping primitive stamps. Primitive brush semantics and limits are unchanged.
+
 ### Native BlockGrid face authoring
 
 `DefineBlockGridBlock` retains its scoped `Object`, current grid `Revision`,

@@ -3,6 +3,7 @@
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/render/Mesh.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/Engine.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/AttributeValidation.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
@@ -14,19 +15,40 @@
 #include "terrain/TerrainBlendGeometry.hpp"
 #include "terrain/VisualMeshStorage.hpp"
 #include "terrain/VisualMeshCodec.hpp"
+#include "terrain/VisualCoverage.hpp"
+#include "terrain/VisualMemoryPolicy.hpp"
+#include "terrain/VisualPayloadAccounting.hpp"
+#include "terrain/transitions/VisualTileFaces.hpp"
 #include "TerrainMaterialProbe.hpp"
 #include "TerrainBlendProbe.hpp"
+#include "TerrainMaterialTransitionTests.hpp"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
 #include <cmath>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
+
+namespace gargantuan {
+    struct WorldRootTestAccess {
+        static void Restore(WorldRoot &Owner, std::unique_ptr<terrain::Field> Storage) {
+            Owner.RestoreTerrainField(std::move(Storage));
+        }
+        static void Initialize(WorldRoot &Owner, std::shared_ptr<const terrain::TerrainMaterialPalette> Palette) {
+            Owner.InitializeTerrainRuntime(RuntimeMode::Offline, false, false, std::move(Palette));
+        }
+        static std::string Policy(WorldRoot &Owner, const WorldVisualPolicy &Value) {
+            return Owner.ApplyVisualPolicy(Value);
+        }
+    };
+}
 
 using namespace gargantuan;
 using namespace gargantuan::terrain;
@@ -157,6 +179,65 @@ namespace {
         Require(!MakeTerrainBlendGeometry(Continuous,Palette,65536),"malformed field extent rejects before allocation");
     }
 
+    void TestSurfaceLayersMaterialField(){
+        SurfaceMesh Surface;Surface.Spacing=2;Surface.MaterialMode=TerrainMaterialFieldMode::SurfaceLayersV1;Surface.MaterialExtent={35,1,35};
+        Surface.Vertices={{{0,4096,0},{0,1,0},1},{{64,4096,0},{0,1,0},1},{{0,4096,64},{0,1,0},1},{{64,4096,64},{0,1,0},1}};
+        Surface.Indices={0,2,1,1,2,3};Surface.MaterialField.resize(1225);
+        for(unsigned Z=0;Z<35;++Z)for(unsigned X=0;X<35;++X)Surface.MaterialField[X+35*Z]=1+(X/11+Z/11)%3;
+        auto Palette=std::make_shared<RenderTerrainBlendPalette>();
+        for(unsigned Id=1;Id<=3;++Id){RenderMaterialState M;M.ShadingModel=RenderShadingModel::MetallicRoughness;Palette->Layers.push_back({Id,M});}
+        const auto Derived=MakeTerrainBlendGeometry(Surface,Palette,65536);
+        Require(Derived&&Derived->Blend->MaterialMode==TerrainMaterialFieldMode::SurfaceLayersV1&&Derived->Blend->MaterialExtent==glm::uvec3(35,1,35)&&
+            Derived->Blend->MaterialField->size()==1225&&Derived->Blend->Ranges.size()==1,"explicit surface layers must retain one typed1225-ID field");
+        for(unsigned I=0;I<1225;++I)Require(Derived->Blend->MaterialField->at(I)==Surface.MaterialField[I]-1,"2D palette remapping changed exact top IDs");
+        Require(!MakeTerrainBlendGeometry(Surface,Palette,Derived->Bytes-1),"2D field escaped converted geometry accounting");
+        auto Volume=Surface;Volume.MaterialMode=TerrainMaterialFieldMode::VolumeV1;
+        Require(!MakeTerrainBlendGeometry(Volume,Palette,65536)&&!AreSurfaceMaterialFieldsEqual(Volume,Surface),"dimension-one field must never implicitly acquire2Dsemantics");
+        auto Bad=Surface;Bad.MaterialMode=static_cast<TerrainMaterialFieldMode>(255);Require(!MakeTerrainBlendGeometry(Bad,Palette,65536),"unknown field mode converted");
+        Bad=Surface;Bad.MaterialExtent={35,35,1};Require(!MakeTerrainBlendGeometry(Bad,Palette,65536),"transposed surface extent converted");
+        Bad=Surface;Bad.MaterialField.pop_back();Require(!MakeTerrainBlendGeometry(Bad,Palette,65536),"incomplete surface halo converted");
+        Bad=Surface;Bad.MaterialField.clear();Require(!MakeTerrainBlendGeometry(Bad,Palette,65536),"surface mode fell back to vertex colors without its field");
+        auto Compact=Surface;Require(CompactSurfaceMaterialField(Compact)==SurfaceStatus::Success&&AreSurfaceMaterialFieldsEqual(Compact,Surface),"2D compaction changed contract or exact IDs");
+        const auto Cold=PackVisualMesh(Compact,MaximumPackedVisualMeshBytes);Require(bool(Cold),"2D field cold pack denied");
+        const auto Warm=UnpackVisualMesh(**Cold);Require(Warm&&AreSurfaceMaterialFieldsEqual(Compact,**Warm),"cold preparation lost explicit2Dmode");
+        std::vector<Sample>VolumePaint(1225,Sample{-128,2});const auto Previous=Compact;
+        Require(RefreshSurfaceMaterials(VolumePaint,Compact)==SurfaceStatus::InvalidInput&&AreSurfaceMaterialFieldsEqual(Previous,Compact),"volumetric paint silently reinterpreted top-layer semantics");
+        SurfaceMesh Cut;const VisualCoverageBox Box{{16,4095,16},{48,4097,48}};
+        Require(SubtractVisualCoverage(Compact,std::span(&Box,1),{32768,256,768},Cut)==SurfaceStatus::Success&&
+            AreSurfaceMaterialFieldsEqual(Cut,Compact),"coverage rebuild lost2Dmode or exact immutable top IDs");
+        const auto Faces=std::make_shared<VisualTileFaces>();SurfaceMesh Unsupported;
+        Require(BuildVisualTransitionFace({{1,0,0,0},std::make_shared<SurfaceMesh>(Compact),Faces},1,
+            {{1,0,0,1},std::make_shared<SurfaceMesh>(Compact),Faces},{},Unsupported)==SurfaceStatus::InvalidInput,
+            "2D field silently entered the legacy MC33 seam contract");
+        RenderStage Tint({42,1});const std::array Candidates{ChunkPublicationCandidate{{0,0,0},std::make_shared<SurfaceMesh>(Surface),{},true}};
+        Require(!Tint.Stage({},Candidates),"2D field silently entered a non-blended vertex-color render path");
+        auto Publication=NewPublication(1,0);Publication.MeshCreates.push_back({{49,1,RenderMeshDomain::Terrain},1,1,Derived->Vertices,Derived->Indices,
+            {{0,4096,0},{64,4096,64}},{},{},0,{},Derived->Blend});
+        RenderProjection Projection;(void)Projection.Apply(Publication);
+        for(unsigned Failure=0;Failure<3;++Failure){auto Invalid=Publication;Invalid.Id=2;Invalid.FullResync=true;
+            auto Changed=std::make_shared<RenderTerrainBlend>(*Derived->Blend);
+            if(Failure==0)Changed->MaterialMode=static_cast<TerrainMaterialFieldMode>(255);
+            if(Failure==1)Changed->MaterialMode=TerrainMaterialFieldMode::VolumeV1;
+            if(Failure==2)Changed->MaterialExtent={35,35,1};
+            Invalid.MeshCreates.front().TerrainBlend=Changed;bool Denied=false;try{(void)Projection.Apply(Invalid);}catch(const std::invalid_argument&){Denied=true;}
+            Require(Denied&&Projection.GetLastPublicationId()==1,"invalid field mode/shape partially replaced renderer identity");
+        }
+        // CPU contract control for9horizontal taps and local-Y independence.
+        // The separate high-Y GPU probe must establish actual shader behavior.
+        const auto Weights=[&](glm::vec3 P){std::array<float,3>Result{};P.y=0;
+            const glm::ivec3 Center(glm::floor(P+glm::vec3(.5f)));const auto F=P-glm::vec3(Center);
+            const auto L=glm::vec3(.5f)-F,R=glm::vec3(.5f)+F,Low=.5f*L*L,Mid=glm::vec3(.75f)-F*F,High=.5f*R*R;
+            const glm::vec3 WX(Low.x,Mid.x,High.x),WZ(Low.z,Mid.z,High.z);float Total=0;
+            for(int Z=0;Z<3;++Z)for(int X=0;X<3;++X){const auto TX=Center.x+X,TZ=Center.z+Z;
+                if(TX<0||TX>=35||TZ<0||TZ>=35)continue;const auto Slot=Surface.MaterialField[TX+35*TZ]-1;const auto W=WX[X]*WZ[Z];Result[Slot]+=W;Total+=W;}
+            for(auto&V:Result)V/=Total;return Result;};
+        for(const auto X:{-.49f,0.f,10.3f,21.5f,31.8f})for(const auto Z:{0.f,10.25f,22.1f,32.f}){
+            const auto Expected=Weights({X,0,Z});for(const auto Y:{-1e25f,-4096.f,.1f,4096.f,1e25f})
+                Require(Weights({X,Y,Z})==Expected,"surface top-layer weights depend on vertical height");
+            Require(std::abs(Expected[0]+Expected[1]+Expected[2]-1.f)<1e-6f,"horizontal B-spline weights lost normalization");
+        }
+    }
+
     void TestDerivedTerrainBlend() {
         auto Palette = std::make_shared<RenderTerrainBlendPalette>();
         for (const auto Id : {1u, 2u, 0xffff'fffeu}) {
@@ -241,6 +322,66 @@ namespace {
         };
         Value->Indices = {0, 1, 2};
         return Value;
+    }
+
+    void TestTerrainDisplayCount() {
+        static_assert(MaximumRenderTerrainChunks==4096&&RenderStage::MaximumPhysicalChunks==512&&EditCoordinator::MaximumActiveChunks==512);
+        constexpr std::size_t MiB=1024u*1024u;
+        const auto Triangle=MakeTriangle({1,1,1});
+        const auto Tiles=[&](std::size_t Count){std::vector<VisualTilePublicationCandidate>Result;Result.reserve(Count);
+            for(std::size_t N=0;N<Count;++N)Result.push_back({{std::int64_t(N),0,0,0},Triangle});return Result;};
+        for(const auto Count:{std::size_t(547),std::size_t(1024),MaximumRenderTerrainChunks}){
+            const ObjectId Owner{407,1};RenderStage Stage(Owner);const auto Input=Tiles(Count);
+            auto Permit=Stage.ReserveVisualTiles({},Input,8*MiB,0,8*MiB);
+            Require(Permit&&*Permit&&(*Permit)->Prepare({})==EditStatus::Committed,"calibrated detached Terrain display cohort denied");
+            const auto Inventory=RenderStage::GetVisualPreparationInfo(*Permit);
+            Require(Inventory.MetadataBytes>=Count*sizeof(VisualTilePublicationCandidate)&&Inventory.PreparedRenderBytes>0&&
+                Inventory.PeakPreparationBytes<=Inventory.ReservedPreparationBytes,"calibrated display metadata/output escaped its charged permit");
+            auto Token=Stage.StagePreparedVisualTiles({},Input,8*MiB,0,8*MiB,*Permit);
+            Require(bool(Token),"calibrated detached display result failed admission");(*Token)->Install(1);
+            const auto State=Stage.Capture();Require(State&&State->VisualTiles.size()==Count&&State->Draws->size()==Count,
+                "calibrated Terrain cohort lost actual display records");
+            auto Full=NewPublication(1,0);AppendTerrainRenderState(Full,{},State);RenderProjection Projection;
+            Require(Projection.Apply(Full).MeshesCreated==Count&&Projection.GetTerrainDraws().size()==Count,
+                "actual projection rejected calibrated greater-than512 Terrain display");
+            std::cout<<"[Terrain:DisplayInventory] Count="<<Count<<" Metadata="<<Inventory.MetadataBytes
+                <<" Prepared="<<Inventory.PreparedRenderBytes<<" Peak="<<Inventory.PeakPreparationBytes
+                <<" Reserved="<<Inventory.ReservedPreparationBytes<<'\n';
+            if(Count==MaximumRenderTerrainChunks){
+                RenderStage Extra(Owner);const std::array ExtraInput{ChunkPublicationCandidate{{2000,0,0},Triangle}};
+                auto Added=Extra.Stage({},ExtraInput);Require(bool(Added),"one extra valid Terrain record denied");(*Added)->Install(1);
+                auto ValidExtra=NewPublication(1,0);AppendTerrainRenderState(ValidExtra,{},Extra.Capture());RenderProjection CheckExtra;
+                Require(CheckExtra.Apply(ValidExtra).MeshesCreated==1,"extra record is not independently valid");
+                auto Overflow=NewPublication(2,1);Overflow.MeshCreates=ValidExtra.MeshCreates;
+                auto Draws=std::make_shared<RenderTerrainDraws>(*State->Draws);Draws->push_back(Extra.Capture()->Chunks.begin()->second.Draw);
+                std::ranges::sort(*Draws,{},&RenderObjectCreate::Mesh);Overflow.TerrainDraws=std::move(Draws);
+                bool Denied{};try{static_cast<void>(Projection.Apply(Overflow));}catch(const std::invalid_argument&){Denied=true;}
+                Require(Denied&&Projection.GetLastPublicationId()==1&&Projection.GetTerrainDraws().size()==MaximumRenderTerrainChunks&&
+                    !Projection.GetMeshBounds(ValidExtra.MeshCreates.front().Mesh),"maximum plus one Terrain draws did not reject atomically");
+            }
+        }
+        const auto Full=Tiles(MaximumRenderTerrainChunks);RenderStage Limited({408,1});
+        {
+            auto Permit=Limited.ReserveVisualTiles({},Full,8*MiB,1,8*MiB);
+            Require(Permit&&*Permit&&(*Permit)->Prepare({})==EditStatus::RenderChunksExceeded&&!Limited.Capture(),
+                "maximum optional plus one other draw escaped detached count denial");
+        }
+        const auto Over=Tiles(MaximumRenderTerrainChunks+1);
+        Require(!Limited.ReserveVisualTiles({},Over,8*MiB,0,8*MiB)&&!Limited.StageVisualTiles({},Over,8*MiB),
+            "oversized maximum plus one optional candidate list escaped bounded validation");
+        const auto Synchronous=Limited.StageVisualTiles({},Full,8*MiB,1);
+        Require(!Synchronous&&Synchronous.error()==EditStatus::RenderChunksExceeded,
+            "synchronous maximum plus one count escaped denial");
+        RenderStage Physical({409,1});std::vector<ChunkPublicationCandidate>Chunks;
+        for(std::size_t N=0;N<RenderStage::MaximumPhysicalChunks;++N)Chunks.push_back({{std::int64_t(N),0,0},Triangle});
+        auto Initial=Physical.Stage({},Chunks);Require(bool(Initial),"physical512 control denied");(*Initial)->Install(1);
+        const auto Before=Physical.Capture();const std::array Extra{ChunkPublicationCandidate{{512,0,0},Triangle}};
+        const auto Added=Physical.Stage({},Extra);
+        Require(!Added&&Added.error()==EditStatus::RenderChunksExceeded&&Physical.Capture()==Before&&Before->Chunks.size()==512,
+            "display calibration enlarged cumulative physical render admission");
+        Chunks.push_back(Extra.front());
+        Require(!Physical.ReservePreparation({},Chunks)&&!Physical.Stage({},Chunks),"display calibration enlarged physical input admission");
+        std::cout<<"[Terrain:DisplayCount] actual547/1024/4096 projection/native admission,4097 atomic denial,physical512 PASS\n";
     }
 
     void AddAsset(AssetRuntimeSnapshot &Snapshot, std::ostream &Records, AssetId Id, AssetKind Kind,
@@ -393,7 +534,7 @@ namespace {
                 if(X.Draw.Primitives){Require(X.Draw.Primitives->size()==Y.Draw.Primitives->size(),"primitive range count preserved");for(std::size_t I=0;I<X.Draw.Primitives->size();++I){const auto&P=X.Draw.Primitives->at(I);const auto&Q=Y.Draw.Primitives->at(I);Require(P.FirstIndex==Q.FirstIndex&&P.IndexCount==Q.IndexCount&&P.Material==Q.Material,"exact primitive material ranges preserved");}}
                 if(X.Resource.TerrainBlend){const auto&P=*X.Resource.TerrainBlend;const auto&Q=*Y.Resource.TerrainBlend;
                     Require(P.Ranges.size()==Q.Ranges.size()&&std::equal(P.Ranges.begin(),P.Ranges.end(),Q.Ranges.begin(),[](const auto&U,const auto&V){return U.FirstIndex==V.FirstIndex&&U.IndexCount==V.IndexCount&&U.Layers==V.Layers&&U.LayerCount==V.LayerCount;})&&
-                        P.MaterialExtent==Q.MaterialExtent&&P.MaterialSpacing==Q.MaterialSpacing&&bool(P.MaterialField)==bool(Q.MaterialField),"exact blended ranges and field transforms preserved");
+                        P.MaterialMode==Q.MaterialMode&&P.MaterialExtent==Q.MaterialExtent&&P.MaterialSpacing==Q.MaterialSpacing&&bool(P.MaterialField)==bool(Q.MaterialField),"exact blended ranges and field transforms preserved");
                     if(P.MaterialField)Require(*P.MaterialField==*Q.MaterialField,"exact reconstructed blended material field preserved");}
             }
             auto Broken=Saved;Broken.Indices.front()=static_cast<std::uint32_t>(Broken.Vertices.size());const auto BrokenCopy=Broken;
@@ -452,7 +593,7 @@ namespace {
     void TestExplicitVisualTileCapacity() {
         constexpr std::size_t MiB=1024*1024,Limit=64*MiB,PreparationBudget=32*MiB;
         static_assert(RenderStage::MaximumBytes==32*MiB);
-        static_assert(RenderStage::MaximumVisualTileBytes==128*MiB);
+        static_assert(RenderStage::MaximumVisualTileBytes==512*MiB);
         const auto Triangle=MakeTriangle({Copper,Slate,Copper});
         auto Large=std::make_shared<SurfaceMesh>();
         Large->Vertices.reserve(6144);Large->Indices.reserve(6144);
@@ -522,21 +663,21 @@ namespace {
             RenderStage Check({174,1});const std::array One{Tiles.front()};
             Require(!Check.StageVisualTiles({},One,RenderStage::MaximumVisualTileBytes+1)&&
                 !Check.ReserveVisualTiles({},One,RenderStage::MaximumVisualTileBytes+1,0,PreparationBudget)&&
-                !Check.ReserveVisualTiles({},One,Limit,0,PreparationBudget+1)&&
-                !Check.StageVisualTiles({},One,Limit,0,PreparationBudget+1),
-                "optional128MiB resident and separate32MiB preparation ceilings remain closed");
+                !Check.ReserveVisualTiles({},One,Limit,0,RenderStage::MaximumVisualPreparationBytes+1)&&
+                !Check.StageVisualTiles({},One,Limit,0,RenderStage::MaximumVisualPreparationBytes+1),
+                "optional512MiB resident and dedicated128MiB preparation ceilings remain closed");
             const auto Count=Check.StageVisualTiles({},One,Limit,MaximumRenderTerrainChunks,PreparationBudget);
             Require(!Count&&Count.error()==EditStatus::RenderChunksExceeded&&!Check.Capture(),
                 "wider optional bytes retain aggregate tile/object count denial");
         }
         {
             RenderStage A({175,1}),B({176,1}),C({177,1});const std::array One{Tiles.front()};
-            auto First=A.ReserveVisualTiles({},One,128*MiB,0,PreparationBudget);
-            auto Second=B.ReserveVisualTiles({},One,64*MiB,0,PreparationBudget);
+            auto First=A.ReserveVisualTiles({},One,512*MiB,0,PreparationBudget);
+            auto Second=B.ReserveVisualTiles({},One,192*MiB,0,PreparationBudget);
             Require(First&&*First&&Second&&*Second&&
                 RenderStage::GetVisualPreparationInfo(*First).ReservedPreparationBytes+
-                RenderStage::GetVisualPreparationInfo(*Second).ReservedPreparationBytes==256*MiB,
-                "wide reservations fit the unchanged process-local256MiB transient ceiling exactly");
+                RenderStage::GetVisualPreparationInfo(*Second).ReservedPreparationBytes==768*MiB,
+                "wide reservations fit the calibrated process-local768MiB transient ceiling exactly");
             const auto Third=C.ReserveVisualTiles({},One,32*MiB,0,PreparationBudget);
             Require(!Third&&Third.error()==EditStatus::Unavailable,
                 "aggregate transient byte occupancy is temporary unavailability before four-permit count exhaustion");
@@ -554,6 +695,275 @@ namespace {
             Require(Worker&&*Worker&&(*Worker)->Prepare({})==EditStatus::CohortGeometryBytesExceeded&&!Local.Capture(),
                 "local decoder/prefix working allowance remains deterministic cohort denial without partial publication");
         }
+    }
+
+    void TestConvertedVisualBorrowing(){
+        constexpr std::size_t MiB=1024u*1024u;
+        auto Surface=std::make_shared<SurfaceMesh>();const auto Triangle=MakeTriangle({Copper,Slate,Copper});
+        Surface->Vertices.reserve(6144);Surface->Indices.reserve(6144);
+        for(unsigned N=0;N<2048;++N){const auto First=static_cast<std::uint32_t>(Surface->Vertices.size());
+            Surface->Vertices.insert(Surface->Vertices.end(),Triangle->Vertices.begin(),Triangle->Vertices.end());
+            Surface->Indices.insert(Surface->Indices.end(),{First,First+1,First+2});}
+        const auto Packed=PackVisualMesh(*Surface,MaximumPackedVisualMeshBytes);Require(bool(Packed),"wide converted fixture pack failed");
+        std::vector<VisualTilePublicationCandidate>Tiles;
+        for(std::int64_t X=0;X<1024;++X)Tiles.push_back({{X,0,0,0},{},*Packed});
+        RenderStage Stage({182,1});
+        const auto OldPartition=Stage.StageVisualTiles({},Tiles,256*MiB,0,128*MiB);
+        Require(!OldPartition&&OldPartition.error()==EditStatus::RenderBytesExceeded&&!Stage.Capture(),
+            "historical256MiB selected partition no longer rejects the actual wide converted cohort atomically");
+        auto Permit=Stage.ReserveVisualTiles({},Tiles,512*MiB,0,128*MiB);
+        Require(Permit&&*Permit&&(*Permit)->Prepare({})==EditStatus::Committed&&!Stage.Capture(),
+            "explicit512MiB converted selection failed detached preparation or published before admission");
+        const auto Info=RenderStage::GetVisualPreparationInfo(*Permit);
+        Require(Info.PreparedRenderBytes>256*MiB&&Info.PreparedRenderBytes<=512*MiB&&
+            Info.PeakPreparationBytes<=Info.ReservedPreparationBytes&&Info.ReservedPreparationBytes<=768*MiB,
+            "wide converted payload is not real, bounded or completely charged through preparation");
+        const auto Lowered=Stage.StagePreparedVisualTiles({},Tiles,256*MiB,0,128*MiB,*Permit);
+        Require(!Lowered&&Lowered.error()==EditStatus::Stale&&!Stage.Capture(),"changed lower profile reused a wide preparation permit");
+        auto Ready=Stage.StagePreparedVisualTiles({},Tiles,512*MiB,0,128*MiB,*Permit);
+        Require(bool(Ready),"unchanged explicit wide converted profile denied exact prepared output");(*Ready)->Install(1);
+        Require(Stage.Capture()->VisualTiles.size()==Tiles.size()&&Stage.Capture()->AdmissionBytes==Info.PreparedRenderBytes,
+            "wide converted cohort lost exact output/counts during atomic publication");
+        std::cout<<"[Terrain:ConvertedBorrowing] Tiles="<<Tiles.size()<<" Bytes="<<Info.PreparedRenderBytes
+            <<" Reserved="<<Info.ReservedPreparationBytes<<" Peak="<<Info.PeakPreparationBytes
+            <<" original256MiB-denial/512MiB-success/lowered-stale/atomic PASS\n";
+    }
+    void TestDetachedRetainedInputCalibration() {
+        constexpr std::size_t MiB=1024*1024;
+        // The real J40 source/fine charges select different local envelopes,
+        // without changing the converted ceiling or the global transient cap.
+        WorldVisualPolicy Previous;
+        Previous.Enabled=Previous.TerrainLod=Previous.HierarchicalTerrain=true;
+        Previous.ResidentGeometryBudget=256*MiB;Previous.TerrainResidentGeometryBudget=192*MiB;
+        Previous.PreparedGeometryBudget=32*MiB;Previous.TerrainPreparedGeometryBudget=24*MiB;
+        auto Calibrated=Previous;
+        Calibrated.ResidentGeometryBudget=320*MiB;Calibrated.TerrainResidentGeometryBudget=256*MiB;
+        Calibrated.PreparedGeometryBudget=40*MiB;Calibrated.TerrainPreparedGeometryBudget=32*MiB;
+        auto Maximum=Calibrated;Maximum.ResidentGeometryBudget=WorldVisualPolicy::MaximumResidentGeometryBudget;
+        Maximum.TerrainResidentGeometryBudget=Maximum.ResidentGeometryBudget-MiB;
+        constexpr std::size_t Source=117649466,Fine=16059928;
+        const auto Selected=[&](const WorldVisualPolicy&Policy){return std::min(
+            GetCombinedTerrainRenderLimit(&Policy)-Fine,Policy.GetTerrainResidentGeometryBudget()-Source);};
+        Require(Previous.IsValid()&&Calibrated.IsValid()&&Selected(Previous)==83677126&&Selected(Calibrated)==150785990&&
+            Calibrated.GetBlockGridResidentGeometryBudget()==64*MiB&&Calibrated.GetBlockGridPreparedGeometryBudget()==8*MiB&&
+            Maximum.IsValid()&&GetCombinedTerrainRenderLimit(&Maximum)==RenderStage::MaximumVisualTileBytes&&
+            GetCombinedTerrainRenderLimit(&Previous)==224*MiB&&GetCombinedTerrainRenderLimit(&Calibrated)==288*MiB,
+            "captured J40 calibrated allowance must preserve scenery/fine guarantees and selected source-resident remainder");
+
+        auto Surface=std::make_shared<SurfaceMesh>();const auto Triangle=MakeTriangle({Copper,Slate,Copper});
+        Surface->Vertices.reserve(6144);Surface->Indices.reserve(6144);
+        for(unsigned I=0;I<2048;++I){const auto First=static_cast<std::uint32_t>(Surface->Vertices.size());
+            Surface->Vertices.insert(Surface->Vertices.end(),Triangle->Vertices.begin(),Triangle->Vertices.end());
+            Surface->Indices.insert(Surface->Indices.end(),{First,First+1,First+2});}
+        const auto Packed=PackVisualMesh(*Surface,MaximumPackedVisualMeshBytes);
+        Require(bool(Packed),"retained-input seed packs under the unchanged per-tile bound");
+        std::vector<VisualTilePublicationCandidate> Tiles;
+        for(std::int64_t X=0;X<128;++X)Tiles.push_back({{X,0,0,0},{},*Packed});
+        RenderStage Stage({179,1});
+        auto Seed=Stage.StageVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,32*MiB);
+        Require(bool(Seed),"retained-input fixture seeds actual immutable converted inventory");(*Seed)->Install(1);
+        const auto Before=Stage.Capture();const auto OldBytes=Before->AdmissionBytes;
+        VisualPayloadAccounting Input;
+        for(auto&Tile:Tiles){Tile.PackedVisual.reset();Tile.Visual=std::make_shared<SurfaceMesh>(*Surface);Input.Retain(Tile.Visual);}
+        Require(Input.Bytes()>24*MiB&&OldBytes+64*MiB<=RenderStage::MaximumVisualTileBytes,
+            "fixture must exceed local retained-input slack while remaining within the unchanged converted bound");
+        const auto Denied=Stage.ReserveVisualTiles({},Tiles,OldBytes,0,24*MiB);
+        Require(!Denied&&Denied.error()==EditStatus::CohortGeometryBytesExceeded&&Stage.Capture()==Before,
+            "retained inputs alone deny before dispatch even when old converted inventory itself fits");
+        {
+            // Reserving only inputs is insufficient: every replaced output is
+            // retained with those same inputs until atomic Main finalization.
+            const auto PrefixLimit=OldBytes+Input.Bytes()+MiB-24*MiB;
+            auto Prefix=Stage.ReserveVisualTiles({},Tiles,PrefixLimit,0,24*MiB);
+            Require(Prefix&&*Prefix&&(*Prefix)->Prepare({})==EditStatus::CohortGeometryBytesExceeded&&Stage.Capture()==Before,
+                "admitted inputs do not bypass the complete changed-output prefix charge");
+        }
+        const auto Limit=OldBytes+64*MiB;
+        auto Permit=Stage.ReserveVisualTiles({},Tiles,Limit,0,32*MiB);
+        Require(Permit&&*Permit&&(*Permit)->Prepare({})==EditStatus::Committed,
+            "bounded additional headroom and Terrain32MiB slack admit the entire scaled replacement");
+        const auto Info=RenderStage::GetVisualPreparationInfo(*Permit);
+        Require(Info.RetainedInputBytes==Input.Bytes()&&Info.RetainedOldRenderBytes==OldBytes&&Info.PreparedRenderBytes==OldBytes&&
+            Info.PeakPreparationBytes<=Info.ReservedPreparationBytes&&Info.ReservedPreparationBytes<=256*MiB&&Stage.Capture()==Before,
+            "old snapshot, unique inputs, metadata and full prepared prefix remain charged before install");
+        const auto Changed=Stage.StagePreparedVisualTiles({},Tiles,Limit,0,24*MiB,*Permit);
+        Require(!Changed&&Changed.error()==EditStatus::Stale&&Stage.Capture()==Before,
+            "changed selected preparation allowance cannot reuse a captured permit");
+        auto Ready=Stage.StagePreparedVisualTiles({},Tiles,Limit,0,32*MiB,*Permit);
+        Require(bool(Ready),"unchanged captured allowances admit complete prepared replacement");(*Ready)->Install(2);
+        Require(Stage.Capture()!=Before&&Stage.Capture()->Draws->size()==Tiles.size()&&Stage.Capture()->AdmissionBytes==OldBytes,
+            "full replacement publishes atomically without changing exact output bytes/counts");
+    }
+
+    void TestElasticVisualPreparation(){
+        constexpr std::size_t MiB=1024u*1024u;
+        struct Environment{
+            const char*Name="GARGANTUAN_TERRAIN_ELASTIC_PREPARATION";std::string Prior;bool Had{};
+            Environment(){if(const auto*Value=std::getenv(Name)){Prior=Value;Had=true;}Set(false);}
+            void Set(bool Enabled){
+#if defined(_WIN32)
+                _putenv_s(Name,Enabled?"Enabled":"");
+#else
+                if(Enabled)setenv(Name,"Enabled",1);else unsetenv(Name);
+#endif
+            }
+            ~Environment(){
+#if defined(_WIN32)
+                _putenv_s(Name,Had?Prior.c_str():"");
+#else
+                if(Had)setenv(Name,Prior.c_str(),1);else unsetenv(Name);
+#endif
+            }
+        }Mode;
+        auto Surface=std::make_shared<SurfaceMesh>();const auto Triangle=MakeTriangle({Copper,Slate,Copper});
+        Surface->Vertices.reserve(6144);Surface->Indices.reserve(6144);
+        for(unsigned N=0;N<2048;++N){const auto First=std::uint32_t(Surface->Vertices.size());
+            Surface->Vertices.insert(Surface->Vertices.end(),Triangle->Vertices.begin(),Triangle->Vertices.end());Surface->Indices.insert(Surface->Indices.end(),{First,First+1,First+2});}
+        const auto Packed=PackVisualMesh(*Surface,MaximumPackedVisualMeshBytes);Require(bool(Packed),"elastic fixture pack failed");
+        std::vector<VisualTilePublicationCandidate>Tiles;
+        for(std::int64_t X=0;X<384;++X)Tiles.push_back({{X,0,0,0},{},*Packed});
+        RenderStage Stage({188,1});auto Seed=Stage.StageVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+        Require(bool(Seed),"elastic fixture could not seed converted output");(*Seed)->Install(1);Seed->reset();
+        const auto Before=Stage.Capture();const auto Limit=Before->AdmissionBytes;
+        RenderStage Concurrent({190,1});auto ConcurrentSeed=Concurrent.StageVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+        Require(bool(ConcurrentSeed),"concurrent borrower seed failed");(*ConcurrentSeed)->Install(1);ConcurrentSeed->reset();
+        VisualPayloadAccounting Inputs;
+        for(auto&Tile:Tiles){Tile.PackedVisual.reset();Tile.Visual=std::make_shared<SurfaceMesh>(*Surface);Inputs.Retain(Tile.Visual);}
+        Require(Inputs.Bytes()>=64*MiB&&Inputs.Bytes()<128*MiB,"elastic fixture did not isolate a large retained-input cohort");
+        {
+            auto Denied=Stage.ReserveVisualTiles({},Tiles,Limit,0,128*MiB);
+            Require(Denied&&(*Denied)->Prepare({})==EditStatus::CohortGeometryBytesExceeded&&Stage.Capture()==Before,
+                "historical local envelope did not reject the full retained input/output prefix atomically");
+        }
+        Mode.Set(true);
+        {
+            // Actual large replacement inputs can be below half an envelope
+            // enlarged by resident headroom and still need conversion slack.
+            Require(Limit<=RenderStage::MaximumVisualTileBytes-128*MiB,"headroom fixture exceeds bounded converted capacity");
+            Mode.Set(false);auto Plain=Stage.ReserveVisualTiles({},Tiles,Limit+128*MiB,0,128*MiB);
+            Require(bool(Plain),"headroom control failed ordinary reservation");
+            const auto PlainBytes=RenderStage::GetVisualPreparationInfo(*Plain).ReservedPreparationBytes;Plain->reset();
+            Mode.Set(true);auto Slack=Stage.ReserveVisualTiles({},Tiles,Limit+128*MiB,0,128*MiB);
+            Require(bool(Slack),"large headroom cohort failed bounded borrowed reservation");
+            const auto SlackInfo=RenderStage::GetVisualPreparationInfo(*Slack);
+            Require(Inputs.Bytes()<128*MiB&&SlackInfo.ReservedPreparationBytes>PlainBytes&&
+                SlackInfo.ReservedPreparationBytes<=768*MiB,
+                "large cohort below half the local envelope did not request atomically bounded slack");
+            Require((*Slack)->Prepare({})==EditStatus::Committed&&Stage.Capture()==Before,
+                "headroom borrowing changed atomic publication or exact conversion");
+        }
+        const auto Low=Stage.ReserveVisualTiles({},Tiles,Limit,0,32*MiB);
+        Require(!Low&&Low.error()==EditStatus::CohortGeometryBytesExceeded&&Stage.Capture()==Before,"elastic mode changed a lower selected preparation profile");
+        auto Permit=Stage.ReserveVisualTiles({},Tiles,Limit,0,128*MiB);
+        Require(Permit&&(*Permit)->Prepare({})==EditStatus::Committed&&Stage.Capture()==Before,"bounded borrowed permit failed full exact conversion");
+        const auto Info=RenderStage::GetVisualPreparationInfo(*Permit);
+        Require(Info.Complete&&Info.CapturedCurrent&&Info.RetainedInputBytes==Inputs.Bytes()&&Info.PreparedRenderBytes==Limit&&
+            Info.PeakPreparationBytes<=Info.ReservedPreparationBytes&&Info.ReservedPreparationBytes<=768*MiB&&
+            Info.ReservedPreparationBytes>=Limit+256*MiB,"elastic permit omitted old/input/output/borrow charges or exceeded aggregate ceiling");
+        auto Other=Concurrent.ReserveVisualTiles({},Tiles,Concurrent.Capture()->AdmissionBytes,0,128*MiB);
+        Require(bool(Other),"two bounded borrowers could not reserve available aggregate capacity");
+        const auto OtherInfo=RenderStage::GetVisualPreparationInfo(*Other);
+        Require(Info.ReservedPreparationBytes+OtherInfo.ReservedPreparationBytes<=768*MiB,"two borrowers exceeded aggregate accounting");
+        std::stop_source Stop;Stop.request_stop();Require((*Other)->Prepare(Stop.get_token())==EditStatus::Canceled,"borrowed cancellation did not drain through the existing owner");
+        RenderStage Peer({189,1});
+        auto Occupied=Peer.ReserveVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+        Require(!Occupied&&Occupied.error()==EditStatus::Unavailable&&!Peer.Capture(),"elastic permit overcommitted shared occupied capacity");
+        Other->reset();
+        {
+            auto Changed=Stage.StagePreparedVisualTiles({},Tiles,Limit,0,32*MiB,*Permit);
+            Require(!Changed&&Changed.error()==EditStatus::Stale&&Stage.Capture()==Before,"borrowed permit bypassed selected-profile currentness");
+            auto Ready=Stage.StagePreparedVisualTiles({},Tiles,Limit,0,128*MiB,*Permit);Require(bool(Ready),"borrowed permit lost final current admission");(*Ready)->Install(2);
+        }
+        Permit->reset();
+        Require(Stage.Capture()!=Before&&Stage.Capture()->AdmissionBytes==Limit&&Stage.Capture()->Draws->size()==Tiles.size(),"borrowed conversion changed exact geometry/count or failed atomic publication");
+        {
+            auto Invalid=Tiles;auto Wrong=std::make_shared<SurfaceMesh>(*Surface);Wrong->Spacing=2;Invalid.front().Visual=std::move(Wrong);
+            auto Failed=Stage.ReserveVisualTiles({},Invalid,Limit,0,128*MiB);
+            Require(Failed&&(*Failed)->Prepare({})==EditStatus::InvalidInput,"borrowed worker failure bypassed exact geometry validation");
+            const auto Held=Peer.ReserveVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+            Require(!Held&&Held.error()==EditStatus::Unavailable,"failed preparation released its permit before owner drain");
+        }
+        auto Recovered=Peer.ReserveVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+        Require(bool(Recovered),"shared reservation did not recover after borrowed owner/token drain");
+        std::cout<<"[Terrain:ElasticPreparation] Input="<<Inputs.Bytes()<<" Converted="<<Limit<<" Reserved="<<Info.ReservedPreparationBytes<<" Peak="<<Info.PeakPreparationBytes
+            <<" default-denial/two-borrowers/cancel/failure/lower-denial/stale/occupied/release/atomic PASS\n";
+    }
+    void TestOptionalPreparationSlack() {
+        constexpr std::size_t MiB=1024u*1024u;
+        static_assert(RenderStage::MaximumBytes==32*MiB&&RenderStage::MaximumVisualTileBytes==512*MiB&&
+            RenderStage::MaximumVisualPreparationBytes==128*MiB&&
+            WorldVisualPolicy::MaximumTerrainPreparedGeometryBudget==RenderStage::MaximumVisualPreparationBytes);
+        // Exact retained J44 charges describe the reservation, not the full
+        // unobserved final converted prefix/remaining child scratch.
+        constexpr std::size_t InputBytes=78730015,Old=36100243,OldMetadata=117904,Metadata=1305568,Limit=118157800;
+        constexpr auto Headroom=Limit-Old,PriorIncremental=32*MiB+Headroom,Incremental=128*MiB+Headroom;
+        constexpr auto Lease=Old+OldMetadata+Incremental;
+        Require(PriorIncremental==115611989&&Incremental==216275285&&Lease==252493432&&Lease<256*MiB&&
+            Incremental-PriorIncremental==96*MiB&&Metadata+InputBytes<Incremental,
+            "recorded J44 calibration arithmetic changed or borrowed global reservation bytes");
+
+        auto Surface=std::make_shared<SurfaceMesh>();const auto Triangle=MakeTriangle({Copper,Slate,Copper});
+        Surface->Vertices.reserve(6144);Surface->Indices.reserve(6144);
+        for(unsigned I=0;I<2048;++I){const auto First=static_cast<std::uint32_t>(Surface->Vertices.size());
+            Surface->Vertices.insert(Surface->Vertices.end(),Triangle->Vertices.begin(),Triangle->Vertices.end());
+            Surface->Indices.insert(Surface->Indices.end(),{First,First+1,First+2});}
+        const auto Packed=PackVisualMesh(*Surface,MaximumPackedVisualMeshBytes);Require(bool(Packed),"optional slack seed packing failed");
+        std::vector<VisualTilePublicationCandidate>Tiles;
+        for(std::int64_t X=0;X<128;++X)Tiles.push_back({{X,0,0,0},{},*Packed});
+        RenderStage Stage({180,1});auto Seed=Stage.StageVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,32*MiB);
+        Require(bool(Seed),"optional slack fixture cannot seed immutable converted inventory");(*Seed)->Install(1);
+        const auto Before=Stage.Capture();const auto OldBytes=Before->AdmissionBytes;
+        VisualPayloadAccounting Inputs;
+        for(auto&Tile:Tiles){Tile.PackedVisual.reset();Tile.Visual=std::make_shared<SurfaceMesh>(*Surface);Inputs.Retain(Tile.Visual);}
+        Require(Inputs.Bytes()>24*MiB&&Inputs.Bytes()<32*MiB&&OldBytes>32*MiB&&OldBytes<RenderStage::MaximumVisualTileBytes,
+            "scaled optional slack fixture must admit inputs but exceed the historical prepared-prefix room");
+        {
+            auto Prefix=Stage.ReserveVisualTiles({},Tiles,OldBytes,0,32*MiB);
+            Require(Prefix&&*Prefix&&(*Prefix)->Prepare({})==EditStatus::CohortGeometryBytesExceeded&&Stage.Capture()==Before,
+                "historical slack did not retain its actual changed-prefix denial atomically");
+        }
+        {
+            auto Permit=Stage.ReserveVisualTiles({},Tiles,OldBytes,0,128*MiB);
+            Require(Permit&&*Permit&&(*Permit)->Prepare({})==EditStatus::Committed&&Stage.Capture()==Before,
+                "calibrated optional slack failed the complete scaled retained-input/output preparation");
+            const auto Info=RenderStage::GetVisualPreparationInfo(*Permit);
+            Require(Info.Complete&&Info.CapturedCurrent&&Info.RetainedInputBytes==Inputs.Bytes()&&Info.RetainedOldRenderBytes==OldBytes&&
+                Info.PreparedRenderBytes==OldBytes&&Info.PeakPreparationBytes<=Info.ReservedPreparationBytes&&Info.ReservedPreparationBytes<256*MiB,
+                "complete optional preparation omitted input/old/prefix charge or exceeded its captured global lease");
+            const auto Changed=Stage.StagePreparedVisualTiles({},Tiles,OldBytes,0,32*MiB,*Permit);
+            Require(!Changed&&Changed.error()==EditStatus::Stale&&Stage.Capture()==Before,"changed128MiB captured allowance reused a stale publication permit");
+            auto Ready=Stage.StagePreparedVisualTiles({},Tiles,OldBytes,0,128*MiB,*Permit);
+            Require(bool(Ready),"unchanged128MiB captured allowance failed final admission");(*Ready)->Install(2);
+        }
+        const auto After=Stage.Capture();Require(After!=Before&&After->AdmissionBytes==OldBytes&&After->Draws->size()==Tiles.size(),
+            "numeric preparation calibration changed exact converted bytes/counts or failed atomic install");
+        const auto Over=Stage.ReserveVisualTiles({},Tiles,OldBytes,0,128*MiB+1);
+        const auto SyncOver=Stage.StageVisualTiles({},Tiles,OldBytes,0,128*MiB+1);
+        Require(!Over&&Over.error()==EditStatus::InvalidInput&&!SyncOver&&SyncOver.error()==EditStatus::InvalidInput&&Stage.Capture()==After,
+            "optional preparation maximum+1 bypassed detached or synchronous validation");
+        // Converted512 + selected preparation128 + exact old metadata fit
+        // one bounded768MiB process lease. Another
+        // equally valid owner must be denied by actual occupied capacity.
+        {
+            auto Expanded=Stage.ReserveVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+            Require(Expanded&&*Expanded&&Stage.Capture()==After,"calibrated converted/prepared envelope cannot reserve its actual old metadata");
+            const auto Envelope=RenderStage::GetVisualPreparationInfo(*Expanded);
+            Require(Envelope.ReservedPreparationBytes>640*MiB&&Envelope.ReservedPreparationBytes<=768*MiB,
+                "expanded optional permit omits old metadata or exceeds bounded process reservation");
+            RenderStage Peer({181,1});
+            const auto Occupied=Peer.ReserveVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+            Require(!Occupied&&Occupied.error()==EditStatus::Unavailable&&!Peer.Capture()&&Stage.Capture()==After,
+                "two valid optional owners overcommitted process reservation or changed current snapshots");
+            Expanded->reset();
+            auto Recovered=Peer.ReserveVisualTiles({},Tiles,RenderStage::MaximumVisualTileBytes,0,128*MiB);
+            Require(Recovered&&*Recovered&&!Peer.Capture(),"optional process reservation did not recover after actual owner release");
+        }
+        auto Synchronous=Stage.StageVisualTiles({},Tiles,OldBytes,0,128*MiB);
+        Require(bool(Synchronous),"bounded synchronous optional path rejected the dedicated128MiB slack maximum");(*Synchronous)->Install(3);
+        Require(Stage.Capture()->AdmissionBytes==OldBytes&&Stage.Capture()->Draws->size()==Tiles.size(),
+            "synchronous optional slack calibration changed exact converted bytes/counts");
+        std::cout<<"[Terrain:OptionalPreparation] J44Lease="<<Lease<<" J44IncrementalIncrease="<<Incremental-PriorIncremental
+            <<" ScaledInputs="<<Inputs.Bytes()<<" ScaledOutput="<<OldBytes<<" prefix-denial/full-success/stale/maximum/global PASS\n";
     }
 
     void TestInitialBlendSelection(AssetService &Assets) {
@@ -1076,6 +1486,239 @@ namespace {
             "mixed texture palettes preserve omitted-scale tint in pure and shared chunks");
     }
 
+    void TestDetachedPreviewMaterials(AssetService &Assets) {
+        Field Storage;
+        const SphereBrush Fill{{8.13, 7.21, 9.37}, 3.21, BrushMode::Add, Slate};
+        const auto Bounds = GetBrushBounds(Storage.GetGrid(), Fill).value();
+        const auto Keys = GetRegionChunks(Bounds, 1).value();
+        auto Edit = Field::Prepare(Storage.Capture(Keys).value(), Fill).value();
+        Require(bool(Storage.Commit(std::move(Edit))), "seed detached material preview field");
+        const auto Revision = Storage.GetRevision();
+        const auto SampleBefore = Storage.Read({8, 7, 9}).value();
+        constexpr ObjectId Owner{73, 1};
+        auto DefaultPreview = TerrainRenderPreview::Prepare(Storage).value();
+        const auto Default = std::move(DefaultPreview).Bind(Owner);
+        auto ExplicitPreview = TerrainRenderPreview::Prepare(Storage, {}).value();
+        const auto ExplicitDefault = std::move(ExplicitPreview).Bind(Owner);
+        Require(Default && !Default->Chunks.empty() && Default->Chunks.size() == ExplicitDefault->Chunks.size() &&
+            Default->Bytes == ExplicitDefault->Bytes && Default->AdmissionBytes == ExplicitDefault->AdmissionBytes,
+            "omitted and null preview palettes preserve exact default tint payload and admission bytes");
+        for (const auto &[Key, Chunk] : Default->Chunks) {
+            const auto &Other = ExplicitDefault->Chunks.at(Key);
+            Require(Chunk.Draw.Material == Other.Draw.Material && !Chunk.Draw.Primitives && !Other.Draw.Primitives &&
+                Chunk.Resource.Vertices->size() == Other.Resource.Vertices->size() &&
+                std::equal(Chunk.Resource.Vertices->begin(), Chunk.Resource.Vertices->end(), Other.Resource.Vertices->begin(),
+                    [](const RenderVertex &A, const RenderVertex &B) {
+                        return A.Position == B.Position && A.Normal == B.Normal && A.Tangent == B.Tangent &&
+                            A.TextureCoordinate == B.TextureCoordinate && A.Tint == B.Tint;
+                    }) && Chunk.Resource.GetIndexCount() == Other.Resource.GetIndexCount(),
+                "default detached preview retains every tint vertex and index count");
+            for (std::size_t Index = 0; Index < Chunk.Resource.GetIndexCount(); ++Index)
+                Require(Chunk.Resource.GetIndex(Index) == Other.Resource.GetIndex(Index),
+                    "default detached preview retains exact triangle order");
+        }
+
+        const std::array TintBindings{TerrainMaterialBinding{Slate, SlateAsset}};
+        const auto TintPalette = TerrainMaterialPalette::Resolve(Assets, TintBindings).value();
+        auto TintPreview = TerrainRenderPreview::Prepare(Storage, TintPalette).value();
+        const auto Tint = std::move(TintPreview).Bind(Owner);
+        for (const auto &[Key, Chunk] : Tint->Chunks) {
+            static_cast<void>(Key);
+            Require(!Chunk.Draw.Primitives && Chunk.Draw.Material.WorldTextureScale == 0.f &&
+                !Chunk.Draw.Material.BaseColorTexture &&
+                std::ranges::all_of(*Chunk.Resource.Vertices, [&](const auto &Vertex) {
+                    return Vertex.Tint == TintPalette->GetTint(TintPalette->Find(Slate));
+                }), "zero-scale preview bindings remain project tint without texture dependencies");
+        }
+
+        const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset, 0.5f}};
+        auto Palette = TerrainMaterialPalette::Resolve(Assets, Bindings).value();
+        auto Preview = TerrainRenderPreview::Prepare(Storage, Palette).value();
+        const auto Textured = std::move(Preview).Bind(Owner);
+        Palette.reset();
+        const auto Image = Assets.ResolveImage(AssetReference::FromAssetId(AssetId{23, 1}).Value).value();
+        Require(Textured && Textured->Bytes <= RenderStage::MaximumBytes &&
+            Textured->AdmissionBytes <= RenderStage::MaximumBytes && Textured->Chunks.size() == Default->Chunks.size(),
+            "textured detached preview retains the existing render budget and complete cohort");
+        for (const auto &[Key, Chunk] : Textured->Chunks) {
+            Require(Chunk.Draw.Item.Object == Owner && !Chunk.Resource.TerrainBlend &&
+                Chunk.Draw.Material.WorldTextureScale == 0.5f && Chunk.Draw.Material.BaseColorTexture == Image.Texture &&
+                Chunk.Resource.GetIndexCount() == Default->Chunks.at(Key).Resource.GetIndexCount(),
+                "bound detached scalar preview retains opaque PBR texture identity and exact surface triangles");
+        }
+        auto Publication = NewPublication(1, 0);
+        AppendTerrainRenderState(Publication, {}, Textured);
+        RenderProjection Projection;
+        bool Denied = false;
+        try { static_cast<void>(Projection.Apply(Publication)); } catch (const std::invalid_argument &) { Denied = true; }
+        Require(Denied && Projection.GetLastPublicationId() == 0,
+            "textured detached preview cannot publish before its texture resource");
+        Publication.TextureCreates.push_back({Image.Texture, Image.ContentRevision, Image.Width, Image.Height,
+            RenderTextureFormat::Rgba8Unorm, ProbePixels()});
+        static_cast<void>(Projection.Apply(Publication));
+        Require(Projection.GetTerrainDraws().size() == Textured->Draws->size(),
+            "detached textured preview projects the complete bound draw cohort");
+        auto Removal = NewPublication(2, 1);
+        Removal.TextureRemoves.push_back({Image.Texture});
+        Denied = false;
+        try { static_cast<void>(Projection.Apply(Removal)); } catch (const std::invalid_argument &) { Denied = true; }
+        Require(Denied && Projection.GetLastPublicationId() == 1,
+            "preview texture resource remains retained while its terrain draws are live");
+        auto Clear = NewPublication(2, 1);
+        AppendTerrainRenderState(Clear, Textured, {});
+        Clear.TextureRemoves.push_back({Image.Texture});
+        static_cast<void>(Projection.Apply(Clear));
+        Require(Projection.GetTerrainDraws().empty() && Projection.GetMeshCount() == 0 &&
+            Storage.GetRevision() == Revision && Storage.Read({8, 7, 9}).value() == SampleBefore,
+            "retiring detached preview releases its resources without changing authored terrain");
+        Field Empty;
+        auto EmptyPreview = TerrainRenderPreview::Prepare(Empty, TintPalette).value();
+        Require(!std::move(EmptyPreview).Bind(Owner), "empty palette preview allocates no terrain draw resources");
+    }
+
+    std::unique_ptr<Field> MakeMixedPreviewField() {
+        auto Storage = std::make_unique<Field>();
+        const SampleBox Bounds{{2, 2, 2}, {15, 15, 15}};
+        std::vector<SampleWrite> Writes;
+        for (std::int64_t Z = 2; Z < 15; ++Z) for (std::int64_t Y = 2; Y < 15; ++Y)
+            for (std::int64_t X = 2; X < 15; ++X) {
+                const auto Distance = std::sqrt(std::pow(X - 8.13, 2) + std::pow(Y - 7.21, 2) + std::pow(Z - 9.37, 2)) - 3.21;
+                auto Density = static_cast<std::int16_t>(std::clamp(std::llround(Distance * 1500), -32767LL, 32767LL));
+                if (!Density) Density = Distance < 0 ? -1 : 1;
+                Writes.push_back({{X, Y, Z}, {Density, Density < 0 ? (X < 8 ? Slate : Copper) : 0}});
+            }
+        auto Edit = Field::Prepare(Storage->Capture(GetRegionChunks(Bounds, 1).value()).value(), Writes).value();
+        Require(bool(Storage->Commit(std::move(Edit))), "seed mixed-ID preview field");
+        return Storage;
+    }
+
+    void TestBlendedDetachedPreview(AssetService &Assets) {
+        const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset, 0.5f}, TerrainMaterialBinding{Copper, CopperAsset, 0.25f}};
+        const auto Palette = TerrainMaterialPalette::Resolve(Assets, Bindings).value();
+        const auto Storage = MakeMixedPreviewField();
+        const auto Revision = Storage->GetRevision();
+        constexpr ObjectId Owner{74, 1};
+        auto OrdinaryPreview = TerrainRenderPreview::Prepare(*Storage, Palette).value();
+        const auto Ordinary = std::move(OrdinaryPreview).Bind(Owner);
+        auto ExplicitPreview = TerrainRenderPreview::Prepare(*Storage, Palette, false).value();
+        const auto Explicit = std::move(ExplicitPreview).Bind(Owner);
+        Require(Ordinary->Bytes == Explicit->Bytes && Ordinary->AdmissionBytes == Explicit->AdmissionBytes &&
+            Ordinary->Chunks.size() == Explicit->Chunks.size(), "omitted material capture retains exact primitive-PBR admission");
+        for (const auto &[Key, Chunk] : Ordinary->Chunks) {
+            const auto &Other = Explicit->Chunks.at(Key);
+            Require(!Chunk.Resource.TerrainBlend && !Other.Resource.TerrainBlend &&
+                Chunk.Draw.Material == Other.Draw.Material && Chunk.Resource.Vertices->size() == Other.Resource.Vertices->size() &&
+                Chunk.Resource.GetIndexCount() == Other.Resource.GetIndexCount(), "false blending retains scalar primitive-PBR defaults");
+            for (std::size_t I = 0; I < Chunk.Resource.GetIndexCount(); ++I)
+                Require(Chunk.Resource.GetIndex(I) == Other.Resource.GetIndex(I), "default mixed-ID triangle order is unchanged");
+        }
+        auto Preview = TerrainRenderPreview::Prepare(*Storage, Palette, true).value();
+        const auto Blended = std::move(Preview).Bind(Owner);
+        Require(Blended && Blended->Chunks.size() == Ordinary->Chunks.size() &&
+            Blended->Bytes <= RenderStage::MaximumBytes && Blended->AdmissionBytes <= RenderStage::MaximumBytes,
+            "explicit blended preview admits the complete cohort under the existing render budget");
+        for (const auto &[Key, Chunk] : Blended->Chunks) {
+            const auto &Blend = Chunk.Resource.TerrainBlend;
+            Require(Blend && Blend->Palette && Blend->Palette->Layers.size() == 2 && Blend->MaterialField &&
+                Blend->MaterialMode == TerrainMaterialFieldMode::VolumeV1 && Blend->MaterialExtent == glm::uvec3(35) &&
+                Blend->MaterialField->size() == 35u * 35u * 35u && Blend->Ranges.size() == 1 &&
+                Chunk.Resource.GetIndexCount() == Ordinary->Chunks.at(Key).Resource.GetIndexCount(),
+                "explicit preview captures the full halo and existing continuous material-field range");
+            for (unsigned Z = 0; Z < 35; ++Z) for (unsigned Y = 0; Y < 35; ++Y) for (unsigned X = 0; X < 35; ++X) {
+                const auto Id = Storage->Read({Key.X * ChunkSide + X - 1, Key.Y * ChunkSide + Y - 1,
+                    Key.Z * ChunkSide + Z - 1}).value().Material;
+                const auto Slot = Blend->MaterialField->at(X + 35 * (Y + 35 * Z));
+                Require((!Id && Slot == 255) || (Id && Slot < 2 && Blend->Palette->Layers[Slot].MaterialId == Id),
+                    "captured halo preserves every exact source material and air sample");
+            }
+        }
+        const auto &Blend = Blended->Chunks.at({0, 0, 0}).Resource.TerrainBlend;
+        std::array<double, 2> Weights{};
+        const auto Kernel = [](double Distance) {
+            Distance = std::abs(Distance);
+            return Distance <= 0.5 ? 0.75 - Distance * Distance : 0.5 * std::pow(std::max(1.5 - Distance, 0.0), 2);
+        };
+        for (int Z = 8; Z <= 10; ++Z) for (int Y = 6; Y <= 8; ++Y) for (int X = 7; X <= 9; ++X) {
+            const auto Slot = Blend->MaterialField->at((X + 1) + 35 * ((Y + 1) + 35 * (Z + 1)));
+            if (Slot < 2) Weights[Slot] += Kernel(X - 7.5) * Kernel(Y - 7.0) * Kernel(Z - 9.0);
+        }
+        Require(std::abs(Weights[0] - 0.5) < 1e-6 && std::abs(Weights[1] - 0.5) < 1e-6 &&
+            std::ranges::any_of(Blend->Palette->Layers, [](const auto &Layer) {
+                return Layer.Material.BaseColorTexture && Layer.Material.WorldTextureScale > 0;
+            }) && Storage->GetRevision() == Revision,
+            "mixed-ID seam reconstructs both opaque material contributions instead of white primitive fallback");
+    }
+
+    void TestInitialMaterialBlendingPolicy() {
+        for (unsigned Case = 0; Case < 8; ++Case) {
+            auto World = std::make_shared<DataModel>();
+            auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
+            auto Assets = std::dynamic_pointer_cast<AssetService>(World->GetService("AssetService"));
+            LoadProbeAssets(*Assets);
+            const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset, 0.5f}, TerrainMaterialBinding{Copper, CopperAsset, 0.25f}};
+            const auto Palette = TerrainMaterialPalette::Resolve(*Assets, Bindings).value();
+            if (Case) {
+                WireValue Value = Case == 2 ? WireValue{std::string("true")} : WireValue{Case != 1 && Case != 5};
+                Require(Space->ApplyAttributeMutation("TerrainMaterialBlending", std::move(Value)) == MutationStatus::Success,
+                    "ordinary saved blending attribute is authored through normal mutation");
+            }
+            if (Case == 4 || Case == 5 || Case == 7) {
+                WorldVisualPolicy Policy;
+                Policy.Enabled = Case != 7;
+                Policy.MaterialBlending = Case == 5 || Case == 7;
+                Require(WorldRootTestAccess::Policy(*Space, Policy).empty(), "configure explicit policy before admission");
+            }
+            const auto BeforePolicyRevision = Space->GetVisualPolicyRevision();
+            WorldRootTestAccess::Restore(*Space, MakeMixedPreviewField());
+            if (Case == 6) {
+                const std::array Incomplete{TerrainMaterialBinding{Slate, SlateAsset, 0.5f}};
+                bool Denied = false;
+                try { WorldRootTestAccess::Initialize(*Space, TerrainMaterialPalette::Resolve(*Assets, Incomplete).value()); }
+                catch (const std::runtime_error &) { Denied = true; }
+                Require(Denied && !Space->IsTerrainCollisionReady() && !Space->GetVisualPolicy() &&
+                    Space->GetVisualPolicyRevision() == BeforePolicyRevision,
+                    "failed initial blended admission does not install a partial runtime policy");
+                World->Destroy();
+                continue;
+            }
+            WorldRootTestAccess::Initialize(*Space, Palette);
+            const bool ExpectedBlend = Case == 3 || Case == 5;
+            const auto State = Space->GetTerrainRenderState();
+            Require(Space->IsTerrainCollisionReady() && State && !State->Chunks.empty() &&
+                std::ranges::all_of(State->Chunks, [&](const auto &Entry) {
+                    return bool(Entry.second.Resource.TerrainBlend) == ExpectedBlend;
+                }), "attribute intent is selected before initial native terrain geometry admission");
+            if (Case == 3) {
+                Require(Space->GetVisualPolicy() && Space->GetVisualPolicy()->Enabled && Space->GetVisualPolicy()->MaterialBlending &&
+                    !Space->GetVisualPolicy()->TerrainLod && Space->GetVisualPolicyRevision() == BeforePolicyRevision + 1,
+                    "bool opt-in seeds one normal policy without enabling geometry LOD");
+                const auto Policy = *Space->GetVisualPolicy();
+                // Request the ordinary graphical resource stream, consumed by
+                // the CPU projection only; this creates no GPU device.
+                HeadlessRenderer Renderer(Vector2(64.f, 64.f), HeadlessRenderer::PublicationMode::DeferredGpuPresentation);
+                {
+                    Engine Runtime(World, &Renderer, {}, EngineProviderConfiguration{.AudioEnabled = false});
+                    Runtime.ProcessService->Alive = true;
+                    Require(Runtime.SetPlayerVisualDistance(128), "local visual distance update accepted");
+                    Runtime.Step();
+                    Require(Space->GetVisualPolicy() && *Space->GetVisualPolicy() == Policy &&
+                        Runtime.GetPlayerVisualDistanceState().EffectiveRenderDistance == 128 &&
+                        Space->GetTerrainRenderState()->Chunks.begin()->second.Resource.TerrainBlend,
+                        "local distance update preserves initialized blending policy and admitted material field");
+                    Require(Runtime.SetPlayerVisualDistance(0), "authored visual distance restore accepted");
+                    Runtime.Step();
+                    Require(Space->GetVisualPolicy() && *Space->GetVisualPolicy() == Policy,
+                        "returning to authored distance does not clear material blending");
+                }
+            } else {
+                Require((Case == 4 || Case == 5 || Case == 7) ? Space->GetVisualPolicyRevision() == BeforePolicyRevision :
+                    !Space->GetVisualPolicy() && Space->GetVisualPolicyRevision() == BeforePolicyRevision,
+                    "absent false or mistyped attributes preserve defaults and explicit policies override attributes");
+            }
+            World->Destroy();
+        }
+    }
+
     void TestTerrainTextureResidency(AssetService &Assets) {
         const std::array Bindings{TerrainMaterialBinding{Slate, SlateAsset, 0.5f}};
         const auto Palette = TerrainMaterialPalette::Resolve(Assets, Bindings).value();
@@ -1168,9 +1811,42 @@ namespace {
 }
 
 int main(int Argc, char **Argv) try {
+    if(Argc==2&&std::string_view(Argv[1])=="--visual-elastic-preparation"){TestElasticVisualPreparation();return 0;}
+    if(Argc==2&&std::string_view(Argv[1])=="--visual-converted-capacity"){
+        TestConvertedVisualBorrowing();TestOptionalPreparationSlack();TestDetachedRetainedInputCalibration();TestExplicitVisualTileCapacity();
+        BootstrapNativeRuntimeSchema();AssetService Assets;LoadProbeAssets(Assets);
+        TestDetachedVisualTileConversion(Assets);TestDetachedSnapshotRetention();return 0;
+    }
+    if(Argc==2&&std::string_view(Argv[1])=="--visual-reservation-envelope"){TestDetachedRetainedInputCalibration();TestExplicitVisualTileCapacity();return 0;}
+    if(Argc==2&&std::string_view(Argv[1])=="--visual-preparation-slack"){TestOptionalPreparationSlack();TestDetachedRetainedInputCalibration();return 0;}
+    if(Argc==2&&std::string_view(Argv[1])=="--terrain-display-count"){TestTerrainDisplayCount();return 0;}
+    if((Argc==2&&std::string_view(Argv[1])=="--material-transitions")||(Argc==3&&(std::string_view(Argv[1])=="--material-transition-probe"||std::string_view(Argv[1])=="--material-mass-probe"))){
+        BootstrapNativeRuntimeSchema();AssetService Assets;LoadProbeAssets(Assets);
+        const std::array Bindings{TerrainMaterialBinding{2,SlateAsset},TerrainMaterialBinding{7,CopperAsset}};
+        gargantuan::terrain::test::RunMaterialTransitionControls(TerrainMaterialPalette::Resolve(Assets,Bindings).value());
+        if(Argc==3)gargantuan::terrain::test::RunTerrainBlendProbe(Argv[2],false,true,std::string_view(Argv[1])=="--material-mass-probe");
+        return 0;
+    }
+    if((Argc==2&&std::string_view(Argv[1])=="--surface-layers")||(Argc==3&&std::string_view(Argv[1])=="--surface-layers-probe")){
+        TestSurfaceLayersMaterialField();TestContinuousTerrainMaterialField();TestSeparableMaterialFieldWeights();
+        if(Argc==3)gargantuan::terrain::test::RunTerrainBlendProbe(Argv[2],true);
+        std::cout<<"[Terrain:SurfaceLayers] focused mode/shape/material/weights controls passed\n";return 0;
+    }
+    if (Argc == 2 && std::string_view(Argv[1]) == "--preview-materials") {
+        BootstrapNativeRuntimeSchema();
+        AssetService Assets;
+        LoadProbeAssets(Assets);
+        TestDetachedPreviewMaterials(Assets);
+        TestBlendedDetachedPreview(Assets);
+        TestInitialMaterialBlendingPolicy();
+        std::cout << "[Terrain:Preview] detached palette, tint and resource controls passed\n";
+        return 0;
+    }
     TestOwnedProjection();
+    TestTerrainDisplayCount();
     TestDerivedTerrainBlend();
     TestContinuousTerrainMaterialField();
+    TestSurfaceLayersMaterialField();
     TestSeparableMaterialFieldWeights();
     BootstrapNativeRuntimeSchema();
     AssetService Assets;
@@ -1179,6 +1855,9 @@ int main(int Argc, char **Argv) try {
     TestTerrainMaterials(Assets, MakeProbePalette(Assets));
     TestChunkMaterialLimit(Assets);
     TestMixedTerrainTextureBindings(Assets);
+    TestDetachedPreviewMaterials(Assets);
+    TestBlendedDetachedPreview(Assets);
+    TestInitialMaterialBlendingPolicy();
     TestTerrainTextureResidency(Assets);
     TestIndexWidths();
     TestAggregateVisualAdmission();
@@ -1186,6 +1865,9 @@ int main(int Argc, char **Argv) try {
     TestExactVisualPresentationCompaction(Assets);
     TestPackedVisualPublication(Assets);
     TestExplicitVisualTileCapacity();
+    TestConvertedVisualBorrowing();
+    TestDetachedRetainedInputCalibration();
+    TestOptionalPreparationSlack();
     TestInitialBlendSelection(Assets);
     TestDetachedRenderPreparation(Assets);
     TestDetachedVisualTileConversion(Assets);

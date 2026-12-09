@@ -8,6 +8,14 @@ retain their existing authored fog behavior. This changes only presentation:
 Lighting, semantic state, residency demand and actual coverage are unchanged.
 Fog is not evidence that distant terrain or scenery has finished preparing.
 
+The large-world candidate retains logical BlockGrid tile instances as immutable
+shared arrays. Candidate maps share unchanged backing, still charging its full
+capacity and control storage. Unchanged selected arrays retain the current draw
+closure only under the same display context; full resync and ordinary draw
+updates retain their existing rebinding path. See the
+[logical display ownership amendment](../../docs/adr/LogicalBlockGridInstances.md)
+for dependency, lifetime, resource and qualification bounds.
+
 EditorViewport presentation diagnostics count held immutable Terrain/BlockGrid
 draws, logical scenery instances and unique logical descriptor meshes. Uploaded
 bytes are cumulative native renderer submission accounting. These counters do
@@ -56,9 +64,20 @@ simulation and committed mutations
     -> renderer-owned RenderProjection and GPU resources
 ```
 
-Publication and drawing are synchronous today. A publication owns only values,
-so a future render thread may retain it without reaching into authoritative
-state. No render thread is implemented.
+Extraction and command recording remain serial on the Engine/EditorHost owner.
+Routine EditorViewport images poll completed GPU work through bounded slots;
+explicit captures retain synchronous completion. Publications own values rather
+than live authoritative objects. No independent render thread or production
+frame pipeline is implemented. See [Foundation 7 execution](RenderingFoundation7.md).
+
+Foundation 7 adds a separately gated, opt-in renderer-owned ordinary
+visibility index; the default linear path and publication authority remain
+unchanged. Its recorded qualification is scoped to frozen Foundation 7. The
+[Foundation 7B continuation](RenderingFoundation7B.md) adds conservative retained
+translation maintenance with separate candidate receipts. See
+[visibility ownership and qualification](RendererFoundation7Visibility.md) for
+incremental bounds, exact legacy ordering and numerical fallbacks.
+Terrain/BlockGrid inventories remain separate.
 
 ## Dirty ownership and coalescing
 
@@ -139,7 +158,11 @@ EditorViewport uses the same publisher, projection, and mesh path. Viewport
 creation/recreation requests full resync, ordinary Edit/Play changes are
 incremental, resize updates frame-global state and replaces targets, and picking
 reads the projected values associated with the displayed frame. Studio receives
-only RGB frame data and stable `ObjectId`, never renderer state.
+RGB compatibility captures or BGRA latest-mailbox pixels with exact captured
+identity and stable `ObjectId`, never renderer state. Native full recovery may
+preserve an already-uploaded mesh only under the complete weak immutable-source
+[reuse proof](RenderingFoundation7MeshRecovery.md); fresh publication validation
+and Terrain requested/chosen/currentness permission remain independent.
 
 ## Remaining rendering work
 

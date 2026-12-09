@@ -1,2 +1,6 @@
 vendor/manifold/** text eol=lf
+src/assets/third_party/bc7enc/LICENSE text eol=lf
+third_party/meshoptimizer/** text eol=lf
 tests/fixtures/Foundation3LQualifiedScale/*.json -text
+devdocs/Validation/AdvancedPhysics20261202/** -text whitespace=cr-at-eol
+devdocs/Validation/EngineIntegration1/Groundwork/** -text whitespace=cr-at-eol,-blank-at-eof

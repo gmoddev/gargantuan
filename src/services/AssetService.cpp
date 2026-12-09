@@ -4,6 +4,9 @@
 #include "gargantuan/services/AssetService.hpp"
 
 #include "assets/AssetImporter.hpp"
+#include "assets/PreparedTextureArtifact.hpp"
+#include "gargantuan/assets/PreparedTextureCooker.hpp"
+#include "gargantuan/assets/PreparedMeshCooker.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/ImageLabel.hpp"
 #include "gargantuan/classes/AttachmentMesh.hpp"
@@ -31,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <ranges>
 #include <stdexcept>
@@ -41,6 +45,7 @@ namespace gargantuan {
 	namespace {
 		using Json = nlohmann::ordered_json;
 		constexpr std::uint32_t CatalogVersion = 2;
+		constexpr std::uint32_t PreparedCatalogVersion = 3;
 		constexpr std::uint32_t LegacyCatalogVersion = 1;
 		constexpr std::string_view CatalogPath = ".gargantuan/assets/catalog.json";
 		constexpr std::string_view ArtifactDirectory = ".gargantuan/assets/artifacts";
@@ -49,6 +54,34 @@ namespace gargantuan {
 		constexpr std::string_view DefaultMaterialReference = "builtin://material/default";
 		constexpr std::string_view RuntimeCatalogFormat = "GargantuanRuntimeAssets";
 		constexpr std::uint32_t RuntimeCatalogVersion = 1;
+		constexpr std::uint32_t PreparedRuntimeCatalogVersion = 2;
+		constexpr std::size_t PreparedOwnerLimit = 16 * 1024 * 1024;
+
+		using TextureRoles = std::unordered_map<AssetId, std::uint8_t, AssetIdHash>;
+		TextureRoles PreparedRoles(const std::unordered_map<std::string, AssetRecord> &Records) {
+			TextureRoles Result;
+			std::unordered_set<AssetId, AssetIdHash> Normals;
+			for (const auto &[Reference, Record] : Records) {
+				(void)Reference;
+				if (!Record.Asset || (Record.State != AssetState::Ready && Record.State != AssetState::Stale)) continue;
+				const auto *Material = std::get_if<ImportedMaterial>(Record.Asset.get());
+				if (!Material) continue;
+				if (Material->NormalTexture) Normals.insert(*Material->NormalTexture);
+				if (Material->AlphaMode == AssetMaterialAlphaMode::Mask) continue;
+				for (const auto &Id : {Material->BaseColorTexture, Material->EmissiveTexture}) if (Id) Result[*Id] |= 2;
+				for (const auto &Id : {Material->MetallicRoughnessTexture, Material->OcclusionTexture}) if (Id) Result[*Id] |= 1;
+			}
+			// The current ordinary linear slot also serves normals. Do not allow a
+			// linear-data artifact to replace a shared normal's unqualified filter.
+			for (const auto Id : Normals) if (auto At = Result.find(Id); At != Result.end()) At->second &= ~1u;
+			return Result;
+		}
+		std::vector<RenderPreparedTextureKey> PreparedKeys(std::uint8_t Roles) {
+			std::vector<RenderPreparedTextureKey> Result;
+			if (Roles & 1) Result.push_back({RenderPreparedTextureSemantic::LinearData});
+			if (Roles & 2) Result.push_back({RenderPreparedTextureSemantic::SrgbColor});
+			return Result;
+		}
 
 		std::optional<AssetId> ImportedMaterial::*MaterialTextureBinding(AssetImportBindingKind Kind) {
 			switch (Kind) {
@@ -71,14 +104,16 @@ namespace gargantuan {
 				!Parsed->contains("Format") || !(*Parsed)["Format"].is_string() ||
 				(*Parsed)["Format"].get_ref<const std::string &>() != RuntimeCatalogFormat ||
 				!Parsed->contains("Version") || !(*Parsed)["Version"].is_number_unsigned() ||
-				(*Parsed)["Version"].get<std::uint32_t>() != RuntimeCatalogVersion ||
+				((*Parsed)["Version"] != RuntimeCatalogVersion &&
+				 (*Parsed)["Version"] != PreparedRuntimeCatalogVersion) ||
 				!Parsed->contains("Assets") || !(*Parsed)["Assets"].is_array() ||
 				(*Parsed)["Assets"].size() > AssetLimits::MaximumCatalogRecords)
 				throw std::runtime_error("Runtime asset catalog format is invalid or unsupported");
 
+			const bool Prepared = (*Parsed)["Version"] == PreparedRuntimeCatalogVersion;
 			Json Expanded = Json::array();
 			for (const auto &Record : (*Parsed)["Assets"]) {
-				if (!Record.is_object() || Record.size() != 8 ||
+				if (!Record.is_object() || Record.size() != (Prepared ? 10u : 8u) ||
 					!Record.contains("AssetId") || !Record["AssetId"].is_string() ||
 					!Record.contains("Reference") || !Record["Reference"].is_string() ||
 					!Record.contains("Kind") || !Record["Kind"].is_string() ||
@@ -99,8 +134,14 @@ namespace gargantuan {
 					{"Diagnostic", nullptr}, {"SourceGroupId", Id}, {"LogicalKey", "asset"},
 					{"PrimarySourceAsset", true}, {"Dependencies", Record["Dependencies"]},
 				});
+				if (Prepared) {
+					if (!Record.contains("PreparedContentId") || !Record.contains("PreparedDiagnostic"))
+						throw std::runtime_error("Runtime prepared asset metadata is incomplete");
+					Expanded.back()["PreparedContentId"] = Record["PreparedContentId"];
+					Expanded.back()["PreparedDiagnostic"] = Record["PreparedDiagnostic"];
+				}
 			}
-			return Json({{"Version", CatalogVersion}, {"Assets", std::move(Expanded)}}).dump();
+			return Json({{"Version", Prepared ? PreparedCatalogVersion : CatalogVersion}, {"Assets", std::move(Expanded)}}).dump();
 		}
 
 		AssetDiagnostic Error(std::string Code, std::string Message) {
@@ -374,6 +415,8 @@ namespace gargantuan {
 			RenderMeshIdentity Identity;
 			std::uint64_t Revision = 0;
 			ImportedMesh Mesh;
+			std::shared_ptr<const AssetPreparedMesh> Prepared;
+			std::shared_ptr<const std::vector<AssetMeshLodResource>> Levels;
 		};
 
 		mutable std::mutex Mutex;
@@ -393,6 +436,103 @@ namespace gargantuan {
 		std::uint64_t FailedCollisionAdmissions = 0;
 		std::size_t InFlight = 0;
 		std::unordered_set<AssetId, AssetIdHash> InFlightGroups;
+		bool TexturePreparationActive = false;
+		std::size_t TexturePreparationReservedBytes = 0;
+		std::size_t TexturePreparationPinnedBytes = 0;
+		std::uint64_t CookedTextureBundles = 0, ReusedTextureBundles = 0, RejectedTextureCompletions = 0;
+		// Bounded progress in this existing batch owner. Weak witnesses cannot
+		// retain source history; pressure and fresh per-call quota permit retry.
+		struct PreparationDenial {
+			std::weak_ptr<const ImportedAsset> Source;
+			AssetContentId Content;
+			std::uint64_t Revision = 0;
+			std::uint8_t Roles = 0;
+			std::string Policy;
+		};
+		std::unordered_map<std::string, PreparationDenial> PreparationDenials;
+		std::unordered_map<std::string, std::uint64_t> PreparationQueueAge;
+		std::string PreparationCursor;
+		// Geometry shares the existing preparation gate/workers/allowance. Only
+		// the counter, never a deleted record's lifetime, issues native generations.
+		std::uint32_t GeometryGeneration=0;
+		std::uint64_t GeometryRevision=0;
+		std::string GeometryCursor;
+		struct GeometryDenial {std::weak_ptr<const ImportedAsset> Source;std::size_t Policy{};std::array<std::size_t,3> Pressure{};};
+		std::unordered_map<std::string,GeometryDenial> GeometryDenials;
+
+		AssetMeshPreparationStats MeshPreparationStats() const {
+			AssetMeshPreparationStats Result;Result.Revision=GeometryRevision;
+			Result.InFlightReservedBytes=TexturePreparationReservedBytes+TexturePreparationPinnedBytes;
+			std::unordered_set<const void *> Seen;std::unordered_set<std::string> Encoded;
+			for (const auto &[Reference,Record]:Records) if (Record.PreparedMesh && Record.PreparedContentId) {
+				++Result.PreparedRecords;
+				if (Seen.insert(Record.PreparedMesh.get()).second) Result.PreparedCapacityBytes+=GetPreparedMeshBytes(*Record.PreparedMesh);
+				if (Encoded.insert(Record.PreparedContentId->ToString()).second)
+					if (const auto At=Artifacts.find(Record.PreparedContentId->ToString());At!=Artifacts.end()) {
+						Result.PreparedArtifactBytes+=At->second->size();Result.PreparedArtifactCapacityBytes+=At->second->capacity();
+					}
+				if (const auto At=Meshes.find(Reference);At!=Meshes.end() && At->second.Levels)
+					Result.PreparedCapacityBytes+=At->second.Levels->capacity()*sizeof(AssetMeshLodResource);
+				else Result.DescriptorReservedBytes+=2*sizeof(AssetMeshLodResource);
+			}
+			return Result;
+		}
+		bool QueueMeshLevels(const AssetRecord &Record,MeshResidency &Residency) {
+			if (Residency.Prepared==Record.PreparedMesh) return true;
+			if (Record.PreparedMesh && GeometryRevision==std::numeric_limits<std::uint64_t>::max()) return false;
+			std::shared_ptr<const std::vector<AssetMeshLodResource>> Levels;
+			if (Record.PreparedMesh) {
+				if (GeometryGeneration==std::numeric_limits<std::uint32_t>::max()) return false;
+				auto Values=std::make_shared<std::vector<AssetMeshLodResource>>();Values->reserve(Record.PreparedMesh->Levels.size());
+				const auto Generation=GeometryGeneration+1;
+				for (std::size_t I=0;I<Record.PreparedMesh->Levels.size();++I) {
+					auto Level=Record.PreparedMesh->Levels[I];Level.SourceVertices.reset();
+					Values->push_back({{Residency.Identity.Slot,Generation,I?RenderMeshDomain::PreparedMesh1:RenderMeshDomain::PreparedMesh0},std::move(Level)});
+				}
+				Levels=std::move(Values);GeometryGeneration=Generation;
+			}
+			Residency.Prepared=Record.PreparedMesh;Residency.Levels=std::move(Levels);
+			if (GeometryRevision!=std::numeric_limits<std::uint64_t>::max()) ++GeometryRevision;return true;
+		}
+
+		AssetTexturePreparationStats TexturePreparationStats() const {
+			AssetTexturePreparationStats Result;
+			Result.CanonicalDecodedBytes = CpuBytes;
+			Result.InFlightReservedBytes = TexturePreparationReservedBytes + TexturePreparationPinnedBytes;
+			Result.CookedBundles = CookedTextureBundles; Result.ReusedBundles = ReusedTextureBundles;
+			Result.RejectedCompletions = RejectedTextureCompletions;
+			std::unordered_set<const void *> Payloads;
+			std::unordered_set<std::string> Encoded;
+			for (const auto &[Reference, Record] : Records) {
+				(void)Reference;
+				if (!Record.PreparedContentId || !Record.PreparedViews) continue;
+				++Result.PreparedRecords;
+				for (const auto &View : *Record.PreparedViews) if (View.Bytes && Payloads.insert(View.Bytes.get()).second)
+					Result.PreparedPayloadBytes += View.Bytes->size();
+				const auto Key = Record.PreparedContentId->ToString();
+				if (Encoded.insert(Key).second) if (auto At = Artifacts.find(Key); At != Artifacts.end())
+					Result.PreparedArtifactBytes += At->second->size();
+			}
+			std::unordered_set<const void *> PendingPayloads;
+			const auto Pending = [&](const auto &Values) {
+				for (const auto &Value : Values) if (Value.PreparedViews) for (const auto &View : *Value.PreparedViews) if (View.Bytes) {
+					if (PendingPayloads.insert(View.Bytes.get()).second) Result.PendingPreparedPayloadBytes += View.Bytes->size();
+					if (Payloads.insert(View.Bytes.get()).second) Result.PreparedPayloadBytes += View.Bytes->size();
+				}
+			};
+			Pending(PendingTextures.Creates); Pending(PendingTextures.Updates);
+			return Result;
+		}
+		std::size_t PreparedBytes() const {
+			const auto Texture=TexturePreparationStats();const auto Mesh=MeshPreparationStats();
+			return Texture.PreparedPayloadBytes+Texture.PreparedArtifactBytes+Mesh.PreparedCapacityBytes+Mesh.PreparedArtifactCapacityBytes+Mesh.DescriptorReservedBytes;
+		}
+
+		std::size_t ArtifactBytes() const {
+			std::size_t Bytes = 0;
+			for (const auto &[Content, Artifact] : Artifacts) { (void)Content; Bytes += Artifact->size(); }
+			return Bytes;
+		}
 
 		Impl() { RegisterMissingImage(); RegisterDefaultMaterial(); }
 
@@ -531,30 +671,60 @@ namespace gargantuan {
 			})) PendingMeshes.Removes.push_back({Identity});
 		}
 
+		void QueueTextureRemoval(RenderTextureIdentity Identity) {
+			const auto Unpublished = std::erase_if(PendingTextures.Creates, [&](const auto &Value) {
+				if (Value.Texture != Identity) return false;
+				PendingTextures.UploadBytes -= Value.Pixels->size(); return true;
+			});
+			std::erase_if(PendingTextures.Updates, [&](const auto &Value) {
+				if (Value.Texture != Identity) return false;
+				PendingTextures.UploadBytes -= Value.Pixels->size(); return true;
+			});
+			if (!Unpublished && std::ranges::none_of(PendingTextures.Removes,
+				[&](const auto &Value) { return Value.Texture == Identity; })) PendingTextures.Removes.push_back({Identity});
+		}
+
 		void QueueResidency(const AssetRecord &Record, bool Replacing) {
 			if (!Record.Asset) return;
 			if (const auto *Image = std::get_if<ImportedImage>(Record.Asset.get())) {
 				auto Existing = Textures.find(Record.Reference.Value);
 				if (Existing == Textures.end()) {
-					TextureResidency Residency{TextureIdentity(Record.Id), Record.ContentRevision, Image->Width, Image->Height,
+					TextureResidency Residency{TextureIdentity(Record.Id), 1, Image->Width, Image->Height,
 						Image->Format, Image->Pixels};
 					Textures.emplace(Record.Reference.Value, Residency);
 					PendingTextures.Creates.push_back({Residency.Identity, Residency.Revision, Residency.Width, Residency.Height,
-						Residency.Format, Residency.Pixels});
+						Residency.Format, Residency.Pixels, Record.PreparedViews});
 					PendingTextures.UploadBytes += Residency.Pixels->size();
 					return;
 				}
 				auto &Residency = Existing->second;
 				if (Residency.Width == Image->Width && Residency.Height == Image->Height &&
-					Residency.Format == Image->Format) {
-					Residency.Revision = std::max(Residency.Revision + 1, Record.ContentRevision);
+					Residency.Format == Image->Format && Residency.Revision != std::numeric_limits<std::uint64_t>::max()) {
+					++Residency.Revision;
 					Residency.Pixels = Image->Pixels;
+					// These are full replacements not yet transferred to a consumer.
+					// Publish the latest revision once, releasing superseded optional
+					// holds instead of retaining a history between preparation calls.
+					for (auto &Create : PendingTextures.Creates) if (Create.Texture == Residency.Identity) {
+						PendingTextures.UploadBytes -= Create.Pixels->size();
+						Create = {Residency.Identity, Residency.Revision, Residency.Width, Residency.Height,
+							Residency.Format, Residency.Pixels, Record.PreparedViews};
+						PendingTextures.UploadBytes += Residency.Pixels->size(); return;
+					}
+					for (auto &Update : PendingTextures.Updates) if (Update.Texture == Residency.Identity) {
+						PendingTextures.UploadBytes -= Update.Pixels->size();
+						Update = {Residency.Identity, Residency.Revision, 0, 0, Image->Width, Image->Height,
+							Image->Pixels, Record.PreparedViews};
+						PendingTextures.UploadBytes += Image->Pixels->size(); return;
+					}
 					PendingTextures.Updates.push_back({Residency.Identity, Residency.Revision, 0, 0,
-						Image->Width, Image->Height, Image->Pixels});
+						Image->Width, Image->Height, Image->Pixels, Record.PreparedViews});
 					PendingTextures.UploadBytes += Image->Pixels->size();
 					return;
 				}
-				PendingTextures.Removes.push_back({Residency.Identity});
+				if (Residency.Identity.Generation == std::numeric_limits<std::uint32_t>::max())
+					throw std::overflow_error("[Asset:Texture] Native texture identity generation is exhausted");
+				QueueTextureRemoval(Residency.Identity);
 				++Residency.Identity.Generation;
 				Residency.Revision = 1;
 				Residency.Width = Image->Width;
@@ -562,7 +732,7 @@ namespace gargantuan {
 				Residency.Format = Image->Format;
 				Residency.Pixels = Image->Pixels;
 				PendingTextures.Creates.push_back({Residency.Identity, 1, Image->Width, Image->Height,
-					Image->Format, Image->Pixels});
+					Image->Format, Image->Pixels, Record.PreparedViews});
 				PendingTextures.UploadBytes += Image->Pixels->size();
 				return;
 			}
@@ -577,6 +747,7 @@ namespace gargantuan {
 					Existing = Meshes.emplace(Record.Reference.Value, MeshResidency{MeshIdentity(Record.Id), Record.ContentRevision, *Mesh}).first;
 				}
 				const auto &Residency = Existing->second;
+				(void)QueueMeshLevels(Record,Existing->second);
 				std::shared_ptr<const std::vector<RenderSkinInfluence>> RenderInfluences;
 				if (Residency.Mesh.SkinInfluences) {
 					auto Values = std::make_shared<std::vector<RenderSkinInfluence>>();
@@ -597,10 +768,11 @@ namespace gargantuan {
 
 		void RemoveResidency(const AssetRecord &Record) {
 			if (auto Texture = Textures.find(Record.Reference.Value); Texture != Textures.end()) {
-				PendingTextures.Removes.push_back({Texture->second.Identity});
+				QueueTextureRemoval(Texture->second.Identity);
 				Textures.erase(Texture);
 			}
 			if (auto Mesh = Meshes.find(Record.Reference.Value); Mesh != Meshes.end()) {
+				if (Mesh->second.Levels && GeometryRevision!=std::numeric_limits<std::uint64_t>::max()) ++GeometryRevision;
 				QueueMeshRemoval(Mesh->second.Identity);
 				Meshes.erase(Mesh);
 			}
@@ -610,9 +782,12 @@ namespace gargantuan {
 			std::unordered_map<std::string, AssetKind> PriorIds;
 			for (const auto &Record : Previous) if (Record.ContentId.IsValid())
 				PriorIds.emplace(Record.ContentId.ToString(), Record.Kind);
+			for (const auto &Record : Previous) if (Record.PreparedContentId)
+				PriorIds.emplace(Record.PreparedContentId->ToString(), AssetKind::Image);
 			for (const auto &[Content, Kind] : PriorIds) {
 				const bool StillReferenced = std::ranges::any_of(Records, [&](const auto &Entry) {
-					return Entry.second.ContentId.IsValid() && Entry.second.ContentId.ToString() == Content;
+					return (Entry.second.ContentId.IsValid() && Entry.second.ContentId.ToString() == Content) ||
+						(Entry.second.PreparedContentId && Entry.second.PreparedContentId->ToString() == Content);
 				});
 				if (StillReferenced) continue;
 				const auto Artifact = Artifacts.find(Content);
@@ -625,6 +800,36 @@ namespace gargantuan {
 			}
 		}
 
+		void TrimPrepared(bool Publish = true) {
+			const auto Roles = PreparedRoles(Records);
+			std::vector<AssetRecord> Retired;
+			for (auto &[Reference, Record] : Records) {
+				(void)Reference;
+				if (!Record.PreparedContentId) continue;
+				const auto At = Roles.find(Record.Id);
+				const auto Keys = PreparedKeys(At == Roles.end() ? 0 : At->second);
+				const auto Bytes = PreparedBytes();
+				if (Record.PreparedMesh && Record.Kind==AssetKind::Mesh && Record.Asset &&
+					Record.PreparedMesh->SourceContent==Record.ContentId && Bytes<=PreparedOwnerLimit &&
+					CpuBytes<=AssetLimits::MaximumCpuCacheBytes && Bytes<=AssetLimits::MaximumCpuCacheBytes-CpuBytes &&
+					ArtifactBytes()<=AssetLimits::MaximumCpuCacheBytes) continue;
+				bool Valid = Record.PreparedViews && !Keys.empty() && Record.Asset && Record.Kind == AssetKind::Image;
+				if (Valid) for (const auto &View : *Record.PreparedViews)
+					Valid &= View.Recipe.SourceSha256 == Record.ContentId.Bytes && std::ranges::contains(Keys, View.Key);
+				if (Valid && ArtifactBytes() <= AssetLimits::MaximumCpuCacheBytes &&
+					Bytes <= PreparedOwnerLimit && CpuBytes <= AssetLimits::MaximumCpuCacheBytes &&
+					Bytes <= AssetLimits::MaximumCpuCacheBytes - CpuBytes) continue;
+				Retired.push_back(Record);
+				Record.PreparedContentId.reset(); Record.PreparedViews.reset(); Record.PreparedMesh.reset();
+				Record.PreparedDiagnostic = Error("PreparedDeferred", "Optional prepared content invalidated or evicted under the combined CPU bound");
+				if (Record.Kind==AssetKind::Mesh) {
+					if (auto At=Meshes.find(Reference);At!=Meshes.end()) (void)QueueMeshLevels(Record,At->second);
+					if (Publish) PublishChange(Record,AssetChangeKind::MetadataChanged);
+				} else if (Publish) { QueueResidency(Record, true); PublishChange(Record, AssetChangeKind::MetadataChanged); }
+			}
+			RetireUnreferencedArtifacts(Retired);
+		}
+
 		using ArtifactReader = std::function<std::expected<
 			std::shared_ptr<const std::vector<std::uint8_t>>, AssetDiagnostic
 		>(const AssetContentId &)>;
@@ -635,8 +840,8 @@ namespace gargantuan {
 				!(*Parsed)["Version"].is_number_unsigned() || !Parsed->contains("Assets") ||
 				!(*Parsed)["Assets"].is_array() || (*Parsed)["Assets"].size() > AssetLimits::MaximumCatalogRecords)
 				throw std::runtime_error("Asset catalog format is invalid or unsupported");
-			const auto Version = (*Parsed)["Version"].get<std::uint32_t>();
-			if (Version != LegacyCatalogVersion && Version != CatalogVersion)
+			const auto Version = (*Parsed)["Version"].get<std::uint64_t>();
+			if (Version != LegacyCatalogVersion && Version != CatalogVersion && Version != PreparedCatalogVersion)
 				throw std::runtime_error("Asset catalog version is unsupported");
 			std::scoped_lock StateLock(Mutex);
 			for (const auto &[Reference, Record] : Records) {
@@ -645,8 +850,9 @@ namespace gargantuan {
 			}
 
 			std::unordered_set<std::string> Seen;
+			std::vector<std::pair<std::string, Json>> DeferredPrepared;
 			for (const auto &Encoded : (*Parsed)["Assets"]) {
-				const auto ExpectedFields = Version == LegacyCatalogVersion ? 9u : 13u;
+				const auto ExpectedFields = Version == LegacyCatalogVersion ? 9u : Version == CatalogVersion ? 13u : 15u;
 				if (!Encoded.is_object() || Encoded.size() != ExpectedFields || !Encoded.contains("AssetId") || !Encoded["AssetId"].is_string() ||
 					!Encoded.contains("Reference") || !Encoded["Reference"].is_string() ||
 					!Encoded.contains("Kind") || !Encoded["Kind"].is_string() ||
@@ -655,11 +861,18 @@ namespace gargantuan {
 					!Encoded.contains("ContentId") || (!Encoded["ContentId"].is_null() && !Encoded["ContentId"].is_string()) ||
 					!Encoded.contains("ContentRevision") || !Encoded["ContentRevision"].is_number_unsigned() ||
 					!Encoded.contains("State") || !Encoded["State"].is_string() || !Encoded.contains("Diagnostic") ||
-					(Version == CatalogVersion && (!Encoded.contains("SourceGroupId") || !Encoded["SourceGroupId"].is_string() ||
+					(Version >= CatalogVersion && (!Encoded.contains("SourceGroupId") || !Encoded["SourceGroupId"].is_string() ||
 						!Encoded.contains("LogicalKey") || !Encoded["LogicalKey"].is_string() ||
 						!Encoded.contains("PrimarySourceAsset") || !Encoded["PrimarySourceAsset"].is_boolean() ||
 						!Encoded.contains("Dependencies") || !Encoded["Dependencies"].is_array())))
 					throw std::runtime_error("Asset catalog record is malformed");
+				if (Version == PreparedCatalogVersion && (!Encoded.contains("PreparedContentId") ||
+					(!Encoded["PreparedContentId"].is_null() && !Encoded["PreparedContentId"].is_string()) ||
+					!Encoded.contains("PreparedDiagnostic") || (!Encoded["PreparedDiagnostic"].is_null() &&
+					(!Encoded["PreparedDiagnostic"].is_object() || Encoded["PreparedDiagnostic"].size() != 2 ||
+					 !Encoded["PreparedDiagnostic"].contains("Code") || !Encoded["PreparedDiagnostic"]["Code"].is_string() ||
+					 !Encoded["PreparedDiagnostic"].contains("Message") || !Encoded["PreparedDiagnostic"]["Message"].is_string()))))
+					throw std::runtime_error("Prepared asset catalog metadata is malformed");
 				auto Id = AssetId::Parse(Encoded["AssetId"].get_ref<const std::string &>());
 				auto Reference = AssetReference::Parse(Encoded["Reference"].get_ref<const std::string &>());
 				auto Kind = ParseAssetKind(Encoded["Kind"].get_ref<const std::string &>());
@@ -681,7 +894,7 @@ namespace gargantuan {
 
 				AssetRecord Record{*Id, *Reference, *Kind, Name, Source, ContentId.value_or(AssetContentId{}), Revision, AssetState::Missing};
 				Record.SourceGroupId = *Id;
-				if (Version == CatalogVersion) {
+				if (Version >= CatalogVersion) {
 					auto GroupId = AssetId::Parse(Encoded["SourceGroupId"].get_ref<const std::string &>());
 					const auto LogicalKey = Encoded["LogicalKey"].get<std::string>();
 					if (!GroupId || LogicalKey.empty() || LogicalKey.size() > AssetLimits::MaximumNameBytes ||
@@ -738,6 +951,9 @@ namespace gargantuan {
 						}
 					}
 				}
+				if (Version == PreparedCatalogVersion)
+					DeferredPrepared.emplace_back(Record.Reference.Value, Json{{"PreparedContentId", Encoded["PreparedContentId"]},
+						{"PreparedDiagnostic", Encoded["PreparedDiagnostic"]}});
 				Records.emplace(Record.Reference.Value, Record);
 			}
 
@@ -799,6 +1015,110 @@ namespace gargantuan {
 				if (SemanticDependencies != Record->Dependencies)
 					throw std::runtime_error("Asset artifact dependencies disagree with the catalog graph");
 			}
+			for (const auto &[Reference, Encoded] : DeferredPrepared) {
+				auto &Record = Records.at(Reference);
+				if (!Encoded.contains("PreparedContentId") || !Encoded.contains("PreparedDiagnostic") ||
+					(!Encoded["PreparedContentId"].is_null() && !Encoded["PreparedContentId"].is_string()))
+					throw std::runtime_error("Prepared asset catalog metadata is malformed");
+				if (!Encoded["PreparedDiagnostic"].is_null()) {
+					const auto &Value = Encoded["PreparedDiagnostic"];
+					if (!Value.is_object() || Value.size() != 2 || !Value.contains("Code") || !Value["Code"].is_string() ||
+						!Value.contains("Message") || !Value["Message"].is_string())
+						throw std::runtime_error("Prepared diagnostic is malformed");
+					auto Code = Value["Code"].get<std::string>();
+					if (Code.size() > AssetLimits::MaximumDiagnosticBytes) Code.resize(AssetLimits::MaximumDiagnosticBytes);
+					Record.PreparedDiagnostic = Error(std::move(Code), Value["Message"].get<std::string>());
+				}
+				if (Encoded["PreparedContentId"].is_string()) {
+					auto PreparedId = AssetContentId::Parse(Encoded["PreparedContentId"].get_ref<const std::string &>());
+					if (Record.Kind==AssetKind::Mesh) {
+						const auto *Mesh=Record.Asset?std::get_if<ImportedMesh>(Record.Asset.get()):nullptr;
+						try {
+							if (!PreparedId || !Mesh) throw std::runtime_error("Invalid canonical mesh for optional geometry");
+							auto Bytes=ReadArtifact(*PreparedId);
+							if (!Bytes) throw std::runtime_error(Bytes.error().Message);
+							std::shared_ptr<const AssetPreparedMesh> Value;
+							for (const auto &[Key,Prior]:Records) if (Prior.ContentId==Record.ContentId &&
+								Prior.PreparedContentId==PreparedId && Prior.PreparedMesh) {Value=Prior.PreparedMesh;break;}
+							const auto Stored=PreparedBytes();
+							const auto EncodedBytes=Artifacts.contains(PreparedId->ToString())?0:(*Bytes)->capacity();
+							const auto DescriptorBytes=2*sizeof(AssetMeshLodResource);
+							// Decoder membership/seen arrays are temporary and coexist with
+							// the newly decoded output; reserve them before allocating either.
+							const auto ScratchBytes=Mesh->Vertices->size()*8+65536;
+							const auto Available=std::min(PreparedOwnerLimit-std::min(PreparedOwnerLimit,Stored),
+								AssetLimits::MaximumCpuCacheBytes-std::min(AssetLimits::MaximumCpuCacheBytes,CpuBytes+Stored));
+							if (EncodedBytes+DescriptorBytes+ScratchBytes>Available || EncodedBytes>AssetLimits::MaximumCpuCacheBytes-
+								std::min(AssetLimits::MaximumCpuCacheBytes,ArtifactBytes())) throw std::runtime_error("Optional mesh owner bound");
+							if (!Value) {
+								auto Decoded=DecodePreparedMesh(**Bytes,*PreparedId,*Mesh,Record.ContentId,Available-EncodedBytes-DescriptorBytes-ScratchBytes);
+								if (!Decoded) throw std::runtime_error(Decoded.error());
+								Value=*Decoded;
+							}
+							Record.PreparedMesh=std::move(Value);Record.PreparedContentId=*PreparedId;
+							Artifacts.try_emplace(PreparedId->ToString(),*Bytes);Record.PreparedDiagnostic.reset();
+						} catch (const std::exception &Failure) {Record.PreparedDiagnostic=Error("PreparedFallback",Failure.what());}
+						continue;
+					}
+					const auto *Image = Record.Asset ? std::get_if<ImportedImage>(Record.Asset.get()) : nullptr;
+					if (!PreparedId || !Image || Image->Format != RenderTextureFormat::Rgba8Unorm) {
+						Record.PreparedDiagnostic = Error("PreparedFallback", "Prepared reference is invalid for the canonical image");
+					} else {
+						std::expected<std::shared_ptr<const std::vector<std::uint8_t>>, AssetDiagnostic> EncodedPrepared =
+							std::unexpected(Error("PreparedFallback", "Prepared artifact could not be read"));
+						try { EncodedPrepared = ReadArtifact(*PreparedId); }
+						catch (const std::exception &Failure) { EncodedPrepared = std::unexpected(Error("PreparedFallback", Failure.what())); }
+						std::expected<std::shared_ptr<const RenderPreparedTextureViews>, AssetDiagnostic> Views =
+							std::unexpected(Error("PreparedFallback", "Prepared artifact missing or over the optional bound"));
+						bool SharedPrepared = false;
+						if (EncodedPrepared && (*EncodedPrepared)->size() <= PreparedOwnerLimit) {
+							for (const auto &[Reference, Previous] : Records) if (Previous.PreparedContentId == PreparedId &&
+								Previous.ContentId == Record.ContentId && Previous.PreparedViews) {
+								(void)Reference; Views = Previous.PreparedViews; SharedPrepared = true; break;
+							}
+							if (!SharedPrepared) {
+								const auto Stats = TexturePreparationStats();
+								const auto Reserved = (*EncodedPrepared)->size() * 2;
+								const auto Stored = PreparedBytes();
+								if (Reserved <= PreparedOwnerLimit && Stored <= PreparedOwnerLimit - Reserved &&
+									CpuBytes <= AssetLimits::MaximumCpuCacheBytes && Reserved <= AssetLimits::MaximumCpuCacheBytes - CpuBytes &&
+									Stored <= AssetLimits::MaximumCpuCacheBytes - CpuBytes - Reserved)
+									Views = DecodePreparedTextureArtifact(**EncodedPrepared, *PreparedId, Record.ContentId, Image->Width, Image->Height);
+							}
+							if (Views) for (const auto &View : **Views) {
+								PreparedTextureCookOptions Policy;
+								Policy.Quality = View.Recipe.Quality;
+								const bool Compressed = View.Storage == RenderPreparedTextureStorage::Bc7RgbaUnorm ||
+									View.Storage == RenderPreparedTextureStorage::Bc7RgbaSrgb;
+								const bool SupportedStorage = Compressed || View.Storage == RenderPreparedTextureStorage::Rgba8Unorm ||
+									View.Storage == RenderPreparedTextureStorage::Rgba8Srgb;
+								if (!SupportedStorage || Policy.Quality > 4 || View.Recipe != GetPreparedTextureRecipe(Record.ContentId.Bytes, View.Key, Policy, Compressed)) {
+									Views = std::unexpected(Error("PreparedFallback", "Prepared recipe is stale for the supported native cooker")); break;
+								}
+							}
+						}
+						if (!Views) Record.PreparedDiagnostic = Error("PreparedFallback", Views.error().Message);
+						else {
+							const auto Stats = TexturePreparationStats();
+							std::size_t Payload = 0;
+							for (const auto &View : **Views) Payload += View.Bytes->size();
+							const auto Bytes = SharedPrepared ? 0 : Payload + (*EncodedPrepared)->size();
+							const auto EncodedBytes = SharedPrepared ? 0 : (*EncodedPrepared)->size();
+							if (EncodedBytes > AssetLimits::MaximumCpuCacheBytes ||
+								ArtifactBytes() > AssetLimits::MaximumCpuCacheBytes - EncodedBytes ||
+								Bytes > PreparedOwnerLimit || PreparedBytes() > PreparedOwnerLimit - Bytes ||
+								CpuBytes > AssetLimits::MaximumCpuCacheBytes || Bytes > AssetLimits::MaximumCpuCacheBytes - CpuBytes ||
+								PreparedBytes() > AssetLimits::MaximumCpuCacheBytes - CpuBytes - Bytes)
+								Record.PreparedDiagnostic = Error("PreparedDeferred", "Loaded prepared resource exceeds the bounded optional owner");
+							else {
+								Record.PreparedContentId = *PreparedId; Record.PreparedViews = *Views;
+								Artifacts.try_emplace(PreparedId->ToString(), *EncodedPrepared);
+							}
+						}
+					}
+				}
+			}
+			TrimPrepared(false);
 			for (const auto &[Reference, Record] : Records) {
 				(void)Reference;
 				if (Record.Asset) QueueResidency(Record, false);
@@ -836,6 +1156,8 @@ namespace gargantuan {
 				return {false, std::nullopt, Error("CatalogLimit", "Asset catalog record limit is reached")};
 			if (State->InFlight >= AssetLimits::MaximumInFlightImports)
 				return {false, std::nullopt, Error("ImportQueueFull", "Asset import concurrency limit is reached")};
+			if (State->TexturePreparationActive)
+				return {false, std::nullopt, Error("PreparedDeferred", "Optional preparation is draining; retry the import without changing canonical state")};
 			do GroupId = AssetId::New(); while (State->InFlightGroups.contains(GroupId) ||
 				State->Records.contains(AssetReference::FromAssetId(GroupId).Value));
 			++State->InFlight;
@@ -889,6 +1211,7 @@ namespace gargantuan {
 						if (Record.PrimarySourceAsset) Operation.Record = Record;
 					}
 					State->CpuBytes += Prepared->CpuBytes;
+					State->TrimPrepared();
 					Operation.Ok = true;
 					Operation.Records = Prepared->Records;
 					Mutated = true;
@@ -897,6 +1220,502 @@ namespace gargantuan {
 		}
 		if (auto World = GetDataModel(); World && Mutated) World->AdvanceAuthoritativeRevision();
 		return Operation;
+	}
+
+	AssetTexturePreparationStats AssetService::ReadTexturePreparationStats() const {
+		std::scoped_lock Lock(State->Mutex);
+		return State->TexturePreparationStats();
+	}
+
+	void AssetService::VisitPreparedTextureBackings(const std::function<void(const void *, std::size_t,
+		std::size_t, std::string_view)> &Visitor) const {
+		if (!Visitor) return;
+		std::scoped_lock Lock(State->Mutex);
+		std::unordered_set<const void *> Seen;
+		const auto Views = [&](const std::shared_ptr<const RenderPreparedTextureViews> &Value, std::string_view Role) {
+			if (!Value) return;
+			if (Seen.insert(Value.get()).second)
+				Visitor(Value.get(), Value->size()*sizeof(RenderPreparedTextureView), Value->capacity()*sizeof(RenderPreparedTextureView),
+					"AssetPreparedViewDescriptors");
+			for (const auto &View : *Value) {
+				if (Seen.insert(&View.Mips).second) Visitor(&View.Mips, View.Mips.size()*sizeof(RenderPreparedTextureMip),
+					View.Mips.capacity()*sizeof(RenderPreparedTextureMip), "AssetPreparedMipDescriptors");
+				if (View.Bytes && Seen.insert(View.Bytes.get()).second)
+					Visitor(View.Bytes.get(), View.Bytes->size(), View.Bytes->capacity(), Role);
+			}
+		};
+		for (const auto &[Reference, Record] : State->Records) {
+			(void)Reference;
+			Views(Record.PreparedViews, "AssetPreparedTexturePayload");
+			if (!Record.PreparedContentId || !Record.PreparedViews) continue;
+			const auto At = State->Artifacts.find(Record.PreparedContentId->ToString());
+			if (At == State->Artifacts.end() || !At->second || !Seen.insert(At->second.get()).second) continue;
+			Visitor(At->second.get(), At->second->size(), At->second->capacity(), "AssetPreparedArtifact");
+		}
+		const auto Pending = [&](const auto &Values) {
+			for (const auto &Value : Values) Views(Value.PreparedViews, "AssetPreparedPendingPayload");
+		};
+		Pending(State->PendingTextures.Creates); Pending(State->PendingTextures.Updates);
+	}
+
+	std::vector<AssetId> AssetService::CaptureTexturePreparationMaterials(Instance &Root) const {
+		std::unordered_set<AssetId, AssetIdHash> Materials;
+		for (const auto &Object : Root.GetDescendants()) {
+			std::string MeshReference, MaterialReference;
+			if (auto Part = std::dynamic_pointer_cast<MeshPart>(Object)) {
+				MeshReference = Part->GetMesh(); MaterialReference = Part->GetMaterial();
+			} else if (auto Visual = std::dynamic_pointer_cast<AttachmentMesh>(Object)) {
+				MeshReference = Visual->GetMesh(); MaterialReference = Visual->GetMaterial();
+			} else continue;
+			const auto Mesh = ResolveMesh(MeshReference);
+			if (!Mesh || !Mesh->Indices || Mesh->Indices->empty()) continue;
+			if (!MaterialReference.empty()) {
+				const auto Reference = AssetReference::Parse(MaterialReference);
+				if (Reference && Reference->ProjectAsset) Materials.insert(*Reference->ProjectAsset);
+			} else if (Mesh->Primitives) for (const auto &Primitive : *Mesh->Primitives)
+				if (Primitive.Material) Materials.insert(*Primitive.Material);
+		}
+		std::vector<AssetId> Result(Materials.begin(), Materials.end());
+		std::ranges::sort(Result);
+		return Result;
+	}
+
+	AssetTexturePreparationResult AssetService::PrepareProjectTextures(
+		const AssetTexturePreparationOptions &Options, const AssetCancellationToken &Cancellation) {
+		AssetTexturePreparationResult Result;
+		const auto Diagnose = [&](std::string Code, std::string Message) {
+			if (Result.Diagnostics.size() < AssetLimits::MaximumImportDiagnostics)
+				Result.Diagnostics.push_back(Error(std::move(Code), std::move(Message)));
+		};
+		if (!Options.MaximumImages || Options.MaximumImages > AssetLimits::MaximumCatalogRecords ||
+			!Options.MaximumSourceBytes || Options.MaximumSourceBytes > AssetLimits::MaximumCpuCacheBytes ||
+			!Options.MaximumPreparedBytes || Options.MaximumPreparedBytes > PreparedOwnerLimit || Options.Quality > 4 ||
+			(Options.MaterialRoots && Options.MaterialRoots->size() > AssetLimits::MaximumCatalogRecords)) {
+			Diagnose("PreparedPolicy", "Texture preparation options exceed bounded native policy"); return Result;
+		}
+		struct Work {
+			std::string Reference;
+			AssetId Id;
+			AssetContentId Content;
+			std::uint64_t Revision = 0;
+			std::weak_ptr<const ImportedAsset> Asset;
+			std::uint8_t Roles = 0;
+		};
+		std::vector<Work> Pending;
+		std::unordered_set<AssetId, AssetIdHash> DemandedImages;
+		const auto ReleaseUndemanded = [&](bool PreserveAliases) {
+			if (!Options.MaterialRoots) return;
+			std::vector<AssetRecord> Retired;
+			for (auto &[Reference, Record] : State->Records) if (Record.PreparedViews && !DemandedImages.contains(Record.Id)) {
+				(void)Reference;
+				if (PreserveAliases && std::ranges::any_of(State->Records, [&](const auto &Entry) {
+					return DemandedImages.contains(Entry.second.Id) && Entry.second.ContentId == Record.ContentId;
+				})) continue;
+				Retired.push_back(Record);
+				Record.PreparedViews.reset(); Record.PreparedContentId.reset(); Record.PreparedDiagnostic.reset();
+				State->QueueResidency(Record, true); State->PublishChange(Record, AssetChangeKind::MetadataChanged);
+				++Result.ReleasedRecords;
+			}
+			State->RetireUnreferencedArtifacts(Retired);
+		};
+		{
+			std::scoped_lock Lock(State->Mutex);
+			if (Cancellation.IsCancelled()) { Result.Cancelled = true; return Result; }
+			if (State->TexturePreparationActive || State->InFlight) {
+				Diagnose("PreparedDeferred", "An asset import or texture preparation batch is already active"); ++Result.Deferred; return Result;
+			}
+			const auto Roles = PreparedRoles(State->Records);
+			if (Options.MaterialRoots) {
+				for (const auto Id : *Options.MaterialRoots) {
+					const auto At = State->Records.find(AssetReference::FromAssetId(Id).Value);
+					if (At == State->Records.end() || !IsAvailableRecord(At->second) || !At->second.Asset) continue;
+					const auto *Material = std::get_if<ImportedMaterial>(At->second.Asset.get());
+					if (!Material || Material->AlphaMode == AssetMaterialAlphaMode::Mask) continue;
+					for (const auto &Image : {Material->BaseColorTexture, Material->EmissiveTexture,
+						Material->MetallicRoughnessTexture, Material->OcclusionTexture}) if (Image) DemandedImages.insert(*Image);
+				}
+				ReleaseUndemanded(true);
+			}
+			std::vector<const AssetRecord *> Ordered;
+			for (const auto &[Reference, Record] : State->Records) {
+				(void)Reference;
+				if (Record.BuiltIn || !IsAvailableRecord(Record) || Record.Kind != AssetKind::Image || !Record.Asset) continue;
+				if (Options.MaterialRoots && !DemandedImages.contains(Record.Id)) continue;
+				const auto At = Roles.find(Record.Id);
+				const auto *Image = std::get_if<ImportedImage>(Record.Asset.get());
+				if (At != Roles.end() && At->second && Image && Image->Format == RenderTextureFormat::Rgba8Unorm)
+					Ordered.push_back(&Record);
+			}
+			std::ranges::sort(Ordered, {}, [](const AssetRecord *Value) { return Value->Reference.Value; });
+			const auto Pivot = std::ranges::upper_bound(Ordered, State->PreparationCursor, {},
+				[](const AssetRecord *Value) { return Value->Reference.Value; });
+			std::rotate(Ordered.begin(), Pivot, Ordered.end());
+			std::unordered_set<std::string> References;
+			for (const auto *Record : Ordered) {
+				References.insert(Record->Reference.Value);
+				auto &Age = State->PreparationQueueAge[Record->Reference.Value];
+				if (Age != std::numeric_limits<std::uint64_t>::max()) ++Age;
+				Result.MaximumQueueAgeBatches = std::max(Result.MaximumQueueAgeBatches, Age);
+				Pending.push_back({Record->Reference.Value, Record->Id, Record->ContentId,
+					Record->ContentRevision, Record->Asset, Roles.at(Record->Id)});
+			}
+			Result.Eligible = Pending.size();
+			std::erase_if(State->PreparationDenials, [&](const auto &Entry) { return !References.contains(Entry.first); });
+			std::erase_if(State->PreparationQueueAge, [&](const auto &Entry) { return !References.contains(Entry.first); });
+			State->TexturePreparationActive = true;
+		}
+		struct ActiveGuard {
+			Impl &Owner;
+			~ActiveGuard() { std::scoped_lock Lock(Owner.Mutex); Owner.TexturePreparationReservedBytes = 0;
+				Owner.TexturePreparationPinnedBytes = 0; Owner.TexturePreparationActive = false; }
+		} Active{*State};
+		PreparedTextureCookOptions Cook;
+		Cook.CompressBc7 = Options.CompressBc7; Cook.IncludeUncompressedFallback = Options.IncludeUncompressedFallback;
+		Cook.Quality = Options.Quality; Cook.Cancelled = [Cancellation] { return Cancellation.IsCancelled(); };
+		std::unordered_set<const void *> SourceBackings;
+		for (const auto &Input : Pending) {
+			struct ReservationGuard {
+				Impl &Owner;
+				~ReservationGuard() { std::scoped_lock Lock(Owner.Mutex); Owner.TexturePreparationReservedBytes = 0;
+					Owner.TexturePreparationPinnedBytes = 0; }
+			} ReservationOwner{*State};
+			if (Cancellation.IsCancelled()) { Result.Cancelled = true; break; }
+			const auto Source = Input.Asset.lock();
+			if (!Source) { ++Result.Stale; continue; }
+			const auto &Image = std::get<ImportedImage>(*Source);
+			if (!Image.Pixels) { ++Result.Deferred; continue; }
+			std::string DenialPolicy;
+			{
+				std::scoped_lock Lock(State->Mutex);
+				const auto Stats = State->TexturePreparationStats();
+				DenialPolicy = std::to_string(Options.Quality) + ":" + std::to_string(Options.CompressBc7) + ":" +
+					std::to_string(Options.IncludeUncompressedFallback) + ":" + std::to_string(Options.MaximumPreparedBytes - Result.PreparedBytes) + ":" +
+					std::to_string(State->CpuBytes) + ":" + std::to_string(Stats.PreparedPayloadBytes) + ":" +
+					std::to_string(Stats.PreparedArtifactBytes) + ":" + std::to_string(State->ArtifactBytes());
+				const auto At = State->PreparationDenials.find(Input.Reference);
+				if (At != State->PreparationDenials.end() && At->second.Source.lock() == Source &&
+					At->second.Content == Input.Content && At->second.Revision == Input.Revision &&
+					At->second.Roles == Input.Roles && At->second.Policy == DenialPolicy) {
+					++Result.Deferred; ++Result.SkippedUnchanged; continue;
+				}
+				State->TexturePreparationPinnedBytes = Image.Pixels->size();
+			}
+			const auto RememberDenial = [&] { // Caller holds the existing owner mutex.
+				State->PreparationDenials[Input.Reference] = {Source, Input.Content, Input.Revision, Input.Roles, DenialPolicy};
+			};
+			const auto Keys = PreparedKeys(Input.Roles);
+			const auto Compatible = [&](const AssetRecord &Record) {
+				if (Record.ContentId != Input.Content || !Record.PreparedContentId || !Record.PreparedViews ||
+					!ValidateRenderPreparedTextureViews(*Record.PreparedViews, Image.Width, Image.Height)) return false;
+				const auto Count = Keys.size() * (Cook.CompressBc7 && Cook.IncludeUncompressedFallback ? 2 : 1);
+				if (Record.PreparedViews->size() != Count) return false;
+				for (const auto &View : *Record.PreparedViews) {
+					if (!std::ranges::contains(Keys, View.Key)) return false;
+					const bool Compressed = View.Storage >= RenderPreparedTextureStorage::Bc1RgbaUnorm;
+					const auto ExpectedStorage = Compressed ? (View.Key.Semantic == RenderPreparedTextureSemantic::SrgbColor ?
+						RenderPreparedTextureStorage::Bc7RgbaSrgb : RenderPreparedTextureStorage::Bc7RgbaUnorm) :
+						(View.Key.Semantic == RenderPreparedTextureSemantic::SrgbColor ? RenderPreparedTextureStorage::Rgba8Srgb : RenderPreparedTextureStorage::Rgba8Unorm);
+					if ((Compressed && !Cook.CompressBc7) || (!Compressed && Cook.CompressBc7 && !Cook.IncludeUncompressedFallback) ||
+						View.Storage != ExpectedStorage || View.Recipe != GetPreparedTextureRecipe(Input.Content.Bytes, View.Key, Cook, Compressed)) return false;
+				}
+				return State->Artifacts.contains(Record.PreparedContentId->ToString());
+			};
+			std::shared_ptr<const RenderPreparedTextureViews> Views;
+			std::shared_ptr<const std::vector<std::uint8_t>> Encoded;
+			AssetContentId Derived;
+			{
+				std::scoped_lock Lock(State->Mutex);
+				for (const auto &[Reference, Record] : State->Records) {
+					(void)Reference;
+					if (Compatible(Record)) {
+						Views = Record.PreparedViews; Derived = *Record.PreparedContentId;
+						Encoded = State->Artifacts.at(Derived.ToString()); break;
+					}
+				}
+			}
+			bool Reused = bool(Views);
+			if (!Reused) {
+				const auto SourceBytes = SourceBackings.contains(Image.Pixels.get()) ? 0 : Image.Pixels->size();
+				if (Result.Attempted >= Options.MaximumImages || SourceBytes > Options.MaximumSourceBytes - Result.SourceBytes) {
+					++Result.Deferred; continue;
+				}
+				std::size_t OutputBound = 0;
+				for (const auto &Key : Keys) {
+					auto Width = Image.Width, Height = Image.Height;
+					for (;;) {
+						const auto Format = Cook.CompressBc7 ? RenderPreparedTextureStorage::Bc7RgbaUnorm : RenderPreparedTextureStorage::Rgba8Unorm;
+						OutputBound += *GetRenderPreparedTextureMipBytes(Width, Height, Format);
+						if (Cook.CompressBc7 && Cook.IncludeUncompressedFallback)
+							OutputBound += *GetRenderPreparedTextureMipBytes(Width, Height, RenderPreparedTextureStorage::Rgba8Unorm);
+						if (Width == 1 && Height == 1) break;
+						Width = std::max(1u, Width / 2); Height = std::max(1u, Height / 2);
+					}
+					(void)Key;
+				}
+				// Conservative service reservation, not an owned-memory measurement:
+				// pinned source plus mip scratch, candidate payload and encoded bundle.
+				const auto Reservation = Image.Pixels->size() * 3 + OutputBound * 3 + 4096;
+				{
+					std::scoped_lock Lock(State->Mutex);
+					const auto Stats = State->TexturePreparationStats();
+					const auto Stored = State->PreparedBytes();
+					const auto TotalReservation = Reservation + State->TexturePreparationPinnedBytes;
+					if (Reservation > 32u * 1024 * 1024 || State->CpuBytes > AssetLimits::MaximumCpuCacheBytes ||
+						Stored > AssetLimits::MaximumCpuCacheBytes - State->CpuBytes ||
+						TotalReservation > AssetLimits::MaximumCpuCacheBytes - State->CpuBytes - Stored) {
+						RememberDenial(); ++Result.Deferred; Diagnose("PreparedDeferred", "Optional texture preparation reservation exceeds the combined CPU bound"); continue;
+					}
+					State->TexturePreparationReservedBytes = Reservation;
+					State->PreparationCursor = Input.Reference;
+				}
+				++Result.Attempted; Result.SourceBytes += SourceBytes; SourceBackings.insert(Image.Pixels.get());
+				std::expected<std::shared_ptr<const RenderPreparedTextureViews>, std::string> Candidate =
+					std::unexpected("Preparation job did not run");
+				std::expected<std::shared_ptr<const std::vector<std::uint8_t>>, AssetDiagnostic> Artifact =
+					std::unexpected(Error("PreparedFallback", "Preparation job did not encode"));
+				auto Group = std::make_shared<JobGroup>();
+				try {
+					State->Jobs.Submit([&] {
+						Candidate = CookPreparedTextureViews(Image.Width, Image.Height, *Image.Pixels, Input.Content.Bytes, Keys, Cook);
+						if (Candidate && !Cancellation.IsCancelled()) Artifact = EncodePreparedTextureArtifact(**Candidate, Input.Content, Image.Width, Image.Height);
+					}, Group);
+					Group->Wait();
+					if (auto Exception = Group->GetFirstException()) std::rethrow_exception(Exception);
+				} catch (const std::exception &Failure) { Diagnose("PreparedFallback", Failure.what()); }
+				if (Cancellation.IsCancelled()) { Result.Cancelled = true; break; }
+				if (!Candidate || !Artifact) {
+					const auto Message = !Candidate ? Candidate.error() : Artifact.error().Message;
+					++Result.Deferred; Diagnose("PreparedFallback", Message);
+					std::scoped_lock Lock(State->Mutex);
+					if (auto At = State->Records.find(Input.Reference); At != State->Records.end() &&
+						At->second.Asset == Source && At->second.ContentId == Input.Content)
+						At->second.PreparedDiagnostic = Error("PreparedFallback", Message);
+					continue;
+				}
+				Views = *Candidate; Encoded = *Artifact; Derived = AssetContentId::Hash(*Encoded);
+			}
+			std::scoped_lock Lock(State->Mutex);
+			auto Current = State->Records.find(Input.Reference);
+			const auto Roles = PreparedRoles(State->Records);
+			const auto CurrentRole = Roles.find(Input.Id);
+			if (Cancellation.IsCancelled()) { Result.Cancelled = true; break; }
+			if (Current == State->Records.end() || !IsAvailableRecord(Current->second) ||
+				Current->second.State == AssetState::Importing || Current->second.ContentRevision != Input.Revision ||
+				Current->second.ContentId != Input.Content || Current->second.Asset != Source ||
+				CurrentRole == Roles.end() || CurrentRole->second != Input.Roles) {
+				++Result.Stale; ++State->RejectedTextureCompletions; continue;
+			}
+			std::size_t Payload = 0;
+			for (const auto &[Reference, Record] : State->Records) if (Record.PreparedContentId == Derived && Record.PreparedViews) {
+				(void)Reference; Views = Record.PreparedViews; break;
+			}
+			for (const auto &View : *Views) Payload += View.Bytes->size();
+			const auto Stats = State->TexturePreparationStats();
+			const auto ExistingBytes = State->PreparedBytes();
+			const bool AlreadyOwned = std::ranges::any_of(State->Records, [&](const auto &Pair) { return Pair.second.PreparedContentId == Derived; });
+			const auto NewBytes = AlreadyOwned ? 0 : Payload + Encoded->size();
+			const auto LiveBytes = NewBytes + State->TexturePreparationPinnedBytes;
+			const auto NewArtifactBytes = AlreadyOwned ? 0 : Encoded->size();
+			if (NewArtifactBytes > AssetLimits::MaximumCpuCacheBytes ||
+				State->ArtifactBytes() > AssetLimits::MaximumCpuCacheBytes - NewArtifactBytes ||
+				NewBytes > Options.MaximumPreparedBytes - Result.PreparedBytes ||
+				NewBytes > PreparedOwnerLimit || ExistingBytes > PreparedOwnerLimit - NewBytes ||
+				State->CpuBytes > AssetLimits::MaximumCpuCacheBytes || LiveBytes > AssetLimits::MaximumCpuCacheBytes - State->CpuBytes ||
+				ExistingBytes > AssetLimits::MaximumCpuCacheBytes - State->CpuBytes - LiveBytes) {
+				RememberDenial();
+				++Result.Deferred; Diagnose("PreparedDeferred", "Completed texture bundle denied optional CPU/snapshot admission");
+				Current->second.PreparedDiagnostic = Error("PreparedDeferred", "Completed texture bundle denied optional CPU/snapshot admission"); continue;
+			}
+			const auto Previous = Current->second;
+			State->PreparationDenials.erase(Input.Reference);
+			State->PreparationQueueAge[Input.Reference] = 0;
+			if (Current->second.PreparedContentId == Derived && Current->second.PreparedViews == Views) {
+				Current->second.PreparedDiagnostic.reset();
+				++Result.Reused; ++State->ReusedTextureBundles; continue;
+			}
+			Current->second.PreparedViews = std::move(Views); Current->second.PreparedContentId = Derived;
+			Current->second.PreparedDiagnostic.reset(); State->Artifacts.try_emplace(Derived.ToString(), std::move(Encoded));
+			State->RetireUnreferencedArtifacts({Previous});
+			State->QueueResidency(Current->second, true);
+			State->PublishChange(Current->second, AssetChangeKind::MetadataChanged);
+			Result.PreparedBytes += NewBytes;
+			if (Reused) { ++Result.Reused; ++State->ReusedTextureBundles; }
+			else { ++Result.Prepared; ++State->CookedTextureBundles; }
+		}
+		{
+			std::scoped_lock Lock(State->Mutex);
+			ReleaseUndemanded(false);
+		}
+		return Result;
+	}
+
+	AssetMeshPreparationStats AssetService::ReadMeshPreparationStats() const {
+		std::scoped_lock Lock(State->Mutex);return State->MeshPreparationStats();
+	}
+	std::uint64_t AssetService::ReadGeometryPreparationRevision() const {
+		std::scoped_lock Lock(State->Mutex);return State->GeometryRevision;
+	}
+	AssetGeometryPreparationSnapshot AssetService::CapturePreparedMeshGeometry() const {
+		std::scoped_lock Lock(State->Mutex);
+		AssetGeometryPreparationSnapshot Result;Result.Revision=State->GeometryRevision;
+		// Saturation permanently retires optional exposure for this owner. It can
+		// never make an unchanged revision authorize newly changed availability.
+		if (Result.Revision==std::numeric_limits<std::uint64_t>::max()) return Result;
+		for (const auto &[Key,Value]:State->Meshes) if (Value.Levels && Value.Mesh.Indices)
+			Result.Meshes.push_back({Value.Identity,Value.Revision,Value.Mesh.Indices->size(),Value.Levels});
+		std::ranges::sort(Result.Meshes,{},&AssetPreparedMeshResource::Fine);return Result;
+	}
+	std::vector<AssetId> AssetService::CaptureMeshPreparationRoots(Instance &Root) const {
+		std::vector<AssetId> Result;
+		for (const auto &Object:Root.GetDescendants()) if (const auto Part=std::dynamic_pointer_cast<MeshPart>(Object)) {
+			const auto Reference=AssetReference::Parse(Part->GetMesh());
+			if (Reference && Reference->ProjectAsset) Result.push_back(*Reference->ProjectAsset);
+		}
+		std::ranges::sort(Result);Result.erase(std::unique(Result.begin(),Result.end()),Result.end());return Result;
+	}
+	AssetMeshPreparationResult AssetService::PrepareProjectMeshes(
+		const AssetMeshPreparationOptions &Options,const AssetCancellationToken &Cancellation) {
+		AssetMeshPreparationResult Result;
+		const auto Diagnose=[&](std::string Message) {
+			if (Result.Diagnostics.size()<AssetLimits::MaximumImportDiagnostics)
+				Result.Diagnostics.push_back(Error("PreparedMeshFallback",std::move(Message)));
+		};
+		if (!Options.MaximumMeshes || Options.MaximumMeshes>AssetLimits::MaximumCatalogRecords ||
+			!Options.MaximumSourceBytes || Options.MaximumSourceBytes>AssetLimits::MaximumCpuCacheBytes ||
+			!Options.MaximumPreparedBytes || Options.MaximumPreparedBytes>PreparedOwnerLimit ||
+			(Options.MeshRoots && Options.MeshRoots->size()>AssetLimits::MaximumCatalogRecords)) {
+			Diagnose("Mesh preparation policy exceeds bounded native limits");return Result;
+		}
+		struct Work {std::string Reference;AssetContentId Content;std::uint64_t Revision;std::weak_ptr<const ImportedAsset> Source;};
+		std::vector<Work> Pending;
+		{
+			std::scoped_lock Lock(State->Mutex);
+			if (Cancellation.IsCancelled()) {Result.Cancelled=true;return Result;}
+			if (State->TexturePreparationActive || State->InFlight) {++Result.Deferred;Diagnose("Asset preparation/import already active");return Result;}
+			std::unordered_set<AssetId,AssetIdHash> Roots;
+			if (Options.MeshRoots) Roots.insert(Options.MeshRoots->begin(),Options.MeshRoots->end());
+			std::vector<AssetRecord> Retired;
+			for (auto &[Key,Record]:State->Records) {
+				if (Record.PreparedMesh && Options.MeshRoots && !Roots.contains(Record.Id)) {
+					// A demanded exact-content alias gets its warm handoff before the
+					// last existing owner is retired. Both descriptors stay charged.
+					const bool Handoff=std::ranges::any_of(State->Records,[&](const auto &Pair) {
+						return Roots.contains(Pair.second.Id) && Pair.second.ContentId==Record.ContentId;
+					});
+					if (!Handoff) {
+						Retired.push_back(Record);Record.PreparedMesh.reset();Record.PreparedContentId.reset();Record.PreparedDiagnostic.reset();
+						if (auto At=State->Meshes.find(Key);At!=State->Meshes.end()) (void)State->QueueMeshLevels(Record,At->second);
+						State->PublishChange(Record,AssetChangeKind::MetadataChanged);
+					}
+				}
+				if (Record.BuiltIn || !IsAvailableRecord(Record) || !Record.Asset || Record.Kind!=AssetKind::Mesh ||
+					(Options.MeshRoots && !Roots.contains(Record.Id))) continue;
+				const auto &Mesh=std::get<ImportedMesh>(*Record.Asset);
+				if (Mesh.Skeleton || Mesh.SkinInfluences || !Mesh.Vertices || !Mesh.Indices ||
+					Mesh.Vertices->size()>MaximumPreparedMeshVertices || Mesh.Indices->size()>MaximumPreparedMeshIndices) continue;
+				Pending.push_back({Key,Record.ContentId,Record.ContentRevision,Record.Asset});
+			}
+			State->RetireUnreferencedArtifacts(Retired);
+			std::erase_if(State->GeometryDenials,[&](const auto &Pair) {
+				return !std::ranges::any_of(Pending,[&](const auto &Value){return Value.Reference==Pair.first;});
+			});
+			std::ranges::sort(Pending,{},&Work::Reference);
+			std::rotate(Pending.begin(),std::ranges::upper_bound(Pending,State->GeometryCursor,{},&Work::Reference),Pending.end());
+			Result.Eligible=Pending.size();State->TexturePreparationActive=true;
+		}
+		struct Guard {Impl &Owner;~Guard(){std::scoped_lock Lock(Owner.Mutex);Owner.TexturePreparationActive=false;
+			Owner.TexturePreparationReservedBytes=0;Owner.TexturePreparationPinnedBytes=0;}} Active{*State};
+		std::size_t Attempts=0;
+		for (const auto &Input:Pending) {
+			if (Cancellation.IsCancelled()) {Result.Cancelled=true;break;}
+			const auto Source=Input.Source.lock();if (!Source) {++Result.Stale;continue;}
+			const auto &Mesh=std::get<ImportedMesh>(*Source);
+			std::shared_ptr<const AssetPreparedMesh> Value;
+			std::shared_ptr<const std::vector<std::uint8_t>> Encoded;
+			AssetContentId Derived;
+			std::array<std::size_t,3> Pressure{};
+			const auto Policy=Options.MaximumPreparedBytes-Result.PreparedBytes;
+			const auto SourceBytes=Mesh.Vertices->size()*sizeof(RenderVertex)+Mesh.Indices->size()*sizeof(std::uint32_t);
+			{
+				std::scoped_lock Lock(State->Mutex);
+				State->TexturePreparationReservedBytes=0;State->TexturePreparationPinnedBytes=0;
+				for (const auto &[Key,Record]:State->Records) if (Record.PreparedMesh && Record.ContentId==Input.Content && Record.PreparedContentId) {
+					if (auto At=State->Artifacts.find(Record.PreparedContentId->ToString());At!=State->Artifacts.end()) {
+						Value=Record.PreparedMesh;Encoded=At->second;Derived=*Record.PreparedContentId;break;
+					}
+				}
+				Pressure={State->CpuBytes,State->PreparedBytes(),State->ArtifactBytes()};
+				if (!Value) {
+					if (const auto At=State->GeometryDenials.find(Input.Reference);At!=State->GeometryDenials.end() &&
+						At->second.Source.lock()==Source && At->second.Policy==Policy && At->second.Pressure==Pressure) {
+						++Result.Deferred;++Result.SkippedUnchanged;continue;
+					}
+					if (Attempts>=Options.MaximumMeshes || SourceBytes>Options.MaximumSourceBytes-Result.SourceBytes) {++Result.Deferred;continue;}
+					const auto Stored=State->PreparedBytes();const auto Reservation=GetPreparedMeshWorkBytes(Mesh)+SourceBytes;
+					if (Reservation>AssetLimits::MaximumCpuCacheBytes-std::min(AssetLimits::MaximumCpuCacheBytes,State->CpuBytes+Stored)) {
+						State->GeometryDenials[Input.Reference]={Source,Policy,Pressure};++Result.Deferred;Diagnose("Mesh cook reservation exceeds combined CPU bound");continue;
+					}
+					State->TexturePreparationReservedBytes=Reservation-SourceBytes;State->TexturePreparationPinnedBytes=SourceBytes;
+					State->GeometryCursor=Input.Reference;
+				}
+			}
+			const bool Reused=bool(Value);
+			if (!Value) {
+				++Attempts;Result.SourceBytes+=SourceBytes;
+				std::expected<std::shared_ptr<const AssetPreparedMesh>,std::string> Candidate=std::unexpected("Mesh preparation job did not run");
+				std::expected<std::shared_ptr<const std::vector<std::uint8_t>>,std::string> Artifact=std::unexpected("Mesh encoding job did not run");
+				auto Group=std::make_shared<JobGroup>();
+				try {
+					State->Jobs.Submit([&]{Candidate=CookPreparedMesh(Mesh,Input.Content,Cancellation);
+						if (Candidate && !Cancellation.IsCancelled()) Artifact=EncodePreparedMesh(**Candidate);},Group);
+					Group->Wait();if (auto Failure=Group->GetFirstException()) std::rethrow_exception(Failure);
+				} catch (const std::exception &Failure) {Diagnose(Failure.what());}
+				if (Cancellation.IsCancelled()) {Result.Cancelled=true;break;}
+				if (!Candidate || !Artifact) {
+					++Result.Deferred;Diagnose(!Candidate?Candidate.error():Artifact.error());
+					// Only a deterministic lack of useful reduction can be memoized.
+					// Worker/allocator/encoder/deadline failures remain retryable under
+					// the same source and policy after this operation drains.
+					if (!Candidate && Candidate.error()=="[Assets:MeshLOD] cancelled or no useful reduction") {
+						std::scoped_lock Lock(State->Mutex);State->GeometryDenials[Input.Reference]={Source,Policy,Pressure};
+					}
+					continue;
+				}
+				Value=*Candidate;Encoded=*Artifact;Derived=AssetContentId::Hash(*Encoded);
+			}
+			std::scoped_lock Lock(State->Mutex);
+			auto At=State->Records.find(Input.Reference);
+			if (At==State->Records.end() || At->second.Asset!=Source || At->second.ContentId!=Input.Content ||
+				At->second.ContentRevision!=Input.Revision || !IsAvailableRecord(At->second)) {++Result.Stale;continue;}
+			auto Residency=State->Meshes.find(Input.Reference);
+			if (Residency==State->Meshes.end()) {++Result.Stale;continue;}
+			if (At->second.PreparedMesh==Value && Residency->second.Prepared==Value) {++Result.Reused;continue;}
+			const auto Stored=State->PreparedBytes();
+			const auto Added=(Reused?0:GetPreparedMeshBytes(*Value))+(State->Artifacts.contains(Derived.ToString())?0:Encoded->capacity())+
+				Value->Levels.size()*sizeof(AssetMeshLodResource);
+			if (Added>Policy || Added>PreparedOwnerLimit-std::min(PreparedOwnerLimit,Stored) ||
+				Added>AssetLimits::MaximumCpuCacheBytes-std::min(AssetLimits::MaximumCpuCacheBytes,State->CpuBytes+Stored+State->TexturePreparationPinnedBytes) ||
+				Encoded->size()>AssetLimits::MaximumCpuCacheBytes-std::min(AssetLimits::MaximumCpuCacheBytes,State->ArtifactBytes()) ||
+				State->GeometryGeneration==std::numeric_limits<std::uint32_t>::max() || State->GeometryRevision==std::numeric_limits<std::uint64_t>::max()) {
+				State->GeometryDenials[Input.Reference]={Source,Policy,Pressure};++Result.Deferred;Diagnose("Completed mesh denied optional owner admission");continue;
+			}
+			const auto Previous=At->second;
+			At->second.PreparedMesh=Value;At->second.PreparedContentId=Derived;At->second.PreparedDiagnostic.reset();
+			if (!State->QueueMeshLevels(At->second,Residency->second)) {At->second=Previous;++Result.Deferred;continue;}
+			State->Artifacts.try_emplace(Derived.ToString(),Encoded);State->RetireUnreferencedArtifacts({Previous});
+			State->GeometryDenials.erase(Input.Reference);State->PublishChange(At->second,AssetChangeKind::MetadataChanged);
+			Result.PreparedBytes+=Added;if (Reused) ++Result.Reused;else ++Result.Prepared;
+		}
+		if (Options.MeshRoots) {
+			std::scoped_lock Lock(State->Mutex);std::vector<AssetRecord> Retired;
+			for (auto &[Key,Record]:State->Records) if (Record.PreparedMesh && !std::ranges::contains(*Options.MeshRoots,Record.Id)) {
+				Retired.push_back(Record);Record.PreparedMesh.reset();Record.PreparedContentId.reset();Record.PreparedDiagnostic.reset();
+				if (auto At=State->Meshes.find(Key);At!=State->Meshes.end()) (void)State->QueueMeshLevels(Record,At->second);
+				State->PublishChange(Record,AssetChangeKind::MetadataChanged);
+			}
+			State->RetireUnreferencedArtifacts(Retired);
+		}
+		return Result;
 	}
 
 	AssetOperationResult AssetService::ReimportProjectAsset(
@@ -914,6 +1733,8 @@ namespace gargantuan {
 			if (Existing == State->Records.end() || Existing->second.BuiltIn)
 				return {false, std::nullopt, Error("UnknownAsset", "Project asset reference is unknown")};
 			Requested = Existing->second;
+			if (State->TexturePreparationActive)
+				return {false, Existing->second, Error("PreparedDeferred", "Optional preparation is draining; retry reimport without changing canonical state")};
 			if (State->InFlight >= AssetLimits::MaximumInFlightImports || State->InFlightGroups.contains(Requested.SourceGroupId))
 				return {false, Existing->second, Error("ImportQueueFull", "Asset import concurrency limit is reached")};
 			for (auto &[RecordReference, Record] : State->Records) if (!Record.BuiltIn && Record.SourceGroupId == Requested.SourceGroupId) {
@@ -1099,6 +1920,10 @@ namespace gargantuan {
 								// buffers during an unchanged reimport. Native projections
 								// retain and validate this ownership until replacement.
 								Next.Asset = Previous->second.Asset;
+								Next.PreparedContentId = Previous->second.PreparedContentId;
+								Next.PreparedViews = Previous->second.PreparedViews;
+								Next.PreparedMesh = Previous->second.PreparedMesh;
+								Next.PreparedDiagnostic = Previous->second.PreparedDiagnostic;
 							}
 							if (!NewRecord && ContentChanged.contains(Next.Id)) State->QueueResidency(Next, true);
 							else if (NewRecord) State->QueueResidency(Next, false);
@@ -1110,6 +1935,7 @@ namespace gargantuan {
 							if (Next.PrimarySourceAsset) Operation.Record = Next;
 						}
 						State->CpuBytes = State->CpuBytes - PreviousBytes + Prepared->CpuBytes;
+						State->TrimPrepared();
 					State->RetireUnreferencedArtifacts(PreviousRecords);
 						Operation.Ok = true;
 						Operation.Records = Prepared->Records;
@@ -1240,6 +2066,7 @@ namespace gargantuan {
 				if (Removed.PrimarySourceAsset) Operation.Record = Removed;
 			}
 			State->RetireUnreferencedArtifacts(Group);
+			State->TrimPrepared();
 			Operation.Ok = true;
 		}
 		if (auto World = GetDataModel()) World->AdvanceAuthoritativeRevision();
@@ -1278,7 +2105,7 @@ namespace gargantuan {
 		auto Residency = State->Textures.find(Existing->first);
 		if (Residency == State->Textures.end()) return std::nullopt;
 		return AssetImageResource{Residency->second.Identity, Residency->second.Width, Residency->second.Height,
-			Existing->second.ContentRevision};
+			Existing->second.ContentRevision, Residency->second.Revision};
 	}
 
 	std::optional<AssetFontResource> AssetService::ResolveFont(std::string_view Reference) const {
@@ -1465,6 +2292,7 @@ namespace gargantuan {
 		if (!Candidate) return;
 		std::scoped_lock Lock(State->Mutex);
 		const auto Id = AssetId::FromBuiltInName(DefaultFontReference);
+		if (State->TexturePreparationActive) return;
 		auto Asset = std::make_shared<const ImportedAsset>(std::move(Candidate->Asset));
 		AssetRecord Record{Id, *AssetReference::Parse(DefaultFontReference), AssetKind::Font, "Gargantuan Sans",
 			"engine-package", Candidate->ContentId, 1, AssetState::Ready, std::nullopt, {}, Asset, true};
@@ -1482,6 +2310,7 @@ namespace gargantuan {
 			Existing->second = Record;
 		} else State->Records.emplace(Record.Reference.Value, Record);
 		State->CpuBytes += NextBytes;
+		State->TrimPrepared();
 		State->PublishChange(Record);
 	}
 
@@ -1506,6 +2335,8 @@ namespace gargantuan {
 		auto Pixels = std::make_shared<const std::vector<std::uint8_t>>(Rgba8.begin(), Rgba8.end());
 		auto Asset = std::make_shared<const ImportedAsset>(ImportedImage{Width, Height, Pixels});
 		std::scoped_lock Lock(State->Mutex);
+		if (State->TexturePreparationActive)
+			throw std::length_error("[Asset:PreparedDeferred] Optional preparation is draining; retry memory image update");
 		for (auto &[Reference, Existing] : State->Records) {
 			if (!Existing.BuiltIn || Existing.Source != "memory" || Existing.Name != Name) continue;
 			if (Existing.ContentId == ContentId) return Reference;
@@ -1518,6 +2349,7 @@ namespace gargantuan {
 			++Existing.ContentRevision;
 			Existing.Asset = Asset;
 			State->CpuBytes += Pixels->size();
+			State->TrimPrepared();
 			State->QueueResidency(Existing, true);
 			State->PublishChange(Existing);
 			return Reference;
@@ -1531,6 +2363,7 @@ namespace gargantuan {
 		Record.SourceGroupId = Id;
 		State->Records.emplace(Record.Reference.Value, Record);
 		State->CpuBytes += Pixels->size();
+		State->TrimPrepared();
 		State->QueueResidency(Record, false);
 		State->PublishChange(Record);
 		return Record.Reference.Value;
@@ -1543,16 +2376,23 @@ namespace gargantuan {
 		auto Text = Filesystem.ReadFileToString(Filesystem.Root / std::filesystem::path(CatalogPath));
 		SourceMount Mount(Filesystem);
 		SourceMountBudget Budget;
+		// Catalog records can share canonical content. Charge each immutable file
+		// once per load while retaining SourceMount's unique-byte ceiling.
+		std::unordered_map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> ReadArtifacts;
 		State->LoadCatalog(Text, [&](const AssetContentId &ContentId) -> std::expected<
 			std::shared_ptr<const std::vector<std::uint8_t>>, AssetDiagnostic
 		> {
+			const auto Key = ContentId.ToString();
+			if (auto Cached = ReadArtifacts.find(Key); Cached != ReadArtifacts.end()) return Cached->second;
 			auto Artifact = Mount.ReadFile(
 				std::filesystem::path(ArtifactPath(ContentId)), AssetLimits::MaximumArtifactBytes, Budget
 			);
 			if (!Artifact) return std::unexpected(Error(
 				std::string(GetSourceMountErrorCodeName(Artifact.error().Code)), Artifact.error().Format()
 			));
-			return std::make_shared<const std::vector<std::uint8_t>>(Artifact->begin(), Artifact->end());
+			auto Bytes = std::make_shared<const std::vector<std::uint8_t>>(Artifact->begin(), Artifact->end());
+			ReadArtifacts.emplace(Key, Bytes);
+			return Bytes;
 		});
 	}
 
@@ -1597,6 +2437,7 @@ namespace gargantuan {
 		}
 		std::ranges::sort(Ordered, {}, [](const AssetRecord *Record) { return Record->Reference.Value; });
 		std::unordered_set<std::string> RequiredArtifacts;
+		const bool HasPrepared = std::ranges::any_of(Ordered, [](const AssetRecord *Record) { return Record->PreparedContentId.has_value(); });
 		for (const auto *Record : Ordered) {
 			Json Diagnostic = nullptr;
 			if (Record->Diagnostic) Diagnostic = {{"Code", Record->Diagnostic->Code}, {"Message", Record->Diagnostic->Message}};
@@ -1612,9 +2453,15 @@ namespace gargantuan {
 				{"SourceGroupId", Record->SourceGroupId.ToString()}, {"LogicalKey", Record->LogicalKey},
 				{"PrimarySourceAsset", Record->PrimarySourceAsset}, {"Dependencies", std::move(Dependencies)},
 			});
+			if (HasPrepared) {
+				Assets.back()["PreparedContentId"] = Record->PreparedContentId ? Json(Record->PreparedContentId->ToString()) : Json(nullptr);
+				Assets.back()["PreparedDiagnostic"] = Record->PreparedDiagnostic ?
+					Json{{"Code", Record->PreparedDiagnostic->Code}, {"Message", Record->PreparedDiagnostic->Message}} : Json(nullptr);
+				if (Record->PreparedContentId) RequiredArtifacts.insert(Record->PreparedContentId->ToString());
+			}
 			if (Record->ContentId.IsValid()) RequiredArtifacts.insert(Record->ContentId.ToString());
 		}
-		AssetProjectSnapshot Result{Json({{"Version", CatalogVersion}, {"Assets", std::move(Assets)}}).dump(), {}};
+		AssetProjectSnapshot Result{Json({{"Version", HasPrepared ? PreparedCatalogVersion : CatalogVersion}, {"Assets", std::move(Assets)}}).dump(), {}};
 		for (const auto &Content : RequiredArtifacts) {
 			auto Artifact = State->Artifacts.find(Content);
 			if (Artifact == State->Artifacts.end()) throw std::runtime_error("Asset catalog references a missing in-memory artifact");
@@ -1658,6 +2505,7 @@ namespace gargantuan {
 			throw std::runtime_error("Distributed Player policy names an unavailable or non-project asset");
 		std::ranges::sort(Ordered, {}, [](const AssetRecord *Record) { return Record->Reference.Value; });
 		std::unordered_set<std::string> RequiredArtifacts;
+		const bool HasPrepared = std::ranges::any_of(Ordered, [](const AssetRecord *Record) { return Record->PreparedContentId.has_value(); });
 		for (const auto *Record : Ordered) {
 			Json Dependencies = Json::array();
 			for (const auto Dependency : Record->Dependencies) Dependencies.push_back(Dependency.ToString());
@@ -1668,10 +2516,16 @@ namespace gargantuan {
 				{"State", GetAssetStateName(Record->State == AssetState::Importing ? AssetState::Stale : Record->State)},
 				{"Dependencies", std::move(Dependencies)},
 			});
+			if (HasPrepared) {
+				Assets.back()["PreparedContentId"] = Record->PreparedContentId ? Json(Record->PreparedContentId->ToString()) : Json(nullptr);
+				Assets.back()["PreparedDiagnostic"] = Record->PreparedDiagnostic ?
+					Json{{"Code", Record->PreparedDiagnostic->Code}, {"Message", Record->PreparedDiagnostic->Message}} : Json(nullptr);
+				if (Record->PreparedContentId) RequiredArtifacts.insert(Record->PreparedContentId->ToString());
+			}
 			RequiredArtifacts.insert(Record->ContentId.ToString());
 		}
 		AssetRuntimeSnapshot Result{
-			Json({{"Format", RuntimeCatalogFormat}, {"Version", RuntimeCatalogVersion}, {"Assets", std::move(Assets)}}).dump(),
+			Json({{"Format", RuntimeCatalogFormat}, {"Version", HasPrepared ? PreparedRuntimeCatalogVersion : RuntimeCatalogVersion}, {"Assets", std::move(Assets)}}).dump(),
 			{},
 		};
 		for (const auto &Content : RequiredArtifacts) {

@@ -86,6 +86,22 @@ The initial protocol supports:
 - bounded runtime diagnostics and focused key, pointer, wheel, touch, committed
   text, and preedit forwarding.
 
+Hosts advertising `ViewportGraphicsQualityV1` can capture actual FXAA and local
+shadow quality through optional `ConfigureViewport.GraphicsQuality`. This closed
+object accepts `Antialiasing` (`Off`/`FXAA`), `ShadowQuality`
+(`Authored`/`Off`/`Low`/`Medium`/`High`) and the seven existing player effect
+quality strings. Values are bounded to 16 bytes and use public player-quality
+validation. Fog, render distance, platform/window and audio settings are outside
+this capture object. Omission preserves the override; null clears it. The
+override starts absent, preserving AA Off, authored shadows and EffectsQualityV1.
+Do not combine EffectsQuality and GraphicsQuality in one request. Changing the
+override refreshes the viewport generation. Capture responses report
+`CaptureGraphics` with the effective native AA/shadow policy, allowing matched
+captures to retain their actual settings. Configuration remains headless until
+capture; unsupported native FXAA fails explicitly. This uses the SDL world
+resolve and shadow passes, does not filter GUI, and changes no saved Lighting,
+project revision or isolated Play state.
+
 Studio should drain `PollPlayDiagnostics` for the active `PlaySessionId`
 into its output panel. Display `[Runtime:Task]` and
 `[Runtime:ExecutionBudget]` records as ordinary Luau errors, with any chunk

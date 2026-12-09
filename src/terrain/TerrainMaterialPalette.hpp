@@ -36,6 +36,11 @@ namespace gargantuan {
 
             [[nodiscard]] bool HasTexturedBindings() const noexcept { return Textured; }
             [[nodiscard]] AssetContentId GetContract() const noexcept { return Contract; }
+            [[nodiscard]] std::array<MaterialId,MaximumBindings>CaptureIds()const noexcept{
+                std::array<MaterialId,MaximumBindings>Result{};
+                for(std::size_t I=0;I<Entries.size();++I)Result[I]=Entries[I].Id;
+                return Result;
+            }
 
             [[nodiscard]] std::shared_ptr<const RenderTerrainBlendPalette> CaptureBlendPalette() const {
                 auto Result = std::make_shared<RenderTerrainBlendPalette>();

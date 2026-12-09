@@ -15,7 +15,7 @@ namespace gargantuan::terrain {
         const auto S=Tile.Stride(),N=Tile.Span();
         const std::array Low{Tile.X*N-S,Tile.Y*N-S,Tile.Z*N-S},High{Tile.X*N+34*S,Tile.Y*N+34*S,Tile.Z*N+34*S};
         const std::array P{Key.X*32,Key.Y*32,Key.Z*32};
-        for(unsigned A=0;A<3;++A)if(P[A]>=High[A]||P[A]+32<=Low[A])return false;
+        for(unsigned A=0;A<3;++A)if((Tile.Kind!=VisualTileKind::ExteriorHeight||A!=1)&&(P[A]>=High[A]||P[A]+32<=Low[A]))return false;
         return true;
     }
     inline std::vector<VisualOverrideIdentity> CaptureVisualOverrides(const SourceRegionMap&Overrides){

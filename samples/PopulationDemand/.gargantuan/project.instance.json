@@ -1,0 +1,592 @@
+{
+  "Name": "PopulationDemand",
+  "ClassName": "DataModel",
+  "ClassSchemaId": "5ed5470f622082d244a9379d906bbd16",
+  "ClassDefinitionVersion": 1,
+  "Properties": {},
+  "Attributes": {},
+  "Extensions": [],
+  "CustomProperties": [],
+  "Tags": [],
+  "Children": [
+    {
+      "Name": "Workspace",
+      "ClassName": "Workspace",
+      "ClassSchemaId": "9ae26e41e446cbfed61d91dfcab22b12",
+      "ClassDefinitionVersion": 1,
+      "Properties": {},
+      "Attributes": {},
+      "Extensions": [],
+      "CustomProperties": [],
+      "Tags": [],
+      "Children": [
+        {
+          "Name": "SettlementPopulation",
+          "ClassName": "Folder",
+          "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+          "ClassDefinitionVersion": 1,
+          "Properties": {},
+          "Attributes": {
+            "PopulationSchemaVersion": {
+              "Type": "Double",
+              "Value": 1
+            },
+            "PopulationKey": {
+              "Type": "String",
+              "Value": "0000000000000047"
+            },
+            "PopulationCount": {
+              "Type": "Double",
+              "Value": 1000
+            },
+            "DefaultTemplateKey": {
+              "Type": "String",
+              "Value": "0000000000000001"
+            },
+            "DefaultGroupKey": {
+              "Type": "String",
+              "Value": "0000000000000001"
+            }
+          },
+          "Extensions": [],
+          "CustomProperties": [],
+          "Tags": [
+            "PopulationDefinition"
+          ],
+          "Children": [
+            {
+              "Name": "District1",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "ZoneKey": {
+                  "Type": "String",
+                  "Value": "0000000000000001"
+                },
+                "Shape": {
+                  "Type": "String",
+                  "Value": "Box"
+                },
+                "Position": {
+                  "Type": "Vector3",
+                  "Value": [
+                    0,
+                    0,
+                    0
+                  ]
+                },
+                "HalfSize": {
+                  "Type": "Vector3",
+                  "Value": [
+                    12,
+                    8,
+                    12
+                  ]
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "GameplayZone"
+              ],
+              "Children": [],
+              "NodeId": 4
+            },
+            {
+              "Name": "District2",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "ZoneKey": {
+                  "Type": "String",
+                  "Value": "0000000000000002"
+                },
+                "Shape": {
+                  "Type": "String",
+                  "Value": "Box"
+                },
+                "Position": {
+                  "Type": "Vector3",
+                  "Value": [
+                    20,
+                    0,
+                    0
+                  ]
+                },
+                "HalfSize": {
+                  "Type": "Vector3",
+                  "Value": [
+                    12,
+                    8,
+                    12
+                  ]
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "GameplayZone"
+              ],
+              "Children": [],
+              "NodeId": 5
+            },
+            {
+              "Name": "District3",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "ZoneKey": {
+                  "Type": "String",
+                  "Value": "0000000000000003"
+                },
+                "Shape": {
+                  "Type": "String",
+                  "Value": "Box"
+                },
+                "Position": {
+                  "Type": "Vector3",
+                  "Value": [
+                    40,
+                    0,
+                    0
+                  ]
+                },
+                "HalfSize": {
+                  "Type": "Vector3",
+                  "Value": [
+                    12,
+                    8,
+                    12
+                  ]
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "GameplayZone"
+              ],
+              "Children": [],
+              "NodeId": 6
+            },
+            {
+              "Name": "District4",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "ZoneKey": {
+                  "Type": "String",
+                  "Value": "0000000000000004"
+                },
+                "Shape": {
+                  "Type": "String",
+                  "Value": "Box"
+                },
+                "Position": {
+                  "Type": "Vector3",
+                  "Value": [
+                    60,
+                    0,
+                    0
+                  ]
+                },
+                "HalfSize": {
+                  "Type": "Vector3",
+                  "Value": [
+                    12,
+                    8,
+                    12
+                  ]
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "GameplayZone"
+              ],
+              "Children": [],
+              "NodeId": 7
+            },
+            {
+              "Name": "ResidentTemplate",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "TemplateKey": {
+                  "Type": "String",
+                  "Value": "0000000000000001"
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "PopulationTemplate"
+              ],
+              "Children": [],
+              "NodeId": 8
+            },
+            {
+              "Name": "Residents",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "GroupKey": {
+                  "Type": "String",
+                  "Value": "0000000000000001"
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "PopulationGroup"
+              ],
+              "Children": [],
+              "NodeId": 9
+            },
+            {
+              "Name": "AuthoredResident",
+              "ClassName": "Folder",
+              "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+              "ClassDefinitionVersion": 1,
+              "Properties": {},
+              "Attributes": {
+                "IndividualKey": {
+                  "Type": "String",
+                  "Value": "00000000000f4240"
+                },
+                "TemplateKey": {
+                  "Type": "String",
+                  "Value": "0000000000000001"
+                },
+                "GroupKey": {
+                  "Type": "String",
+                  "Value": "0000000000000001"
+                },
+                "Partition": {
+                  "Type": "Double",
+                  "Value": 0
+                },
+                "Fidelity": {
+                  "Type": "String",
+                  "Value": "Dormant"
+                },
+                "LogicalPosition": {
+                  "Type": "Vector3",
+                  "Value": [
+                    0,
+                    0,
+                    0
+                  ]
+                }
+              },
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [
+                "PopulationIndividual"
+              ],
+              "Children": [],
+              "NodeId": 10
+            }
+          ],
+          "NodeId": 3
+        },
+        {
+          "Name": "SettlementGround",
+          "ClassName": "Part",
+          "ClassSchemaId": "5eab0d5368149cacdcc9dcd4130cd3c8",
+          "ClassDefinitionVersion": 1,
+          "Properties": {
+            "Anchored": {
+              "Bool": true
+            },
+            "Size": {
+              "Vector3": [
+                512,
+                1,
+                512
+              ]
+            },
+            "CFrame": {
+              "CFrame": [
+                0,
+                -1,
+                0,
+                1,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                1
+              ]
+            }
+          },
+          "Attributes": {},
+          "Extensions": [],
+          "CustomProperties": [],
+          "Tags": [],
+          "Children": [],
+          "NodeId": 11
+        },
+        {
+          "Name": "PopulationDemand",
+          "ClassName": "Script",
+          "ClassSchemaId": "c77fa1af2c8ca9d2e04f3d523d8cd7de",
+          "ClassDefinitionVersion": 1,
+          "Properties": {
+            "Source": {
+              "String": "-- Saved authored resident settlement. Navigation policy is replaceable game code.\nlocal Definition = game.Workspace.SettlementPopulation\nlocal Assets = game.ReplicatedStorage.PopulationAssets\nlocal Region = game.Workspace.NavigationRegion\nlocal Explicit = {}\nfor _, Child in Definition:GetChildren() do\n\tif Child:GetAttribute(\"IndividualKey\") then table.insert(Explicit, Child) end\nend\nlocal P = Population.new(Definition:GetAttribute(\"PopulationCount\") + #Explicit, 128, 4)\nlocal Handles, Epochs, RetryAt, RequestedRevision, Routes, Goals = {}, {}, {}, {}, {}, {}\nlocal Revision = P:GetDiagnostics().ZoneRevision\nfor _, Child in Definition:GetChildren() do\n\tif Child:GetAttribute(\"ZoneKey\") then\n\t\tlocal A, B = Child:GetAttribute(\"Position\"), Child:GetAttribute(\"HalfSize\")\n\t\tlocal Status, Next = P:PutZone(Child:GetAttribute(\"ZoneKey\"), \"Box\", {X=A.X,Y=A.Y,Z=A.Z}, {X=B.X,Y=B.Y,Z=B.Z}, Revision)\n\t\tassert(Status == \"Ok\"); Revision = Next\n\tend\nend\nfor Index = 1, Definition:GetAttribute(\"PopulationCount\") do\n\tlocal Status, Handle = P:Create(Definition:GetAttribute(\"PopulationKey\"), string.format(\"%016x\", Index), {\n\t\tPosition = {X=-12,Y=1.5,Z=(Index-1)%6*4}, Partition=(Index-1)%4,\n\t\tFidelity = if Index <= 6 then \"Full\" else if Index <= 48 then \"Abstract\" else \"Dormant\"})\n\tassert(Status == \"Ok\")\n\tif Index <= 48 then\n\t\tHandles[Index] = Handle\n\t\tassert(P:SetData(Handle,P:Get(Handle).Revision,\"nav-state-\"..Index) == \"Ok\")\n\t\tassert(P:Schedule(Handle,P:Get(Handle).Revision,0,Index*.01,\"0000000000000001\",Index%2==0,false) == \"Ok\")\n\tend\n\tif Index <= 6 then Goals[Handle] = 12 end\nend\nfor _, Child in Explicit do\n\tlocal Position = Child:GetAttribute(\"LogicalPosition\")\n\tassert(P:Create(Definition:GetAttribute(\"PopulationKey\"),Child:GetAttribute(\"IndividualKey\"),{\n\t\tPosition={X=Position.X,Y=Position.Y,Z=Position.Z},Partition=Child:GetAttribute(\"Partition\"),Fidelity=Child:GetAttribute(\"Fidelity\")}) == \"Ok\")\nend\nlocal Origin = Region:GetAttribute(\"Origin\")\nassert(P:ConfigureNavigation(game.Workspace,{Origin={X=Origin.X,Y=Origin.Y,Z=Origin.Z},\n\tWidth=Region:GetAttribute(\"Width\"),Depth=Region:GetAttribute(\"Depth\"),CellSize=Region:GetAttribute(\"CellSize\")}) == \"Preparing\")\nlocal Locomotion = require(\"@game/ReplicatedStorage/PopulationAssets/PopulationLocomotion\")(P,{Gravity=game.Workspace.Gravity})\nlocal Navigation = require(\"@game/ReplicatedStorage/PopulationAssets/PopulationNavigationDemand\")(P,{Speed=6,MaximumPlanning=4})\nlocal Arrivals, Completed, Failures = 0, 0, 0\ngame:GetService(\"RunService\").PreSimulation:Connect(function(Delta)\n\tif Delta <= 0 or Failures > 0 then return end\n\tlocal Ok, Detail = pcall(function()\n\t\tlocal Now = P:GetDiagnostics().SimulationTime\n\t\tassert(P:Process(function(Batch)\n\t\t\tfor _, Event in Batch do\n\t\t\t\tassert(P:Complete(Event.Token,\"Complete\") == \"Ok\")\n\t\t\t\tassert(P:Schedule(Event.Handle,P:Get(Event.Handle).Revision,0,Event.ServiceTime+.2,Event.Payload,false,false) == \"Ok\")\n\t\t\t\tCompleted += 1\n\t\t\tend\n\t\tend,64,1000000) == \"Ok\")\n\t\tlocal Attempts = 0\n\t\tfor Index = 1, 6 do\n\t\t\tlocal Handle = Handles[Index]\n\t\t\tlocal View = P:InspectEmbodiment(Handle)\n\t\t\tif View.State == \"Embodied\" then\n\t\t\t\tif Epochs[Handle] ~= View.Epoch then\n\t\t\t\t\tassert(P:GetData(Handle) == \"nav-state-\"..Index)\n\t\t\t\t\tView.Character:SetAttribute(\"ResidentState\",P:GetData(Handle)); Epochs[Handle] = View.Epoch\n\t\t\t\tend\n\t\t\t\tif not Routes[Handle] and P:GetNavigationDiagnostics().GeometryStatus == \"Ready\" then\n\t\t\t\t\tlocal R\n\t\t\t\t\tfor Change = 1, 8 do\n\t\t\t\t\t\tR = Navigation.Set(Handle,{X=Goals[Handle]+Change%2,Y=1.5,Z=(Index-1)*4},{Priority=(Index-1)%4,MaximumWaitSeconds=5})\n\t\t\t\t\tend\n\t\t\t\t\tassert(R.Phase == \"Queued\"); Routes[Handle] = R.Revision\n\t\t\t\telseif Routes[Handle] then\n\t\t\t\t\tlocal R = Navigation.Inspect(Handle)\n\t\t\t\t\tif R.Phase == \"Arrived\" then\n\t\t\t\t\t\tlocal Record = P:Get(Handle)\n\t\t\t\t\t\tassert(Record.Individual == string.format(\"%016x\",Index) and Record.Partition == (Index-1)%4,\"Route identity/partition changed\")\n\t\t\t\t\t\tif Index <= 3 then assert(#Record.Zones >= (if Goals[Handle] > 0 then 2 else 1),\"Route endpoint zone membership\") end\n\t\t\t\t\t\tArrivals += 1; Goals[Handle] = -Goals[Handle]\n\t\t\t\t\t\tassert(P:SetData(Handle,P:Get(Handle).Revision,View.Character:GetAttribute(\"ResidentState\")) == \"Ok\")\n\t\t\t\t\t\tassert(Navigation.Release(Handle,Routes[Handle]) == \"Ok\"); Routes[Handle] = nil\n\t\t\t\t\t\tlocal Retired = P:RequestAbstraction(Handle,View.Epoch); assert(Retired.Status == \"Ok\")\n\t\t\t\t\t\tRetryAt[Handle] = Now+.3\n\t\t\t\t\telse assert(R.Phase == \"Queued\" or R.Phase == \"Planning\" or R.Phase == \"Waiting\" or R.Phase == \"Following\",R.Phase..\":\"..R.WaitReason) end\n\t\t\t\tend\n\t\t\telseif Attempts < 2 and Now >= (RetryAt[Handle] or 0) and (View.State == \"Abstract\" or\n\t\t\t\t(View.State == \"Denied\" and View.Status == \"RevisionConflict\" and P:Get(Handle).Revision ~= RequestedRevision[Handle])) then\n\t\t\t\tlocal R = P:RequestEmbodiment(Handle,P:Get(Handle).Revision,Assets.ResidentCharacter,game.Workspace)\n\t\t\t\tAttempts += 1; RetryAt[Handle] = Now+.3\n\t\t\t\tif R.Status == \"Ok\" then RequestedRevision[Handle] = P:Get(Handle).Revision else assert(R.Status == \"Cooldown\") end\n\t\t\tend\n\t\tend\n\t\tassert(Navigation.Step(Delta,32) == \"Ok\")\n\t\tlocal Status = Locomotion.Step(Delta,256); assert(Status == \"Ok\" or Status == \"Deferred\")\n\t\tscript:SetAttribute(\"RouteArrivals\",Arrivals);script:SetAttribute(\"CompletedActivities\",Completed)\n\t\tlocal D = Navigation.GetDiagnostics()\n\t\tscript:SetAttribute(\"DemandNativeAttempts\",D.NativeAttempts);script:SetAttribute(\"DemandCoalesced\",D.Coalesced)\n\t\tscript:SetAttribute(\"DemandMaximumPlanning\",D.MaximumPlanning);script:SetAttribute(\"DemandExpired\",D.Expired)\n\tend)\n\tif not Ok then\n\t\tFailures += 1;script:SetAttribute(\"CallbackFailures\",Failures)\n\t\tscript:SetAttribute(\"RouteFailure\",string.sub(tostring(Detail),1,512));error(string.sub(tostring(Detail),1,512))\n\tend\nend)\n"
+            }
+          },
+          "Attributes": {},
+          "Extensions": [],
+          "CustomProperties": [],
+          "Tags": [],
+          "Children": [],
+          "NodeId": 12
+        },
+        {
+          "Name": "NavigationWall",
+          "ClassName": "Part",
+          "ClassSchemaId": "5eab0d5368149cacdcc9dcd4130cd3c8",
+          "ClassDefinitionVersion": 1,
+          "Properties": {
+            "Anchored": {
+              "Bool": true
+            },
+            "Size": {
+              "Vector3": [
+                2,
+                8,
+                16
+              ]
+            },
+            "CFrame": {
+              "CFrame": [
+                0,
+                3.5,
+                0,
+                1,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                0,
+                1
+              ]
+            }
+          },
+          "Attributes": {},
+          "Extensions": [],
+          "CustomProperties": [],
+          "Tags": [],
+          "Children": [],
+          "NodeId": 13
+        },
+        {
+          "Name": "NavigationRegion",
+          "ClassName": "Folder",
+          "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+          "ClassDefinitionVersion": 1,
+          "Properties": {},
+          "Attributes": {
+            "Origin": {
+              "Type": "Vector3",
+              "Value": [
+                -16,
+                1.5,
+                -16
+              ]
+            },
+            "Width": {
+              "Type": "Double",
+              "Value": 65
+            },
+            "Depth": {
+              "Type": "Double",
+              "Value": 65
+            },
+            "CellSize": {
+              "Type": "Double",
+              "Value": 1
+            }
+          },
+          "Extensions": [],
+          "CustomProperties": [],
+          "Tags": [],
+          "Children": [],
+          "NodeId": 14
+        }
+      ],
+      "NodeId": 2
+    },
+    {
+      "Name": "ReplicatedStorage",
+      "ClassName": "ReplicatedStorage",
+      "ClassSchemaId": "7745170febb05579b922f6c3d35a14fd",
+      "ClassDefinitionVersion": 1,
+      "Properties": {},
+      "Attributes": {},
+      "Extensions": [],
+      "CustomProperties": [],
+      "Tags": [],
+      "Children": [
+        {
+          "Name": "PopulationAssets",
+          "ClassName": "Folder",
+          "ClassSchemaId": "dfa3ba4ea6909035cee5b32930b48871",
+          "ClassDefinitionVersion": 1,
+          "Properties": {},
+          "Attributes": {},
+          "Extensions": [],
+          "CustomProperties": [],
+          "Tags": [],
+          "Children": [
+            {
+              "Name": "ResidentCharacter",
+              "ClassName": "KinematicCharacter",
+              "ClassSchemaId": "ec381b4b9d9eca29d42ae7459b7f31dd",
+              "ClassDefinitionVersion": 1,
+              "Properties": {
+                "RootPart": {
+                  "InstanceReference": 18
+                }
+              },
+              "Attributes": {},
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [],
+              "Children": [
+                {
+                  "Name": "ResidentBody",
+                  "ClassName": "Part",
+                  "ClassSchemaId": "5eab0d5368149cacdcc9dcd4130cd3c8",
+                  "ClassDefinitionVersion": 1,
+                  "Properties": {
+                    "Anchored": {
+                      "Bool": true
+                    },
+                    "CanCollide": {
+                      "Bool": false
+                    },
+                    "CanTouch": {
+                      "Bool": false
+                    },
+                    "Size": {
+                      "Vector3": [
+                        2,
+                        4,
+                        2
+                      ]
+                    },
+                    "Color": {
+                      "Color3": [
+                        0.35,
+                        0.6,
+                        0.85
+                      ]
+                    }
+                  },
+                  "Attributes": {},
+                  "Extensions": [],
+                  "CustomProperties": [],
+                  "Tags": [],
+                  "Children": [],
+                  "NodeId": 18
+                }
+              ],
+              "NodeId": 17
+            },
+            {
+              "Name": "PopulationLocomotion",
+              "ClassName": "ModuleScript",
+              "ClassSchemaId": "d359cd312967010a24fe12d19028e466",
+              "ClassDefinitionVersion": 1,
+              "Properties": {
+                "Source": {
+                  "String": "-- Replaceable direct-movement policy. Character:Move remains the physical authority.\n-- Destinations are horizontal steering goals, not a claim of a traversable route.\nreturn function(PopulationRuntime, Configuration)\n\tConfiguration = Configuration or {}\n\tlocal Gravity = Configuration.Gravity or 196.2\n\tlocal MaximumDelta = Configuration.MaximumDelta or 0.1\n\tlocal MaximumTracked = Configuration.MaximumTracked or 1024\n\tassert(Gravity >= 0 and Gravity <= 1000 and MaximumDelta > 0 and MaximumDelta <= 0.1)\n\tassert(MaximumTracked >= 1 and MaximumTracked <= 4096 and MaximumTracked % 1 == 0)\n\tlocal Progress = {}\n\tlocal Slots, SlotByHandle = {}, {}\n\tlocal Tracked = 0\n\tlocal PruneCursor = 1\n\tlocal Admissions, AcceptedDistance, Obstructions, Arrivals = 0, 0, 0, 0\n\tlocal MaximumServiceGap = 0\n\tlocal Module = {}\n\tlocal function Vector(Value)\n\t\treturn Vector3.new(Value.X, Value.Y, Value.Z)\n\tend\n\tlocal function Horizontal(Value)\n\t\treturn Vector3.new(Value.X, 0, Value.Z)\n\tend\n\tlocal function Desired(Intent, Position, Delta)\n\t\tif Intent.Kind == \"Stop\" then return Vector3.zero, \"Stopped\" end\n\t\tlocal Direction = Horizontal(Vector(Intent.Vector))\n\t\tif Intent.Kind == \"Destination\" then\n\t\t\tDirection -= Horizontal(Position)\n\t\t\tif Direction.Magnitude <= Intent.ArrivalRadius then return Vector3.zero, \"Arrived\" end\n\t\tend\n\t\tif Direction.Magnitude == 0 or Intent.Speed == 0 then return Vector3.zero, \"Waiting\" end\n\t\tlocal Distance = Intent.Speed * Delta\n\t\tif Intent.Kind == \"Destination\" then Distance = math.min(Distance, math.max(0, Direction.Magnitude - Intent.ArrivalRadius)) end\n\t\treturn Direction.Unit * Distance, \"Moving\"\n\tend\n\tlocal function Remember(Handle, Value)\n\t\tif not Progress[Handle] then\n\t\t\tif Tracked >= MaximumTracked then return end\n\t\t\tTracked += 1\n\t\t\tSlots[Tracked] = Handle; SlotByHandle[Handle] = Tracked\n\t\tend\n\t\tProgress[Handle] = Value\n\tend\n\tlocal function Forget(Handle)\n\t\tlocal Index = SlotByHandle[Handle]\n\t\tif not Index then return end\n\t\tlocal Last = Slots[Tracked]\n\t\tSlots[Index] = Last; SlotByHandle[Last] = Index\n\t\tSlots[Tracked] = nil; SlotByHandle[Handle] = nil; Progress[Handle] = nil; Tracked -= 1\n\t\tif PruneCursor > Tracked then PruneCursor = 1 end\n\tend\n\tfunction Module.InspectProgress(Handle)\n\t\tlocal Value = Progress[Handle]\n\t\tif not Value then return nil end\n\t\tlocal Current = PopulationRuntime:InspectEmbodiment(Handle)\n\t\tif Current.Epoch ~= Value.Epoch or Current.State ~= Value.Representation then\n\t\t\tForget(Handle)\n\t\t\tlocal Retired = table.clone(Value)\n\t\t\tRetired.Status = if Current.Status ~= \"Ok\" and Current.Status ~= \"StaleHandle\" then \"Failure\" else \"Cancelled\"\n\t\t\tRetired.Failure = Current.Status\n\t\t\treturn Retired\n\t\tend\n\t\treturn table.clone(Value)\n\tend\n\tfunction Module.Forget(Handle)\n\t\tForget(Handle)\n\tend\n\tfunction Module.GetDiagnostics()\n\t\treturn {Admissions=Admissions, AcceptedDistance=AcceptedDistance, Obstructions=Obstructions,\n\t\t\tArrivals=Arrivals, MaximumServiceGapSeconds=MaximumServiceGap, Tracked=Tracked}\n\tend\n\tfunction Module.ResetDiagnostics()\n\t\tAdmissions, AcceptedDistance, Obstructions, Arrivals, MaximumServiceGap = 0, 0, 0, 0, 0\n\tend\n\tfunction Module.Step(Delta, Limit)\n\t\tif Delta <= 0 then return \"Paused\" end\n\t\tDelta = math.min(Delta, MaximumDelta)\n\t\tlocal Now = PopulationRuntime:GetDiagnostics().SimulationTime\n\t\t-- Incremental sparse cleanup prevents removed people filling the bounded\n\t\t-- progress cache. This never visits dormant population storage.\n\t\tfor _ = 1, math.min(8, Tracked) do\n\t\t\tif Tracked == 0 then break end\n\t\t\tlocal Handle = Slots[PruneCursor]\n\t\t\tlocal Value, Current = Progress[Handle], PopulationRuntime:InspectEmbodiment(Handle)\n\t\t\tif Current.Epoch ~= Value.Epoch or Current.State ~= Value.Representation then Forget(Handle)\n\t\t\telse PruneCursor = PruneCursor % Tracked + 1 end\n\t\tend\n\t\tlocal function Process(Batch)\n\t\t\tfor _, Entry in Batch do\n\t\t\t\tlocal Character = Entry.Character\n\t\t\t\tif Entry.State == \"Embodied\" and Character then\n\t\t\t\t\tlocal Previous = Progress[Entry.Handle]\n\t\t\t\t\tlocal Gap = if Previous and Previous.Epoch == Entry.Epoch then math.max(0, Now - Previous.Time) else Delta\n\t\t\t\t\tlocal BodyDelta = math.min(Gap, MaximumDelta)\n\t\t\t\t\tif BodyDelta <= 0 then continue end\n\t\t\t\t\tMaximumServiceGap = math.max(MaximumServiceGap, Gap)\n\t\t\t\t\tlocal Before = Character.Position\n\t\t\t\t\tlocal Requested, State = Desired(Entry.Intent, Before, BodyDelta)\n\t\t\t\t\tlocal Vertical = Character.Velocity.Y\n\t\t\t\t\tif Character.Grounded and Vertical < 0 then Vertical = 0 end\n\t\t\t\t\tlocal Velocity = Requested / BodyDelta + Vector3.new(0, Vertical - Gravity * BodyDelta, 0)\n\t\t\t\t\tlocal Motion = Character:Move(Velocity * BodyDelta, Velocity)\n\t\t\t\t\tCharacter.Velocity = Motion.Velocity\n\t\t\t\t\tCharacter.FloorNormal = Motion.FloorNormal\n\t\t\t\t\tCharacter.Grounded = Motion.HasFloor and Motion.FloorNormal.Y >= 0.55 and Motion.Velocity.Y <= 0.001\n\t\t\t\t\tlocal Accepted = Horizontal(Motion.AppliedTranslation)\n\t\t\t\t\tif State == \"Moving\" and Accepted.Magnitude + 0.001 < Requested.Magnitude then State = \"Obstructed\" end\n\t\t\t\t\tif Entry.Intent.Kind == \"Destination\" and\n\t\t\t\t\t\t(Horizontal(Vector(Entry.Intent.Vector)) - Horizontal(Character.Position)).Magnitude <= Entry.Intent.ArrivalRadius + 0.001 then\n\t\t\t\t\t\tState = \"Arrived\"\n\t\t\t\t\tend\n\t\t\t\t\tAdmissions += 1; AcceptedDistance += Accepted.Magnitude\n\t\t\t\t\tif State == \"Obstructed\" then Obstructions += 1 elseif State == \"Arrived\" then Arrivals += 1 end\n\t\t\t\t\tRemember(Entry.Handle, {Epoch = Entry.Epoch, Representation = \"Embodied\", Status = State,\n\t\t\t\t\t\tRequested = Requested, Accepted = Accepted, Position = Character.Position,\n\t\t\t\t\t\tVelocity = Motion.Velocity, Distance = Accepted.Magnitude, Collided = Motion.Collided,\n\t\t\t\t\t\tRouteProven = false, Time = Now})\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\t\tlocal Status = PopulationRuntime:ProcessEmbodiments(Process, Limit or 256)\n\t\tif Status == \"StaleEpoch\" then Status = PopulationRuntime:ProcessEmbodiments(Process, Limit or 256) end\n\t\treturn Status\n\tend\n\t-- Game scheduling invokes logical progression explicitly. Never run it under a\n\t-- physical owner or while retirement is capturing the final accepted pose.\n\tfunction Module.StepAbstract(Handle, Delta)\n\t\tif Delta <= 0 then return \"Paused\" end\n\t\tlocal Entry = PopulationRuntime:InspectEmbodiment(Handle)\n\t\tif Entry.State == \"Preparing\" or Entry.State == \"Embodied\" or Entry.State == \"Retiring\" then return \"PhysicalOwner\" end\n\t\tlocal Record = PopulationRuntime:Get(Handle)\n\t\tif not Record then return \"StaleHandle\" end\n\t\tlocal Before = Vector(Record.Position)\n\t\tlocal Requested, State = Desired(Entry.Intent, Before, math.min(Delta, MaximumDelta))\n\t\tlocal After = Before + Requested\n\t\tlocal Status = PopulationRuntime:Update(Handle, Record.Revision, {Position = {X = After.X, Y = After.Y, Z = After.Z}})\n\t\tif Status == \"Ok\" then\n\t\t\tRemember(Handle, {Epoch = Entry.Epoch, Representation = Entry.State, Status = State,\n\t\t\t\tRequested = Requested, Accepted = Requested, Position = After, Velocity = Requested / math.min(Delta, MaximumDelta),\n\t\t\t\tDistance = Requested.Magnitude, Collided = false, RouteProven = false,\n\t\t\t\tTime = PopulationRuntime:GetDiagnostics().SimulationTime})\n\t\tend\n\t\treturn Status\n\tend\n\treturn Module\nend\n"
+                }
+              },
+              "Attributes": {},
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [],
+              "Children": [],
+              "NodeId": 19
+            },
+            {
+              "Name": "PopulationEmbodimentPolicy",
+              "ClassName": "ModuleScript",
+              "ClassSchemaId": "d359cd312967010a24fe12d19028e466",
+              "ClassDefinitionVersion": 1,
+              "Properties": {
+                "Source": {
+                  "String": "-- Explicit bounded candidate policy. Candidate discovery is game-owned; the\n-- existing zone query scans a bounded page and is not a nearest-neighbour index.\nreturn function(PopulationRuntime, ResolveDefinition, Configuration)\n\tConfiguration = Configuration or {}\n\tlocal PromoteDistance = Configuration.PromoteDistance or 40\n\tlocal DemoteDistance = Configuration.DemoteDistance or 60\n\tlocal MaximumRequests = Configuration.MaximumRequests or 8\n\tlocal PageLimit = Configuration.PageLimit or 64\n\tassert(PromoteDistance >= 0 and DemoteDistance > PromoteDistance)\n\tassert(MaximumRequests >= 1 and MaximumRequests <= 64 and MaximumRequests % 1 == 0)\n\tassert(PageLimit >= 1 and PageLimit <= 256 and PageLimit % 1 == 0)\n\tlocal Cursor = nil\n\tlocal Module = {}\n\tlocal function Distance(Position, Focus)\n\t\tlocal X, Z = Position.X - Focus.X, Position.Z - Focus.Z\n\t\treturn math.sqrt(X * X + Z * Z)\n\tend\n\tfunction Module.Step(Candidates, Focus, Relevant)\n\t\tassert(#Candidates <= 256)\n\t\tlocal Requested = 0\n\t\tlocal Attempts = 0\n\t\tfor _, Candidate in Candidates do\n\t\t\tif Attempts >= MaximumRequests then break end\n\t\t\tlocal Record = PopulationRuntime:Get(Candidate.Handle)\n\t\t\tif Record and Distance(Record.Position, Focus) <= PromoteDistance and\n\t\t\t\t(Record.Fidelity == \"Full\" or Record.Fidelity == \"Reduced\" or (Relevant and Relevant(Record))) then\n\t\t\t\tlocal Entry = PopulationRuntime:InspectEmbodiment(Record.Handle)\n\t\t\t\tif Entry.State == \"Abstract\" then\n\t\t\t\t\tlocal Definition, World = ResolveDefinition(Record)\n\t\t\t\t\tif Definition and World then\n\t\t\t\t\t\tAttempts += 1\n\t\t\t\t\t\tlocal Result = PopulationRuntime:RequestEmbodiment(Record.Handle, Record.Revision, Definition, World)\n\t\t\t\t\t\tif Result.Status == \"Ok\" then Requested += 1 end\n\t\t\t\t\tend\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\t\tlocal Status, Page = PopulationRuntime:ReadEmbodiments(Cursor, PageLimit)\n\t\tif Status == \"StaleEpoch\" then Cursor = nil; return Requested, Status end\n\t\tif Status ~= \"Ok\" then return Requested, Status end\n\t\tCursor = Page.Cursor\n\t\tif Page.Complete then Cursor = nil end\n\t\tfor _, Entry in Page.Entries do\n\t\t\tif Attempts >= MaximumRequests then break end\n\t\t\tif Entry.State == \"Embodied\" and not Entry.Pinned then\n\t\t\t\tlocal Record = PopulationRuntime:Get(Entry.Handle)\n\t\t\t\tif Record and Distance(Record.Position, Focus) >= DemoteDistance then\n\t\t\t\t\tAttempts += 1\n\t\t\t\t\tlocal Result = PopulationRuntime:RequestAbstraction(Entry.Handle, Entry.Epoch)\n\t\t\t\t\tif Result.Status == \"Ok\" then Requested += 1 end\n\t\t\t\tend\n\t\t\tend\n\t\tend\n\t\treturn Requested, \"Ok\"\n\tend\n\treturn Module\nend\n"
+                }
+              },
+              "Attributes": {},
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [],
+              "Children": [],
+              "NodeId": 20
+            },
+            {
+              "Name": "PopulationNavigation",
+              "ClassName": "ModuleScript",
+              "ClassSchemaId": "d359cd312967010a24fe12d19028e466",
+              "ClassDefinitionVersion": 1,
+              "Properties": {
+                "Source": {
+                  "String": "-- Replaceable bounded route following. Locomotion owns actual Character:Move.\nreturn function(PopulationRuntime, Configuration)\n\tConfiguration = Configuration or {}\n\tlocal Speed = Configuration.Speed or 8\n\tlocal ArrivalRadius = Configuration.ArrivalRadius or .1\n\tlocal ObstructionSeconds = Configuration.ObstructionSeconds or 1\n\tlocal MaximumTracked = Configuration.MaximumTracked or 128\n\tlocal UseSummaryReads = Configuration.UseSummaryReads ~= false\n\tassert(Speed >= 0 and Speed <= 128 and ArrivalRadius >= .01 and ArrivalRadius <= .25)\n\tassert(ObstructionSeconds >= .1 and ObstructionSeconds <= 30 and MaximumTracked >= 1 and MaximumTracked <= 128)\n\tlocal Tracked, Order, Cursor = {}, {}, 1\n\tlocal Module = {}\n\tlocal function Forget(Handle)\n\t\tlocal Entry = Tracked[Handle]\n\t\tif not Entry then return end\n\t\tlocal Last = Order[#Order]\n\t\tOrder[Entry.Slot] = Last\n\t\tif Last then Tracked[Last].Slot = Entry.Slot end\n\t\tOrder[#Order] = nil; Tracked[Handle] = nil\n\t\tif Cursor > #Order then Cursor = 1 end\n\tend\n\tlocal function Position(Handle, Body)\n\t\tif Body.Character then return Body.Character.Position end\n\t\tlocal Record = PopulationRuntime:Get(Handle)\n\t\tif not Record then return nil end\n\t\treturn Vector3.new(Record.Position.X, Record.Position.Y, Record.Position.Z)\n\tend\n\tfunction Module.Request(Handle, Goal, MaximumExpansions)\n\t\tif not Tracked[Handle] and #Order >= MaximumTracked then return {Status = \"Capacity\"} end\n\t\tlocal Body = PopulationRuntime:InspectEmbodiment(Handle)\n\t\t-- Hold a physical actor while its copied start is being planned. An abstract\n\t\t-- caller holds its own logical progression while Pending/Running; do not mint\n\t\t-- a temporary Stop epoch that could expire before a query completes.\n\t\tif Body.State == \"Embodied\" then\n\t\t\tlocal Status = PopulationRuntime:SetMovementIntent(Handle, Body.Epoch, {Kind = \"Stop\"})\n\t\t\tif Status ~= \"Ok\" then return {Status = Status} end\n\t\tend\n\t\tlocal Result = PopulationRuntime:RequestNavigation(Handle, Goal, MaximumExpansions or 4096)\n\t\tif Result.Status == \"Pending\" then\n\t\t\tif not Tracked[Handle] then table.insert(Order, Handle); Tracked[Handle] = {Slot = #Order} end\n\t\t\tlocal Slot = Tracked[Handle].Slot\n\t\t\tTracked[Handle] = {Slot = Slot, Ticket = Result.Ticket, Status = \"Pending\", NoProgress = 0}\n\t\tend\n\t\treturn Result\n\tend\n\tfunction Module.Cancel(Handle)\n\t\tlocal Entry = Tracked[Handle]\n\t\tif not Entry then return \"StaleTicket\" end\n\t\tlocal Result = PopulationRuntime:CancelNavigation(Handle, Entry.Ticket)\n\t\tEntry.Status = \"Cancelled\"\n\t\treturn Result\n\tend\n\tfunction Module.Release(Handle)\n\t\tlocal Entry = Tracked[Handle]\n\t\tif not Entry then return \"StaleTicket\" end\n\t\tlocal Result = PopulationRuntime:ReleaseNavigation(Handle, Entry.Ticket)\n\t\tForget(Handle)\n\t\treturn Result\n\tend\n\tfunction Module.Inspect(Handle)\n\t\tlocal Entry = Tracked[Handle]\n\t\tif not Entry then return nil end\n\t\tlocal Result = PopulationRuntime:InspectNavigation(Handle, Entry.Ticket)\n\t\tResult.PolicyStatus = Entry.Status\n\t\tResult.PhysicalRepresentation = Entry.Physical == true\n\t\tResult.PhysicalTraversalObserved = (Entry.PhysicalDistance or 0) > 0\n\t\tResult.ObservedPhysicalDistance = Entry.PhysicalDistance or 0\n\t\tResult.ObservedLogicalDistance = Entry.LogicalDistance or 0\n\t\treturn Result\n\tend\n\tfunction Module.InspectSummary(Handle)\n\t\tlocal Entry=Tracked[Handle];if not Entry then return nil end\n\t\tlocal State=PopulationRuntime:InspectNavigationState(Handle,Entry.Ticket)\n\t\tlocal Result=State.Route or {Status=if State.Status==\"Ok\" then \"StaleTicket\" else State.Status}\n\t\tResult.PolicyStatus=Entry.Status\n\t\tResult.PhysicalRepresentation=Entry.Physical==true\n\t\tResult.PhysicalTraversalObserved=(Entry.PhysicalDistance or 0)>0\n\t\tResult.ObservedPhysicalDistance=Entry.PhysicalDistance or 0\n\t\tResult.ObservedLogicalDistance=Entry.LogicalDistance or 0\n\t\treturn Result\n\tend\n\tfunction Module.Step(Delta, Limit)\n\t\tif Delta <= 0 then return \"Paused\" end\n\t\tLimit = Limit or 32\n\t\tassert(Limit >= 1 and Limit <= 128 and Limit % 1 == 0)\n\t\tfor _ = 1, math.min(Limit, #Order) do\n\t\t\tlocal Handle = Order[Cursor]; Cursor = Cursor % #Order + 1\n\t\t\tlocal Entry = Tracked[Handle]\n\t\t\tlocal State=if UseSummaryReads then PopulationRuntime:InspectNavigationState(Handle,Entry.Ticket) else nil\n\t\t\tlocal Result=if State then (State.Route or {Status=State.Status}) else PopulationRuntime:InspectNavigation(Handle,Entry.Ticket)\n\t\t\tEntry.Status = Result.Status\n\t\t\tif Result.Status ~= \"Ready\" and Result.Status ~= \"Partial\" and Result.Status ~= \"Following\" then continue end\n\t\t\tlocal Body=if State then State else PopulationRuntime:InspectEmbodiment(Handle)\n\t\t\tlocal Current=if State then (if State.PhysicalPosition then Vector3.new(State.PhysicalPosition.X,State.PhysicalPosition.Y,State.PhysicalPosition.Z)\n\t\t\t\telse Vector3.new(State.Position.X,State.Position.Y,State.Position.Z)) else Position(Handle,Body)\n\t\t\tif not Current then continue end\n\t\t\tEntry.Physical = Body.State == \"Embodied\"\n\t\t\tif Entry.Previous then\n\t\t\t\tlocal A, B = Entry.Previous, Current\n\t\t\t\tlocal Distance = (Vector3.new(A.X,0,A.Z)-Vector3.new(B.X,0,B.Z)).Magnitude\n\t\t\t\tif Entry.Physical then Entry.PhysicalDistance = (Entry.PhysicalDistance or 0) + Distance\n\t\t\t\telse Entry.LogicalDistance = (Entry.LogicalDistance or 0) + Distance end\n\t\t\tend\n\t\t\tif Result.Waypoint == 0 then\n\t\t\t\tlocal Status = PopulationRuntime:ApplyNavigationWaypoint(Handle, Entry.Ticket, 1, Speed, ArrivalRadius)\n\t\t\t\tif Status ~= \"Ok\" then Entry.Status = Status end\n\t\t\t\tcontinue\n\t\t\tend\n\t\t\tlocal Index = math.max(1, Result.Waypoint)\n\t\t\tlocal Point=if State then Result.WaypointPoint else Result.Points[Index]\n\t\t\tif not Point then continue end\n\t\t\tlocal Target = Vector3.new(Point.X, Point.Y, Point.Z)\n\t\t\tlocal Distance = (Vector3.new(Current.X, 0, Current.Z) - Vector3.new(Target.X, 0, Target.Z)).Magnitude\n\t\t\tif Distance <= ArrivalRadius + .005 then\n\t\t\t\tif Index == (if State then Result.PointCount else #Result.Points) then\n\t\t\t\t\tlocal Outcome = if Result.RouteStatus == \"Ready\" then \"Arrived\" else \"PartialEnd\"\n\t\t\t\t\tlocal Status = PopulationRuntime:FinishNavigation(Handle, Entry.Ticket, Outcome)\n\t\t\t\t\tEntry.Status = if Status == \"Ok\" then Outcome else Status\n\t\t\t\t\tcontinue\n\t\t\t\tend\n\t\t\t\tIndex += 1; Entry.NoProgress = 0\n\t\t\telseif Entry.Previous and (Current - Entry.Previous).Magnitude < .0001 and Result.Status == \"Following\" then\n\t\t\t\tEntry.NoProgress += math.min(Delta, .1)\n\t\t\telse Entry.NoProgress = 0 end\n\t\t\tEntry.Previous = Current\n\t\t\tif Entry.NoProgress >= ObstructionSeconds then\n\t\t\t\tPopulationRuntime:FinishNavigation(Handle, Entry.Ticket, \"Obstructed\"); Entry.Status = \"Obstructed\"\n\t\t\telse\n\t\t\t\tlocal Status = PopulationRuntime:ApplyNavigationWaypoint(Handle, Entry.Ticket, Index, Speed, ArrivalRadius)\n\t\t\t\tif Status ~= \"Ok\" then Entry.Status = Status end\n\t\t\tend\n\t\tend\n\t\treturn \"Ok\"\n\tend\n\treturn Module\nend\n"
+                }
+              },
+              "Attributes": {},
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [],
+              "Children": [],
+              "NodeId": 21
+            },
+            {
+              "Name": "PopulationNavigationDemand",
+              "ClassName": "ModuleScript",
+              "ClassSchemaId": "d359cd312967010a24fe12d19028e466",
+              "ClassDefinitionVersion": 1,
+              "Properties": {
+                "Source": {
+                  "String": "-- Game-owned route demand, not a second native scheduler or movement authority.\n-- At most one latest target and one current navigation ticket per explicit handle.\nreturn function(P, Configuration)\n\tConfiguration = Configuration or {}\n\tlocal MaximumTracked = Configuration.MaximumTracked or 128\n\tlocal MaximumPlanning = Configuration.MaximumPlanning or 4\n\tlocal MaximumSubmissions = Configuration.MaximumSubmissions or 2\n\tlocal PlanningOnly = Configuration.PlanningOnly == true\n\tlocal AllowAbstract = PlanningOnly or Configuration.AllowAbstract == true\n\tlocal UseSummaryReads = Configuration.UseSummaryReads ~= false\n\tlocal function Integer(Value, Low, High)\n\t\treturn type(Value) == \"number\" and Value >= Low and Value <= High and Value % 1 == 0\n\tend\n\tlocal function Finite(Value)\n\t\treturn type(Value) == \"number\" and Value == Value and math.abs(Value) < math.huge\n\tend\n\tassert(Integer(MaximumTracked, 1, 128) and Integer(MaximumPlanning, 1, 16))\n\tassert(Integer(MaximumSubmissions, 1, 8))\n\tlocal Follow = require(\"@game/ReplicatedStorage/PopulationAssets/PopulationNavigation\")(P, Configuration)\n\tlocal Entries, Order = {}, {}\n\tlocal Cursor, Serial, Planning, AdmissionSerial = 1, 0, 0, 0\n\tlocal Closed, Held = false, false\n\tlocal Stats = {Sets=0, Coalesced=0, Unchanged=0, NativeAttempts=0, Submitted=0, DependencyRetries=0,\n\t\tExpired=0, Cancelled=0, FairAdmissions=0, MaximumPlanning=0, MaximumWaitSimulationSeconds=0,\n\t\tMaximumWaitWallSeconds=0, LastStepMicroseconds=0, MaximumStepMicroseconds=0,\n\t\tPriority0=0, Priority1=0, Priority2=0, Priority3=0}\n\tlocal function CopyGoal(Goal)\n\t\tassert(type(Goal) == \"table\", \"[AI:Demand] Goal table required\")\n\t\tlocal X, Y, Z = rawget(Goal,\"X\"), rawget(Goal,\"Y\"), rawget(Goal,\"Z\")\n\t\tassert(Finite(X) and Finite(Y) and Finite(Z) and math.max(math.abs(X),math.abs(Y),math.abs(Z)) <= 90000,\n\t\t\t\"[AI:Demand] Finite bounded target required\")\n\t\treturn {X=X,Y=Y,Z=Z}\n\tend\n\tlocal function SameGoal(A,B)\n\t\treturn A.X == B.X and A.Y == B.Y and A.Z == B.Z\n\tend\n\tlocal function RetireRoute(E)\n\t\tif E.Ticket then\n\t\t\tFollow.Release(E.Handle)\n\t\t\tE.Ticket = nil\n\t\tend\n\t\tif E.Planning then Planning -= 1; E.Planning = false end\n\tend\n\tlocal function End(E, Phase)\n\t\tRetireRoute(E); E.Phase = Phase; E.WaitReason = \"None\"\n\tend\n\tlocal function Remove(E)\n\t\tRetireRoute(E)\n\t\tlocal Last = Order[#Order]; Order[E.Slot] = Last\n\t\tif Last then Entries[Last].Slot = E.Slot end\n\t\tOrder[#Order] = nil; Entries[E.Handle] = nil\n\t\tif Cursor > #Order then Cursor = 1 end\n\tend\n\tlocal function Current(H, Expected)\n\t\tlocal E = Entries[H]\n\t\treturn E and (Expected == nil or E.Revision == Expected) and E or nil\n\tend\n\tlocal function Dependencies(E, Geometry)\n\t\tif UseSummaryReads then\n\t\t\tlocal V=P:InspectNavigationState(E.Handle,E.Ticket)\n\t\t\tif V.Status~=\"Ok\" or V.World~=E.World or V.Individual~=E.Individual then return nil,\"StaleHandle\" end\n\t\t\tif V.OwnershipEpoch~=E.Ownership then return nil,\"OwnershipChanged\" end\n\t\t\treturn {Geometry=Geometry.Generation,Epoch=V.Epoch,Intent=V.IntentRevision,IntentKind=V.IntentKind,\n\t\t\t\tState=V.State,Position=V.Position,Radius=V.Radius,Height=V.Height},nil,V.Route\n\t\tend\n\t\tlocal Record = P:Get(E.Handle)\n\t\tif not Record or Record.World ~= E.World or Record.Individual ~= E.Individual then return nil, \"StaleHandle\" end\n\t\tif Record.OwnershipEpoch ~= E.Ownership then return nil, \"OwnershipChanged\" end\n\t\tlocal Body = P:InspectEmbodiment(E.Handle)\n\t\treturn {Geometry=Geometry.Generation,Epoch=Body.Epoch,Intent=Body.IntentRevision,IntentKind=Body.Intent.Kind,State=Body.State,\n\t\t\tPosition=Record.Position,Radius=if Body.Character then Body.Character.CapsuleRadius else 0,\n\t\t\tHeight=if Body.Character then Body.Character.CapsuleHeight else 0}\n\tend\n\tlocal function SameDependencies(A,B)\n\t\treturn A and B and A.Geometry == B.Geometry and A.Epoch == B.Epoch and A.Intent == B.Intent and A.State == B.State and\n\t\t\tA.Radius == B.Radius and A.Height == B.Height and math.abs(A.Position.X-B.Position.X)<.05 and\n\t\t\tmath.abs(A.Position.Y-B.Position.Y)<.05 and math.abs(A.Position.Z-B.Position.Z)<.05\n\tend\n\tlocal function Terminal(Phase)\n\t\treturn Phase == \"Arrived\" or Phase == \"PartialEnd\" or Phase == \"Obstructed\" or Phase == \"DeadlineExceeded\" or\n\t\t\tPhase == \"Cancelled\" or Phase == \"Superseded\" or Phase == \"StaleHandle\" or Phase == \"OwnershipChanged\" or Phase == \"Stopped\"\n\tend\n\tlocal Module = {}\n\tlocal function Inspect(H, Summary)\n\t\tlocal E = Entries[H]; if not E then return nil end\n\t\tlocal Clock = P:GetDiagnostics()\n\t\tlocal Native = if E.Ticket then (if Summary then Follow.InspectSummary(H) else Follow.Inspect(H)) else nil\n\t\treturn {Handle=H, Revision=E.Revision, Phase=E.Phase,\n\t\t\tWaitReason=if (Clock.Paused or Held) and not Terminal(E.Phase) then \"Paused\" else E.WaitReason,\n\t\t\tGoal={X=E.Goal.X,Y=E.Goal.Y,Z=E.Goal.Z}, Priority=E.Priority, Deadline=E.Deadline,\n\t\t\tQueuedSimulationSeconds=math.max(0,Clock.SimulationTime-E.Queued),\n\t\t\tQueuedWallSeconds=math.max(0,os.clock()-E.QueuedWall),\n\t\t\tReadyWallSeconds=E.ReadyWallSeconds, ReadySimulationSeconds=E.ReadySimulationSeconds,\n\t\t\tReadyAtWallSeconds=E.ReadyAtWallSeconds, ReadyAtSimulationTime=E.ReadyAtSimulationTime,\n\t\t\tReadyNative=if E.ReadyNative then table.clone(E.ReadyNative) else nil,\n\t\t\tTicket=E.Ticket, NativeStatus=if Native then Native.Status else E.LastNativeStatus, Native=Native}\n\tend\n\tfunction Module.Inspect(H) return Inspect(H,false) end\n\tfunction Module.InspectSummary(H) return Inspect(H,true) end\n\tfunction Module.Set(H, Goal, Policy, ExpectedRevision)\n\t\tif Closed then return {Phase=\"Stopped\"} end\n\t\tGoal = CopyGoal(Goal); Policy = Policy or {}\n\t\tlocal Priority = Policy.Priority or 0\n\t\tlocal MaximumWaitSeconds = Policy.MaximumWaitSeconds or 0\n\t\tlocal MaximumExpansions = Policy.MaximumExpansions or 4096\n\t\tassert(Integer(Priority,0,3) and Finite(MaximumWaitSeconds) and MaximumWaitSeconds >= 0 and MaximumWaitSeconds <= 300)\n\t\tassert(Integer(MaximumExpansions,1,16384))\n\t\tlocal E = Entries[H]\n\t\tif ExpectedRevision and (not E or E.Revision ~= ExpectedRevision) then return {Phase=\"StaleDemand\"} end\n\t\tif not E and #Order >= MaximumTracked then return {Phase=\"Capacity\"} end\n\t\tlocal Record = if UseSummaryReads then P:InspectNavigationState(H) else P:Get(H)\n\t\tif not Record or (UseSummaryReads and Record.Status~=\"Ok\") then return {Phase=\"StaleHandle\"} end\n\t\tif E and E.World == Record.World and E.Individual == Record.Individual and E.Ownership == Record.OwnershipEpoch and\n\t\t\tSameGoal(E.Goal,Goal) and E.Priority == Priority and E.MaximumWaitSeconds == MaximumWaitSeconds and\n\t\t\tE.MaximumExpansions == MaximumExpansions then\n\t\t\tStats.Unchanged += 1; return Module.Inspect(H)\n\t\tend\n\t\tassert(Serial < 9007199254740991, \"[AI:Demand] Policy revision exhausted\")\n\t\tlocal ChangedGoal = not E or not SameGoal(E.Goal,Goal)\n\t\tif not E then\n\t\t\ttable.insert(Order,H); E={Handle=H,Slot=#Order}; Entries[H]=E\n\t\telse\n\t\t\tRetireRoute(E); Stats.Coalesced += 1\n\t\tend\n\t\tSerial += 1; Stats.Sets += 1\n\t\tE.Revision=string.format(\"%016x\",Serial); E.Sequence=Serial\n\t\tE.World=Record.World; E.Individual=Record.Individual; E.Ownership=Record.OwnershipEpoch\n\t\tlocal Body=if UseSummaryReads then Record else P:InspectEmbodiment(H)\n\t\tE.IntentEpoch=Body.Epoch; E.IntentRevision=Body.IntentRevision\n\t\tE.Goal=Goal; E.Priority=Priority; E.MaximumWaitSeconds=MaximumWaitSeconds; E.MaximumExpansions=MaximumExpansions\n\t\tE.Queued=P:GetDiagnostics().SimulationTime; E.QueuedWall=os.clock()\n\t\tE.Deadline=if MaximumWaitSeconds > 0 then E.Queued+MaximumWaitSeconds else nil\n\t\tE.ReadyWallSeconds=nil; E.ReadySimulationSeconds=nil; E.Phase=\"Queued\"; E.WaitReason=\"AdmissionBudget\"\n\t\tE.ReadyAtWallSeconds=nil; E.ReadyAtSimulationTime=nil; E.ReadyNative=nil\n\t\tif ChangedGoal then E.Blocked=nil; E.CapacityAt=nil; E.LastNativeStatus=nil end\n\t\treturn Module.Inspect(H)\n\tend\n\tfunction Module.Cancel(H, ExpectedRevision)\n\t\tlocal E = Current(H,ExpectedRevision); if not E then return \"StaleDemand\" end\n\t\tEnd(E,\"Cancelled\"); Stats.Cancelled += 1; return \"Ok\"\n\tend\n\tfunction Module.Release(H, ExpectedRevision)\n\t\tlocal E = Current(H,ExpectedRevision); if not E then return \"StaleDemand\" end\n\t\tRemove(E); return \"Ok\"\n\tend\n\tfunction Module.Close()\n\t\tif Closed then return end\n\t\tClosed=true\n\t\tfor _,H in Order do RetireRoute(Entries[H]) end\n\t\ttable.clear(Entries); table.clear(Order); Cursor=1\n\tend\n\tfunction Module.GetDiagnostics()\n\t\tlocal Result=table.clone(Stats)\n\t\tResult.Entries=#Order; Result.Planning=Planning; Result.Closed=Closed\n\t\treturn Result\n\tend\n\tfunction Module.Step(Delta, Limit)\n\t\tif Closed then return \"Stopped\" end\n\t\tassert(Finite(Delta) and Delta >= 0)\n\t\tlocal Clock=P:GetDiagnostics()\n\t\tif Clock.Stopped then Module.Close(); return \"Stopped\" end\n\t\tHeld=Delta == 0 or Clock.Paused\n\t\tif Held then return \"Paused\" end\n\t\tLimit=Limit or 64; assert(Integer(Limit,1,128))\n\t\tlocal Started=os.clock(); local Geometry=P:GetNavigationDiagnostics(); local Candidates={}\n\t\tfor _=1,math.min(Limit,#Order) do\n\t\t\tlocal H=Order[Cursor]; Cursor=Cursor % #Order+1\n\t\t\tlocal E=Entries[H]\n\t\t\tif Terminal(E.Phase) then continue end\n\t\t\tlocal Dependency, Failure, Route=Dependencies(E,Geometry)\n\t\t\tif Failure then End(E,Failure); continue end\n\t\t\tif E.Deadline and not E.ReadyWallSeconds and Clock.SimulationTime > E.Deadline then\n\t\t\t\tEnd(E,\"DeadlineExceeded\"); Stats.Expired += 1; continue\n\t\t\tend\n\t\t\tif E.Ticket then\n\t\t\t\tlocal R=Route or Follow.Inspect(H); E.LastNativeStatus=R.Status\n\t\t\t\t-- Another failed dependency can mask StaleIntent in native validation.\n\t\t\t\tlocal Completed=R.Status==\"Arrived\" or R.Status==\"PartialEnd\" or R.Status==\"Obstructed\"\n\t\t\t\tif not Completed and ((Dependency.Epoch==R.Epoch and Dependency.Intent~=R.IntentRevision) or\n\t\t\t\t\t(Dependency.Epoch~=R.Epoch and Dependency.IntentKind~=\"Stop\")) then\n\t\t\t\t\tEnd(E,\"Superseded\"); continue\n\t\t\t\tend\n\t\t\t\tif R.Status == \"Ready\" or R.Status == \"Partial\" or R.Status == \"Following\" then\n\t\t\t\t\tif E.Planning then Planning -= 1; E.Planning=false end\n\t\t\t\t\tif not E.ReadyWallSeconds then\n\t\t\t\t\t\tE.ReadyAtWallSeconds=os.clock(); E.ReadyAtSimulationTime=Clock.SimulationTime\n\t\t\t\t\t\tE.ReadyWallSeconds=E.ReadyAtWallSeconds-E.QueuedWall; E.ReadySimulationSeconds=Clock.SimulationTime-E.Queued\n\t\t\t\t\t\tE.ReadyNative={Ticket=R.Ticket,Generation=R.Generation,Epoch=R.Epoch,IntentRevision=R.IntentRevision,\n\t\t\t\t\t\t\tCharacterId=R.CharacterId,Status=R.Status,RouteStatus=R.RouteStatus,\n\t\t\t\t\t\t\tQueueSeconds=R.QueueSeconds,WorkerSeconds=R.WorkerSeconds,CompletionSeconds=R.CompletionSeconds}\n\t\t\t\t\t\tStats.MaximumWaitSimulationSeconds=math.max(Stats.MaximumWaitSimulationSeconds,E.ReadySimulationSeconds)\n\t\t\t\t\t\tStats.MaximumWaitWallSeconds=math.max(Stats.MaximumWaitWallSeconds,E.ReadyWallSeconds)\n\t\t\t\t\tend\n\t\t\t\t\tE.Phase=if PlanningOnly then \"Ready\" else \"Following\"; E.WaitReason=\"None\"\n\t\t\t\telseif R.Status == \"Pending\" or R.Status == \"Running\" then\n\t\t\t\t\tE.Phase=\"Planning\"; E.WaitReason=R.WaitReason or \"NativeService\"\n\t\t\t\telseif R.Status == \"Arrived\" or R.Status == \"PartialEnd\" or R.Status == \"Obstructed\" then\n\t\t\t\t\tEnd(E,R.Status)\n\t\t\t\telseif R.Status == \"StaleIntent\" then End(E,\"Superseded\")\n\t\t\t\telseif R.Status == \"StaleHandle\" or R.Status == \"StaleTicket\" or R.Status == \"OwnershipChanged\" or R.Status == \"Stopped\" then\n\t\t\t\t\tEnd(E,if R.Status == \"StaleTicket\" then \"Superseded\" else R.Status)\n\t\t\t\telse\n\t\t\t\t\tlocal ChangedBody=Dependency.Epoch~=R.Epoch\n\t\t\t\t\tRetireRoute(E); E.Blocked=if ChangedBody then nil else Dependencies(E,Geometry)\n\t\t\t\t\tlocal Current=Dependencies(E,Geometry)\n\t\t\t\t\tif Current then E.IntentEpoch=Current.Epoch; E.IntentRevision=Current.Intent end\n\t\t\t\t\tif E.Blocked and R.Status==\"GeometryChanged\" then E.Blocked.Geometry=R.Generation end\n\t\t\t\t\tif R.Status==\"StartChanged\" then E.Blocked=nil end\n\t\t\t\t\tE.Phase=\"Waiting\"; E.WaitReason=\"DependencyChange\"\n\t\t\t\tend\n\t\t\t\tcontinue\n\t\t\tend\n\t\t\tif (Dependency.Epoch==E.IntentEpoch and Dependency.Intent~=E.IntentRevision) or\n\t\t\t\t(Dependency.Epoch~=E.IntentEpoch and Dependency.IntentKind~=\"Stop\") then\n\t\t\t\tEnd(E,\"Superseded\"); continue\n\t\t\tend\n\t\t\tE.IntentEpoch=Dependency.Epoch; E.IntentRevision=Dependency.Intent\n\t\t\tif Geometry.GeometryStatus ~= \"Ready\" then E.Phase=\"Waiting\"; E.WaitReason=\"Geometry\"; continue end\n\t\t\tif Dependency.State ~= \"Embodied\" and not (AllowAbstract and Dependency.State == \"Abstract\") then\n\t\t\t\tE.Phase=\"Waiting\"; E.WaitReason=\"Embodiment\"; continue\n\t\t\tend\n\t\t\tif SameDependencies(E.Blocked,Dependency) then E.Phase=\"Waiting\"; E.WaitReason=\"DependencyChange\"; continue end\n\t\t\tif E.CapacityAt and Geometry.Requests >= E.CapacityAt then E.Phase=\"Waiting\"; E.WaitReason=\"NativeCapacity\"; continue end\n\t\t\tif E.Blocked then Stats.DependencyRetries += 1; E.Blocked=nil end\n\t\t\tE.Phase=\"Queued\"; E.WaitReason=if Planning >= MaximumPlanning then \"PlanningLimit\" else \"AdmissionBudget\"\n\t\t\ttable.insert(Candidates,E)\n\t\tend\n\t\tlocal function Earlier(A,B)\n\t\t\tif A.Priority ~= B.Priority then return A.Priority > B.Priority end\n\t\t\tif A.Deadline ~= B.Deadline then return (A.Deadline or math.huge) < (B.Deadline or math.huge) end\n\t\t\treturn A.Sequence < B.Sequence\n\t\tend\n\t\tfor _=1,MaximumSubmissions do\n\t\t\tif Planning >= MaximumPlanning or #Candidates == 0 then break end\n\t\t\tlocal Best=1; local Fair=AdmissionSerial % 4 == 3\n\t\t\tfor Index=2,#Candidates do\n\t\t\t\tif (Fair and Candidates[Index].Sequence < Candidates[Best].Sequence) or\n\t\t\t\t\t(not Fair and Earlier(Candidates[Index],Candidates[Best])) then Best=Index end\n\t\t\tend\n\t\t\tlocal E=table.remove(Candidates,Best)\n\t\t\tif Geometry.Requests >= 128 then E.Phase=\"Waiting\"; E.WaitReason=\"NativeCapacity\"; E.CapacityAt=Geometry.Requests; continue end\n\t\t\tStats.NativeAttempts += 1\n\t\t\tlocal R=Follow.Request(E.Handle,E.Goal,E.MaximumExpansions)\n\t\t\tE.LastNativeStatus=R.Status\n\t\t\tif R.Status == \"Pending\" then\n\t\t\t\tE.Ticket=R.Ticket; E.Planning=true; E.Phase=\"Planning\"; E.WaitReason=R.WaitReason or \"AdmissionBudget\"\n\t\t\t\tPlanning += 1; Geometry.Requests += 1; AdmissionSerial += 1; Stats.Submitted += 1\n\t\t\t\tStats[\"Priority\"..E.Priority] += 1\n\t\t\t\tif Fair then Stats.FairAdmissions += 1 end\n\t\t\t\tStats.MaximumPlanning=math.max(Stats.MaximumPlanning,Planning)\n\t\t\telseif R.Status == \"Capacity\" then\n\t\t\t\tE.CapacityAt=Geometry.Requests; E.Phase=\"Waiting\"; E.WaitReason=\"NativeCapacity\"\n\t\t\telseif R.Status == \"StaleHandle\" then End(E,\"StaleHandle\")\n\t\t\telse\n\t\t\t\tE.Blocked=Dependencies(E,Geometry)\n\t\t\t\tif E.Blocked then E.IntentEpoch=E.Blocked.Epoch; E.IntentRevision=E.Blocked.Intent end\n\t\t\t\tE.Phase=\"Waiting\"; E.WaitReason=\"DependencyChange\"\n\t\t\tend\n\t\tend\n\t\tif not PlanningOnly then Follow.Step(Delta,Limit) end\n\t\tStats.LastStepMicroseconds=(os.clock()-Started)*1e6\n\t\tStats.MaximumStepMicroseconds=math.max(Stats.MaximumStepMicroseconds,Stats.LastStepMicroseconds)\n\t\treturn \"Ok\"\n\tend\n\treturn Module\nend\n"
+                }
+              },
+              "Attributes": {},
+              "Extensions": [],
+              "CustomProperties": [],
+              "Tags": [],
+              "Children": [],
+              "NodeId": 22
+            }
+          ],
+          "NodeId": 16
+        }
+      ],
+      "NodeId": 15
+    }
+  ],
+  "Version": 5,
+  "NodeId": 1
+}

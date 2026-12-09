@@ -7,6 +7,7 @@
 
 #include "gargantuan/render/RenderProjection.hpp"
 #include "render/sdl/SDLDirectionalCascadePlan.hpp"
+#include "render/sdl/SDLDirectionalShadowCache.hpp"
 #include "render/sdl/SDLShadowCasterCoverage.hpp"
 #include "render/sdl/SDLShadowPoseLedger.hpp"
 #include "render/sdl/SDLShadowResources.hpp"
@@ -96,7 +97,8 @@ namespace gargantuan {
 					std::ranges::any_of(Publication.Removes,
 						[&](const auto &Remove) { return WasRelevant(Remove.Object); }) ||
 					std::ranges::any_of(Publication.Updates, [&](const auto &Update) {
-						return WasRelevant(Update.Object) || Relevant(Update);
+						return SDLShadowObjectChanged(Find(Update.Object), Update) &&
+							(WasRelevant(Update.Object) || Relevant(Update));
 					}) ||
 					std::ranges::any_of(Publication.MeshRemoves,
 						[&](const auto &Remove) { return Slot.Meshes.contains(Remove.Mesh); }) ||

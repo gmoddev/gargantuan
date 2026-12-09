@@ -7,6 +7,7 @@
 #include "gargantuan/services/generated/AssetService.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -40,6 +41,25 @@ namespace gargantuan {
 			const AssetCancellationToken &Cancellation = {}
 		);
 		[[nodiscard]] AssetOperationResult DeleteProjectAsset(std::string_view Reference);
+		// Trusted native import/package operation, not renderer-time compression.
+		// Existing workers cook immutable snapshots outside Mutex; this call waits
+		// for the bounded batch and revalidates current source/roles on admission.
+		[[nodiscard]] AssetTexturePreparationResult PrepareProjectTextures(
+			const AssetTexturePreparationOptions &Options = {}, const AssetCancellationToken &Cancellation = {});
+		// Authoritative caller thread only, before starting workers. Includes
+		// stored templates beneath Root, excludes overridden primitive materials.
+		[[nodiscard]] std::vector<AssetId> CaptureTexturePreparationMaterials(Instance &Root) const;
+		[[nodiscard]] AssetTexturePreparationStats ReadTexturePreparationStats() const;
+		[[nodiscard]] AssetMeshPreparationResult PrepareProjectMeshes(const AssetMeshPreparationOptions &Options={},
+			const AssetCancellationToken &Cancellation={});
+		[[nodiscard]] std::vector<AssetId> CaptureMeshPreparationRoots(Instance &Root) const;
+		[[nodiscard]] AssetMeshPreparationStats ReadMeshPreparationStats() const;
+		[[nodiscard]] std::uint64_t ReadGeometryPreparationRevision() const;
+		[[nodiscard]] AssetGeometryPreparationSnapshot CapturePreparedMeshGeometry() const;
+		// Synchronous accounting only. The visitor must not re-enter this owner;
+		// no callback or backing identity is retained by AssetService.
+		void VisitPreparedTextureBackings(const std::function<void(const void *, std::size_t,
+			std::size_t, std::string_view)> &Visitor) const;
 
 		[[nodiscard]] std::optional<AssetRecord> GetAsset(std::string_view Reference) const;
 		[[nodiscard]] std::vector<AssetRecord> GetCatalog(bool IncludeBuiltIns = true) const;

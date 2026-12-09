@@ -86,6 +86,9 @@ namespace gargantuan::terrain {
     SurfaceStatus BuildVisualTransitionFace(const VisualTileSurface&Fine,unsigned Face,const VisualTileSurface&Coarse,
         const SurfaceLimits&Limits,SurfaceMesh&Output,std::stop_token Stop,std::size_t MaximumWorkBytes){
         if(Face>=6||!Fine.Key.IsValid()||!Coarse.Key.IsValid()||Coarse.Key.Level!=Fine.Key.Level+1||!Fine.Faces||!Coarse.Faces)return SurfaceStatus::InvalidInput;
+        // MC33 face samples/edge identities are a VolumeV1-only contract.
+        // A typed exterior surface must use its own explicit mixed-boundary seam.
+        for(const auto*M:{Fine.Mesh.get(),Coarse.Mesh.get()})if(M&&M->MaterialMode!=TerrainMaterialFieldMode::VolumeV1)return SurfaceStatus::InvalidInput;
         for(const auto*M:{Fine.Mesh.get(),Coarse.Mesh.get()})if(M){
             if(M->Vertices.size()>Limits.MaxVertices||M->Indices.size()>Limits.MaxIndices||M->Indices.size()%3||std::ranges::any_of(M->Indices,[&](auto I){return I>=M->Vertices.size();})||
                 std::ranges::any_of(M->Vertices,[](const auto&V){return !std::isfinite(glm::length(Point(V.Position)));}))return SurfaceStatus::InvalidInput;
@@ -118,9 +121,7 @@ namespace gargantuan::terrain {
                     Input.Samples[I]=Fine.Faces->Faces[Face].Samples[X+33*Y];Input.Normals[I]=Fine.Faces->Faces[Face].Normals[X+33*Y];}
                 // A disappearing fine component must trigger more detail, not
                 // silently cap a cave at the LOD boundary.
-                const bool Corner=Input.Samples[0].Density<0;
-                if((Input.Samples[2].Density<0)==Corner&&(Input.Samples[6].Density<0)==Corner&&(Input.Samples[8].Density<0)==Corner&&
-                    std::ranges::any_of(Input.Samples,[&](Sample S){return (S.Density<0)!=Corner;}))return SurfaceStatus::Degenerate;
+                if(HasDisappearingVisualTransitionComponent([&](unsigned I){return Input.Samples[I].Density<0;}))return SurfaceStatus::Degenerate;
                 for(unsigned Y=0;Y<3;++Y)for(unsigned X=0;X<2;++X)Input.FineCrossings[Y*2+X]=FindEdge(FineEdges,Points[Y*3+X],Points[Y*3+X+1]);
                 for(unsigned X=0;X<3;++X)for(unsigned Y=0;Y<2;++Y)Input.FineCrossings[6+X*2+Y]=FindEdge(FineEdges,Points[Y*3+X],Points[(Y+1)*3+X]);
                 constexpr std::array<std::array<unsigned,2>,4> Edges{{{0,2},{0,6},{2,8},{6,8}}};

@@ -1,0 +1,50 @@
+[
+  {
+    "MaximumWorkers": 1,
+    "WorkerCount": 1,
+    "JobsPerFrame": 4,
+    "Step": {
+      "MeanMs": 14.287786666666669,
+      "P50Ms": 14.0923,
+      "P95Ms": 15.3843,
+      "P99Ms": 15.51,
+      "MaximumMs": 15.51
+    }
+  },
+  {
+    "MaximumWorkers": 2,
+    "WorkerCount": 2,
+    "JobsPerFrame": 4,
+    "Step": {
+      "MeanMs": 7.285916666666666,
+      "P50Ms": 7.2661,
+      "P95Ms": 7.5584,
+      "P99Ms": 7.5791,
+      "MaximumMs": 7.5791
+    }
+  },
+  {
+    "MaximumWorkers": 4,
+    "WorkerCount": 4,
+    "JobsPerFrame": 4,
+    "Step": {
+      "MeanMs": 3.7858633333333334,
+      "P50Ms": 3.768,
+      "P95Ms": 4.0721,
+      "P99Ms": 4.0847,
+      "MaximumMs": 4.0847
+    }
+  },
+  {
+    "MaximumWorkers": 8,
+    "WorkerCount": 8,
+    "JobsPerFrame": 4,
+    "Step": {
+      "MeanMs": 3.822746666666667,
+      "P50Ms": 3.7843,
+      "P95Ms": 4.1556,
+      "P99Ms": 4.2504,
+      "MaximumMs": 4.2504
+    }
+  }
+]

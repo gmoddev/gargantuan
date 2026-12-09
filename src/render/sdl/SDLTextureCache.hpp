@@ -1,7 +1,9 @@
 #pragma once
 
 #include "gargantuan/render/RenderPublication.hpp"
+#include "gargantuan/render/RenderResourceInventory.hpp"
 #include "render/sdl/SDLMaterialMips.hpp"
+#include "render/sdl/SDLAlphaCoverageMips.hpp"
 #include "render/sdl/SDLVisualUploadBudget.hpp"
 
 #include <SDL3/SDL_gpu.h>
@@ -18,7 +20,10 @@ namespace gargantuan {
 		SDL_GPUTexture *Texture = nullptr;
 		bool NativeSrgb = false;
 		bool HasMipmaps = false;
+		std::optional<RenderPreparedTextureStorage> PreparedStorage;
+		std::uint64_t PreparedBytes = 0;
 	};
+	using SDLPreparedTextureReadyAccounting = RenderPreparedTextureInventory;
 	struct SDLTerrainBlendBinding {
 		std::array<SDL_GPUTexture *, 5> Textures{};
 		std::array<RenderSamplerState, 5> Samplers{};
@@ -41,13 +46,55 @@ namespace gargantuan {
 		[[nodiscard]] SDL_GPUTexture *Find(RenderTextureIdentity Texture) const;
 		[[nodiscard]] RenderTextureFormat GetFormat(RenderTextureIdentity Texture) const;
 		[[nodiscard]] SDLMaterialTextureBinding FindMaterialTexture(RenderTextureIdentity Texture, bool Srgb);
+		[[nodiscard]] SDLMaterialTextureBinding FindMaskedMaterialTexture(RenderTextureIdentity Texture, bool Srgb,
+			float AlphaCutoff, float FinalConstantAlpha, const RenderSamplerState &Sampler, bool ConstantVertexAlphaSupported);
+		// Once per actual view draw, before applying its publication. Resource-only
+		// ApplyPublication calls must not age visible mask demands/preparations.
+		void BeginMaskDraw() { ++MaskDrawEpoch; }
+		[[nodiscard]] std::uint64_t GetMaskViewGeneration() const { return MaskViewGeneration; }
+		// Native sampling representation, independently of canonical source revision.
+		[[nodiscard]] std::uint64_t GetMaterialViewGeneration() const { return MaterialViewGeneration; }
 		[[nodiscard]] SDL_GPUTexture *GetWhiteTexture();
 		[[nodiscard]] std::optional<SDLTerrainBlendBinding> FindTerrainBlendPalette(
 			const std::shared_ptr<const RenderTerrainBlendPalette> &Palette);
 		[[nodiscard]] std::uint64_t GetResidencyGeneration() const { return ResidencyGeneration; }
 		[[nodiscard]] std::uint64_t GetMaterialViewBytes() const { return MaterialViewBytes; }
-		[[nodiscard]] std::uint64_t GetMaterialSourceBytes() const { return MaterialSourceBytes + TerrainPaletteSourceBytes; }
+		[[nodiscard]] std::uint64_t GetMaterialSourceBytes() const { return MaterialSourceBytes + TerrainPaletteSourceBytes + PreparedSourceHoldBytes; }
 		[[nodiscard]] std::uint64_t GetMaterialPreparationBytes() const { return MaterialPreparationBytes; }
+		[[nodiscard]] std::uint64_t GetPreparedSourceHoldBytes() const { return PreparedSourceHoldBytes; }
+		[[nodiscard]] SDLPreparedTextureReadyAccounting GetReadyPreparedAccounting() const {
+			SDLPreparedTextureReadyAccounting Result;
+			const auto Count=[&](const auto &Value) {
+				if (Value.Texture) { ++Result.BaseTextureCount;
+					Result.BaseTextureLogicalBytes+=std::uint64_t(Value.Width)*Value.Height*GetRenderTexturePixelBytes(Value.Format); }
+				for (const auto &View:Value.Views) {
+					if (View.Preparing && View.Preparing->Texture) { ++Result.PreparingTextureCount;
+						Result.PreparingTextureLogicalBytes+=View.Preparing->UploadLayout.Bytes; }
+					if (!View.Texture || !View.ReadyPublishedStorage) continue;
+					const auto Index=static_cast<std::size_t>(*View.ReadyPublishedStorage);
+					++Result.ReadyCounts[Index];Result.ReadyBytes[Index]+=View.ReadyPreparedBytes;
+					if (View.ReadyRevision==Value.Revision) {
+						++Result.CurrentReadyCounts[Index];Result.CurrentReadyBytes[Index]+=View.ReadyPreparedBytes;
+					}
+				}
+			};
+			for (const auto &[Identity,Value]:Textures) { (void)Identity;Count(Value); }
+			Count(White);
+			Result.PreparedSourceHoldLogicalBytes=PreparedSourceHoldBytes;
+			Result.MaterialViewLedgerLogicalBytes=MaterialViewBytes;
+			Result.BaseUploadStagingCapacityBytes=BaseUploadStagingBytes;
+			Result.MaterialUploadRetainedCapacityBytes=MaterialUploadCapacity;
+			return Result;
+		}
+		void VisitPreparedBackings(const std::function<void(const void*,std::uint64_t,std::uint64_t,const char*)> &Visitor) const {
+			for (const auto &[Identity,Value]:Textures) {
+				(void)Identity;
+				for (const auto &View:Value.Views) if (View.Preparing && View.Preparing->PublishedBytes) {
+					const auto &Bytes=View.Preparing->PublishedBytes;
+					Visitor(Bytes.get(),Bytes->size(),Bytes->capacity(),"BackendPreparedTextureHold");
+				}
+			}
+		}
 		[[nodiscard]] std::uint64_t GetTerrainBlendReadyCount() const {
 			return std::ranges::count_if(TerrainPalettes, [](const auto &View) { return View.Ready.Textures[0] != nullptr; });
 		}
@@ -104,10 +151,14 @@ namespace gargantuan {
 			SDL_GPUTexture *Texture = nullptr;
 			std::unique_ptr<std::uint8_t[]> Pixels;
 			SDLMaterialMipLayout Layout;
+			SDLMaterialMipLayout UploadLayout;
 			std::uint64_t Revision = 0;
 			std::uint32_t PreparedPixels = 0;
 			std::uint32_t UploadLevel = 0;
 			std::uint32_t UploadPixel = 0;
+			SDLAlphaCoveragePreparation Coverage;
+			std::shared_ptr<const std::vector<std::uint8_t>> PublishedBytes;
+			RenderPreparedTextureStorage PublishedStorage = RenderPreparedTextureStorage::Rgba8Unorm;
 		};
 		struct MaterialView {
 			SDL_GPUTexture *Texture = nullptr;
@@ -115,7 +166,16 @@ namespace gargantuan {
 			std::uint32_t Bytes = 0;
 			std::uint32_t Levels = 0;
 			std::uint64_t LastUsedEpoch = 0;
+			std::uint64_t LastMaskDrawEpoch = 0;
+			std::uint64_t ReadyRevision = 0;
+			std::optional<RenderPreparedTextureStorage> ReadyPublishedStorage;
+			std::uint64_t ReadyPreparedBytes = 0;
+			std::optional<SDLAlphaCoverageKey> Coverage;
 			std::unique_ptr<MaterialPreparation> Preparing;
+		};
+		struct MaskDemand {
+			std::optional<SDLAlphaCoverageKey> Key;
+			std::uint64_t DrawEpoch = 0;
 		};
 
 		struct Entry {
@@ -128,8 +188,12 @@ namespace gargantuan {
 			std::shared_ptr<const std::vector<std::uint8_t>> Source;
 			std::weak_ptr<const std::vector<std::uint8_t>> SourceBacking;
 			std::uint64_t SourceBackingRevision = 0;
+			std::weak_ptr<const RenderPreparedTextureViews> PreparedBacking;
 			std::unique_ptr<std::vector<std::uint8_t>> PatchedSource;
-			std::array<MaterialView, 2> Views;
+			// Ordinary linear/sRGB derivatives retain their original slots. Mask
+			// variants have a distinct purpose and a hard four-per-source cap.
+			std::array<MaterialView, 6> Views;
+			std::array<MaskDemand, 4> MaskDemands;
 			std::uint8_t RequestedViews = 0;
 			std::uint8_t PendingViews = 0;
 			std::uint8_t DeferredViews = 0;
@@ -143,6 +207,9 @@ namespace gargantuan {
 		Entry CreateEntry(std::uint32_t Width, std::uint32_t Height, std::uint64_t Revision,
 			RenderTextureFormat Format = RenderTextureFormat::Rgba8Unorm);
 		void DestroyView(MaterialView &View);
+		void BumpMaterialViewGeneration() noexcept {
+			if (MaterialViewGeneration != ~std::uint64_t{0}) ++MaterialViewGeneration;
+		}
 		void DropRetainedSource(Entry &Value);
 		void ForgetSource(Entry &Value);
 		void RetainSource(Entry &Value, const std::shared_ptr<const std::vector<std::uint8_t>> &Pixels,
@@ -152,11 +219,13 @@ namespace gargantuan {
 		void UpdateSource(Entry &Value, const RenderTextureUpdate &Update);
 		void QueueMaterialViews(Entry &Value, std::uint8_t Requested);
 		void QueueMaterial(const RenderMaterialState &Material);
+		void QueueMaskedDemands();
 		void QueueDeferredMaterialViews();
 		bool EvictMaterialViews(std::uint32_t RequiredBytes, Entry &Except);
 		[[nodiscard]] SDL_GPUTransferBuffer *GetMaterialTransfer(std::uint32_t Bytes, bool Reuse);
 		void UploadMaterialView(Entry &Value, unsigned Index, SDL_GPUCopyPass *CopyPass, bool &UsedReusableTransfer);
 		void PrepareMaterialView(Entry &Value, unsigned Index, SDL_GPUCopyPass *CopyPass, SDLVisualUploadBudget &Budget);
+		bool PreparePublishedMaterialView(Entry &Value,unsigned Index,SDL_GPUCopyPass *CopyPass,SDLVisualUploadBudget &Budget);
 		void CancelPreparation(MaterialView &View);
 		void PrepareTerrainPalettes(SDL_GPUCopyPass *CopyPass, SDLVisualUploadBudget &Budget);
 		void FinishTerrainPalettes(bool Failed);
@@ -164,6 +233,7 @@ namespace gargantuan {
 		void DestroyTerrainPalette(TerrainPaletteView &View);
 		[[nodiscard]] bool EvictStaleTerrainPalette();
 		void DestroyEntry(Entry &Value);
+		[[nodiscard]] bool CanReuseFullResyncTextures(const RenderPublication &Publication) const;
 		void DestroyResident();
 		void TrimBaseUploadStaging();
 		void Upload(
@@ -181,6 +251,8 @@ namespace gargantuan {
 		SDLRendererMetrics *Metrics = nullptr;
 		std::unordered_map<RenderTextureIdentity, Entry, RenderTextureIdentityHash> Textures;
 		std::uint64_t ResidencyGeneration = 0;
+		std::uint64_t MaskViewGeneration = 0;
+		std::uint64_t MaterialViewGeneration = 0;
 		std::uint64_t MaterialViewBytes = 0;
 		std::uint64_t MaterialSourceBytes = 0;
 		std::uint64_t MaterialSourceEvictions = 0;
@@ -191,7 +263,9 @@ namespace gargantuan {
 		std::uint64_t MaterialViewBudget = 128ull * 1024 * 1024;
 		std::uint64_t MaterialSourceBudget = 128ull * 1024 * 1024;
 		std::uint64_t MaterialEpoch = 0;
+		std::uint64_t MaskDrawEpoch = 0;
 		std::uint64_t MaterialPreparationBytes = 0;
+		std::uint64_t PreparedSourceHoldBytes = 0;
 		std::uint64_t TerrainPaletteSourceBytes = 0;
 		std::vector<TerrainPaletteView> TerrainPalettes;
 		bool BoundedPreparation = false;

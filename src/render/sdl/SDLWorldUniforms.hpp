@@ -37,12 +37,16 @@ namespace gargantuan {
 		std::array<glm::mat4, MaximumShadowedSpotlights> SpotShadowMatrices;
 		std::array<glm::vec4, MaximumShadowedSpotlights> SpotShadowOrigins;
 		glm::vec4 ProbeLighting;
+		glm::vec4 ScreenVisibility;
+		glm::vec4 AtmosphereParameters;
+		glm::vec4 HeightFogParameters;
 	};
 	static_assert(offsetof(SDLWorldUniforms, ShadowControls) == 320);
 	static_assert(offsetof(SDLWorldUniforms, CascadeShadowMatrices) == 336);
 	static_assert(offsetof(SDLWorldUniforms, SpotShadowControls) == 784);
 	static_assert(offsetof(SDLWorldUniforms, ProbeLighting) == 1440);
-	static_assert(sizeof(SDLWorldUniforms) == 1456);
+	static_assert(offsetof(SDLWorldUniforms, ScreenVisibility) == 1456);
+	static_assert(sizeof(SDLWorldUniforms) == 1504);
 
 	inline const glm::mat4 SDLShadowBiasMatrix{
 		0.5f, 0.0f, 0.0f, 0.0f,

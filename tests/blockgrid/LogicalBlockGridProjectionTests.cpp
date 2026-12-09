@@ -33,5 +33,18 @@ int main()try{
     Retire.LogicalBlockGridCoverage=RenderLogicalBlockGridCoverage{};
     (void)Projection.Apply(Retire);Require(Projection.GetBlockGridDraws().empty()&&Projection.GetMeshCount()==0,"logical retirement leaked binding or descriptor");
     Require(Projection.GetLogicalBlockGridCoverage().Required==0,"logical retirement leaked coverage observations");
+    auto Boundary=std::make_shared<RenderTerrainDraws>();Boundary->reserve(MaximumRenderLogicalBlockGridInstances);
+    for(std::size_t I=0;I<MaximumRenderLogicalBlockGridInstances;++I){auto Draw=A;Draw.LogicalInstance=I+1;Boundary->push_back(Draw);}
+    RenderPublication Large;Large.Id=3;Large.FullResync=true;Large.Frame=P.Frame;Large.MeshCreates=P.MeshCreates;Large.BlockGridDraws=Boundary;
+    (void)Projection.Apply(Large);
+    Require(Projection.GetBlockGridDraws().size()==131072&&Projection.GetBlockGridDraws().back().LogicalInstance==131072,
+        "bounded logical projection ceiling truncated32-bit instance addresses");
+    auto Excess=std::make_shared<RenderTerrainDraws>(*Boundary);auto Extra=A;Extra.LogicalInstance=131073;Excess->push_back(Extra);
+    RenderPublication TooLarge;TooLarge.Id=4;TooLarge.BaseId=3;TooLarge.Frame=P.Frame;TooLarge.BlockGridDraws=Excess;
+    bool Denied=false;try{(void)Projection.Apply(TooLarge);}catch(const std::exception&){Denied=true;}
+    Require(Denied&&Projection.GetLastPublicationId()==3&&Projection.GetBlockGridDraws().size()==131072,
+        "logical ceiling plus one mutated accepted projection");
+    Require(MaximumRenderBlockGridPages==4096&&MaximumRenderTerrainChunks==4096&&MaximumRenderLogicalBlockGridTileParts==65536,
+        "aggregate logical calibration changed ordinary/per-tile or current Terrain display limits");
     std::cout<<"[BlockGrid:LogicalProjection] shared descriptors, identity denial and retirement passed\n";return 0;
 }catch(const std::exception &E){std::cerr<<"[BlockGrid:LogicalProjection] "<<E.what()<<'\n';return 1;}

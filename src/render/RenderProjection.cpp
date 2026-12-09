@@ -4,6 +4,8 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 #include "gargantuan/render/RenderProjection.hpp"
+#include "render/CameraContribution.hpp"
+#include "gargantuan/render/RenderEffectsValidation.hpp"
 #include "gargantuan/environment/ReflectionProbeSemantics.hpp"
 #include "render/RenderTerrainBlendValidation.hpp"
 
@@ -24,23 +26,44 @@ namespace gargantuan {
 
 		template<class Identity, class Hash>
 		class ResourceOperations {
+			// One index per existing operation node; no second table or retained
+			// cache. Index is only used for an exact Create/Update operation match.
+			struct RecordedOperation {
+				ResourceOperation Operation;
+				std::size_t Index;
+			};
+			using PreviousValue = std::pair<const Identity, ResourceOperation>;
+			using IndexedValue = std::pair<const Identity, RecordedOperation>;
+			// Bounded additional transient value storage, with unchanged node count,
+			// bucket reservation and alignment. Both mesh and texture tables obey it.
+			static_assert(sizeof(IndexedValue) - sizeof(PreviousValue) <= sizeof(std::size_t));
+			static_assert(alignof(IndexedValue) == alignof(PreviousValue));
+
 		  public:
 			explicit ResourceOperations(std::size_t Count) {
 				if (Count) Operations.emplace().reserve(Count);
 			}
 
-			bool Record(Identity Id, ResourceOperation Operation) {
-				return Operations->emplace(Id, Operation).second;
+			bool Record(Identity Id, ResourceOperation Operation, std::size_t Index = 0) {
+				return Operations->emplace(Id, RecordedOperation{Operation, Index}).second;
 			}
 
 			[[nodiscard]] ResourceOperation Get(Identity Id) const {
 				if (!Operations) return ResourceOperation::None;
 				const auto Found = Operations->find(Id);
-				return Found == Operations->end() ? ResourceOperation::None : Found->second;
+				return Found == Operations->end() ? ResourceOperation::None : Found->second.Operation;
+			}
+
+			[[nodiscard]] std::optional<std::size_t> GetIndex(Identity Id, ResourceOperation Operation) const {
+				if (!Operations) return std::nullopt;
+				const auto Found = Operations->find(Id);
+				if (Found == Operations->end() || Found->second.Operation != Operation)
+					return std::nullopt;
+				return Found->second.Index;
 			}
 
 		  private:
-			std::optional<std::unordered_map<Identity, ResourceOperation, Hash>> Operations;
+			std::optional<std::unordered_map<Identity, RecordedOperation, Hash>> Operations;
 		};
 
 		bool IsFinite(const glm::vec2 &Value) { return std::isfinite(Value.x) && std::isfinite(Value.y); }
@@ -112,12 +135,15 @@ namespace gargantuan {
 				if (!Variant.Mesh.IsValid() || !Variant.TopologyRevision || !Variant.VertexRevision ||
 					!AreValid(Variant.Primitives) || !std::isfinite(Variant.EnterDistance) || !std::isfinite(Variant.ExitDistance) ||
 					Variant.ExitDistance<=PreviousExit || Variant.EnterDistance<=PreviousEnter ||
-					Variant.EnterDistance<=Variant.ExitDistance) return false;
+					Variant.EnterDistance<=Variant.ExitDistance || !std::isfinite(Variant.EstimatedLocalError) ||
+					Variant.EstimatedLocalError<0 || bool(Variant.FineTopologyRevision)!=bool(Variant.FineVertexRevision) ||
+					(Variant.UsesProjectedError && !Variant.FineTopologyRevision)) return false;
 				PreviousEnter=Variant.EnterDistance; PreviousExit=Variant.ExitDistance;
 			}
 			return true;
 		}
 		bool IsValid(const RenderEnvironmentState &Environment) {
+			if (!AreValidRenderEffects(Environment.PostProcessing, Environment.Atmosphere, Environment.Occlusion)) return false;
 			if (!IsUnitColor(Environment.AmbientColor) || !IsFinite(Environment.SunDirection) ||
 				!IsUnitColor(Environment.SunColor) || !std::isfinite(Environment.SunIntensity) ||
 				Environment.SunIntensity < 0.0f || Environment.SunIntensity > 8.0f ||
@@ -227,6 +253,31 @@ namespace gargantuan {
 		}
 	}
 
+	RenderProjection::RenderProjection(const RenderProjection &Other)
+		: Entries(Other.Entries), Terrain(Other.Terrain), GridPages(Other.GridPages), LogicalCoverage(Other.LogicalCoverage),
+		  VisualAttachmentsComplete(Other.VisualAttachmentsComplete), Meshes(Other.Meshes), Textures(Other.Textures),
+		  AnimationPoses(Other.AnimationPoses), LastPublicationId(Other.LastPublicationId), Frame(Other.Frame),
+		  Ui(Other.Ui), UiPublicationId(Other.UiPublicationId), Viewports(Other.Viewports) {
+		// Pointer-bearing traversal/index preparation is owned by this projection,
+		// not by the source of an immutable displayed-frame/picking witness.
+	}
+	RenderProjection &RenderProjection::operator=(const RenderProjection &Other) {
+		if (this!=&Other) { RenderProjection Copy(Other); *this=std::move(Copy); }
+		return *this;
+	}
+	RenderProjection::RenderProjection(RenderProjection &&Other) noexcept { *this=std::move(Other); }
+	RenderProjection &RenderProjection::operator=(RenderProjection &&Other) noexcept {
+		if (this==&Other) return *this;
+		Clear();
+		Entries=std::move(Other.Entries); Terrain=std::move(Other.Terrain); GridPages=std::move(Other.GridPages);
+		LogicalCoverage=Other.LogicalCoverage; VisualAttachmentsComplete=Other.VisualAttachmentsComplete;
+		Meshes=std::move(Other.Meshes); Textures=std::move(Other.Textures); AnimationPoses=std::move(Other.AnimationPoses);
+		LastPublicationId=Other.LastPublicationId; Frame=std::move(Other.Frame); Ui=std::move(Other.Ui);
+		UiPublicationId=Other.UiPublicationId; Viewports=std::move(Other.Viewports);
+		Other.Clear();
+		return *this;
+	}
+
 	RenderProjectionChanges RenderProjection::Apply(const RenderPublication &Publication) {
 		const auto ValidationStart = std::chrono::steady_clock::now();
 		if (Publication.Id == InvalidRenderPublicationId)
@@ -242,6 +293,10 @@ namespace gargantuan {
 			throw std::invalid_argument("A full RenderPublication may contain only complete create state");
 		if (!IsValid(Publication.Frame))
 			throw std::invalid_argument("Render publication frame state is invalid");
+		if(Publication.Frame.TerrainPublicationAvailable&&
+			(Publication.Frame.TerrainRequestedDraws>MaximumRenderTerrainChunks||Publication.Frame.TerrainChosenDraws>MaximumRenderTerrainChunks||
+				(Publication.Frame.TerrainPublicationComplete&&Publication.Frame.TerrainRequestedDraws!=Publication.Frame.TerrainChosenDraws)))
+			throw std::invalid_argument("Render publication Terrain intent counters are invalid");
 		if(Publication.LogicalBlockGridCoverage&&!IsValid(*Publication.LogicalBlockGridCoverage))throw std::invalid_argument("[Render:LogicalCoverage] Invalid copied coverage counters");
 		const auto &LocalLights = Publication.Frame.Environment.LocalLights;
 		if (LocalLights && (Publication.FullResync || LocalLights != Frame.Environment.LocalLights) &&
@@ -260,7 +315,7 @@ namespace gargantuan {
 		}
 		for (const auto &Create : Publication.Creates) {
 			if (Create.LogicalInstance || !IsValid(Create.Item) || !IsValid(Create.Material) || !AreValid(Create.Primitives) || !AreValidGeometryVariants(Create.GeometryVariants) ||
-				(Create.Mesh && !Create.Mesh->IsValid()))
+				(Create.Mesh && (!Create.Mesh->IsValid() || IsPreparedMeshDomain(Create.Mesh->Domain))))
 				throw std::invalid_argument("Render publication contains an invalid object creation");
 			TouchedObjectScratch.push_back(Create.Item.Object);
 		}
@@ -274,7 +329,7 @@ namespace gargantuan {
 				static_cast<std::uint32_t>(RenderUpdateDomain::Environment) |
 				static_cast<std::uint32_t>(RenderUpdateDomain::AnimationPose);
 			if (!Update.Object.IsValid() || Update.Item.Object != Update.Object || !IsValid(Update.Item) ||
-				!IsValid(Update.Material) || !AreValid(Update.Primitives) || !AreValidGeometryVariants(Update.GeometryVariants) || (Update.Mesh && !Update.Mesh->IsValid()) ||
+				!IsValid(Update.Material) || !AreValid(Update.Primitives) || !AreValidGeometryVariants(Update.GeometryVariants) || (Update.Mesh && (!Update.Mesh->IsValid() || IsPreparedMeshDomain(Update.Mesh->Domain))) ||
 				Update.Domains == RenderUpdateDomain::None ||
 				(static_cast<std::uint32_t>(Update.Domains) & ~ValidUpdateDomains) != 0)
 				throw std::invalid_argument("Render publication contains an invalid object update");
@@ -289,11 +344,12 @@ namespace gargantuan {
 		for (const auto &Remove : Publication.MeshRemoves)
 			if (!Remove.Mesh.IsValid() || !MeshChanges.Record(Remove.Mesh, ResourceOperation::Remove))
 				throw std::invalid_argument("Render publication contains an invalid or duplicate mesh operation");
-		for (const auto &Create : Publication.MeshCreates) {
+		for (std::size_t Index = 0; Index < Publication.MeshCreates.size(); ++Index) {
+			const auto &Create = Publication.MeshCreates[Index];
 			if (!Create.Mesh.IsValid() || Create.TopologyRevision == 0 || Create.VertexRevision == 0 ||
 				!Create.Vertices || !Create.HasIndexData() || Create.Vertices->empty() || !Create.GetIndexCount() ||
 				Create.GetIndexCount() % 3 ||
-				!IsValid(Create.Bounds) || !MeshChanges.Record(Create.Mesh, ResourceOperation::Create))
+				!IsValid(Create.Bounds) || !MeshChanges.Record(Create.Mesh, ResourceOperation::Create, Index))
 				throw std::invalid_argument("Render publication mesh creation is invalid");
 			for (const auto &Vertex : *Create.Vertices) if (!IsValid(Vertex))
 				throw std::invalid_argument("Render publication rejects non-finite mesh vertices");
@@ -302,6 +358,7 @@ namespace gargantuan {
 			if (!IsTerrainBlendValid(Create, [](const auto &Material) { return IsValid(Material); }))
 				throw std::invalid_argument("[Render:TerrainBlend] Invalid typed immutable mesh payload");
 			if (Create.SkinInfluences) {
+				if (IsPreparedMeshDomain(Create.Mesh.Domain)) throw std::invalid_argument("[Render:GeometryLOD] Prepared geometry cannot carry skin authority");
 				if (!Create.Skeleton.IsValid() || Create.SkeletonJointCount == 0 ||
 					Create.SkeletonJointCount > MaximumRenderSkinPaletteEntries ||
 					Create.SkinInfluences->size() != Create.Vertices->size())
@@ -322,11 +379,12 @@ namespace gargantuan {
 				throw std::invalid_argument("Render publication rejects skeleton metadata without skin influences");
 			}
 		}
-		for (const auto &Update : Publication.MeshVertexUpdates) {
+		for (std::size_t Index = 0; Index < Publication.MeshVertexUpdates.size(); ++Index) {
+			const auto &Update = Publication.MeshVertexUpdates[Index];
 			if (const auto Existing = Meshes.find(Update.Mesh); Existing != Meshes.end() && Existing->second.TerrainBlend)
 				throw std::invalid_argument("[Render:TerrainBlend] Derived tuples require complete immutable mesh replacement");
 			if (!Update.Mesh.IsValid() || Update.VertexRevision == 0 || !Update.Vertices || Update.Vertices->empty() ||
-				!IsValid(Update.Bounds) || !MeshChanges.Record(Update.Mesh, ResourceOperation::Update))
+				!IsValid(Update.Bounds) || !MeshChanges.Record(Update.Mesh, ResourceOperation::Update, Index))
 				throw std::invalid_argument("Render publication mesh update is invalid");
 			for (const auto &Vertex : *Update.Vertices) if (!IsValid(Vertex))
 				throw std::invalid_argument("Render publication rejects non-finite deformable vertices");
@@ -334,12 +392,29 @@ namespace gargantuan {
 
 		ResourceOperations<RenderTextureIdentity, RenderTextureIdentityHash> TextureChanges(
 			Publication.TextureCreates.size() + Publication.TextureUpdates.size() + Publication.TextureRemoves.size());
+		std::uint64_t TexturePublicationBytes=0;
+		bool HasPreparedTextures=false;
+		const auto ValidatePrepared=[&](const auto &Operation,RenderTextureFormat Format) {
+			const auto BaseBytes=Operation.Pixels?Operation.Pixels->size():0;
+			if (BaseBytes>MaximumRenderPreparedTextureBytes-std::min(TexturePublicationBytes,MaximumRenderPreparedTextureBytes))
+				TexturePublicationBytes=MaximumRenderPreparedTextureBytes+1;
+			else TexturePublicationBytes+=BaseBytes;
+			if (!Operation.PreparedViews) return true;
+			HasPreparedTextures=true;
+			std::uint64_t PreparedBytes=0;
+			if (Format!=RenderTextureFormat::Rgba8Unorm || !ValidateRenderPreparedTextureViews(*Operation.PreparedViews,
+				Operation.Width,Operation.Height,&PreparedBytes) || TexturePublicationBytes>MaximumRenderPreparedTextureBytes ||
+				PreparedBytes>MaximumRenderPreparedTextureBytes-TexturePublicationBytes) return false;
+			TexturePublicationBytes+=PreparedBytes;
+			return true;
+		};
 		for (const auto &Remove : Publication.TextureRemoves)
 			if (!Remove.Texture.IsValid() || !TextureChanges.Record(Remove.Texture, ResourceOperation::Remove))
 				throw std::invalid_argument("Render publication contains an invalid or duplicate texture operation");
 		for (const auto &Create : Publication.TextureCreates) {
 			if (!Create.Texture.IsValid() || Create.Revision == 0 ||
 				!HasExactTextureBytes(Create.Width, Create.Height, Create.Format, Create.Pixels) ||
+				!ValidatePrepared(Create,Create.Format) ||
 				!TextureChanges.Record(Create.Texture, ResourceOperation::Create))
 				throw std::invalid_argument("Render publication texture creation is invalid");
 		}
@@ -351,9 +426,14 @@ namespace gargantuan {
 			}); Created != Publication.TextureCreates.end()) Format = Created->Format;
 			if (!Update.Texture.IsValid() || Update.Revision == 0 ||
 				!HasExactTextureBytes(Update.Width, Update.Height, Format, Update.Pixels) ||
+				!ValidatePrepared(Update,Format) ||
+				(Update.PreparedViews && (Update.X || Update.Y || !Textures.contains(Update.Texture) ||
+					Textures.at(Update.Texture).Width!=Update.Width || Textures.at(Update.Texture).Height!=Update.Height)) ||
 				!TextureChanges.Record(Update.Texture, ResourceOperation::Update))
 				throw std::invalid_argument("Render publication texture update is invalid");
 		}
+		if (HasPreparedTextures && TexturePublicationBytes>MaximumRenderPreparedTextureBytes)
+			throw std::length_error("[Render:Texture] Base and prepared publication payload exceeds64MiB");
 
 		const auto TextureExistsAfterPublication = [&](const RenderTextureIdentity &Texture) {
 			const auto Change = TextureChanges.Get(Texture);
@@ -511,6 +591,7 @@ namespace gargantuan {
 						std::ranges::binary_search(Scene->Geometry->Meshes, *Visual.Mesh, {}, &RenderMeshCreate::Mesh);
 					Primitives += Visual.Primitives ? Visual.Primitives->size() : 1;
 					if (Primitives > MaximumRenderViewportPrimitives || !IsValid(Visual.Item) ||
+						(Visual.Mesh && IsPreparedMeshDomain(Visual.Mesh->Domain)) ||
 						Visual.Item.Object <= Previous || !IsValid(Visual.Material) || !AreValid(Visual.Primitives) || Visual.GeometryVariants ||
 						(!Generated && (bool(Visual.Primitives) != bool(Visual.Mesh))))
 						throw std::invalid_argument("Render publication contains invalid viewport geometry");
@@ -542,7 +623,8 @@ namespace gargantuan {
 				(!Publication.FullResync && Change != ResourceOperation::Remove && Meshes.contains(Mesh));
 		};
 		const auto MeshIndexCountAfterPublication = [&](const RenderMeshIdentity &Mesh) -> std::optional<std::size_t> {
-			for (const auto &Create : Publication.MeshCreates) if (Create.Mesh == Mesh) return Create.GetIndexCount();
+			if (const auto Index = MeshChanges.GetIndex(Mesh, ResourceOperation::Create))
+				return Publication.MeshCreates[*Index].GetIndexCount();
 			if (!Publication.FullResync) if (const auto Existing = Meshes.find(Mesh); Existing != Meshes.end() &&
 				MeshChanges.Get(Mesh) != ResourceOperation::Remove) return Existing->second.IndexCount;
 			return std::nullopt;
@@ -558,26 +640,57 @@ namespace gargantuan {
 		const auto GeometryVariantsFit = [&](const auto &Object) {
 			if (!Object.GeometryVariants) return true;
 			if (!Object.Mesh || !AreValidGeometryVariants(Object.GeometryVariants)) return false;
-			for (const auto &Create:Publication.MeshCreates) if (Create.Mesh==*Object.Mesh && Create.SkinInfluences) return false;
+			std::uint64_t FineTopology=0,FineVertex=0;
+			RenderBounds FineBounds;
+			if (const auto Index=MeshChanges.GetIndex(*Object.Mesh,ResourceOperation::Create)) {
+				const auto &Create=Publication.MeshCreates[*Index];
+				if (Create.SkinInfluences) return false;
+				FineTopology=Create.TopologyRevision; FineVertex=Create.VertexRevision; FineBounds=Create.Bounds;
+			}
+			if (!FineTopology && !Publication.FullResync) if (const auto Fine=Meshes.find(*Object.Mesh);Fine!=Meshes.end()) {
+				FineTopology=Fine->second.TopologyRevision; FineVertex=Fine->second.VertexRevision; FineBounds=Fine->second.Bounds;
+			}
+			if (const auto Index=MeshChanges.GetIndex(*Object.Mesh,ResourceOperation::Update)) {
+				const auto &Update=Publication.MeshVertexUpdates[*Index];
+				FineVertex=Update.VertexRevision; FineBounds=Update.Bounds;
+			}
 			if (!Publication.FullResync) if (const auto Fine=Meshes.find(*Object.Mesh);Fine!=Meshes.end() && Fine->second.SkinInfluences) return false;
 			for (const auto &Variant:*Object.GeometryVariants) {
-				if (Variant.Mesh==*Object.Mesh || Variant.Mesh.Domain!=Object.Mesh->Domain || !MeshExistsAfterPublication(Variant.Mesh)) return false;
+				if ((Variant.UsesProjectedError && Object.Mesh->Domain!=RenderMeshDomain::Scene) ||
+					(Variant.FineTopologyRevision && (Variant.FineTopologyRevision!=FineTopology || Variant.FineVertexRevision!=FineVertex))) return false;
+				const bool Typed=IsPreparedMeshDomain(Variant.Mesh.Domain);
+				if (Typed && (!Variant.UsesProjectedError || Object.Mesh->Domain!=RenderMeshDomain::Scene || Variant.Mesh.Slot!=Object.Mesh->Slot)) return false;
+				if (Variant.Mesh==*Object.Mesh || (!Typed && Variant.Mesh.Domain!=Object.Mesh->Domain) || !MeshExistsAfterPublication(Variant.Mesh)) return false;
 				if (std::ranges::count(*Object.GeometryVariants,Variant.Mesh,&RenderGeometryVariant::Mesh)!=1) return false;
 				std::uint64_t Topology=0,Vertex=0;
 				bool Skinned=false;
-				for (const auto &Create:Publication.MeshCreates) if (Create.Mesh==Variant.Mesh) {
-					Topology=Create.TopologyRevision; Vertex=Create.VertexRevision; Skinned=bool(Create.SkinInfluences); break;
+				RenderBounds VariantBounds;
+				if (const auto Index = MeshChanges.GetIndex(Variant.Mesh, ResourceOperation::Create)) {
+					const auto &Create = Publication.MeshCreates[*Index];
+					Topology=Create.TopologyRevision; Vertex=Create.VertexRevision; Skinned=bool(Create.SkinInfluences); VariantBounds=Create.Bounds;
 				}
 				if (!Topology && !Publication.FullResync) if (const auto Existing=Meshes.find(Variant.Mesh);Existing!=Meshes.end()) {
-					Topology=Existing->second.TopologyRevision; Vertex=Existing->second.VertexRevision; Skinned=bool(Existing->second.SkinInfluences);
+					Topology=Existing->second.TopologyRevision; Vertex=Existing->second.VertexRevision; Skinned=bool(Existing->second.SkinInfluences); VariantBounds=Existing->second.Bounds;
 				}
-				for (const auto &Update:Publication.MeshVertexUpdates) if (Update.Mesh==Variant.Mesh) Vertex=Update.VertexRevision;
+				if (const auto Index = MeshChanges.GetIndex(Variant.Mesh, ResourceOperation::Update)) {
+					const auto &Update=Publication.MeshVertexUpdates[*Index];
+					Vertex=Update.VertexRevision; VariantBounds=Update.Bounds;
+				}
 				if (Topology!=Variant.TopologyRevision || Vertex!=Variant.VertexRevision || Skinned) return false;
+				if (Variant.UsesProjectedError && (glm::any(glm::lessThan(VariantBounds.Minimum,FineBounds.Minimum)) ||
+					glm::any(glm::greaterThan(VariantBounds.Maximum,FineBounds.Maximum)))) return false;
 				const auto Count=MeshIndexCountAfterPublication(Variant.Mesh);
 				if (!Count || (Variant.Primitives && !std::ranges::all_of(*Variant.Primitives,[&](const auto &Range) {
 					return Range.FirstIndex<=*Count && Range.IndexCount<=*Count-Range.FirstIndex &&
 						(Object.Mesh->Domain!=RenderMeshDomain::Terrain || Range.Material.OpacityMode!=RenderOpacityMode::Transparent);
 				}))) return false;
+				if (Variant.UsesProjectedError && Variant.Primitives) {
+					std::uint64_t End=0;
+					for (const auto &Range:*Variant.Primitives) {
+						if (Range.FirstIndex!=End) return false;End+=Range.IndexCount;
+					}
+					if (End!=*Count) return false;
+				}
 			}
 			return true;
 		};
@@ -608,6 +721,9 @@ namespace gargantuan {
 				if (!MeshExistsAfterPublication(*Draw.Mesh) || !GeometryVariantsFit(Draw))
 					throw std::invalid_argument("Render publication removes a bound terrain mesh");
 		}
+		if(Publication.Frame.TerrainPublicationAvailable&&Publication.Frame.TerrainChosenDraws!=
+			((Publication.FullResync||Publication.TerrainDraws)?PreparedTerrain.size():Terrain.size()))
+			throw std::invalid_argument("Render publication Terrain chosen count differs from its draw closure");
 		std::vector<RenderProjectedObject> PreparedGridPages;
 		if (Publication.BlockGridDraws) {
 			if (Publication.BlockGridDraws->size() > MaximumRenderBlockGridPages+MaximumRenderLogicalBlockGridInstances)
@@ -648,15 +764,17 @@ namespace gargantuan {
 			return std::nullopt;
 		};
 		const auto SkeletonAfterPublication = [&](RenderMeshIdentity Mesh) -> std::optional<RenderSkeletonIdentity> {
-			for (const auto &Create : Publication.MeshCreates)
-				if (Create.Mesh == Mesh && Create.SkinInfluences) return Create.Skeleton;
+			if (const auto Index = MeshChanges.GetIndex(Mesh, ResourceOperation::Create)) {
+				const auto &Create = Publication.MeshCreates[*Index];
+				if (Create.SkinInfluences) return Create.Skeleton;
+			}
 			if (!Publication.FullResync) if (const auto Existing = Meshes.find(Mesh);
 				Existing != Meshes.end() && Existing->second.SkinInfluences) return Existing->second.Skeleton;
 			return std::nullopt;
 		};
 		const auto SkeletonJointCountAfterPublication = [&](RenderMeshIdentity Mesh) -> std::uint32_t {
-			for (const auto &Create : Publication.MeshCreates)
-				if (Create.Mesh == Mesh) return Create.SkeletonJointCount;
+			if (const auto Index = MeshChanges.GetIndex(Mesh, ResourceOperation::Create))
+				return Publication.MeshCreates[*Index].SkeletonJointCount;
 			if (!Publication.FullResync) if (const auto Existing = Meshes.find(Mesh); Existing != Meshes.end())
 				return Existing->second.SkeletonJointCount;
 			return 0;
@@ -726,6 +844,8 @@ namespace gargantuan {
 		}
 
 		UpdatedEntryScratch.clear();
+		VisibilityTranslationUpdates.clear();
+		VisibilityTranslationPreparationNanoseconds = 0;
 		if (!Publication.FullResync) {
 			for (const auto &Remove : Publication.Removes) if (!Entries.contains(Remove.Object))
 				throw std::invalid_argument("Render publication rejects a stale object removal");
@@ -737,6 +857,25 @@ namespace gargantuan {
 				if (Existing == Entries.end())
 					throw std::invalid_argument("Render publication rejects a stale object update");
 				UpdatedEntryScratch.push_back(&Existing->second);
+			}
+			if (VisibilityIndexReady && !Publication.Updates.empty()) {
+				const auto Start = std::chrono::steady_clock::now();
+				VisibilityTranslationUpdates.resize(Publication.Updates.size());
+				// Read the exact old values before replacement. Dirty domains are
+				// hints, and cannot prove unchanged linear/local geometry. Existing
+				// validated operation inventories exclude same-publication changes.
+				for (std::size_t Index = 0; Index < Publication.Updates.size(); ++Index) {
+					const auto &Previous = *UpdatedEntryScratch[Index];
+					const auto &Update = Publication.Updates[Index];
+					const auto &Before = Previous.Item.ModelMatrix;
+					const auto &After = Update.Item.ModelMatrix;
+					VisibilityTranslationUpdates[Index] = Previous.Mesh == Update.Mesh &&
+						Before[0] == After[0] && Before[1] == After[1] && Before[2] == After[2] && Before[3].w == After[3].w &&
+						(!Update.Mesh || MeshChanges.Get(*Update.Mesh) == ResourceOperation::None) &&
+						!std::ranges::binary_search(TouchedPoseScratch,Update.Object);
+				}
+				VisibilityTranslationPreparationNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now() - Start).count());
 			}
 			for (const auto &Remove : Publication.MeshRemoves) if (!Meshes.contains(Remove.Mesh))
 				throw std::invalid_argument("Render publication rejects a stale mesh removal");
@@ -780,6 +919,11 @@ namespace gargantuan {
 			!Publication.AnimationPoseUpdates.empty() || !Publication.AnimationPoseRemoves.empty();
 		RenderProjectionChanges Changes;
 		const auto MutationStart = std::chrono::steady_clock::now();
+		struct VisibilityFailureGuard {
+			const RenderProjection &Owner;
+			bool Complete=false;
+			~VisibilityFailureGuard() { if (!Complete) Owner.ResetVisibility(); }
+		} VisibilityGuard{*this};
 		Changes.ValidationNanoseconds = static_cast<std::uint64_t>(
 			std::chrono::duration_cast<std::chrono::nanoseconds>(MutationStart - ValidationStart).count());
 		if (InvalidateCompactTraversal) CompactTraversalValid = false;
@@ -800,11 +944,15 @@ namespace gargantuan {
 		}
 		for (const auto &Remove : Publication.Removes) { Entries.erase(Remove.Object); ++Changes.Removed; }
 		for (const auto &Remove : Publication.MeshRemoves) { Meshes.erase(Remove.Mesh); ++Changes.MeshesRemoved; }
-		// Preserve Foundation 4's reserve(size) call and its map iteration policy.
-		// Some standard libraries reorder nodes even when the bucket count stays
-		// the same. Node addresses survive, but the positional traversal does not.
-		Entries.reserve(Entries.size() + Publication.Creates.size());
-		CompactTraversalValid = false;
+		// Keep the legacy reserve and resulting enumeration at every cardinality
+		// boundary. A stable delta needs no new capacity after that reservation.
+		// Other extraction paths require one normalization before reuse is safe.
+		if (!EntriesReservationCurrent || Publication.FullResync ||
+			!Publication.Creates.empty() || !Publication.Removes.empty()) {
+			Entries.reserve(Entries.size() + Publication.Creates.size());
+			CompactTraversalValid = false;
+			EntriesReservationCurrent = true;
+		}
 		for (const auto &Create : Publication.Creates) {
 			Entries.emplace(Create.Item.Object, RenderProjectedObject{
 				Create.Item, Create.Mesh, Create.Material, Create.Visible, Create.Primitives, Create.GeometryVariants
@@ -851,15 +999,18 @@ namespace gargantuan {
 		}
 		Textures.reserve(Textures.size() + Publication.TextureCreates.size());
 		for (const auto &Create : Publication.TextureCreates) {
-			Textures.emplace(Create.Texture, TextureEntry{Create.Revision, Create.Width, Create.Height, Create.Format});
+			Textures.emplace(Create.Texture, TextureEntry{Create.Revision, Create.Width, Create.Height, Create.Format,Create.PreparedViews});
 			++Changes.TexturesCreated;
 			Changes.TextureUploadBytes += Create.Pixels->size();
+			if (Create.PreparedViews) for (const auto &View:*Create.PreparedViews) Changes.TextureUploadBytes+=View.Bytes->size();
 		}
 		for (const auto &Update : Publication.TextureUpdates) {
 			auto &Existing = Textures.at(Update.Texture);
 			Existing.Revision = Update.Revision;
+			Existing.PreparedViews=Update.PreparedViews; // every raw patch retires stale complete prepared data
 			++Changes.TexturesUpdated;
 			Changes.TextureUploadBytes += Update.Pixels->size();
+			if (Update.PreparedViews) for (const auto &View:*Update.PreparedViews) Changes.TextureUploadBytes+=View.Bytes->size();
 		}
 		if (HasUiUpdate) {
 			UiPublicationId = Publication.Id;
@@ -878,12 +1029,24 @@ namespace gargantuan {
 		Frame = Publication.Frame;
 		VisualAttachmentsComplete = Publication.VisualAttachmentsComplete;
 		LastPublicationId = Publication.Id;
+		UpdateVisibility(Publication);
+		VisibilityTranslationUpdates.clear();
+		VisibilityGuard.Complete=true;
 		Changes.MutationNanoseconds = static_cast<std::uint64_t>(
 			std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - MutationStart).count());
 		return Changes;
 	}
 
 	void RenderProjection::ApplyViewportScene(const RenderViewportScene &Scene, const RenderProjection &Resources) {
+		// The production caller has already validated the parent publication.
+		// Keep direct native callers from promoting optional geometry to authority,
+		// and reject it before retiring the current disposable viewport contents.
+		const auto Prepared=[](const std::optional<RenderMeshIdentity> &Mesh){return Mesh && IsPreparedMeshDomain(Mesh->Domain);};
+		for (const auto &Object:Scene.Objects) if (Prepared(Object.Visual.Mesh) ||
+			(Object.Pose && (IsPreparedMeshDomain(Object.Pose->SourceMesh.Domain) || IsPreparedMeshDomain(Object.Pose->PosedMesh.Domain))))
+			throw std::invalid_argument("Prepared geometry cannot be a viewport canonical or posed mesh");
+		if (Scene.Geometry) for (const auto &Draws:{Scene.Geometry->Terrain,Scene.Geometry->BlockGridPages}) if (Draws)
+			for (const auto &Draw:*Draws) if (Prepared(Draw.Mesh)) throw std::invalid_argument("Prepared geometry cannot be a viewport canonical draw");
 		Clear();
 		Frame = {Scene.Width, Scene.Height, 1.0f, Scene.Camera};
 		if (Scene.Geometry) {
@@ -902,6 +1065,7 @@ namespace gargantuan {
 				if (Texture && !Resources.Textures.contains(*Texture)) return false;
 			return true;
 		};
+		EntriesReservationCurrent = false;
 		for (const auto &Object : Scene.Objects) {
 			const auto &Visual = Object.Visual;
 			if (!Available(Visual.Material)) continue;
@@ -941,6 +1105,8 @@ namespace gargantuan {
 
 		RenderProjectionChanges Changes;
 		CompactTraversalValid = false;
+		EntriesReservationCurrent = false;
+		ResetVisibility();
 		LogicalCoverage={};
 		SceneEnvelope.reset();
 		SceneEnvelopeValid = false;
@@ -975,6 +1141,9 @@ namespace gargantuan {
 		Frame.Camera = Snapshot.Camera;
 		Frame.Environment = Snapshot.Environment;
 		Frame.BoundedVisualPreparation = Snapshot.BoundedVisualPreparation;
+		// Legacy snapshots carry no requested/chosen Terrain intent contract.
+		Frame.TerrainPublicationAvailable=false;Frame.TerrainPublicationComplete=false;
+		Frame.TerrainRequestedDraws=Frame.TerrainChosenDraws=0;
 		++Changes.EnvironmentsUpdated;
 		Ui.reset();
 		UiPublicationId = InvalidRenderPublicationId;
@@ -984,9 +1153,11 @@ namespace gargantuan {
 	}
 
 	void RenderProjection::Clear() noexcept {
+		ResetVisibility();
 		UpdatedEntryScratch.clear();
 		CompactTraversal.clear();
 		CompactTraversalValid = false;
+		EntriesReservationCurrent = false;
 		SceneEnvelope.reset();
 		SceneEnvelopeValid = false;
 		SceneEnvelopeQuietFrames = 0;
@@ -1066,11 +1237,155 @@ namespace gargantuan {
 				std::chrono::steady_clock::now() - Start).count()), true};
 	}
 
+	void RenderProjection::ResetVisibility() const noexcept {
+		VisibilityIndex.Clear(); VisibilityMeshUsers.clear(); VisibilityIdentities.clear();
+		VisibilityTranslationUpdates.clear();
+		VisibilityTranslationPreparationNanoseconds = 0;
+		VisibilityIndexReady = false; VisibilityOrderDirty = true; VisibilityMaintenanceNanoseconds = 0;
+		VisibilityMemoryDirty = true;
+	}
+
+	void RenderProjection::UpdateVisibilityObject(ObjectId Object) const {
+		const auto At = Entries.find(Object);
+		const auto PreviousMesh = VisibilityIndex.GetMesh(Object);
+		const auto NextMesh = At == Entries.end() ? std::optional<RenderMeshIdentity>{} : At->second.Mesh;
+		if (PreviousMesh != NextMesh && PreviousMesh) {
+			VisibilityMemoryDirty = true;
+			const auto Users = VisibilityMeshUsers.find(*PreviousMesh);
+			if (Users != VisibilityMeshUsers.end()) {
+				Users->second.erase(Object); if (Users->second.empty()) VisibilityMeshUsers.erase(Users);
+			}
+		}
+		if (At == Entries.end()) { VisibilityIndex.Remove(Object); return; }
+		if (PreviousMesh != NextMesh && NextMesh) {
+			VisibilityMeshUsers[*NextMesh].insert(Object); VisibilityMemoryDirty = true;
+		}
+		const auto *Pose = GetAnimationPose(Object);
+		constexpr RenderBounds Primitive{glm::vec3(-.5f),glm::vec3(.5f)};
+		const auto *Bounds = NextMesh ? GetMeshBounds(*NextMesh) : &Primitive;
+		VisibilityIndex.UpsertTransformed(Object,At->second.Item.ModelMatrix,
+			!Pose || Pose->Mode != RenderAnimationSkinningMode::GpuPalette ? Bounds : nullptr,NextMesh,
+			At->second.Visible && HasCameraContribution(At->second.Item));
+	}
+
+	void RenderProjection::UpdateVisibility(const RenderPublication &Publication) {
+		const auto PreparationNanoseconds = VisibilityTranslationPreparationNanoseconds;
+		VisibilityMaintenanceNanoseconds = PreparationNanoseconds;
+		if (!VisibilityIndexReady) return;
+		if (Publication.FullResync || Entries.size()>MaximumRenderVisibilityObjects) { ResetVisibility(); return; }
+		const auto Start = std::chrono::steady_clock::now();
+		try {
+			for (const auto &Remove:Publication.Removes) UpdateVisibilityObject(Remove.Object);
+			for (const auto &Create:Publication.Creates) UpdateVisibilityObject(Create.Item.Object);
+			for (std::size_t Index = 0; Index < Publication.Updates.size(); ++Index) {
+				const auto &Update = Publication.Updates[Index];
+				if (VisibilityTranslationUpdates.size() == Publication.Updates.size() && VisibilityTranslationUpdates[Index] &&
+					VisibilityIndex.TryRetainTranslation(Update.Object,glm::vec3(Update.Item.ModelMatrix[3]),
+						Update.Visible && HasCameraContribution(Update.Item))) continue;
+				UpdateVisibilityObject(Update.Object);
+			}
+			for (const auto &Update:Publication.MeshVertexUpdates) {
+				const auto Users=VisibilityMeshUsers.find(Update.Mesh);
+				if (Users!=VisibilityMeshUsers.end()) for (const auto Object:Users->second) UpdateVisibilityObject(Object);
+			}
+			for (const auto &Update:Publication.AnimationPoseUpdates) UpdateVisibilityObject(Update.Object);
+			for (const auto &Remove:Publication.AnimationPoseRemoves) UpdateVisibilityObject(Remove.Object);
+			if (!Publication.Creates.empty() || !Publication.Removes.empty()) VisibilityOrderDirty=true;
+		} catch (const std::exception &) {
+			ResetVisibility(); ++VisibilityMaintenanceFailures;
+		}
+		VisibilityMaintenanceNanoseconds = PreparationNanoseconds + static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+			std::chrono::steady_clock::now()-Start).count());
+	}
+
+	std::optional<RenderVisibilityCandidate> RenderProjection::GetIndexedVisibilityCandidate(ObjectId Object) const {
+		if (!VisibilityIndexReady || VisibilityOrderDirty || !CompactTraversalValid) return std::nullopt;
+		const auto Ordinal = VisibilityIndex.GetOrdinal(Object);
+		if (Ordinal >= CompactTraversal.size() || CompactTraversal[Ordinal].Object != Object) return std::nullopt;
+		return RenderVisibilityCandidate{Ordinal, CompactTraversal[Ordinal]};
+	}
+
+	RenderVisibilityStatistics RenderProjection::GetVisibilityStatistics() const {
+		auto Result=VisibilityIndex.GetStatistics();
+		Result.LastMaintenanceNanoseconds=VisibilityMaintenanceNanoseconds;
+		Result.MaintenanceFailures=VisibilityMaintenanceFailures;
+		if (VisibilityMemoryDirty) {
+			VisibilityReverseCapacityBytes=VisibilityMeshUsers.size()*sizeof(decltype(VisibilityMeshUsers)::value_type)+
+				VisibilityMeshUsers.bucket_count()*sizeof(void*);
+			for (const auto &[Mesh,Users]:VisibilityMeshUsers) {
+				(void)Mesh; VisibilityReverseCapacityBytes+=Users.size()*sizeof(ObjectId)+Users.bucket_count()*sizeof(void*);
+			}
+			VisibilityMemoryDirty=false;
+		}
+		Result.HashPayloadEstimateBytes+=VisibilityReverseCapacityBytes;
+		Result.VectorCapacityBytes+=VisibilityIdentities.capacity()*sizeof(RenderVisibilityIdentity)+VisibilityTranslationUpdates.capacity();
+		Result.CapacityBytes=Result.HashPayloadEstimateBytes+Result.VectorCapacityBytes;
+		return Result;
+	}
+
+	bool RenderProjection::QueryVisibility(const RenderClipPlanes &Planes, RenderVisibilityQuery &Query,
+		RenderVisibilityMode Mode) const {
+		RenderBroadClipPlanes Broad;
+		for (std::size_t I=0;I<Planes.size();++I) Broad[I]=glm::dvec4(Planes[I]);
+		return QueryVisibility(Broad,Query,Mode);
+	}
+
+	bool RenderProjection::QueryVisibility(const RenderBroadClipPlanes &Planes, RenderVisibilityQuery &Query,
+		RenderVisibilityMode Mode) const {
+		Query.Candidates.clear(); Query.Statistics={};
+		if (Mode==RenderVisibilityMode::Linear || Entries.size()>MaximumRenderVisibilityObjects ||
+			(Mode==RenderVisibilityMode::Automatic && Entries.size()<MinimumAutomaticVisibilityObjects)) {
+			Query.Statistics=GetVisibilityStatistics();
+			Query.Statistics.VectorCapacityBytes+=Query.Candidates.capacity()*sizeof(RenderVisibilityCandidate);
+			Query.Statistics.CapacityBytes=Query.Statistics.VectorCapacityBytes+Query.Statistics.HashPayloadEstimateBytes;
+			return false;
+		}
+		std::uint64_t BuildNanoseconds=0;
+		try {
+			const auto &Traversal=GetCompactTraversal();
+			if (!VisibilityIndexReady) {
+				const auto Start=std::chrono::steady_clock::now(); ResetVisibility();
+				for (std::size_t I=0;I<Traversal.size();++I) {
+					UpdateVisibilityObject(Traversal[I].Object); VisibilityIndex.SetOrdinal(Traversal[I].Object,I);
+				}
+				VisibilityIndexReady=true; VisibilityOrderDirty=false;
+				BuildNanoseconds=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now()-Start).count());
+			} else if (VisibilityOrderDirty) {
+				const auto Start=std::chrono::steady_clock::now();
+				for (std::size_t I=0;I<Traversal.size();++I) VisibilityIndex.SetOrdinal(Traversal[I].Object,I);
+				VisibilityOrderDirty=false;
+				BuildNanoseconds=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+					std::chrono::steady_clock::now()-Start).count());
+			}
+			const auto Start=std::chrono::steady_clock::now();
+			VisibilityIndex.Query(Planes,VisibilityIdentities,Query.Statistics);
+			for (const auto &Identity:VisibilityIdentities) {
+				if (Identity.Ordinal>=Traversal.size() || Traversal[Identity.Ordinal].Object!=Identity.Object)
+					throw std::logic_error("[Renderer:Visibility] Stale candidate order");
+				Query.Candidates.push_back({Identity.Ordinal,Traversal[Identity.Ordinal]});
+			}
+			Query.Statistics.QueryNanoseconds=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+				std::chrono::steady_clock::now()-Start).count());
+			Query.Statistics.BuildNanoseconds=BuildNanoseconds;
+			Query.Statistics.LastMaintenanceNanoseconds=VisibilityMaintenanceNanoseconds;
+			Query.Statistics.MaintenanceFailures=VisibilityMaintenanceFailures;
+			const auto Memory=GetVisibilityStatistics();
+			Query.Statistics.VectorCapacityBytes=Memory.VectorCapacityBytes+Query.Candidates.capacity()*sizeof(RenderVisibilityCandidate);
+			Query.Statistics.HashPayloadEstimateBytes=Memory.HashPayloadEstimateBytes;
+			Query.Statistics.CapacityBytes=Query.Statistics.VectorCapacityBytes+Query.Statistics.HashPayloadEstimateBytes;
+			return true;
+		} catch (const std::exception &) {
+			ResetVisibility(); ++VisibilityMaintenanceFailures; Query.Candidates.clear();
+			Query.Statistics={}; Query.Statistics.MaintenanceFailures=VisibilityMaintenanceFailures; return false;
+		}
+	}
+
 	const std::vector<RenderProjectedTraversal> &RenderProjection::GetCompactTraversal() const {
 		if (CompactTraversalValid) return CompactTraversal;
-		// Apply invalidates positional order after the legacy map reserve. Reuse
-		// this bounded storage while rebuilding in the map's current order;
-		// no traversal reference remains live across a publication.
+		// Structural publications and changed cached bindings invalidate this
+		// mirror. Stable entries/pose/bounds addresses remain live across deltas.
+		// Rebuild in the exact current map order whenever invalidated.
 		CompactTraversal.clear();
 		CompactTraversal.reserve(Entries.size());
 		for (const auto &[Object, Projected] : Entries) {
@@ -1081,6 +1396,7 @@ namespace gargantuan {
 				Mesh == Meshes.end() ? nullptr : &Mesh->second.Bounds});
 		}
 		CompactTraversalValid = true;
+		++CompactTraversalRebuilds;
 		return CompactTraversal;
 	}
 
@@ -1125,7 +1441,7 @@ namespace gargantuan {
 				AllRight = AllRight && Clip.x > Clip.w;
 				AllBottom = AllBottom && Clip.y < -Clip.w;
 				AllTop = AllTop && Clip.y > Clip.w;
-				AllNear = AllNear && Clip.z < -Clip.w;
+				AllNear = AllNear && Clip.z < 0.0f;
 				AllFar = AllFar && Clip.z > Clip.w;
 			};
 			auto IncludeBounds = [&](const glm::mat4 &PoseMatrix) {

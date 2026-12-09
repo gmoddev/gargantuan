@@ -4,6 +4,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 #include "render/sdl/SDLInstanceRecordCache.hpp"
+#include "gargantuan/render/RenderDirtyAccumulator.hpp"
 
 #include <cmath>
 #include <iostream>
@@ -159,6 +160,37 @@ int main() {
 	Check(LogicalCache.Apply(Free) && LogicalCache.FindLogical(1) && LogicalCache.ActiveCount()==SDLInstanceRecordCache::MaximumRecords,
 		"retained logical closure refills freed capacity without a redundant source publication");
 	Check(LogicalCache.Apply(Full) && !LogicalCache.FindLogical(1),"ordinary-only full resync withdraws prior logical closure");
+	{
+		SDLInstanceRecordCache LargeCache(1.f);
+		auto Draws=std::make_shared<RenderTerrainDraws>();Draws->reserve(MaximumRenderLogicalBlockGridInstances);
+		for(std::uint64_t I=1;I<=MaximumRenderLogicalBlockGridInstances;++I){auto Draw=Create(1);Draw.LogicalInstance=I;Draws->push_back(Draw);}
+		RenderPublication Large{.Id=200,.FullResync=true,.Frame=Frame()};Large.BlockGridDraws=Draws;
+		Check(LargeCache.Apply(Large)&&LargeCache.ActiveCount()==131072&&LargeCache.FindLogical(131072)&&
+			*LargeCache.FindLogical(131072)>65535&&LargeCache.PlanUpload().Bytes==29'360'128,
+			"large logical closure must use32-bit slots and exact224-byte record uploads");
+		LargeCache.MarkUploaded();
+		Check(!LargeCache.PlanUpload().Bytes,"submitted large closure retained dirty upload work");
+		LargeCache.MarkFullUpload();
+		Check(LargeCache.PlanUpload().Full&&LargeCache.PlanUpload().Bytes==131072*sizeof(SDLInstanceRecord),
+			"aborted/recreated large upload lost the bounded complete recovery plan");
+		LargeCache.MarkUploaded();
+		RenderPublication Ordinary{.Id=201,.BaseId=200,.Frame=Frame()};Ordinary.Creates.push_back(Create(900000));
+		Check(LargeCache.Apply(Ordinary)&&LargeCache.Find({900000,1})&&LargeCache.ActiveCount()==131072&&LargeCache.IsAvailable(),
+			"ordinary draw failed to preempt optional large logical capacity");
+		std::uint64_t Missing{};for(std::uint64_t I=1;I<=131072;++I)if(!LargeCache.FindLogical(I)){Check(!Missing,"more than one optional slot was preempted");Missing=I;}
+		Check(Missing!=0,"ordinary priority did not expose a logical no-slot fallback");
+		RenderPublication Release{.Id=202,.BaseId=201,.Frame=Frame()};Release.Removes.push_back({{900000,1}});
+		Check(LargeCache.Apply(Release)&&LargeCache.FindLogical(Missing)&&LargeCache.ActiveCount()==131072,
+			"retained large logical closure did not recover after ordinary retirement");
+		Check(RenderDirtyLimits{}.MaximumPublicationBytes==64*1024*1024&&MaximumRenderBlockGridPages==4096&&MaximumRenderTerrainChunks==4096,
+			"logical calibration must preserve publication/ordinary budgets and the current Terrain display bound");
+		std::cout<<"[Renderer:LogicalCapacityInventory] InstanceValueBytes="<<sizeof(RenderObjectCreate)
+			<<" PrimitiveRangeBytes="<<sizeof(RenderPrimitiveMaterialState)<<" RecordBytes="<<sizeof(SDLInstanceRecord)
+			<<" LogicalLimit="<<MaximumRenderLogicalBlockGridInstances<<" TileParts="<<MaximumRenderLogicalBlockGridTileParts
+			<<" PublicationLimit="<<RenderDirtyLimits{}.MaximumPublicationBytes
+			<<" DrawValuesAtLimit="<<131072*sizeof(RenderObjectCreate)
+			<<" OneRangeBindingsAtLimit="<<131072*(sizeof(RenderObjectCreate)+sizeof(RenderPrimitiveMaterialState))<<'\n';
+	}
 	if (Failures) return 1;
 	std::cout << "[Renderer:InstanceRecordTest] PASS\n";
 }

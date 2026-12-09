@@ -1,4 +1,250 @@
 {
-  "LegacyFindings": [],
+  "LegacyFindings": [
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "StreamingCoverageContinuation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "CampaignCompletion.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "RequiredDemandPriority.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "ServiceAcceptance.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "MatchedTerrainRepresentation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "TerrainArchitectureReview.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "ComputeHeapPacing.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "HybridTerrainRepresentation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "ReplaySeedScope.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "VisualResourceProfiles.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "SourceCompute.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/OwnerVisuals-20261201/Path-1.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/OwnerVisuals-20261201/Path-2.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/OwnerVisuals-20261201/Inside-Foliage-1.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/OwnerVisuals-20261201/Inside-Foliage-2.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "RenderingContinuation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "VisualFollowup.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "StabilizationFinal.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Stabilization.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/PlayabilityFollowup03/Reported-Material-Scroll-Text.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "PlayabilityFollowup.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/PlayabilityFollowup03/Reported-Path-Material-Patches.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "LargeWorldVisuals.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "ProceduralThroughput.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "SourceBackedExploration.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "InfiniteInputFix.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/Infinite/InputFix/OwnerStoppedStreaming.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/Infinite/Adjacent01/Receipt.json",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "InfiniteAcceptance.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "UXPolish.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "InputRecoveryFix.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "HybridDevelopment.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "TerrainSlopeAndBlending.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "TerrainSlopeAndBlending.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "WorldGenerationRedesign.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/PreviewShadow-View1.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/PreviewShadow-View2.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "Evidence/StudioFullscreen-ScriptEditor-Corruption.png",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CreatorDeficiencies.md",
+      "Target": "PlayerExperience.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "ExteriorHeightCertificate.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "ExteriorSurfaceColumns.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "TerrainArchitectureReview.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "MatchedTerrainRepresentation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "TerrainArchitectureReview.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "MatchedTerrainRepresentation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "ComputeHeapPacing.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md",
+      "Target": "HybridTerrainRepresentation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/PerformanceComparisons.md",
+      "Target": "StreamingCoverageContinuation.md",
+      "Reason": "Missing target"
+    },
+    {
+      "Path": "devdocs/Validation/EngineIntegration1/Groundwork/PerformanceComparisons.md",
+      "Target": "CampaignCompletion.md",
+      "Reason": "Missing target"
+    }
+  ],
   "CurrentFindings": []
 }

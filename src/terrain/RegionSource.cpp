@@ -28,6 +28,13 @@ namespace gargantuan::terrain {
                 {"Spacing", Value.Grid.SpacingShift}, {"Slot", Value.Slot}, {"Version", Value.Version},
                 {"Seed", Value.Seed}, {"Configuration", Value.Configuration}, {"Materials", Value.MaterialContract}};
         }
+        Json DescribeExterior(const ExteriorHeightDefinition&Value){
+            return Json{{"Kind",Value.Provider==ExteriorHeightProvider::Baked?"Baked":"Procedural"},{"Version",Value.Version},
+                {"MinX",Value.MinX},{"MinZ",Value.MinZ},{"MaxXExclusive",Value.MaxXExclusive},{"MaxZExclusive",Value.MaxZExclusive},
+                {"MinimumY",Value.MinimumY},{"MaximumY",Value.MaximumY},{"MaximumError",Value.MaximumError},
+                {"ErrorLinear",Value.ErrorLinear},{"ErrorQuadratic",Value.ErrorQuadratic},{"ClosedShellDepth",Value.ClosedShellDepth},
+                {"Manifest",Value.Manifest.IsValid()?Value.Manifest.ToString():std::string{}}};
+        }
         Bytes Encode(const Json &Value) {
             const auto Text = Value.dump();
             return {Text.begin(), Text.end()};
@@ -109,6 +116,64 @@ namespace gargantuan::terrain {
         const auto At = Overrides.find(Key);
         return At == Overrides.end() ? std::nullopt : std::optional(At->second);
     }
+    SourceDensityRelation RegionSource::GetDensityRelation(ChunkKey Key)const{
+        const auto At=Overrides.find(Key);return At==Overrides.end()?SourceDensityRelation::Unchanged:At->second.Density;
+    }
+    bool RegionSource::RememberDensityRelation(ChunkKey Key,AssetContentId Expected,SourceDensityRelation Value){
+        const auto At=Overrides.find(Key);if(At==Overrides.end()||At->second.Digest!=Expected||Value==SourceDensityRelation::Unknown||
+            Value>SourceDensityRelation::Changed||DensityKnowledgeRevision==UINT64_MAX)return false;
+        if(At->second.Density!=Value){At->second.Density=Value;++DensityKnowledgeRevision;}return true;
+    }
+
+    std::expected<AssetContentId,RegionSourceError>RegionSource::ConfigureExteriorHeight(ExteriorHeightDefinition Value)try{
+        if(ExteriorHeight){if(*ExteriorHeight==Value)return ExteriorBinding;return std::unexpected(RegionSourceError::Incompatible);}
+        const auto Bound=BindExteriorHeight(Binding,Definition.Grid,Value);
+        if(!Bound)return std::unexpected(Bound.error()==ExteriorHeightError::AllocationFailure?RegionSourceError::Budget:RegionSourceError::Invalid);
+        std::shared_ptr<const ExteriorHeightArchive>Archive;
+        if(Value.Provider==ExteriorHeightProvider::Baked){
+            auto Encoded=Verified(Reader,{TerrainArtifactPurpose::ExteriorManifest,Value.Manifest},MaximumExteriorHeightArchiveBytes);
+            if(!Encoded)return std::unexpected(Encoded.error());
+            auto Parsed=DecodeExteriorHeightArchive(*Encoded,Binding,Definition.Grid,Value);
+            if(!Parsed)return std::unexpected(Parsed.error()==ExteriorHeightError::AllocationFailure?RegionSourceError::Budget:RegionSourceError::Corrupt);
+            // Reserve future canonical edits as at ordinary source admission.
+            // A visual archive cannot make a later otherwise-valid save exceed
+            // the existing whole-document closure ceiling.
+            const auto Existing=GetDeclaredClosureBytes()+MaximumSourceOverrideBytes-OverrideBytes;
+            if(Existing>MaximumTerrainClosureBytes||Parsed->GetClosureBytes()>MaximumTerrainClosureBytes-Existing)
+                return std::unexpected(RegionSourceError::Budget);
+            Archive=std::make_shared<const ExteriorHeightArchive>(std::move(*Parsed));
+        }
+        ExteriorHeight.emplace(std::move(Value));ExteriorBinding=*Bound;ExteriorArchive=std::move(Archive);return ExteriorBinding;
+    }catch(const std::bad_alloc&){return std::unexpected(RegionSourceError::Budget);}
+
+    std::expected<void,RegionSourceError>RegionSource::VerifyExteriorHeightArchive(std::stop_token Stop)const{
+        if(!ExteriorArchive)return {};
+        for(const auto&Entry:ExteriorArchive->Entries){
+            if(Stop.stop_requested())return std::unexpected(RegionSourceError::Stale);
+            auto Encoded=Verified(Reader,{TerrainArtifactPurpose::ExteriorPatch,Entry.Digest},Entry.ByteCount,Entry.ByteCount);
+            if(!Encoded)return std::unexpected(Encoded.error());
+            auto Payload=DecodeExteriorHeightPatch(*Encoded,Entry.Key,*ExteriorHeight,Definition.Grid,Stop);
+            if(!Payload)return std::unexpected(Payload.error()==ExteriorHeightError::Canceled?RegionSourceError::Stale:RegionSourceError::Corrupt);
+        }
+        return {};
+    }
+
+    std::expected<std::vector<std::uint8_t>,RegionSourceError>RegionSource::ReadExteriorHeight(
+        const ExteriorHeightRequest&Request,std::stop_token Stop)const try{
+        if(!Request.IsValid()||Request.CanonicalBinding!=Binding||Request.VisualBinding!=ExteriorBinding)
+            return std::unexpected(RegionSourceError::Stale);
+        if(!ExteriorHeight||!ExteriorArchive)return std::unexpected(RegionSourceError::Unavailable);
+        if(Stop.stop_requested())return std::unexpected(RegionSourceError::Stale);
+        const auto At=std::ranges::lower_bound(ExteriorArchive->Entries,Request.Key,{},&ExteriorHeightArchiveEntry::Key);
+        if(At==ExteriorArchive->Entries.end()||At->Key!=Request.Key)return std::unexpected(RegionSourceError::Unavailable);
+        auto Encoded=Verified(Reader,{TerrainArtifactPurpose::ExteriorPatch,At->Digest},At->ByteCount,At->ByteCount);
+        if(!Encoded)return std::unexpected(Encoded.error());
+        auto Payload=DecodeExteriorHeightPatch(*Encoded,Request.Key,*ExteriorHeight,Definition.Grid,Stop);
+        if(!Payload)return std::unexpected(Payload.error()==ExteriorHeightError::Canceled?RegionSourceError::Stale:RegionSourceError::Corrupt);
+        auto Frame=EncodeExteriorHeight(Request,*Payload);
+        if(!Frame)return std::unexpected(Frame.error()==ExteriorHeightError::AllocationFailure?RegionSourceError::Budget:RegionSourceError::Corrupt);
+        return std::move(*Frame);
+    }catch(const std::bad_alloc&){return std::unexpected(RegionSourceError::Budget);}
 
     std::expected<PreparedSourceOverrides, RegionSourceError> RegionSource::PrepareOverrides(
         const Snapshot &Preview, std::span<const ChangedChunk> Changes) const try {
@@ -120,6 +185,9 @@ namespace gargantuan::terrain {
             const auto Present = Preview.IsMaterialized(Change.Key);
             if (!Present) return std::unexpected(RegionSourceError::Unavailable);
             SourceRegion Region{Change.Key, {}};
+            const auto Prior=Overrides.find(Change.Key);
+            Region.Density=Change.Geometry?SourceDensityRelation::Unknown:
+                Prior==Overrides.end()?SourceDensityRelation::Unchanged:Prior->second.Density;
             if (*Present) {
                 auto Encoded = EncodeChunk(Preview, Change.Key);
                 if (!Encoded) return std::unexpected(RegionSourceError::Failed);
@@ -148,6 +216,7 @@ namespace gargantuan::terrain {
         Overrides.swap(Prepared.Regions);
         OverrideBytes = Prepared.Bytes;
         LogicalRevision = Prepared.NextRevision;
+        if(DensityKnowledgeRevision!=UINT64_MAX)++DensityKnowledgeRevision;
         return true;
     }
     std::expected<Bytes, RegionSourceError> RegionSource::EncodeRoot(const PreparedSourceOverrides *Prepared) const try {
@@ -206,6 +275,7 @@ namespace gargantuan::terrain {
                 Next.emplace(Key, std::move(Region));
             }
             Overrides.swap(Next);
+            if(DensityKnowledgeRevision!=UINT64_MAX)++DensityKnowledgeRevision;
             OverrideBytes = Total;
             LogicalRevision = Value.at("Revision").get<Revision>();
             return {};
@@ -222,6 +292,7 @@ namespace gargantuan::terrain {
             Bytes += TerrainManifestHeaderBytes + Baseline.Chunks.size() * TerrainManifestEntryBytes;
             for (const auto &Leaf : Baseline.Chunks) Bytes += Leaf.ByteCount;
         }
+        if(ExteriorArchive)Bytes+=ExteriorArchive->GetClosureBytes();
         return Bytes;
     }
 
@@ -262,6 +333,20 @@ namespace gargantuan::terrain {
             if (Region.Bytes && !Add({TerrainArtifactPurpose::Chunk, Region.Digest}, *Region.Bytes))
                 return std::unexpected(TerrainPersistenceError::LimitExceeded);
         }
+        if(ExteriorArchive){
+            auto Manifest=Verified(Reader,{TerrainArtifactPurpose::ExteriorManifest,ExteriorHeight->Manifest},MaximumExteriorHeightArchiveBytes);
+            if(!Manifest)return std::unexpected(TerrainPersistenceError::ReadFailed);
+            if(!Add({TerrainArtifactPurpose::ExteriorManifest,ExteriorHeight->Manifest},std::move(*Manifest)))
+                return std::unexpected(TerrainPersistenceError::LimitExceeded);
+            for(const auto&Entry:ExteriorArchive->Entries){
+                auto Encoded=Verified(Reader,{TerrainArtifactPurpose::ExteriorPatch,Entry.Digest},Entry.ByteCount,Entry.ByteCount);
+                if(!Encoded)return std::unexpected(TerrainPersistenceError::ReadFailed);
+                if(!DecodeExteriorHeightPatch(*Encoded,Entry.Key,*ExteriorHeight,Definition.Grid))
+                    return std::unexpected(TerrainPersistenceError::CorruptArtifact);
+                if(!Add({TerrainArtifactPurpose::ExteriorPatch,Entry.Digest},std::move(*Encoded)))
+                    return std::unexpected(TerrainPersistenceError::LimitExceeded);
+            }
+        }
         auto RootBytes = EncodeRoot();
         if (!RootBytes) return std::unexpected(TerrainPersistenceError::LimitExceeded);
         auto Description = Describe(Definition);
@@ -269,6 +354,7 @@ namespace gargantuan::terrain {
             {"DatasetLow", Dataset.Low}, {"Definition", std::move(Description)},
             {"Baseline", BaselineDigest}, {"Overrides", Json::parse(RootBytes->begin(), RootBytes->end())},
             {"AutomaticDemand", AutomaticDemand}};
+        if(ExteriorHeight){Envelope["Schema"]=2;Envelope["Exterior"]=DescribeExterior(*ExteriorHeight);}
         auto Encoded = Encode(Envelope);
         Encoded.insert(Encoded.begin(), EnvelopeMagic.begin(), EnvelopeMagic.end());
         Result.ManifestDigest = AssetContentId::Hash(Encoded);
@@ -284,7 +370,12 @@ namespace gargantuan::terrain {
         if (!Bytes || !IsEnvelope(*Bytes)) return std::unexpected(TerrainPersistenceError::CorruptArtifact);
         try {
             const auto Value = Json::parse(Bytes->begin() + EnvelopeMagic.size(), Bytes->end());
-            if (!Value.is_object() || Value.size() != 8 || !Value.at("Schema").is_number_unsigned() || Value.at("Schema") != 1 ||
+            if (!Value.is_object() || !Value.contains("Schema") || !Value.at("Schema").is_number_unsigned())
+                return std::unexpected(TerrainPersistenceError::CorruptArtifact);
+            const auto Schema=Value.at("Schema").get<std::uint64_t>();
+            if((Schema!=1&&Schema!=2)||Value.size()!=(Schema==1?8:9))
+                return std::unexpected(TerrainPersistenceError::UnsupportedVersion);
+            if (
                 Value.at("Project") != Project.ToString() || !Project.IsValid() || !Dataset.IsValid() ||
                 !Value.at("DatasetHigh").is_number_unsigned() || !Value.at("DatasetLow").is_number_unsigned() ||
                 Value.at("DatasetHigh").get<std::uint64_t>() != Dataset.High ||
@@ -314,6 +405,28 @@ namespace gargantuan::terrain {
             (*Source)->SetAutomaticDemand(Value.at("AutomaticDemand").get<bool>());
             const auto RootBytes = Encode(Value.at("Overrides"));
             if (!(*Source)->RestoreRoot(RootBytes, Reader)) return std::unexpected(TerrainPersistenceError::CorruptArtifact);
+            if(Schema==2){
+                const auto&Ext=Value.at("Exterior");
+                if(!Ext.is_object()||Ext.size()!=13||(Ext.at("Kind")!="Baked"&&Ext.at("Kind")!="Procedural")||!Ext.at("Version").is_string()||!Ext.at("Manifest").is_string())
+                    return std::unexpected(TerrainPersistenceError::CorruptArtifact);
+                ExteriorHeightDefinition Descriptor;
+                Descriptor.Provider=Ext.at("Kind")=="Baked"?ExteriorHeightProvider::Baked:ExteriorHeightProvider::Procedural;
+                Descriptor.Version=Ext.at("Version").get<std::string>();
+                const auto MinX=Integer(Ext.at("MinX")),MinZ=Integer(Ext.at("MinZ")),MaxX=Integer(Ext.at("MaxXExclusive")),MaxZ=Integer(Ext.at("MaxZExclusive"));
+                if(!MinX||!MinZ||!MaxX||!MaxZ)return std::unexpected(TerrainPersistenceError::CorruptArtifact);
+                Descriptor.MinX=*MinX;Descriptor.MinZ=*MinZ;Descriptor.MaxXExclusive=*MaxX;Descriptor.MaxZExclusive=*MaxZ;
+                for(const auto*Name:{"MinimumY","MaximumY","MaximumError","ErrorLinear","ErrorQuadratic","ClosedShellDepth"})
+                    if(!Ext.at(Name).is_number())return std::unexpected(TerrainPersistenceError::CorruptArtifact);
+                Descriptor.MinimumY=Ext.at("MinimumY").get<double>();Descriptor.MaximumY=Ext.at("MaximumY").get<double>();
+                Descriptor.MaximumError=Ext.at("MaximumError").get<double>();Descriptor.ErrorLinear=Ext.at("ErrorLinear").get<double>();
+                Descriptor.ErrorQuadratic=Ext.at("ErrorQuadratic").get<double>();Descriptor.ClosedShellDepth=Ext.at("ClosedShellDepth").get<double>();
+                const auto Text=Ext.at("Manifest").get<std::string>();
+                if(!Text.empty()){
+                    auto Id=AssetContentId::Parse(Text);if(!Id)return std::unexpected(TerrainPersistenceError::CorruptArtifact);Descriptor.Manifest=*Id;
+                }
+                auto Bound=(*Source)->ConfigureExteriorHeight(std::move(Descriptor));
+                if(!Bound)return std::unexpected(Bound.error()==RegionSourceError::Budget?TerrainPersistenceError::LimitExceeded:TerrainPersistenceError::CorruptArtifact);
+            }
             return std::move(*Source);
         } catch (const Json::exception &) { return std::unexpected(TerrainPersistenceError::CorruptArtifact); }
     } catch (const std::bad_alloc &) { return std::unexpected(TerrainPersistenceError::OutOfMemory); }

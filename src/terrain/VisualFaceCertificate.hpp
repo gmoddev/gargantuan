@@ -1,15 +1,19 @@
 #pragma once
 #include "terrain/transitions/VisualTileFaces.hpp"
+#include "terrain/VisualPublicationNeighbors.hpp"
 #include <bitset>
 
 namespace gargantuan::terrain {
     struct VisualFaceCertificate {
         std::array<std::bitset<VisualFaceSamples>,6> Solid;
         std::array<std::int8_t,6> Uniform;
+        std::bitset<6> Disappearing;
         bool Empty{};
         explicit VisualFaceCertificate(const VisualTileFaces&Faces,bool IsEmpty=false):Empty(IsEmpty){
             for(unsigned F=0;F<6;++F){for(std::size_t I=0;I<VisualFaceSamples;++I)Solid[F][I]=Faces.Faces[F].Samples[I].Density<0;
-                Uniform[F]=Solid[F].none()?0:Solid[F].all()?1:-1;}
+                Uniform[F]=Solid[F].none()?0:Solid[F].all()?1:-1;
+                if(Uniform[F]<0)for(unsigned V=0;V<32&&!Disappearing[F];V+=2)for(unsigned U=0;U<32;U+=2)
+                    if(HasDisappearingVisualTransitionComponent([&](unsigned I){return Solid[F][U+I%3+33*(V+I/3)];})){Disappearing[F]=true;break;}}
         }
         std::optional<bool> Phase(unsigned Face,VisualTileKey Key,VisualTileKey Other)const{
             if(Uniform[Face]>=0)return Uniform[Face]!=0;
@@ -34,6 +38,13 @@ namespace gargantuan::terrain {
             return Result;
         }
     };
+    // The caller must select this actual neighbor and use current source face
+    // facts. Coordinates alone cannot make a same-level/edge/corner contact a
+    // coarse face. Negative dyadic coordinates retain exact floor semantics.
+    inline bool RequiresVisualTransitionRefinement(VisualTileKey Fine,unsigned Face,const VisualFaceCertificate&Certificate,VisualTileKey Coarse){
+        const auto Neighbor=GetVisualCoveringCoarseNeighbor(Fine,Face);
+        return Neighbor&&*Neighbor==Coarse&&Certificate.Disappearing[Face];
+    }
     // An exemption concerns only the represented surface boundary. It does not
     // certify canonical air, collision, unsampled features or area readiness.
     inline bool HasNoVisualBoundary(VisualTileKey A,const VisualFaceCertificate&CA,VisualTileKey B,const VisualFaceCertificate&CB){

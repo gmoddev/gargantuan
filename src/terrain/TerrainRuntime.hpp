@@ -6,6 +6,8 @@
 #include "gargantuan/assets/AssetTypes.hpp"
 #include "terrain/RenderStage.hpp"
 #include "gargantuan/runtime/WorldVisualPolicy.hpp"
+#include <functional>
+#include <stdexcept>
 
 namespace gargantuan {
     class PhysicsWorld;
@@ -31,15 +33,20 @@ namespace gargantuan::terrain {
             std::optional<Revision> ExpectedRevision = std::nullopt);
         [[nodiscard]] bool Cancel(EditTicket Ticket) noexcept;
         // Native residency is physical publication, never a logical source edit.
-        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitMaterialization(EditRequest Request);
+        [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitMaterialization(EditRequest Request, bool RequireDisjoint = false);
         [[nodiscard]] std::expected<EditTicket, EditStatus> SubmitSourceMaterialization(ChunkKey Key,
-            std::vector<SampleWrite> Writes);
+            std::vector<SampleWrite> Writes, bool RequireDisjoint = false);
         void BindLogicalSource(std::shared_ptr<RegionSource> Source);
         // SourceResidency certifies complete canonical halo support. This is
         // a presentation mask; physical support and admission charges stay put.
         void SetSourceVisualCoverage(std::vector<ChunkKey> Keys);
         void QueueSourceRead(std::function<void()> Work) { Jobs.Submit(std::move(Work)); }
+        void QueueSourceVisualRead(std::function<void()> Work,std::function<void()> Rejected) {
+            if(!Work||!Rejected)throw std::invalid_argument("[Terrain:Preparation] Invalid visual work submission");
+            Jobs.Submit(std::move(Work));
+        }
         [[nodiscard]] AssetContentId GetMaterialContract() const noexcept { return MaterialContract; }
+        [[nodiscard]] std::array<MaterialId,64>CaptureVisualMaterialIds()const noexcept;
         [[nodiscard]] std::vector<SampleBox> GetSourceEditBounds() const;
         [[nodiscard]] bool NeedsPoll() const noexcept { return Edits && Edits->NeedsPoll(); }
         [[nodiscard]] std::vector<EditReceipt> Poll();
@@ -73,6 +80,8 @@ namespace gargantuan::terrain {
         [[nodiscard]] bool HasVisualTile(VisualTileKey Key,const std::shared_ptr<const SurfaceMesh> &Source) const noexcept;
 
     private:
+        friend class SourceResidency;
+        [[nodiscard]] bool HasPendingEditDependency(ChunkKey Key)const noexcept;
         TerrainRuntime(Field &World, ObjectId TerrainOwner, PhysicsWorld &Physics, bool AllowEdits,
             bool AllowReplicaReplacement, bool ExperimentalVisualDensity,
             std::shared_ptr<const TerrainMaterialPalette> Palette, bool MaterialBlending);

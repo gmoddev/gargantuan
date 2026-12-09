@@ -45,19 +45,19 @@ namespace gargantuan {
 
 		bool IsCaster(const auto &Object) { return Object.Visible && Object.Item.CastShadow; }
 
-		bool ShadowObjectChanged(const RenderProjectedObject *Previous, const RenderObjectUpdate &Next) {
-			const bool OldCaster = Previous && IsCaster(*Previous);
-			const bool NewCaster = IsCaster(Next);
-			if (OldCaster != NewCaster) return true;
-			if (!OldCaster) return false;
-			return Previous->Item.ModelMatrix != Next.Item.ModelMatrix || Previous->Item.Geometry != Next.Item.Geometry ||
-				Previous->Mesh != Next.Mesh || !SameDepthPrimitives(*Previous, Next);
-		}
-
 		void TrackDependency(auto &Set, auto Identity, bool &Overflow) {
 			if (Set.size() < MAX_DEPENDENCIES_PER_KIND) Set.insert(Identity);
 			else if (!Set.contains(Identity)) Overflow = true;
 		}
+	}
+
+	bool SDLShadowObjectChanged(const RenderProjectedObject *Previous, const RenderObjectUpdate &Next) {
+		const bool OldCaster = Previous && IsCaster(*Previous);
+		const bool NewCaster = IsCaster(Next);
+		if (OldCaster != NewCaster) return true;
+		if (!OldCaster) return false;
+		return Previous->Item.ModelMatrix != Next.Item.ModelMatrix || Previous->Item.Geometry != Next.Item.Geometry ||
+			Previous->Mesh != Next.Mesh || !SameDepthPrimitives(*Previous, Next);
 	}
 
 	void SDLDirectionalShadowCache::ApplyPublication(const RenderProjection &Before, const RenderPublication &Publication) {
@@ -124,7 +124,7 @@ namespace gargantuan {
 			const bool Changed = UnboundedCasterChange || std::ranges::any_of(Publication.Creates, Relevant) ||
 				std::ranges::any_of(Publication.Removes, [&](const auto &Remove) { return WasRelevant(Remove.Object); }) ||
 				std::ranges::any_of(Publication.Updates, [&](const auto &Update) {
-					return ShadowObjectChanged(Find(Update.Object), Update) &&
+					return SDLShadowObjectChanged(Find(Update.Object), Update) &&
 						(WasRelevant(Update.Object) || Relevant(Update));
 				}) ||
 				std::ranges::any_of(Publication.MeshRemoves,

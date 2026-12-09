@@ -1,6 +1,7 @@
 // #define GLM_FORCE_DEPTH_ZERO_TO_ONE
 
 #include "gargantuan/render/SDLRenderer.hpp"
+#include "gargantuan/render/PlayerEffectsQuality.hpp"
 
 #include "gargantuan/Log.hpp"
 #include "render/sdl/SDLDirectionalShadowCache.hpp"
@@ -14,6 +15,7 @@
 #include "render/sdl/SDLSpotShadowAtlas.hpp"
 #include "render/sdl/SDLSkinPaletteCache.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
+#include "render/sdl/SDLTemporalState.hpp"
 #include "render/sdl/SDLViewportRenderer.hpp"
 
 #include <SDL3/SDL.h>
@@ -86,7 +88,15 @@ namespace gargantuan {
 		SDL_GPUTexture *HdrSceneTexture = nullptr;
 		bool HdrSceneEnabled = false;
 		SDL_GPUTexture *DepthTexture = nullptr;
-		SDL_GPUTexture *ShadowMapTexture = nullptr;
+		bool TemporalDepthSampleable = false, TemporalDepthAttempted = false;
+		bool TemporalPolicyActive = false;
+		bool TemporalFallback = false;
+		bool TemporalMetadataUnavailable = false;
+		bool TemporalHaveResourceWitness = false;
+		std::uint64_t TemporalResidencyWitness = 0, TemporalMaskWitness = 0;
+		std::uint64_t TemporalCandidateResidency = 0, TemporalCandidateMask = 0;
+		std::uint64_t TemporalMaterialWitness = 0, TemporalCandidateMaterial = 0;
+		SDLTemporalState Temporal;
 		SDL_GPUSampler *ShadowSampler = nullptr;
 		std::vector<std::unique_ptr<SDLRenderPass>> RenderPasses;
 		std::unique_ptr<SDLMeshCache> MeshResources;
@@ -101,6 +111,7 @@ namespace gargantuan {
 		RenderPublicationId VisibilityPublication = InvalidRenderPublicationId;
 		bool VisibilityComplete = false;
 		SDLDirectionalShadowCache ShadowCache;
+		std::uint64_t MaskViewGeneration = 0;
 		SDLShadowResources ShadowResources;
 		SDLSpotShadowAtlas SpotShadowAtlas;
 		std::unordered_map<ObjectId, std::uint64_t> ShadowPoseRevisions;
@@ -110,6 +121,7 @@ namespace gargantuan {
 		std::uint32_t RemainingShaderCreationFailures = 0;
 		std::uint32_t RemainingPipelineCreationFailures = 0;
 		bool RequiresFullResync = false;
+		bool PostShadowFailure = false;
 	};
 
 	const std::vector<SDLRenderPassDefinition> &GetSDLRenderPassConstructors() {
@@ -168,16 +180,6 @@ namespace gargantuan {
 			State->SkinPalettes = std::make_unique<SDLSkinPaletteCache>(
 				State->Gpu, &State->Metrics, &State->RemainingPaletteUploadFailures);
 
-			SDL_GPUTextureCreateInfo ShadowMapInfo{
-				.type = SDL_GPU_TEXTURETYPE_2D,
-				.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
-				.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER,
-				.width = 2048,
-				.height = 2048,
-				.layer_count_or_depth = 1,
-				.num_levels = 1,
-			};
-			State->ShadowMapTexture = SDL_CreateGPUTexture(State->Gpu, &ShadowMapInfo);
 			SDL_GPUSamplerCreateInfo SamplerInfo{
 				.min_filter = SDL_GPU_FILTER_LINEAR,
 				.mag_filter = SDL_GPU_FILTER_LINEAR,
@@ -189,7 +191,7 @@ namespace gargantuan {
 				.enable_compare = true,
 			};
 			State->ShadowSampler = SDL_CreateGPUSampler(State->Gpu, &SamplerInfo);
-			if (!State->ShadowMapTexture || !State->ShadowSampler)
+			if (!State->ShadowSampler)
 				throw std::runtime_error(std::format("Failed to create shadow resources: {}", SDL_GetError()));
 
 			int InitialWidth = static_cast<int>(ViewportSize.GetX());
@@ -253,13 +255,11 @@ namespace gargantuan {
 		if (State->ColorTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->ColorTexture);
 		if (State->HdrSceneTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->HdrSceneTexture);
 		if (State->DepthTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->DepthTexture);
-		if (State->ShadowMapTexture && State->Gpu) SDL_ReleaseGPUTexture(State->Gpu, State->ShadowMapTexture);
 		if (State->ShadowSampler && State->Gpu) SDL_ReleaseGPUSampler(State->Gpu, State->ShadowSampler);
 		State->ColorTexture = nullptr;
 		State->HdrSceneTexture = nullptr;
 		State->Metrics.HdrSceneBytes = 0;
 		State->DepthTexture = nullptr;
-		State->ShadowMapTexture = nullptr;
 		State->ShadowSampler = nullptr;
 		if (State->WindowClaimed && State->Gpu && State->Window)
 			SDL_ReleaseWindowFromGPUDevice(State->Gpu, State->Window);
@@ -281,6 +281,17 @@ namespace gargantuan {
 		State->Present = true;
 	}
 
+	void SDLRenderer::ResetTemporalHistory() {
+		if (!State) return;
+		if (State->TemporalPolicyActive || State->Temporal.Sequence) ++State->Metrics.TemporalResets;
+		State->Temporal.Reset();
+		State->TemporalMetadataUnavailable = false;
+		State->TemporalHaveResourceWitness = false;
+		State->Metrics.TemporalSubmittedSequence = 0;
+		State->Metrics.TemporalCpuCapacityBytes = State->Temporal.GetCpuCapacityBytes();
+		for (auto &Pass : State->RenderPasses) Pass->ResetTemporalHistory();
+	}
+
 	void SDLRenderer::Draw(RenderPublicationPtr Publication) {
 		if (!Publication) throw std::invalid_argument("SDLRenderer requires an immutable RenderPublication");
 		if (!State || !State->Gpu || (!State->Options.Offscreen && !State->Window) || !State->MeshResources ||
@@ -288,6 +299,7 @@ namespace gargantuan {
 			throw std::logic_error("SDLRenderer is not initialized");
 		if (State->RequiresFullResync && !Publication->FullResync)
 			throw std::logic_error("SDLRenderer requires a full RenderPublication after resource recovery");
+		State->TextureResources->BeginMaskDraw();
 		State->Metrics.LastProjectionNanoseconds = 0;
 		State->Metrics.LastVisibilityNanoseconds = 0;
 		State->Metrics.LastMeshTransferNanoseconds = 0;
@@ -365,6 +377,12 @@ namespace gargantuan {
 				(void)State->TextureResources->FindTerrainBlendPalette(Palette);
 			});
 			State->TextureResources->ApplyPublication(*Publication, &State->VisualUploadBudget);
+			const auto MaskGeneration = State->TextureResources->GetMaskViewGeneration();
+			if (MaskGeneration != State->MaskViewGeneration) {
+				State->ShadowCache.Invalidate();
+				State->SpotShadowAtlas.Invalidate();
+				State->MaskViewGeneration = MaskGeneration;
+			}
 			State->Metrics.LastTextureTransferNanoseconds = Nanoseconds(Clock::now() - TextureStart);
 			State->Metrics.CpuTextureTransferNanoseconds += State->Metrics.LastTextureTransferNanoseconds;
 			State->RequiresFullResync = false;
@@ -372,6 +390,7 @@ namespace gargantuan {
 			for (const auto &Remove : Publication->Removes)
 				State->ShadowPoseRevisions.erase(Remove.Object);
 		} catch (...) {
+			ResetTemporalHistory();
 			State->Viewports.Destroy(State->Gpu, State->Metrics);
 			State->Projection.Clear();
 			State->MeshResources->Destroy();
@@ -393,7 +412,7 @@ namespace gargantuan {
 		State->VisibilityPublication = State->Projection.GetLastPublicationId();
 		State->Metrics.LastVisibilityNanoseconds = Nanoseconds(Clock::now() - VisibilityStart);
 		State->Metrics.CpuVisibilityNanoseconds += State->Metrics.LastVisibilityNanoseconds;
-		if (!State->Present || !State->DepthTexture || !State->ShadowMapTexture) return;
+		if (!State->Present || !State->DepthTexture) return;
 
 		const auto SubmissionStart = Clock::now();
 		auto *Commands = SDL_AcquireGPUCommandBuffer(State->Gpu);
@@ -416,15 +435,18 @@ namespace gargantuan {
 		Frame.UseSolidShadowDepth = State->UseSolidShadowDepth;
 		Frame.PlayerShadowsEnabled = GetEffectivePlayerShadowQuality(State->PlayerGraphics) != "Off";
 		Frame.PlayerAntialiasing = State->HdrSceneEnabled && State->PlayerGraphics.Antialiasing == "FXAA";
+		Frame.EffectsQuality = GetPlayerEffectsQuality(State->PlayerGraphics);
 		Frame.UseCompactTraversal = State->Options.UseCompactTraversal;
+		Frame.VisibilityMode = State->Options.VisibilityMode;
 		Frame.EnableInstancing = State->Options.EnableInstancing && State->InstanceResources &&
 			State->InstanceResources->GetRecords().IsAvailable();
 		Frame.EnableSceneEnvelope = State->Options.EnableSceneEnvelope;
 		Frame.UseContiguousInstancing = State->Options.UseContiguousInstancing;
+		Frame.ReuseInstancePreparation = State->Options.ReuseInstancePreparation;
+		Frame.EnableShadowVisibilityIndex = State->Options.EnableShadowVisibilityIndex;
 		Frame.Commands = Commands;
 		Frame.HdrSceneTexture = State->HdrSceneTexture;
 		Frame.DepthTexture = State->DepthTexture;
-		Frame.ShadowMapTexture = State->ShadowMapTexture;
 		Frame.ShadowSampler = State->ShadowSampler;
 		Frame.TextureResources = State->TextureResources.get();
 		Frame.VisualUploadBudget = &State->VisualUploadBudget;
@@ -464,6 +486,49 @@ namespace gargantuan {
 		auto *PresentationTarget = Frame.SwapchainTexture;
 		if (CapturePixel) Frame.SwapchainTexture = State->ColorTexture;
 		try {
+			const bool Requested = State->HdrSceneEnabled && State->PlayerGraphics.Antialiasing == "TAA";
+			if (Requested || State->TemporalPolicyActive) {
+				const auto TemporalStart = Clock::now();
+				if (Requested && State->TemporalHaveResourceWitness &&
+					(State->TemporalResidencyWitness != State->TextureResources->GetResidencyGeneration() ||
+					 State->TemporalMaterialWitness != State->TextureResources->GetMaterialViewGeneration() ||
+					 State->TemporalMaskWitness != State->TextureResources->GetMaskViewGeneration())) ResetTemporalHistory();
+				State->TemporalCandidateResidency = State->TextureResources->GetResidencyGeneration();
+				State->TemporalCandidateMask = State->TextureResources->GetMaskViewGeneration();
+				State->TemporalCandidateMaterial = State->TextureResources->GetMaterialViewGeneration();
+				const bool WasSampleable = State->TemporalDepthSampleable;
+				Frame.TemporalRequested = Requested && State->TemporalCandidateMaterial != ~std::uint64_t{0} && PrepareSDLTemporalSceneDepth(State->Gpu, State->DepthTexture,
+					Frame.Width, Frame.Height, State->TemporalDepthSampleable, State->TemporalDepthAttempted);
+				Frame.DepthTexture = State->DepthTexture;
+				if (!WasSampleable && State->TemporalDepthSampleable) ++State->Metrics.TemporalDepthAllocations;
+				State->Metrics.TemporalDepthBytes = State->TemporalDepthSampleable ? std::uint64_t{Frame.Width} * Frame.Height * 4 : 0;
+				for (auto &Pass : State->RenderPasses) Frame.TemporalReady |= Pass->PrepareTemporal(State->Gpu, Frame);
+				Frame.TemporalReady &= !State->TemporalMetadataUnavailable;
+				if (Frame.TemporalReady) {
+					try { State->Temporal.Begin(State->Projection, Frame.Width, Frame.Height); }
+					catch (const std::bad_alloc &) {
+						State->Temporal.Abort();
+						State->TemporalMetadataUnavailable = true;
+						Frame.TemporalReady = false;
+						for (auto &Pass : State->RenderPasses) Pass->ResetTemporalHistory();
+					}
+					if (Frame.TemporalReady) {
+						Frame.TemporalFrame = &State->Temporal;
+						Frame.CameraViewProjection = State->Temporal.CurrentViewProjection;
+						Frame.CameraProjection = Frame.CameraViewProjection * glm::inverse(State->Projection.GetFrame().Camera.ViewMatrix);
+						Frame.PreserveSceneDepth = true;
+						State->Metrics.TemporalCpuCapacityBytes = State->Temporal.GetCpuCapacityBytes();
+					}
+				} else if (State->TemporalPolicyActive) State->Temporal.Reset();
+				if (Requested && !Frame.TemporalReady && !State->TemporalFallback)
+					SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "[Renderer:Temporal] Optional history/depth unavailable; using unjittered FXAA.");
+				State->TemporalFallback = Requested && !Frame.TemporalReady;
+				State->Metrics.TemporalCpuCapacityBytes = State->Temporal.GetCpuCapacityBytes();
+				// A failed/unsupported temporal preflight has not jittered the camera.
+				Frame.PlayerAntialiasing = State->PlayerGraphics.Antialiasing == "FXAA" || (Requested && !Frame.TemporalReady);
+				State->TemporalPolicyActive = Requested;
+				State->Metrics.TemporalPrepareNanoseconds += Nanoseconds(Clock::now() - TemporalStart);
+			}
 			State->ShadowResources.PrepareFrame(State->Gpu, Frame, State->SpotShadowAtlas);
 			if (Frame.EnableInstancing) {
 				try {
@@ -484,9 +549,23 @@ namespace gargantuan {
 				while (Definitions[DefinitionIndex].Target == SDLPassTarget::Resolve && !State->HdrSceneEnabled)
 					++DefinitionIndex;
 				const auto Phase = Definitions[DefinitionIndex++].Phase;
+				if (Frame.TemporalReady && Phase == SDLPassPhase::Resolve &&
+					(State->TemporalCandidateResidency != State->TextureResources->GetResidencyGeneration() ||
+					 State->TemporalCandidateMaterial != State->TextureResources->GetMaterialViewGeneration() ||
+					 State->TemporalCandidateMask != State->TextureResources->GetMaskViewGeneration())) {
+					State->Temporal.HistoryValid = false;
+					State->TemporalCandidateResidency = State->TextureResources->GetResidencyGeneration();
+					State->TemporalCandidateMask = State->TextureResources->GetMaskViewGeneration();
+					State->TemporalCandidateMaterial = State->TextureResources->GetMaterialViewGeneration();
+					++State->Metrics.TemporalResets;
+				}
 				if (Phase == SDLPassPhase::Gui) State->Viewports.Draw(State->Gpu, Frame);
 				const auto PassStart = Clock::now();
 				if (auto *Recorded = State->RenderPasses[Index]->Draw(State->Gpu, Frame)) SDL_EndGPURenderPass(Recorded);
+				if (State->PostShadowFailure && Phase == SDLPassPhase::Shadow) {
+					State->PostShadowFailure = false;
+					throw std::runtime_error("[Renderer:Shadow] injected post-shadow failure");
+				}
 				const auto Elapsed = Nanoseconds(Clock::now() - PassStart);
 				switch (Phase) {
 					case SDLPassPhase::Shadow: State->Metrics.LastShadowRecordingNanoseconds += Elapsed; break;
@@ -510,6 +589,7 @@ namespace gargantuan {
 				SDL_BlitGPUTexture(Frame.Commands, &Blit);
 			}
 		} catch (...) {
+			if (Frame.TemporalRequested || State->TemporalPolicyActive) State->Temporal.Abort();
 			if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 			State->Viewports.OnFrameAborted();
 			for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
@@ -517,26 +597,47 @@ namespace gargantuan {
 			else SDL_SubmitGPUCommandBuffer(Frame.Commands);
 			throw;
 		}
+		// Commit at accepted command submission, before optional fence waits,
+		// readback extraction or presentation callbacks can fail.
+		const auto CommitFrame = [&] {
+			if (Frame.TemporalReady) {
+				State->Metrics.TemporalValidHistoryFrames += State->Temporal.HistoryValid ? 1 : 0;
+				State->Temporal.Commit();
+				State->Metrics.TemporalSubmittedSequence = State->Temporal.Sequence;
+				State->Metrics.TemporalCpuCapacityBytes = State->Temporal.GetCpuCapacityBytes();
+				State->TemporalHaveResourceWitness = true;
+				State->TemporalResidencyWitness = State->TemporalCandidateResidency;
+				State->TemporalMaskWitness = State->TemporalCandidateMask;
+				State->TemporalMaterialWitness = State->TemporalCandidateMaterial;
+			}
+			if (State->InstanceResources) State->InstanceResources->OnFrameSubmitted();
+			if (State->ShadowCache.OnFrameSubmitted()) ++State->Metrics.ShadowMapBuilds;
+			State->ShadowResources.OnFrameSubmitted();
+			State->Viewports.OnFrameSubmitted();
+			for (auto &Pass : State->RenderPasses) Pass->OnFrameSubmitted();
+			(void)State->SpotShadowAtlas.OnFrameSubmitted();
+			++State->Metrics.FramesSubmitted;
+			if (Publication->FullResync) ++State->Metrics.FullResyncs;
+		};
 		if (State->Options.WaitForGpuCompletion || CapturePixel) {
 			const auto SubmitStart = Clock::now();
 			auto *Fence = SDL_SubmitGPUCommandBufferAndAcquireFence(Frame.Commands);
 			State->Metrics.LastGpuSubmitNanoseconds = Nanoseconds(Clock::now() - SubmitStart);
 			State->Metrics.LastSubmissionNanoseconds = Nanoseconds(Clock::now() - SubmissionStart);
 			if (!Fence) {
+				if (State->TemporalPolicyActive) State->Temporal.Abort();
 				if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 				State->Viewports.OnFrameAborted();
 				for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
 				throw std::runtime_error(std::format("Failed to submit SDL GPU frame: {}", SDL_GetError()));
 			}
+			CommitFrame();
 			const auto WaitStart = Clock::now();
 			if (!SDL_WaitForGPUFences(State->Gpu, true, &Fence, 1)) {
 				SDL_ReleaseGPUFence(State->Gpu, Fence);
-				if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
-				State->Viewports.OnFrameAborted();
-				for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+				ResetTemporalHistory();
 				throw std::runtime_error(std::format("Failed to wait for SDL GPU frame: {}", SDL_GetError()));
 			}
-			if (State->InstanceResources) State->InstanceResources->OnFrameSubmitted();
 			State->Metrics.LastGpuCompletionWaitNanoseconds = Nanoseconds(Clock::now() - WaitStart);
 			State->Metrics.GpuCompletionWaitNanoseconds += State->Metrics.LastGpuCompletionWaitNanoseconds;
 			SDL_ReleaseGPUFence(State->Gpu, Fence);
@@ -552,23 +653,17 @@ namespace gargantuan {
 		} else {
 			const auto SubmitStart = Clock::now();
 			if (!SDL_SubmitGPUCommandBuffer(Frame.Commands)) {
+				if (State->TemporalPolicyActive) State->Temporal.Abort();
 				if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 				State->Viewports.OnFrameAborted();
 				for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
 				throw std::runtime_error(std::format("Failed to submit SDL GPU frame: {}", SDL_GetError()));
 			}
-			if (State->InstanceResources) State->InstanceResources->OnFrameSubmitted();
 			State->Metrics.LastGpuSubmitNanoseconds = Nanoseconds(Clock::now() - SubmitStart);
 			State->Metrics.LastSubmissionNanoseconds = Nanoseconds(Clock::now() - SubmissionStart);
+			CommitFrame();
 		}
 		State->Metrics.CpuSubmissionNanoseconds += State->Metrics.LastSubmissionNanoseconds;
-		if (State->ShadowCache.OnFrameSubmitted()) ++State->Metrics.ShadowMapBuilds;
-		State->ShadowResources.OnFrameSubmitted();
-		State->Viewports.OnFrameSubmitted();
-		for (auto &Pass : State->RenderPasses) Pass->OnFrameSubmitted();
-		(void)State->SpotShadowAtlas.OnFrameSubmitted();
-		++State->Metrics.FramesSubmitted;
-		if (Publication->FullResync) ++State->Metrics.FullResyncs;
 	}
 
 	PlayerSettingsCapabilities SDLRenderer::GetPlayerSettingsCapabilities() const {
@@ -576,8 +671,9 @@ namespace gargantuan {
 		if (!State || !State->Gpu || !State->WindowClaimed || State->Options.Offscreen) return Result;
 		Result.Available = Result.Windowed = Result.Borderless = Result.VSync = true;
 		Result.RenderDistance = true;
+		Result.RenderingEffects = Result.RenderQuality = true;
 		Result.Antialiasing = State->HdrSceneEnabled && State->HdrSceneTexture;
-		Result.ShadowQuality = Result.RenderQuality = SDL_GPUTextureSupportsFormat(State->Gpu, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
+		Result.ShadowQuality = SDL_GPUTextureSupportsFormat(State->Gpu, SDL_GPU_TEXTUREFORMAT_D32_FLOAT,
 			SDL_GPU_TEXTURETYPE_2D_ARRAY, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
 		Result.Immediate = SDL_WindowSupportsGPUPresentMode(State->Gpu, State->Window, SDL_GPU_PRESENTMODE_IMMEDIATE);
 		Result.Mailbox = SDL_WindowSupportsGPUPresentMode(State->Gpu, State->Window, SDL_GPU_PRESENTMODE_MAILBOX);
@@ -669,24 +765,33 @@ namespace gargantuan {
 	}
 
 	std::string SDLRenderer::GetEffectivePlayerAntialiasing() const {
-		return State && State->Gpu && State->HdrSceneEnabled && State->HdrSceneTexture ? State->PlayerGraphics.Antialiasing : "Off";
+		if (!State || !State->Gpu || !State->HdrSceneEnabled || !State->HdrSceneTexture) return "Off";
+		return State->PlayerGraphics.Antialiasing == "TAA" && State->TemporalFallback ? "FXAA" : State->PlayerGraphics.Antialiasing;
 	}
 
 	void SDLRenderer::SetPlayerGraphicsSettings(const PlayerGraphicsSettings &Settings) {
 		if (!State) throw std::logic_error("[Renderer:Quality] Renderer is not initialized");
-		if (Settings.RenderQuality != "Low" && Settings.RenderQuality != "Medium" && Settings.RenderQuality != "High")
+		if (!IsValidRenderQuality(Settings.RenderQuality))
 			throw std::invalid_argument("[Renderer:Quality] Invalid render quality");
-		if (Settings.Antialiasing != "Off" && Settings.Antialiasing != "FXAA")
+		if (!IsValidPlayerEffects(Settings))
+			throw std::invalid_argument("[Renderer:Quality] Invalid effect quality");
+		if (!IsValidPlayerAntialiasing(Settings.Antialiasing))
 			throw std::invalid_argument("[Renderer:Quality] Invalid antialiasing");
 		if (Settings.Antialiasing != "Off" && (!State->HdrSceneEnabled || !State->HdrSceneTexture))
 			throw std::invalid_argument("[Renderer:Quality] Antialiasing requires the supported HDR scene resolve");
-		if (Settings.ShadowQuality != "Authored" && Settings.ShadowQuality != "Off" && Settings.ShadowQuality != "Low" && Settings.ShadowQuality != "Medium" && Settings.ShadowQuality != "High")
+		if (!IsValidPlayerShadowQuality(Settings.ShadowQuality))
 			throw std::invalid_argument("[Renderer:Quality] Invalid shadow quality");
 		if (!std::isfinite(Settings.RenderDistance) || (Settings.RenderDistance != 0 && (Settings.RenderDistance < 16 || Settings.RenderDistance > 100000)))
 			throw std::invalid_argument("[Renderer:Quality] Invalid render distance");
 		if (State->PlayerGraphics == Settings) return;
+		if (State->PlayerGraphics.Antialiasing != Settings.Antialiasing) {
+			ResetTemporalHistory();
+			State->TemporalFallback = false;
+			State->TemporalDepthAttempted = false;
+		}
 		const bool ShadowPolicyChanged = State->PlayerGraphics.ShadowQuality != Settings.ShadowQuality ||
-			State->PlayerGraphics.RenderQuality != Settings.RenderQuality || State->PlayerGraphics.RenderDistance != Settings.RenderDistance;
+			State->PlayerGraphics.RenderQuality != Settings.RenderQuality || State->PlayerGraphics.RenderDistance != Settings.RenderDistance ||
+			GetPlayerEffectsQuality(State->PlayerGraphics).MaskMipmaps != GetPlayerEffectsQuality(Settings).MaskMipmaps;
 		State->PlayerGraphics = Settings;
 		if (ShadowPolicyChanged) { State->ShadowCache.Invalidate(); State->SpotShadowAtlas.Invalidate(); }
 	}
@@ -739,6 +844,10 @@ namespace gargantuan {
 		State->Metrics.HdrSceneBytes = ReplacementHdr ?
 			static_cast<std::uint64_t>(WidthValue) * static_cast<std::uint64_t>(HeightValue) * 8u : 0;
 		State->DepthTexture = ReplacementDepth;
+		State->TemporalDepthSampleable = State->TemporalDepthAttempted = false;
+		State->TemporalFallback = false;
+		State->Metrics.TemporalDepthBytes = 0;
+		ResetTemporalHistory();
 		State->Width = WidthValue;
 		State->Height = HeightValue;
 	}
@@ -749,11 +858,86 @@ namespace gargantuan {
 		return Driver ? Driver : "unknown";
 	}
 
+	SDLRendererDeviceInfo SDLRenderer::GetDeviceInfo() const {
+		if (!State || !State->Gpu) return {"destroyed", "destroyed", "destroyed", "destroyed"};
+		const auto Properties = SDL_GetGPUDeviceProperties(State->Gpu);
+		return {
+			SDL_GetStringProperty(Properties, SDL_PROP_GPU_DEVICE_NAME_STRING, "unknown"),
+			SDL_GetStringProperty(Properties, SDL_PROP_GPU_DEVICE_DRIVER_NAME_STRING, "unknown"),
+			SDL_GetStringProperty(Properties, SDL_PROP_GPU_DEVICE_DRIVER_VERSION_STRING, "unknown"),
+			SDL_GetStringProperty(Properties, SDL_PROP_GPU_DEVICE_DRIVER_INFO_STRING, "unknown")
+		};
+	}
+
 	std::uint64_t SDLRenderer::GetSubmittedFrames() const { return State->Metrics.FramesSubmitted; }
+
+	RenderPreparedTextureInventory SDLRenderer::GetTextureInventory() const {
+		return State && State->TextureResources ? State->TextureResources->GetReadyPreparedAccounting() : RenderPreparedTextureInventory{};
+	}
+
+	SDLRendererMeshInventory SDLRenderer::GetMeshInventory() const {
+		SDLRendererMeshInventory Result;
+		if (!State || !State->MeshResources) return Result;
+		std::unordered_map<std::uint64_t, std::vector<const RenderTerrainBlend *>> FieldGroups;
+		const auto SameField = [](const RenderTerrainBlend &A, const RenderTerrainBlend &B) {
+			return A.Palette == B.Palette &&
+				A.MaterialExtent == B.MaterialExtent && A.MaterialSpacing == B.MaterialSpacing &&
+				A.MaterialMode == B.MaterialMode && A.TransitionLayout == B.TransitionLayout &&
+				A.TransitionViews == B.TransitionViews && A.TransitionAtlasY == B.TransitionAtlasY &&
+				A.TransitionViewCount == B.TransitionViewCount &&
+				(A.MaterialField == B.MaterialField || (A.MaterialField && B.MaterialField && *A.MaterialField == *B.MaterialField));
+		};
+		State->MeshResources->VisitOwnedMeshes([&](const SDLGpuMesh &Mesh) {
+			const auto Value = Mesh.GetBackingAccounting();
+			++Result.LocalMeshes;
+			Result.OwnedVertexBytes += Value.OwnedVertexBytes;
+			Result.OwnedVertexCapacityBytes += Value.OwnedVertexCapacityBytes;
+			Result.OwnedIndexBytes += Value.OwnedIndexBytes;
+			Result.OwnedIndexCapacityBytes += Value.OwnedIndexCapacityBytes;
+			Result.ReferencedIndexBytes += Value.ReferencedIndexBytes;
+			Result.ReferencedIndexCapacityBytes += Value.ReferencedIndexCapacityBytes;
+			Result.LogicalVertexBufferBytes += Value.LogicalVertexBufferBytes;
+			Result.LogicalIndexBufferBytes += Value.LogicalIndexBufferBytes;
+			Result.LogicalStagingBytes += Value.LogicalUploadStagingBytes;
+			Result.MaterialFieldUploads += Mesh.MaterialFieldUploads;
+			Result.MaterialFieldUploadBytes += Mesh.MaterialFieldUploadBytes;
+			if (Mesh.MaterialFieldSampler) ++Result.MaterialFieldSamplers;
+			if (Mesh.MaterialFieldTexture && Mesh.TerrainBlend) {
+				++Result.MaterialFieldTextures;
+				const auto &Field = *Mesh.TerrainBlend;
+				const auto Bytes = Field.MaterialField ? Field.MaterialField->size() : 1;
+				Result.MaterialFieldBytes += Bytes;
+				if (Mesh.TransferBuffer) Result.MaterialFieldStagingBytes += Bytes;
+				// Hash is only a diagnostic bucket; every hit requires exact bytes
+				// and interpretation above. No digest establishes a reuse permit.
+				std::uint64_t Hash = 14695981039346656037ull;
+				if (Field.MaterialField) for (const auto Byte : *Field.MaterialField) { Hash ^= Byte; Hash *= 1099511628211ull; }
+				else { Hash ^= 255u; Hash *= 1099511628211ull; }
+				auto &Group = FieldGroups[Hash];
+				if (std::ranges::none_of(Group, [&](const auto *Prior) { return SameField(Field, *Prior); })) {
+					Group.push_back(&Field); ++Result.ExactMaterialFieldGroups;
+					Result.ExactMaterialFieldBytes += Bytes;
+				}
+			}
+		});
+		return Result;
+	}
+
+	void SDLRenderer::VisitResourceBackings(const std::function<void(const void *, std::uint64_t, std::uint64_t, const char *)> &Visit) const {
+		if (!State || !Visit || !State->MeshResources) return;
+		if (State->TextureResources) State->TextureResources->VisitPreparedBackings(Visit);
+		State->MeshResources->VisitOwnedMeshes([&](const SDLGpuMesh &Mesh) {
+			if (Mesh.PublishedIndices32) Visit(Mesh.PublishedIndices32.get(), Mesh.PublishedIndices32->size()*sizeof(std::uint32_t),
+				Mesh.PublishedIndices32->capacity()*sizeof(std::uint32_t), "BackendSharedMeshIndices32");
+			if (Mesh.CompactIndices) Visit(Mesh.CompactIndices.get(), Mesh.CompactIndices->size()*sizeof(std::uint16_t),
+				Mesh.CompactIndices->capacity()*sizeof(std::uint16_t), "BackendSharedMeshIndices16");
+		});
+	}
 
 	SDLRendererMetrics SDLRenderer::GetMetrics() const {
 		if (!State) return {};
 		auto Metrics = State->Metrics;
+		State->ShadowResources.UpdateMetrics(Metrics);
 		if (State->TextureResources) {
 			Metrics.MaterialViewBytes = State->TextureResources->GetMaterialViewBytes();
 			Metrics.TerrainBlendPalettesReady = State->TextureResources->GetTerrainBlendReadyCount();
@@ -779,6 +963,24 @@ namespace gargantuan {
 
 	void SDLRenderer::SetSolidShadowDepthExperimentForTesting(bool Enabled) {
 		if (State) State->UseSolidShadowDepth = Enabled;
+	}
+
+	void SDLRenderer::InjectLegacyShadowAllocationFailureForTesting() {
+		if (State) State->ShadowResources.InjectLegacyAllocationFailureForTesting();
+	}
+
+	void SDLRenderer::InjectPostShadowFailureForTesting() {
+		if (State) State->PostShadowFailure = true;
+	}
+
+	bool SDLRenderer::HasCurrentGpuPoseForTesting(ObjectId Object, RenderPublicationId Publication, std::uint64_t Revision) const {
+		if (!State || !State->SkinPalettes || !State->Metrics.FramesSubmitted ||
+			State->Projection.GetLastPublicationId() != Publication) return false;
+		const auto *Pose = State->Projection.GetAnimationPose(Object);
+		if (!Pose || Pose->Mode != RenderAnimationSkinningMode::GpuPalette || Pose->PoseRevision != Revision ||
+			!Pose->SourceMesh.IsValid() || Pose->PosedMesh.IsValid() || !Pose->Palette.Entries || Pose->Palette.Entries->empty()) return false;
+		const auto Binding = State->SkinPalettes->Find(Object, Pose);
+		return Binding.Buffer && Binding.GpuSkinned && Binding.PoseRevision == Revision;
 	}
 
 	RenderAnimationVisibilityFeedback SDLRenderer::GetAnimationVisibilityFeedback() const {

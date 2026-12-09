@@ -5,6 +5,51 @@ authority: non-normative
 
 # Delivery roadmap
 
+## AI Foundation 1 runtime qualification — 2026-12-04
+
+The [resumed verdict and measurements](../Validation/AI1ResumeSummary.md) qualify
+the headless Engine/Server-Luau population scope: actual disk-reopened authored
+settlement, fidelity/zones/partitions, bounded scheduling, finite overload and
+recovery, pause/retirement/shutdown, and 75 fresh-process physical/record/work
+benchmark cases. No production population code correction was necessary;
+qualification fixtures and their build dependencies were corrected.
+
+- [x] Full production Engine/shaders/normal executable build and actual Server-Luau population execution
+- [x] Matched record/active-work/Character trials, memory attribution, lateness/fairness and EngineStep distributions
+- [x] Actual Project disk save/reopen and bounded native inspection
+- [x] Existing Studio owner proof: eight actual authored Folder rows via native accessibility on its frozen pairing
+- [ ] Virtual population Explorer/selection/Properties and generic population Attributes/Tags editing through existing Studio owners
+- [ ] Broader graphical/network/animation/crowd and full Engine sanitizer qualification
+
+No material dormant-count cost growth was demonstrated in the tested matched
+groups; memory still grows with records. This is no universal population capacity
+or hard real-time claim. Navigation, full durable checkpoints and general physical
+promotion/demotion remain subsequent scopes; existing evidence is preserved.
+
+## AI Foundation 1 candidate — 2026-12-04
+
+The isolated `foundation/AI1-Population-20261204` candidate builds on `6aa752a14`.
+See its [current-source reconciliation](../CurrentArchitecture/AI1CapabilityReconciliation.md),
+[population contract](../CurrentArchitecture/AI1PopulationFoundation.md),
+[qualification ledger](../Validation/AI1PopulationQualification.md), and
+[historical AI 0–8 proposal](PersistentPopulationAndAIScheduling.md).
+
+| AI campaign scope | Implementation | Qualification / remaining gate |
+| --- | --- | --- |
+| AI 0: recovery, storage comparison and fixture | Implemented candidate | Native mechanism and standalone Luau storage measurements are scoped separately from EngineStep and physical Characters. |
+| AI 1: records, simulation time, bounded scheduling, fidelity and partitions | Implemented candidate | Native lifecycle/fairness/overload/combined convergence controls; full Engine/Luau and host-pause execution must have an actual receipt before promotion. |
+| AI 2: semantic zones and bounded queries | Implemented candidate: max64 static AABB/spheres and point membership | Native controls; zone edits invalidate cursors for bounded resync rather than fan out per-person callbacks. Large/moving/multi-space volumes remain future. |
+| Creator authoring and inspection | Saved Folder convention, example and typed bounded native/Lua views implemented; Studio protocol handoff specified | Engine save/reopen and installed Studio are separate gates. Active Foundation13 worktree is untouched. |
+| AI 3: physical representation | Future | Associate/promote/demote Characters and reuse locomotion authority; no full physical population qualification in Foundation1. |
+| AI 4–5: navigation, perception and game behavior | Future | Integrate bounded revision-safe work with this scheduler; behavior remains Luau. |
+| AI 6: durable population checkpoints | Future | Foundation11 storage already exists; AI1 adds compatible identity/schema semantics, not a new provider or complete checkpoint protocol. |
+| AI 7–8: residency integration and broad qualification | Future | Reuse existing 3L/3M owners and their current qualified scopes; no obsolete blanket '3M absent' assumption. |
+
+Unchecked qualification gates are not complete because a candidate or test exists.
+Do not merge or publish this foundation without authorization. No supported
+population capacity is asserted independently of workload, hardware, policy
+cost and physical Character count.
+
 ## Foundation 10B developer runtime
 
 The development branch builds on Foundation 9 merge `bf50b0987`. Acceptance

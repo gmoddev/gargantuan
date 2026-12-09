@@ -64,12 +64,16 @@ Keep this notice with redistributed copies. No account, network connection or pa
 
 
 def ReadArchive(Notice, Revision):
-    Start = "\n" + Marker + "\n"
-    End = "\n" + EndMarker + "\n"
-    if Notice.count(Start) != 1 or Notice.count(End) != 1 or not Notice.endswith(End):
+    Starts = list(re.finditer(r"(?m)^" + re.escape(Marker) + r"$", Notice))
+    Ends = list(re.finditer(r"(?m)^" + re.escape(EndMarker) + r"$", Notice))
+    if (len(Starts) != 1 or len(Ends) != 1 or Starts[0].end() >= Ends[0].start()
+            or Notice[Starts[0].end():Starts[0].end() + 1] != "\n"
+            or Notice[Ends[0].end():Ends[0].end() + 1] != "\n"):
         raise ValueError("Missing or duplicate source attachment")
-    Header, Encoded = Notice.split(Start)
-    Data = base64.b64decode("".join(Encoded.removesuffix(End).splitlines()), validate=True)
+    Header = Notice[:Starts[0].start()]
+    # Component licenses may follow the attachment in the same required notice.
+    Encoded = Notice[Starts[0].end() + 1:Ends[0].start()]
+    Data = base64.b64decode("".join(Encoded.splitlines()), validate=True)
     if ("Gargantuan Engine build revision " + Revision not in Header
             or "SHA-256 of the ZIP: " + hashlib.sha256(Data).hexdigest() not in Header):
         raise ValueError("Recipient revision or recovered source digest differs")

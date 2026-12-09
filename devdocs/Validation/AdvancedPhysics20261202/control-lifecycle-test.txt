@@ -1,0 +1,1 @@
+[Physics:SampleControl] RemovalAndDestroy=2 SignalErrors=0

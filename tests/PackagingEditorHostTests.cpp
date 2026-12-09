@@ -91,10 +91,17 @@ int main() {
 		Require(
 			Handshake["Ok"] && std::ranges::contains(Handshake["Result"]["Capabilities"], "PackageBuild") &&
 				std::ranges::contains(Handshake["Result"]["Capabilities"], "PackageBuildProgress") &&
-				std::ranges::contains(Handshake["Result"]["Capabilities"], "PackageBuildCancellation") &&
-				std::ranges::contains(Handshake["Result"]["Capabilities"], "DistributedPlayerPackages"),
+				std::ranges::contains(Handshake["Result"]["Capabilities"], "PackageBuildCancellation"),
 			"EditorHost did not publish the complete package job capability contract"
 		);
+		const bool HasDistributedRuntime=std::filesystem::is_regular_file(
+			Paths::GetExecutableDirectory()/"RuntimeDistribution/distributed-player-capability.json");
+		Require(std::ranges::contains(Handshake["Result"]["Capabilities"],"DistributedPlayerPackages")==HasDistributedRuntime,
+			"EditorHost distributed capability disagrees with its staged runtime");
+		const bool HasDedicatedRuntime=std::filesystem::is_regular_file(
+			Paths::GetExecutableDirectory()/"ServerRuntimeDistribution/runtime-distribution-capability.json");
+		Require(std::ranges::contains(Handshake["Result"]["Capabilities"],"DedicatedServerPackages")==HasDedicatedRuntime,
+			"EditorHost dedicated capability disagrees with its staged runtime");
 		auto Opened = Call("OpenProject", {{"Root", Workspace.ProjectRoot.generic_string()}});
 		Require(Opened["Ok"], "EditorHost package fixture did not open");
 		auto Snapshot = Call("GetSnapshot");
@@ -209,8 +216,7 @@ int main() {
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		} while (std::chrono::steady_clock::now() < DistributedDeadline);
 		Require(Completed["Result"].value("Complete", false), "Studio distributed Player packaging did not complete");
-		const auto Capability = Paths::GetExecutableDirectory() / "RuntimeDistribution/distributed-player-capability.json";
-		if (std::filesystem::exists(Capability)) {
+		if (HasDistributedRuntime) {
 			Require(Completed["Result"].value("Ok", false), "Studio distributed Player packaging failed: " +
 				Completed["Result"]["Diagnostics"].dump());
 			const auto DistributedManifest = Json::parse(ReadText(DistributedOutput / "game.package.json"));

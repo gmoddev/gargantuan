@@ -1,13 +1,16 @@
 #include "gargantuan/editor/EditorViewport.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
+#include "render/sdl/SDLGpuMesh.hpp"
 
 #include <SDL3/SDL.h>
 
 #include <cassert>
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <format>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
@@ -22,10 +25,20 @@ using namespace gargantuan;
 
 namespace gargantuan {
 	struct EditorViewportRendererTestAccess {
+		static void SetVisibilityMode(EditorViewportRenderer &Renderer, RenderVisibilityMode Mode) {
+			Renderer.SetVisibilityModeForTesting(Mode);
+		}
+		static void SetCompactTraversal(EditorViewportRenderer &Renderer, bool Enabled) {
+			Renderer.SetCompactTraversalForTesting(Enabled);
+		}
+		static std::uint64_t CompactTraversalRebuilds(const EditorViewportRenderer &Renderer) {
+			return Renderer.GetCompactTraversalRebuildsForTesting();
+		}
 		static void InjectPaletteUploadFailure(EditorViewportRenderer &Renderer) {
 			Renderer.InjectPaletteUploadFailureForTesting();
 		}
 		static SDLRendererMetrics GetMetrics(EditorViewportRenderer &Renderer) { return Renderer.GetMetricsForTesting(); }
+		static void InjectPostResolveFailure(EditorViewportRenderer &Renderer) { Renderer.InjectPostResolveFailureForTesting(); }
 	};
 }
 
@@ -136,6 +149,143 @@ namespace {
 		if (EditorViewportRendererTestAccess::GetMetrics(Renderer).ViewportTargetBytes != 0 ||
 			ClearedFrame.RgbPixels == Captured.RgbPixels)
 			throw std::runtime_error("[Render:ViewportFrame] Hidden view retained pixels or GPU targets");
+	}
+
+	void CheckAsyncReadback() {
+		EditorViewportRenderer Renderer(96, 48);
+		auto First = MakePublication(96, 48, 1);
+		First->Frame.Environment.EnvironmentColor = {1, 0, 0};
+		auto Second = MakePublication(96, 48, 2);
+		Second->Frame.Environment.EnvironmentColor = {0, 1, 0};
+		auto Third = MakePublication(96, 48, 3);
+		Third->Frame.Environment.EnvironmentColor = {0, 0, 1};
+		const ObjectId Left{1, 1}, Right{2, 1};
+		Third->Ui = {96, 48, 1.0f, {ViewportQuad(Left, 0, 0, 48, 48), ViewportQuad(Right, 48, 0, 48, 48)}};
+		Third->Viewports = std::make_shared<const RenderViewportScenes>(RenderViewportScenes{
+			MakeViewport(Left, 48, 48, {1, 0, 0, 1}), MakeViewport(Right, 48, 48, {0, 1, 0, 0.65f}),
+		});
+		const RenderMeshIdentity ChurnMesh{98000, 1, RenderMeshDomain::Scene};
+		const RenderTextureIdentity ChurnTexture{98000, 1};
+		auto Vertices = std::make_shared<std::vector<RenderVertex>>(3);
+		(*Vertices)[0].Position = {-.5f, -.5f, 0}; (*Vertices)[1].Position = {.5f, -.5f, 0}; (*Vertices)[2].Position = {0, .5f, 0};
+		const auto Indices = std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{0, 1, 2});
+		const RenderBounds Bounds{glm::vec3(-.5f), glm::vec3(.5f)};
+		auto Overlay = ViewportQuad({}, 40, 16, 16, 16);
+		Overlay.Texture = ChurnTexture;
+		Third->Ui.Batches.push_back(std::move(Overlay));
+		for (const auto &Publication : {First, Second, Third}) {
+			Publication->MeshCreates.push_back({ChurnMesh, 1, 1, Vertices, Indices, Bounds});
+			Publication->TextureCreates.push_back({ChurnTexture, 1, 1, 1, RenderTextureFormat::Rgba8Unorm, SolidPixels(255, 0, 0)});
+		}
+		const auto A = Renderer.TrySubmitPresentation(First);
+		const auto B = Renderer.TrySubmitPresentation(Second);
+		const auto C = Renderer.TrySubmitPresentation(Third);
+		const auto BeforeChurn = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		RenderProjection Semantic;
+		(void)Semantic.Apply(*Third);
+		std::shared_ptr<RenderPublication> Churn;
+		std::shared_ptr<const std::vector<RenderVertex>> FinalVertices = Vertices;
+		for (std::uint64_t Revision = 2; Revision <= 9; ++Revision) {
+			Churn = std::make_shared<RenderPublication>();
+			Churn->Id = Revision + 2; Churn->BaseId = Churn->Id - 1; Churn->Frame = Third->Frame;
+			auto ChangedVertices = std::make_shared<std::vector<RenderVertex>>(*Vertices);
+			(*ChangedVertices)[0].Position.z = -static_cast<float>(Revision) * .01f;
+			FinalVertices = ChangedVertices;
+			Churn->MeshVertexUpdates.push_back({ChurnMesh, Revision, 0, FinalVertices, Bounds});
+			Churn->TextureUpdates.push_back({ChurnTexture, Revision, 0, 0, 1, 1,
+				SolidPixels(static_cast<std::uint8_t>(255 - Revision * 25), static_cast<std::uint8_t>(Revision * 25), 0)});
+			(void)Semantic.Apply(*Churn);
+			if (Renderer.TrySubmitPresentation(Churn))
+				throw std::runtime_error("[Renderer:AsyncReadback] Full ring admitted resource churn");
+		}
+		const auto AfterChurn = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		if (!A || !B || !C || Renderer.GetReadbackMetrics().Pending != 3 || Renderer.GetReadbackMetrics().SkippedBusy != 8 ||
+			!Renderer.GetPresentationReadiness().RequiresFullResync ||
+			BeforeChurn.UploadedBytes != AfterChurn.UploadedBytes || BeforeChurn.TransferBufferCreations != AfterChurn.TransferBufferCreations ||
+			Semantic.GetLastPublicationId() != Churn->Id ||
+			Renderer.GetReadbackMetrics().SynchronousWaits != 0)
+			throw std::runtime_error("[Renderer:AsyncReadback] Busy semantic updates queued native resource work");
+		bool RejectedDelta = false;
+		try { (void)Renderer.CaptureBgra(Churn); } catch (const std::logic_error &) { RejectedDelta = true; }
+		if (!RejectedDelta) throw std::runtime_error("[Renderer:AsyncReadback] Explicit capture accepted a broken native delta chain");
+		const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+		std::uint64_t LastCompleted = 0;
+		std::vector<std::uint8_t> BeforeGapPixels;
+		while (Renderer.GetReadbackMetrics().Pending) {
+			if (const auto Complete = Renderer.TakeLatestPresentation()) {
+				if (Complete->Ticket.Sequence <= LastCompleted || Complete->Capture.GpuReadbackWait.count())
+					throw std::runtime_error("[Renderer:AsyncReadback] Completion regressed or waited");
+				LastCompleted = Complete->Ticket.Sequence;
+				if (LastCompleted == C->Sequence)
+					BeforeGapPixels.assign(Complete->Capture.BgraPixels.begin(), Complete->Capture.BgraPixels.end());
+			}
+			if (std::chrono::steady_clock::now() >= Deadline) throw std::runtime_error("[Renderer:AsyncReadback] Busy fences did not drain");
+			SDL_Delay(1);
+		}
+		if (LastCompleted != C->Sequence || !Renderer.GetPresentationReadiness().RequiresFullResync)
+			throw std::runtime_error("[Renderer:AsyncReadback] Completion lost its latest identity or gap state");
+		auto Full = std::make_shared<RenderPublication>(*Third);
+		Full->Id = 12; Full->MeshCreates.front().VertexRevision = 9;
+		Full->MeshCreates.front().Vertices = FinalVertices;
+		Full->TextureCreates.front().Revision = 9; Full->TextureCreates.front().Pixels = SolidPixels(30, 225, 0);
+		const auto Resumed = Renderer.TrySubmitPresentation(Full);
+		(void)Renderer.CaptureBgra(Full); // explicit fixture barrier, counted separately
+		const auto ResumedFrame = Renderer.TakeLatestPresentation();
+		std::vector<std::uint8_t> ResumedPixels;
+		if (ResumedFrame) ResumedPixels.assign(ResumedFrame->Capture.BgraPixels.begin(), ResumedFrame->Capture.BgraPixels.end());
+		EditorViewportRenderer Fresh(96, 48);
+		const auto Reference = Fresh.CaptureBgra(Full);
+		if (!Resumed || !ResumedFrame || ResumedFrame->Ticket.Sequence != Resumed->Sequence ||
+			Renderer.GetPresentationReadiness().RequiresFullResync ||
+			BeforeGapPixels.empty() || ResumedPixels == BeforeGapPixels ||
+			ResumedPixels != std::vector<std::uint8_t>(Reference.BgraPixels.begin(), Reference.BgraPixels.end()))
+			throw std::runtime_error("[Renderer:AsyncReadback] Full resync recovery differs from a fresh multi-view scene");
+
+		auto Fifth = std::make_shared<RenderPublication>();
+		Fifth->Id = 13; Fifth->BaseId = 12; Fifth->Frame = Third->Frame;
+		if (!Renderer.TrySubmitPresentation(Fifth))
+			throw std::runtime_error("[Renderer:AsyncReadback] Busy-frame publication delta was lost");
+		for (std::uint32_t Index = 0; Index < 3; ++Index) {
+			const std::uint32_t Width = 80 - Index * 16, Height = 40 - Index * 8;
+			Renderer.Resize(Width, Height);
+			auto Resized = MakePublication(Width, Height, 14 + Index);
+			const auto Ticket = Renderer.TrySubmitPresentation(Resized);
+			if (static_cast<bool>(Ticket) != (Index < 2))
+				throw std::runtime_error("[Renderer:AsyncReadback] Resize reused an incomplete slot or grew the ring");
+		}
+		const auto BeforeDrain = Renderer.GetReadbackMetrics();
+		if (BeforeDrain.Pending != 3 || BeforeDrain.Cancelled != 3 || BeforeDrain.PeakPending != 3 ||
+			BeforeDrain.PeakStagingBytes > 4ull * 96 * 48 * 4)
+			throw std::runtime_error("[Renderer:AsyncReadback] Cross-generation staging is not bounded");
+		(void)Renderer.CaptureBgra(MakePublication(48, 24, 16));
+		if (Renderer.TakeLatestPresentation() || Renderer.GetReadbackMetrics().Pending)
+			throw std::runtime_error("[Renderer:AsyncReadback] Cancelled dimensions escaped into presentation");
+
+		const auto Submitted = EditorViewportRendererTestAccess::GetMetrics(Renderer).FramesSubmitted;
+		EditorViewportRendererTestAccess::InjectPostResolveFailure(Renderer);
+		bool Failed = false;
+		try { (void)Renderer.TrySubmitPresentation(MakePublication(48, 24, 17)); }
+		catch (const std::runtime_error &) { Failed = true; }
+		if (!Failed || Renderer.GetReadbackMetrics().Pending ||
+			EditorViewportRendererTestAccess::GetMetrics(Renderer).FramesSubmitted != Submitted)
+			throw std::runtime_error("[Renderer:AsyncReadback] Aborted recording committed submitted state");
+		auto Recovered = MakePublication(48, 24, 18);
+		const auto Ticket = Renderer.TrySubmitPresentation(Recovered);
+		(void)Renderer.CaptureBgra(Recovered);
+		const auto Recovery = Renderer.TakeLatestPresentation();
+		if (!Ticket || !Recovery || Recovery->Ticket.Sequence != Ticket->Sequence || Renderer.GetReadbackMetrics().Pending)
+			throw std::runtime_error("[Renderer:AsyncReadback] Recording abort did not recover");
+		// Deliberately destroy with submitted work still owned; the explicit final
+		// device-retirement boundary must not free an in-flight fence or staging.
+		if (!Renderer.TrySubmitPresentation(Recovered)) throw std::runtime_error("[Renderer:AsyncReadback] Final submit failed");
+		const auto Metrics = Renderer.GetReadbackMetrics();
+		std::cout << "[Renderer:AsyncReadback] Submitted=" << Metrics.Submitted << " Completed=" << Metrics.Completed
+			<< " Dropped=" << Metrics.Dropped << " Busy=" << Metrics.SkippedBusy << " Cancelled=" << Metrics.Cancelled
+			<< " Pending=" << Metrics.Pending << " PeakPending=" << Metrics.PeakPending
+			<< " StagingBytes=" << Metrics.StagingBytes << " PeakStagingBytes=" << Metrics.PeakStagingBytes
+			<< " CompletionLatencyUs=" << Metrics.LastCompletionLatencyUs << " FrameAgeUs=" << Metrics.LastFrameAgeUs
+			<< " FencePolls=" << Metrics.FencePolls << " ExplicitWaits=" << Metrics.SynchronousWaits
+			<< " ExplicitWaitUs=" << Metrics.SynchronousWaitUs << '\n';
 	}
 
 	void RunViewportWorkloads() {
@@ -259,6 +409,224 @@ namespace {
 		Item.CastShadow = false;
 		Publication->Creates.push_back({.Item = Item, .Mesh = Mesh, .Material = Material});
 		return Publication;
+	}
+
+	void CheckMeshResync() {
+		const auto Require = [](bool Condition, const char *Message) {
+			if (!Condition) throw std::runtime_error(std::string("[Renderer:MeshResync] ") + Message);
+		};
+		RenderMaterialState Material;
+		Material.DoubleSided = true;
+		auto Initial = MaterialScene(1, Material);
+		auto Large = std::make_shared<std::vector<RenderVertex>>(*Initial->MeshCreates.front().Vertices);
+		Large->resize(65536, Large->front());
+		Initial->MeshCreates.front().Vertices = Large;
+		const auto Original = Initial->MeshCreates.front();
+		const SDLMeshCreateWitness Witness(Original);
+		Require(Witness.Matches(Original), "exact immutable source did not match");
+		auto Changed = Original;
+		++Changed.Mesh.Generation; Require(!Witness.Matches(Changed), "generation change retained");
+		Changed = Original; ++Changed.TopologyRevision; Require(!Witness.Matches(Changed), "topology revision retained");
+		Changed = Original; ++Changed.VertexRevision; Require(!Witness.Matches(Changed), "vertex revision retained");
+		Changed = Original; Changed.Vertices = std::make_shared<const std::vector<RenderVertex>>(*Original.Vertices);
+		Require(!Witness.Matches(Changed), "new equal vertex backing retained");
+		Changed = Original; Changed.Indices = std::make_shared<const std::vector<std::uint32_t>>(*Original.Indices);
+		Require(!Witness.Matches(Changed), "new equal index backing retained");
+		Changed = Original; Changed.Indices.reset();
+		Changed.Indices16 = std::make_shared<const std::vector<std::uint16_t>>(std::initializer_list<std::uint16_t>{0,1,2,0,2,3});
+		Require(!Witness.Matches(Changed), "index format change retained");
+		Changed = Original; Changed.Bounds.Maximum.x += .1f;
+		Require(!Witness.Matches(Changed), "changed bounds retained");
+		Changed = Original; Changed.SkinInfluences = std::make_shared<const std::vector<RenderSkinInfluence>>(Large->size());
+		Changed.Skeleton.Bytes[0] = 1; Changed.SkeletonJointCount = 1;
+		const SDLMeshCreateWitness SkinWitness(Changed);
+		Require(SkinWitness.Matches(Changed) && !Witness.Matches(Changed), "skin witness mismatch");
+		auto SkinChanged = Changed; SkinChanged.Skeleton.Bytes[0] = 2;
+		Require(!SkinWitness.Matches(SkinChanged), "skeleton identity change retained");
+		SkinChanged = Changed; ++SkinChanged.SkeletonJointCount;
+		Require(!SkinWitness.Matches(SkinChanged), "skeleton extent change retained");
+		SkinChanged = Changed; SkinChanged.SkinInfluences = std::make_shared<const std::vector<RenderSkinInfluence>>(Large->size());
+		Require(!SkinWitness.Matches(SkinChanged), "skin backing change retained");
+		Changed = Original; Changed.TerrainBlend = std::make_shared<const RenderTerrainBlend>();
+		const SDLMeshCreateWitness BlendWitness(Changed);
+		Require(BlendWitness.Matches(Changed) && !Witness.Matches(Changed), "terrain blend witness mismatch");
+		auto BlendChanged = Changed;
+		auto NewBlend = std::make_shared<RenderTerrainBlend>(*Changed.TerrainBlend);
+		NewBlend->MaterialField = std::make_shared<const std::vector<std::uint8_t>>(1, 0);
+		BlendChanged.TerrainBlend = NewBlend;
+		Require(!BlendWitness.Matches(BlendChanged), "material-field backing change retained");
+		auto Ephemeral = Original;
+		Ephemeral.Vertices = std::make_shared<const std::vector<RenderVertex>>(*Original.Vertices);
+		const SDLMeshCreateWitness Expiring(Ephemeral);
+		Ephemeral.Vertices.reset();
+		Require(Expiring.Vertices.expired() && !Expiring.Matches(Original), "expired weak input retained");
+
+		auto Dynamic = Original;
+		Dynamic.Mesh = {101, 1};
+		Dynamic.Vertices = std::make_shared<const std::vector<RenderVertex>>(
+			Original.Vertices->begin(), Original.Vertices->begin() + 4);
+		Initial->MeshCreates.push_back(Dynamic);
+		EditorViewportRenderer Renderer(64, 64);
+		RenderPublicationId Id = 1;
+		auto Current = Initial;
+		const auto CheckCreation = [&](const SDLRendererMetrics &Before, unsigned Count) {
+			const auto After = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+			Require(After.VertexBufferCreations == Before.VertexBufferCreations + Count &&
+				After.IndexBufferCreations == Before.IndexBufferCreations + Count,
+				"full resync recreated an unchanged mesh or retained a changed mesh");
+		};
+		const auto ReferencePixels = [&](const auto &Full, const auto &Pixels) {
+			EditorViewportRenderer Fresh(64, 64);
+			Require(Fresh.Capture(Full).RgbPixels == Pixels, "recovered image differs from fresh complete state");
+		};
+		auto OriginalPixels = Renderer.Capture(Current).RgbPixels;
+		for (unsigned Cycle = 0; Cycle < 3; ++Cycle) {
+			for (unsigned Slot = 0; Slot < 3; ++Slot) {
+				auto Next = std::make_shared<RenderPublication>(*Current); Next->Id = ++Id;
+				auto &Moving = Next->MeshCreates.back(); ++Moving.VertexRevision;
+				Moving.Vertices = std::make_shared<const std::vector<RenderVertex>>(*Moving.Vertices);
+				const auto Before = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+				Require(bool(Renderer.TrySubmitPresentation(Next)), "free recovery slot was not admitted");
+				CheckCreation(Before, 1); Current = std::move(Next);
+			}
+			const auto BeforeBusy = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+			Require(!Renderer.TrySubmitPresentation(Current), "full ring admitted a fourth image");
+			Require(EditorViewportRendererTestAccess::GetMetrics(Renderer).UploadedBytes == BeforeBusy.UploadedBytes,
+				"busy attempt uploaded geometry");
+			auto Full = std::make_shared<RenderPublication>(*Current); Full->Id = ++Id;
+			++Full->MeshCreates.back().VertexRevision;
+			const auto Before = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+			const auto Pixels = Renderer.Capture(Full).RgbPixels; // explicit fixture barrier, not routine presentation
+			CheckCreation(Before, 1); ReferencePixels(Full, Pixels);
+			(void)Renderer.TakeLatestPresentation();
+			Require(!Renderer.GetReadbackMetrics().Pending && !Renderer.GetPresentationReadiness().RequiresFullResync,
+				"full recovery did not retire the fixed ring");
+			Current = std::move(Full);
+		}
+		const auto Replace = [&](auto Mutate) {
+			auto Full = std::make_shared<RenderPublication>(*Current); Full->Id = ++Id;
+			Mutate(*Full);
+			const auto Before = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+			const auto Pixels = Renderer.Capture(Full).RgbPixels;
+			CheckCreation(Before, 1); ReferencePixels(Full, Pixels); Current = std::move(Full);
+		};
+		Replace([](auto &Full) { auto &Mesh = Full.MeshCreates.front(); ++Mesh.VertexRevision; });
+		Replace([](auto &Full) { auto &Mesh = Full.MeshCreates.front();
+			Mesh.Vertices = std::make_shared<const std::vector<RenderVertex>>(*Mesh.Vertices); });
+		Replace([](auto &Full) { ++Full.MeshCreates.front().Mesh.Generation;
+			Full.Creates.front().Mesh = Full.MeshCreates.front().Mesh; });
+		auto Removed = std::make_shared<RenderPublication>(*Current); Removed->Id = ++Id;
+		Removed->MeshCreates.erase(Removed->MeshCreates.begin()); Removed->Creates.clear();
+		auto Before = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		const auto RemovedPixels = Renderer.Capture(Removed).RgbPixels;
+		CheckCreation(Before, 0);
+		Require(RemovedPixels != OriginalPixels, "removed mesh remained visible");
+		auto Restored = std::make_shared<RenderPublication>(*Current); Restored->Id = ++Id;
+		Before = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		OriginalPixels = Renderer.Capture(Restored).RgbPixels;
+		CheckCreation(Before, 1); Current = Restored;
+		auto Delta = std::make_shared<RenderPublication>();
+		Delta->Id = ++Id; Delta->BaseId = Current->Id; Delta->Frame = Current->Frame;
+		auto MovedVertices = std::make_shared<std::vector<RenderVertex>>(*Current->MeshCreates.front().Vertices);
+		for (auto &Vertex : *MovedVertices) Vertex.Position.x += 6.f;
+		auto Bounds = Current->MeshCreates.front().Bounds; Bounds.Minimum.x += 6.f; Bounds.Maximum.x += 6.f;
+		Delta->MeshVertexUpdates.push_back({Current->MeshCreates.front().Mesh,
+			Current->MeshCreates.front().VertexRevision + 1, 0, MovedVertices, Bounds});
+		Require(Renderer.Capture(Delta).RgbPixels != OriginalPixels, "partial vertex update did not affect visible pixels");
+		auto Rewind = std::make_shared<RenderPublication>(*Current); Rewind->Id = ++Id;
+		Before = EditorViewportRendererTestAccess::GetMetrics(Renderer);
+		Require(Renderer.Capture(Rewind).RgbPixels == OriginalPixels, "old backing was reused after a partial vertex update");
+		CheckCreation(Before, 1);
+		std::cout << "[Renderer:MeshResync] Weak witness denials, three busy recoveries, per-mesh retention and vertex retry passed\n";
+	}
+
+	void CheckCompactTraversal(RenderVisibilityMode Mode = RenderVisibilityMode::Linear) {
+		constexpr unsigned Width = 64, Height = 64;
+		EditorViewportRenderer Legacy(Width, Height, false), Compact(Width, Height, false);
+		EditorViewportRendererTestAccess::SetCompactTraversal(Legacy, false);
+		EditorViewportRendererTestAccess::SetCompactTraversal(Compact, true);
+		if (Mode!=RenderVisibilityMode::Linear) {
+			EditorViewportRendererTestAccess::SetCompactTraversal(Compact,false);
+			EditorViewportRendererTestAccess::SetVisibilityMode(Compact,Mode);
+		}
+		RenderMaterialState Red;
+		Red.DoubleSided = true; Red.BaseColorFactor = {1, 0, 0, 1};
+		auto Initial = MaterialScene(1, Red);
+		auto Green = Initial->Creates.front(); Green.Item.Object = {91, 1}; Green.Material.BaseColorFactor = {0, 1, 0, 1};
+		Initial->Creates.push_back(Green);
+		auto Culled = Green; Culled.Item.Object = {92, 1};
+		Culled.Item.ModelMatrix[3].x = 20; Culled.Item.InverseModelMatrix[3].x = -20;
+		Initial->Creates.push_back(Culled);
+		if (Mode!=RenderVisibilityMode::Linear) {
+			auto Transparent=Green; Transparent.Item.Object={94,1};
+			Transparent.Item.ModelMatrix[3].z=.1f; Transparent.Item.InverseModelMatrix[3].z=-.1f;
+			Transparent.Material.OpacityMode=RenderOpacityMode::Transparent;
+			Transparent.Material.BaseColorFactor={0,0,1,.25f}; Initial->Creates.push_back(Transparent);
+		}
+		const auto Pair = [&](const std::shared_ptr<RenderPublication> &Publication, std::uint64_t Rebuilds, const char *Stage) {
+			const auto Ordinary = Legacy.Capture(Publication), Cached = Compact.Capture(Publication);
+			if (Ordinary.Width != Cached.Width || Ordinary.Height != Cached.Height || Ordinary.RgbPixels != Cached.RgbPixels)
+				throw std::runtime_error(std::format("[Renderer:Compact] {} differs from ordinary traversal pixels", Stage));
+			if (EditorViewportRendererTestAccess::CompactTraversalRebuilds(Legacy) != 0 ||
+				EditorViewportRendererTestAccess::CompactTraversalRebuilds(Compact) != Rebuilds)
+				throw std::runtime_error(std::format("[Renderer:Compact] {} did not exercise the expected traversal/cache path", Stage));
+			if (Mode==RenderVisibilityMode::Indexed && !EditorViewportRendererTestAccess::GetMetrics(Compact).Visibility.UsedIndex)
+				throw std::runtime_error("[Renderer:Visibility] Pixel control did not exercise indexed native discovery");
+			std::cout << "[Renderer:Compact] stage=" << Stage << " mode=" << unsigned(Mode)
+				<< " pixels=exact rebuilds=" << Rebuilds << '\n';
+			return Ordinary;
+		};
+		const auto Delta = [&](RenderPublicationId Id) {
+			auto Value = std::make_shared<RenderPublication>();
+			Value->Id = Id; Value->BaseId = Id - 1; Value->Frame = Initial->Frame;
+			return Value;
+		};
+		const auto First = Pair(Initial, 1, "initial-coplanar");
+		const auto Center = CenterPixel(Width, Height);
+		const auto RedWins = int(First.RgbPixels[Center]) > int(First.RgbPixels[Center + 1]) + 40;
+		const auto GreenWins = int(First.RgbPixels[Center + 1]) > int(First.RgbPixels[Center]) + 40;
+		if (!RedWins && !GreenWins) throw std::runtime_error("[Renderer:Compact] Coplanar controls did not draw distinct colors");
+		if (Pair(Delta(2), 1, "empty").RgbPixels != First.RgbPixels)
+			throw std::runtime_error("[Renderer:Compact] Empty publication changed coplanar pixels");
+		auto Winner = Initial->Creates[RedWins ? 0 : 1];
+		Winner.Material.BaseColorFactor = {0, 0, 1, 1};
+		auto Material = Delta(3);
+		Material->Updates.push_back({Winner.Item.Object, RenderUpdateDomain::Material,
+			Winner.Item, Winner.Mesh, Winner.Material, Winner.Visible, Winner.Primitives});
+		const auto Blue = Pair(Material, 1, "material-update");
+		if (int(Blue.RgbPixels[Center + 2]) <= std::max(int(Blue.RgbPixels[Center]), int(Blue.RgbPixels[Center + 1])) + 40)
+			throw std::runtime_error("[Renderer:Compact] Retained traversal did not expose the current winner material");
+		Winner.Item.ModelMatrix[3].x = 20; Winner.Item.InverseModelMatrix[3].x = -20;
+		auto Moved = Delta(4);
+		Moved->Updates.push_back({Winner.Item.Object, RenderUpdateDomain::Transform,
+			Winner.Item, Winner.Mesh, Winner.Material, Winner.Visible, Winner.Primitives});
+		if (Pair(Moved, 1, "transform-and-cull").RgbPixels == Blue.RgbPixels)
+			throw std::runtime_error("[Renderer:Compact] Transform/cull control did not change the image");
+		auto Added = Delta(5);
+		auto Yellow = Green; Yellow.Item.Object = {93, 1}; Yellow.Material.BaseColorFactor = {1, 1, 0, 1};
+		Added->Creates.push_back(Yellow);
+		(void)Pair(Added, 2, "create");
+		auto Removed = Delta(6);
+		for (const auto &Object : Initial->Creates) Removed->Removes.push_back({Object.Item.Object});
+		Removed->Removes.push_back({Yellow.Item.Object});
+		const auto Empty = Pair(Removed, 3, "remove");
+		for (unsigned Channel = 0; Channel < 3; ++Channel)
+			if (Empty.RgbPixels[Center + Channel] > 3)
+				throw std::runtime_error("[Renderer:Compact] Removed objects retained center pixels");
+		auto Replacement = Delta(7);
+		auto Magenta = Initial->Creates[RedWins ? 0 : 1];
+		++Magenta.Item.Object.Generation; Magenta.Material.BaseColorFactor = {1, 0, 1, 1};
+		Replacement->Creates.push_back(Magenta);
+		const auto Replaced = Pair(Replacement, 4, "generation-replacement");
+		if (int(Replaced.RgbPixels[Center]) <= int(Replaced.RgbPixels[Center + 1]) + 40 ||
+			int(Replaced.RgbPixels[Center + 2]) <= int(Replaced.RgbPixels[Center + 1]) + 40)
+			throw std::runtime_error("[Renderer:Compact] Replacement generation did not supply the expected material");
+		auto Resync = MaterialScene(8, Red);
+		Resync->Creates.front().Item.Object = {90, 3}; Resync->Creates.front().Material.BaseColorFactor = {0, 1, 1, 1};
+		Yellow.Item.Object.Generation = 3; Resync->Creates.push_back(Yellow);
+		const auto Restarted = Pair(Resync, 5, "full-resync-coplanar");
+		if (Restarted.RgbPixels[Center + 1] < 64 || Pair(Delta(9), 5, "post-resync-empty").RgbPixels != Restarted.RgbPixels)
+			throw std::runtime_error("[Renderer:Compact] Full-resync or stable successor retained stale pixels");
 	}
 
 	void CheckMaterials(EditorViewportRenderer &Renderer) {
@@ -512,6 +880,48 @@ namespace {
 			throw std::runtime_error("[Renderer:Viewport] Valid delta did not resume after full resync");
 	}
 
+	void CheckRadianceReadback() {
+		EditorViewportRenderer Renderer(64, 64);
+		auto Publication = MakePublication(64, 64, 1);
+		RenderSkyState Sky{.FaceDimension = 16};
+		auto Bytes = std::make_shared<std::vector<std::uint8_t>>(16 * 16 * 4 * sizeof(float));
+		const std::array<float, 4> Expected{4.0f, 0.5f, 0.125f, 1.0f};
+		for (std::size_t Offset = 0; Offset < Bytes->size(); Offset += sizeof(Expected))
+			std::memcpy(Bytes->data() + Offset, Expected.data(), sizeof(Expected));
+		for (std::size_t Face = 0; Face < 6; ++Face) {
+			const RenderTextureIdentity Identity{800 + Face, 1};
+			Publication->TextureCreates.push_back({Identity, 1, 16, 16, RenderTextureFormat::Rgba32Float, Bytes});
+			Sky.Faces[Face] = {Identity, 1};
+		}
+		Publication->Frame.Environment.Sky = Sky;
+		Publication->Frame.Environment.ExposureMultiplier = 0.01f;
+		const auto First = Renderer.CaptureRadiance(Publication);
+		Publication->Id = 2;
+		Publication->Frame.Environment.ExposureMultiplier = 100.0f;
+		const auto Second = Renderer.CaptureRadiance(Publication);
+		if (First.RgbaPixels != Second.RgbaPixels || First.DepthPixels.size() != 64 * 64)
+			throw std::runtime_error("[Renderer:Radiance] Exposure changed raw radiance or depth size is invalid");
+		for (std::size_t Pixel = 0; Pixel < First.DepthPixels.size(); ++Pixel) {
+			if (First.DepthPixels[Pixel] != 1.0f)
+				throw std::runtime_error("[Renderer:Radiance] Empty-scene depth did not preserve clear value");
+			for (std::size_t Channel = 0; Channel < 4; ++Channel)
+				if (std::abs(First.RgbaPixels[Pixel * 4 + Channel] - Expected[Channel]) > 0.005f)
+					throw std::runtime_error("[Renderer:Radiance] Raw HDR readback lost linear energy above white");
+		}
+		const auto Surface = Renderer.CaptureRadiance(MaterialScene(3, {}));
+		const float CenterDepth = Surface.DepthPixels[32 * 64 + 32];
+		if (!std::isfinite(CenterDepth) || CenterDepth <= 0.0f || CenterDepth >= 1.0f)
+			throw std::runtime_error("[Renderer:Radiance] Visible surface depth did not survive readback");
+		const auto RadianceReadback = Renderer.GetReadbackMetrics();
+		if (RadianceReadback.ColorDownloadBytes || RadianceReadback.StagingBytes || RadianceReadback.SynchronousWaits != 3)
+			throw std::runtime_error("[Renderer:Radiance] HDR/depth capture retained a discarded SDR download or extra wait");
+		EditorViewportRenderer Sdr(64, 64, false);
+		bool Rejected = false;
+		try { (void)Sdr.CaptureRadiance(MakePublication(64, 64, 1)); }
+		catch (const std::invalid_argument &) { Rejected = true; }
+		if (!Rejected) throw std::runtime_error("[Renderer:Radiance] SDR capture was accepted as linear HDR");
+	}
+
 	void CheckHdrExposure(EditorViewportRenderer &Renderer) {
 		const auto Center = CenterPixel(64, 64);
 		RenderPublicationId Id = 100;
@@ -663,10 +1073,24 @@ namespace {
 int main(int ArgumentCount, char **Arguments) try {
 	if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(std::string("SDL video initialization failed: ") + SDL_GetError());
 	struct SdlVideoLifetime { ~SdlVideoLifetime() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } VideoLifetime;
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--mesh-resync") {
+		CheckMeshResync();
+		return 0;
+	}
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--async-readback") {
+		CheckAsyncReadback();
+		return 0;
+	}
 	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--viewport-workloads") {
 		RunViewportWorkloads();
 		return 0;
 	}
+	if (ArgumentCount==2 && std::string_view(Arguments[1])=="--indexed-visibility") {
+		CheckCompactTraversal(RenderVisibilityMode::Indexed); return 0;
+	}
+	CheckCompactTraversal();
+	CheckCompactTraversal(RenderVisibilityMode::Indexed);
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--compact-traversal") return 0;
 	CheckViewportComposition();
 	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--viewport-composition") return 0;
 	const bool RequireHdr = ArgumentCount == 2 && std::string_view(Arguments[1]) == "--require-hdr";
@@ -747,6 +1171,7 @@ int main(int ArgumentCount, char **Arguments) try {
 	assert(RestartedFrame.RgbPixels.size() == static_cast<std::size_t>(32 * 48 * 3));
 	CheckWorldSubmission();
 	CheckPublicationRecovery();
+	CheckRadianceReadback();
 	CheckLocalLightBudget();
 	EditorViewportRenderer Fallback(64, 64, false);
 	if (Fallback.UsesHdrScene()) throw std::runtime_error("[Renderer:HDR] Direct SDR fallback did not activate");

@@ -1,4 +1,5 @@
 #include "render/sdl/SDLReflectionProbes.hpp"
+#include "render/sdl/SDLIblDeviceCapture.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
@@ -87,17 +88,19 @@ namespace gargantuan {
 
 	void SDLReflectionProbes::CopyCube(SDLFrameContext &Frame, SDL_GPUTexture *Source, SDL_GPUTexture *Target,
 		std::uint32_t Slot, std::uint32_t Dimension, std::uint32_t Levels) {
+		auto *Pass = SDL_BeginGPUCopyPass(Frame.Commands);
+		if (!Pass) throw std::runtime_error("[Renderer:Probe] Could not begin the cube-array copy");
 		for (std::uint32_t Level = 0; Level < Levels; ++Level) {
 			const auto Size = std::max(1u, Dimension >> Level);
 			for (std::uint32_t Face = 0; Face < 6; ++Face) {
-				const SDL_GPUBlitInfo Info{
-					.source = {.texture = Source, .mip_level = Level, .layer_or_depth_plane = Face, .w = Size, .h = Size},
-					.destination = {.texture = Target, .mip_level = Level, .layer_or_depth_plane = Slot * 6 + Face, .w = Size, .h = Size},
-					.load_op = SDL_GPU_LOADOP_DONT_CARE, .filter = SDL_GPU_FILTER_NEAREST,
-				};
-				SDL_BlitGPUTexture(Frame.Commands, &Info);
+				const SDL_GPUTextureLocation From{.texture = Source, .mip_level = Level, .layer = Face};
+				const SDL_GPUTextureLocation To{.texture = Target, .mip_level = Level, .layer = Slot * 6 + Face};
+				// Both resources have identical format and subresource extent. Never
+				// cycle the complete array while preserving other slots and mips.
+				SDL_CopyGPUTextureToTexture(Pass, &From, &To, Size, Size, 1, false);
 			}
 		}
+		SDL_EndGPUCopyPass(Pass);
 	}
 
 	void SDLReflectionProbes::UploadRecords(SDLFrameContext &Frame) {
@@ -132,7 +135,7 @@ namespace gargantuan {
 		EnsureFallback(Frame);
 		Candidates.clear(); Records.clear();
 		const auto &State = Frame.Projection.GetFrame();
-		if (State.Environment.ReflectionProbes) {
+		if (Frame.EffectsQuality.Reflections && State.Environment.ReflectionProbes) {
 			for (const auto &Probe : *State.Environment.ReflectionProbes) Candidates.push_back(&Probe);
 			const auto Distance = [&](const auto *Probe) {
 				const auto Local = glm::transpose(Probe->Rotation) * (State.Camera.Position - Probe->Position);
@@ -219,6 +222,45 @@ namespace gargantuan {
 		}
 		return {{Irradiance ? Irradiance : Fallback, Sampler}, {Reflections ? Reflections : Fallback, Sampler},
 			BrdfLut, Buffer, static_cast<std::uint32_t>(Records.size())};
+	}
+
+	void SDLReflectionProbes::CollectIblDeviceCapture(SDLIblDeviceCapture &Capture, SDL_GPUCommandBuffer *Commands) const {
+		auto &Info = Capture.Metadata["ProbeArrays"];
+		Info = {{"PrepareSequence", PrepareSequence}, {"RecordsValid", RecordsValid},
+			{"PendingRecords", PendingRecords}, {"CurrentCount", Records.size()}, {"CommittedCount", CommittedRecords.size()},
+			{"RecordStride", sizeof(SDLReflectionProbeRecord)}, {"BufferHandle", SDLIblDeviceCapture::Handle(Buffer)},
+			{"IrradianceHandle", SDLIblDeviceCapture::Handle(Irradiance)}, {"ReflectionHandle", SDLIblDeviceCapture::Handle(Reflections)},
+			{"FallbackInitialized", FallbackInitialized}, {"ArraysUnavailable", ArraysUnavailable},
+			{"Sampler", {{"Handle", SDLIblDeviceCapture::Handle(Sampler)}, {"MinMag", "Linear"},
+				{"Mip", "Linear"}, {"AddressUVW", "ClampToEdge"}, {"MaxLod", 6}}}, {"Slots", nlohmann::json::array()}};
+		if (Buffer && RecordsValid) {
+			const SDLReflectionProbeRecord Empty{};
+			const auto Bytes = static_cast<std::uint32_t>(std::max<std::size_t>(1, CommittedRecords.size()) * sizeof(Empty));
+			Capture.Buffer(Commands, "ProbeRecordsDevice", Buffer, Bytes);
+			Capture.Cpu("ProbeRecordsCommittedCpu", {reinterpret_cast<const std::uint8_t *>(
+				CommittedRecords.empty() ? &Empty : CommittedRecords.data()), Bytes});
+		}
+		for (std::size_t Index = 0; Index < Slots.size(); ++Index) {
+			const auto &Slot = Slots[Index];
+			if (!Slot.Lighting) continue;
+			const auto Name = "Probe" + std::to_string(Index);
+			Info["Slots"].push_back({{"Index", Index}, {"ObjectSlot", Slot.Object.Slot}, {"ObjectGeneration", Slot.Object.Generation},
+				{"PreparedGeneration", Slot.PreparedGeneration}, {"CopiedGeneration", Slot.CopiedGeneration},
+				{"PreparedSource", Slot.PreparedSource ? SDLIblDeviceCapture::Source(*Slot.PreparedSource) : nlohmann::json(nullptr)},
+				{"CopiedSource", Slot.CopiedSource ? SDLIblDeviceCapture::Source(*Slot.CopiedSource) : nlohmann::json(nullptr)},
+				{"PendingSource", Slot.PendingSource ? SDLIblDeviceCapture::Source(*Slot.PendingSource) : nlohmann::json(nullptr)}});
+			Slot.Lighting->CollectIblDeviceCapture(Capture, Commands, Name);
+			// Unused array layers are deliberately uninitialized. Read only slots
+			// whose source-copy submission was committed, never arbitrary capacity.
+			if (Slot.CopiedSource) {
+				Capture.Texture(Commands, Name + "-ArrayIrradiance", Irradiance,
+					SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, 16, 1, 6, static_cast<std::uint32_t>(Index * 6));
+				Capture.Texture(Commands, Name + "-ArrayReflections", Reflections,
+					SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, 64, 7, 6, static_cast<std::uint32_t>(Index * 6));
+			}
+		}
+		if (FallbackInitialized) Capture.Texture(Commands, "ProbeArrayFallback", Fallback,
+			SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, 6);
 	}
 
 	void SDLReflectionProbes::OnFrameSubmitted() {

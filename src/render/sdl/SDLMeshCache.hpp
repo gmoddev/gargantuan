@@ -27,6 +27,14 @@ namespace gargantuan {
 		void Destroy();
 		[[nodiscard]] const SDLGpuMesh *Find(RenderGeometry Geometry) const;
 		[[nodiscard]] const SDLGpuMesh *Find(RenderMeshIdentity Mesh) const;
+		[[nodiscard]] bool HasSharedResources() const { return Shared != nullptr; }
+		// Local ownership only. Shared parents are separate existing owners; do
+		// not count them again for every view. Visit during a quiescent diagnostic
+		// observation and merge shared index pointers into the unique backing ledger.
+		template<class Visitor> void VisitOwnedMeshes(Visitor &&Visit) const {
+			for (const auto &[Geometry, Value] : Meshes) { (void)Geometry; Visit(*Value); }
+			for (const auto &[Identity, Value] : DynamicMeshes) { (void)Identity; Visit(*Value); }
+		}
 		template<class Visitor> void VisitTerrainBlendPalettes(const RenderProjection &Projection, Visitor &&Visit) const {
 			// Reuse admitted mesh ownership; do not create a second palette-owner
 			// table. Removed/full-resync geometry stops renewing demand naturally.

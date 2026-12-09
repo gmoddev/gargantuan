@@ -4,6 +4,7 @@
 #include "gargantuan/render/SDLRenderer.hpp"
 #include "render/sdl/SDLDirectionalShadowCache.hpp"
 #include "render/sdl/SDLShadowCasterCoverage.hpp"
+#include "render/sdl/SDLShadowVisibility.hpp"
 #include "render/sdl/SDLSpotShadowAtlas.hpp"
 #include "render/sdl/SDLMaterialSamplers.hpp"
 #include "render/sdl/SDLMeshCache.hpp"
@@ -16,6 +17,7 @@
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_gpu.h>
 #include <cmath>
+#include <chrono>
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
 #include <memory>
@@ -106,6 +108,10 @@ namespace gargantuan {
 					(context.CascadePlan.Count > 0 && !context.CascadeShadowTexture))
 					throw std::logic_error("[Renderer:Shadow] Cascaded shadow resources are incoherent");
 				if (context.CascadePlan.Count > 0) DrawCascades(gpu, context);
+				DrawSpotlights(gpu, context);
+				return nullptr;
+			}
+			if (!context.LegacyShadowAvailable) {
 				DrawSpotlights(gpu, context);
 				return nullptr;
 			}
@@ -289,6 +295,7 @@ namespace gargantuan {
 			bool AllResident = true;
 			glm::vec4 BoundAlpha(-1.0f);
 			const auto VisitCaster = [&](const RenderProjectedObject &Projected, bool Terrain) {
+				if (context.Metrics) ++context.Metrics->ShadowVisitedObjects;
 				if (!Projected.Visible) return;
 				const auto &item = Projected.Item;
 				if (!item.CastShadow) {
@@ -366,9 +373,15 @@ namespace gargantuan {
 						BoundPalette = PaletteBuffer;
 					}
 					if (!SolidDepth) {
-						auto *Texture = TexturedMask ? context.TextureResources->Find(*Material.BaseColorTexture) : White;
+						const auto MaskView = TexturedMask
+							? context.TextureResources->FindMaskedMaterialTexture(*Material.BaseColorTexture,
+								Material.ShadingModel == RenderShadingModel::MetallicRoughness,
+								Material.AlphaCutoff, Material.BaseColorFactor.a, Material.TextureSamplers[0],
+								mesh->NonOpaqueAlphaVertices == 0 && context.EffectsQuality.MaskMipmaps)
+							: SDLMaterialTextureBinding{};
+						auto *Texture = TexturedMask ? MaskView.Texture : White;
 						if (!Texture) throw std::logic_error("[Renderer:Shadow] A mask image has no SDL residency");
-						auto *Sampler = TexturedMask ? context.MaterialSamplers->Get(Gpu, Material.TextureSamplers[0], false)
+						auto *Sampler = TexturedMask ? context.MaterialSamplers->Get(Gpu, Material.TextureSamplers[0], MaskView.HasMipmaps)
 							: DefaultSampler;
 						if (Texture != BoundTexture || Sampler != BoundSampler) {
 							const SDL_GPUTextureSamplerBinding Binding{Texture, Sampler};
@@ -402,9 +415,25 @@ namespace gargantuan {
 						DrawPrimitive(Primitive.FirstIndex, Primitive.IndexCount, Primitive.Material);
 				} else DrawPrimitive(0, mesh->IndexCount, Projected.Material);
 			};
-			for (const auto &[Object, Projected] : context.Projection.GetObjects()) {
-				(void)Object;
-				VisitCaster(Projected, false);
+			bool Indexed = false;
+			if (context.EnableShadowVisibilityIndex && (CascadeIndex || SpotLayer)) {
+				const auto Started = std::chrono::steady_clock::now();
+				const auto Resolution = CascadeIndex ? context.CascadePlan.Resolution : SpotlightShadowResolution;
+				Indexed = QuerySDLShadowVisibility(context.Projection, ShadowMatrix, Resolution, Origin,
+					CasterQuery, context.ShadowVisibilityMode);
+				if (context.Metrics) {
+					context.Metrics->ShadowIndexQueryNanoseconds += static_cast<std::uint64_t>(
+						std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - Started).count());
+					context.Metrics->ShadowCandidateCapacityBytes = CasterQuery.CapacityBytes();
+					context.Metrics->ShadowIndexQueries += CasterQuery.Queries;
+					context.Metrics->ShadowIndexNodesVisited += CasterQuery.NodesVisited;
+					if (Indexed) context.Metrics->ShadowIndexCandidates += CasterQuery.Candidates.size();
+				}
+			}
+			if (Indexed) {
+				for (const auto &Candidate : CasterQuery.Candidates) VisitCaster(*Candidate.Traversal.Projected, false);
+			} else for (const auto &[Object, Projected] : context.Projection.GetObjects()) {
+				(void)Object; VisitCaster(Projected, false);
 			}
 			for (const auto &Projected : context.Projection.GetTerrainDraws()) VisitCaster(Projected, true);
 			for (const auto &Projected : context.Projection.GetBlockGridDraws()) VisitCaster(Projected, true);
@@ -412,6 +441,7 @@ namespace gargantuan {
 		}
 
 		SDL_GPUGraphicsPipeline *DoubleSided = nullptr;
+		SDLShadowVisibilityQuery CasterQuery;
 		SDLFileShader SolidShader;
 		SDL_GPUGraphicsPipeline *SolidPipeline = nullptr;
 		SDL_GPUGraphicsPipeline *SolidDoubleSided = nullptr;

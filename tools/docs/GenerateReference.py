@@ -76,7 +76,7 @@ def BuildFrom(SourceRoot):
         Related = list((SourceRoot / "src/datatypes").glob(Name+".cpp"))
         for Binding in Related:
             Labels += re.findall(r'\{"([^"\n]+)",', Docs.RemoveComments(Docs.Read(Binding)))
-        Record = {"Name": Name, "Kind": "Globals" if Name in ("Base", "Require", "Task") else "NativeBinding", "EntryPoint": Open, "Source": File.relative_to(SourceRoot).as_posix(), "BindingLabels": sorted(set(Labels)), "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"}
+        Record = {"Name": Name, "Kind": "Globals" if Name in ("Base", "Require", "Task", "Compute") else "NativeBinding", "EntryPoint": Open, "Source": File.relative_to(SourceRoot).as_posix(), "BindingLabels": sorted(set(Labels)), "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"}
         Native["Types"].append(Record)
         Outputs[Content/"datatypes"/(Name.lower()+".md")] = Page(Name+" native binding", "\n".join([Status, "", "Registered entry points and binding labels follow. Constructor, instance member and metamethod labels retain their original spelling. Consult the datatype guide for supported usage.", "", "```json", Encode(Record).strip(), "```", "", "[Datatype behavior](../../api/datatypes-and-globals.mdx)"]))
         Index.append(f'- [{Name} native binding](./datatypes/{Name.lower()}.md)')

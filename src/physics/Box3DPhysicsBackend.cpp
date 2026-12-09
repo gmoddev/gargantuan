@@ -59,7 +59,10 @@ namespace gargantuan {
 				!std::isfinite(Description.LowerLimit) || !std::isfinite(Description.UpperLimit) ||
 				!std::isfinite(Description.MotorSpeed) || !std::isfinite(Description.MaximumMotorForce) ||
 				!std::isfinite(Description.RestLength) || !std::isfinite(Description.SpringFrequency) ||
-				!std::isfinite(Description.SpringDamping) || Description.MaximumMotorForce < 0.0f ||
+				!std::isfinite(Description.SpringDamping) || !std::isfinite(Description.TargetPosition) ||
+				!std::isfinite(Description.BreakForce) || Description.BreakForce < 0.0f ||
+				!std::isfinite(Description.BreakTorque) || Description.BreakTorque < 0.0f ||
+				Description.MaximumMotorForce < 0.0f || (Description.EnableServo && Description.EnableMotor) ||
 				Description.SpringFrequency < 0.0f || Description.SpringFrequency > 15.0f ||
 				Description.SpringDamping < 0.0f || Description.SpringDamping > 2.0f) return false;
 			// Box3D checks limit ordering even when the limit is disabled.
@@ -67,20 +70,24 @@ namespace gargantuan {
 			switch (Description.Kind) {
 			case PhysicsConstraintKind::Weld:
 			case PhysicsConstraintKind::BallSocket:
-				return !Description.EnableLimit && !Description.EnableMotor &&
+				return !Description.EnableLimit && !Description.EnableMotor && !Description.EnableServo &&
+					Description.TargetPosition == 0.0f &&
 					Description.MotorSpeed == 0.0f && Description.MaximumMotorForce == 0.0f &&
 					Description.SpringFrequency == 0.0f;
 			case PhysicsConstraintKind::Hinge:
-				return Description.SpringFrequency == 0.0f &&
+				return (!Description.EnableServo || Description.SpringFrequency > 0.0f) &&
+					Description.TargetPosition >= -3.1f && Description.TargetPosition <= 3.1f &&
 					(!Description.EnableLimit || (Description.LowerLimit >= -3.1f && Description.UpperLimit <= 3.1f)) &&
 					(!Description.EnableMotor || Description.MaximumMotorForce > 0.0f);
 			case PhysicsConstraintKind::Slider:
-				return Description.SpringFrequency == 0.0f &&
+				return (!Description.EnableServo || Description.SpringFrequency > 0.0f) &&
+					std::abs(Description.TargetPosition) <= MaximumMeshCoordinate &&
 					(!Description.EnableLimit || (Description.LowerLimit >= -MaximumMeshCoordinate &&
 						Description.UpperLimit <= MaximumMeshCoordinate)) &&
 					(!Description.EnableMotor || Description.MaximumMotorForce > 0.0f);
 			case PhysicsConstraintKind::Distance:
-				return !Description.EnableMotor && Description.MotorSpeed == 0.0f &&
+				return !Description.EnableMotor && !Description.EnableServo && Description.TargetPosition == 0.0f &&
+					Description.MotorSpeed == 0.0f &&
 					Description.MaximumMotorForce == 0.0f && Description.RestLength >= 0.001f &&
 					Description.RestLength <= MaximumMeshCoordinate &&
 					(!Description.EnableLimit || (Description.SpringFrequency > 0.0f &&
@@ -520,6 +527,8 @@ namespace gargantuan {
 					b3WeldJointDef Definition = b3DefaultWeldJointDef();
 					Definition.base.bodyIdA = BodyA->Body;
 					Definition.base.bodyIdB = BodyB->Body;
+					Definition.base.localFrameA = ToLocalFrame(Description.LocalFrameA);
+					Definition.base.localFrameB = ToLocalFrame(Description.LocalFrameB);
 					Definition.base.collideConnected = Description.CollideConnected;
 					Entry.Record->Joint = b3CreateWeldJoint(World, &Definition);
 					break;
@@ -547,6 +556,10 @@ namespace gargantuan {
 					Definition.enableMotor = Description.EnableMotor;
 					Definition.motorSpeed = Description.MotorSpeed;
 					Definition.maxMotorTorque = Description.MaximumMotorForce;
+					Definition.enableSpring = Description.EnableServo;
+					Definition.hertz = Description.SpringFrequency;
+					Definition.dampingRatio = Description.SpringDamping;
+					Definition.targetAngle = Description.TargetPosition;
 					Entry.Record->Joint = b3CreateRevoluteJoint(World, &Definition);
 					break;
 				}
@@ -563,6 +576,10 @@ namespace gargantuan {
 					Definition.enableMotor = Description.EnableMotor;
 					Definition.motorSpeed = Description.MotorSpeed;
 					Definition.maxMotorForce = Description.MaximumMotorForce;
+					Definition.enableSpring = Description.EnableServo;
+					Definition.hertz = Description.SpringFrequency;
+					Definition.dampingRatio = Description.SpringDamping;
+					Definition.targetTranslation = Description.TargetPosition;
 					Entry.Record->Joint = b3CreatePrismaticJoint(World, &Definition);
 					break;
 				}
@@ -588,9 +605,137 @@ namespace gargantuan {
 					ReleaseConstraint(Id);
 					return {{}, {PhysicsOperationStatus::BackendFailure, "Native joint creation failed"}};
 				}
+				b3Joint_SetUserData(Entry.Record->Joint, Entry.Record.get());
+				b3Joint_SetForceThreshold(Entry.Record->Joint,
+					Description.BreakForce > 0.0f ? Description.BreakForce : FLT_MAX);
+				b3Joint_SetTorqueThreshold(Entry.Record->Joint,
+					Description.BreakTorque > 0.0f ? Description.BreakTorque : FLT_MAX);
 				++ActiveConstraintCount;
 				runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::PhysicsConstraintCreate);
 				return {Id, {}};
+			}
+
+			PhysicsOperationResult UpdateConstraint(
+				PhysicsConstraintId Constraint, const PhysicsConstraintDesc &Description
+			) override {
+				auto *Record = FindConstraint(Constraint);
+				if (!Record)
+					return {PhysicsOperationStatus::InvalidId, "Physics constraint identity is invalid or stale"};
+				if (!IsValidConstraintDescription(Description))
+					return {PhysicsOperationStatus::InvalidDescription, "Constraint description is invalid"};
+				const auto &Previous = Record->Description;
+				if (Previous.Kind != Description.Kind || Previous.BodyA != Description.BodyA ||
+					Previous.BodyB != Description.BodyB ||
+					Previous.LocalFrameA.Position != Description.LocalFrameA.Position ||
+					Previous.LocalFrameA.Rotation != Description.LocalFrameA.Rotation ||
+					Previous.LocalFrameB.Position != Description.LocalFrameB.Position ||
+					Previous.LocalFrameB.Rotation != Description.LocalFrameB.Rotation)
+					return {PhysicsOperationStatus::BackendFailure, "Constraint structural changes require replacement"};
+				// Validate the complete candidate before touching native state. Tuning does
+				// not change endpoints, frames, joint count or neutral identity.
+				const auto Joint = Record->Joint;
+				bool Changed = false;
+				if (Previous.CollideConnected != Description.CollideConnected) {
+					b3Joint_SetCollideConnected(Joint, Description.CollideConnected);
+					Changed = true;
+				}
+				if (Previous.BreakForce != Description.BreakForce) {
+					b3Joint_SetForceThreshold(Joint, Description.BreakForce > 0.0f ? Description.BreakForce : FLT_MAX);
+					Changed = true;
+				}
+				if (Previous.BreakTorque != Description.BreakTorque) {
+					b3Joint_SetTorqueThreshold(Joint, Description.BreakTorque > 0.0f ? Description.BreakTorque : FLT_MAX);
+					Changed = true;
+				}
+				switch (Description.Kind) {
+				case PhysicsConstraintKind::Hinge:
+					if (Previous.EnableLimit != Description.EnableLimit) {
+						b3RevoluteJoint_EnableLimit(Joint, Description.EnableLimit); Changed = true;
+					}
+					if (Previous.LowerLimit != Description.LowerLimit || Previous.UpperLimit != Description.UpperLimit) {
+						b3RevoluteJoint_SetLimits(Joint, Description.LowerLimit, Description.UpperLimit); Changed = true;
+					}
+					if (Previous.EnableMotor != Description.EnableMotor) {
+						b3RevoluteJoint_EnableMotor(Joint, Description.EnableMotor); Changed = true;
+					}
+					if (Previous.MotorSpeed != Description.MotorSpeed) {
+						b3RevoluteJoint_SetMotorSpeed(Joint, Description.MotorSpeed); Changed = true;
+					}
+					if (Previous.MaximumMotorForce != Description.MaximumMotorForce) {
+						b3RevoluteJoint_SetMaxMotorTorque(Joint, Description.MaximumMotorForce); Changed = true;
+					}
+					if (Previous.EnableServo != Description.EnableServo) {
+						b3RevoluteJoint_EnableSpring(Joint, Description.EnableServo); Changed = true;
+					}
+					if (Previous.SpringFrequency != Description.SpringFrequency) {
+						b3RevoluteJoint_SetSpringHertz(Joint, Description.SpringFrequency); Changed = true;
+					}
+					if (Previous.SpringDamping != Description.SpringDamping) {
+						b3RevoluteJoint_SetSpringDampingRatio(Joint, Description.SpringDamping); Changed = true;
+					}
+					if (Previous.TargetPosition != Description.TargetPosition) {
+						b3RevoluteJoint_SetTargetAngle(Joint, Description.TargetPosition); Changed = true;
+					}
+					break;
+				case PhysicsConstraintKind::Slider:
+					if (Previous.EnableLimit != Description.EnableLimit) {
+						b3PrismaticJoint_EnableLimit(Joint, Description.EnableLimit); Changed = true;
+					}
+					if (Previous.LowerLimit != Description.LowerLimit || Previous.UpperLimit != Description.UpperLimit) {
+						b3PrismaticJoint_SetLimits(Joint, Description.LowerLimit, Description.UpperLimit); Changed = true;
+					}
+					if (Previous.EnableMotor != Description.EnableMotor) {
+						b3PrismaticJoint_EnableMotor(Joint, Description.EnableMotor); Changed = true;
+					}
+					if (Previous.MotorSpeed != Description.MotorSpeed) {
+						b3PrismaticJoint_SetMotorSpeed(Joint, Description.MotorSpeed); Changed = true;
+					}
+					if (Previous.MaximumMotorForce != Description.MaximumMotorForce) {
+						b3PrismaticJoint_SetMaxMotorForce(Joint, Description.MaximumMotorForce); Changed = true;
+					}
+					if (Previous.EnableServo != Description.EnableServo) {
+						b3PrismaticJoint_EnableSpring(Joint, Description.EnableServo); Changed = true;
+					}
+					if (Previous.SpringFrequency != Description.SpringFrequency) {
+						b3PrismaticJoint_SetSpringHertz(Joint, Description.SpringFrequency); Changed = true;
+					}
+					if (Previous.SpringDamping != Description.SpringDamping) {
+						b3PrismaticJoint_SetSpringDampingRatio(Joint, Description.SpringDamping); Changed = true;
+					}
+					if (Previous.TargetPosition != Description.TargetPosition) {
+						b3PrismaticJoint_SetTargetTranslation(Joint, Description.TargetPosition); Changed = true;
+					}
+					break;
+				case PhysicsConstraintKind::Distance:
+					if (Previous.RestLength != Description.RestLength) {
+						b3DistanceJoint_SetLength(Joint, Description.RestLength); Changed = true;
+					}
+					if (Previous.EnableLimit != Description.EnableLimit) {
+						b3DistanceJoint_EnableLimit(Joint, Description.EnableLimit); Changed = true;
+					}
+					if (Previous.LowerLimit != Description.LowerLimit || Previous.UpperLimit != Description.UpperLimit) {
+						b3DistanceJoint_SetLengthRange(Joint, Description.LowerLimit, Description.UpperLimit); Changed = true;
+					}
+					if ((Previous.SpringFrequency > 0.0f) != (Description.SpringFrequency > 0.0f)) {
+						b3DistanceJoint_EnableSpring(Joint, Description.SpringFrequency > 0.0f); Changed = true;
+					}
+					if (Previous.SpringFrequency != Description.SpringFrequency) {
+						b3DistanceJoint_SetSpringHertz(Joint, Description.SpringFrequency); Changed = true;
+					}
+					if (Previous.SpringDamping != Description.SpringDamping) {
+						b3DistanceJoint_SetSpringDampingRatio(Joint, Description.SpringDamping); Changed = true;
+					}
+					break;
+				case PhysicsConstraintKind::Weld:
+				case PhysicsConstraintKind::BallSocket:
+					break;
+				}
+				Record->Description = Description;
+				if (Changed) {
+					b3Joint_WakeBodies(Joint);
+					StaticWorldDirty = true;
+				}
+				return {};
 			}
 
 			PhysicsOperationResult DestroyConstraint(PhysicsConstraintId Constraint) override {
@@ -1180,6 +1325,24 @@ namespace gargantuan {
 				}
 				Result.EventsTruncated = Result.EventsTruncated || ContactTrackingOverflow;
 				StaticWorldDirty = false;
+				// Copy the entire bounded native event batch before retiring any joint;
+				// userData is backend-owned and never leaves this adapter.
+				const auto JointEvents = b3World_GetJointEvents(World);
+				const auto JointEventCount = std::min<std::size_t>(std::max(JointEvents.count, 0), MaximumPhysicsConstraints);
+				Result.ConstraintEventsTruncated = static_cast<std::size_t>(std::max(JointEvents.count, 0)) > JointEventCount;
+				Result.EventsTruncated = Result.EventsTruncated || Result.ConstraintEventsTruncated;
+				Result.BrokenConstraints.reserve(JointEventCount);
+				for (std::size_t Index = 0; Index < JointEventCount; ++Index) {
+					const auto &Event = JointEvents.jointEvents[Index];
+					auto *Record = static_cast<ConstraintRecord *>(Event.userData);
+					if (!Record || FindConstraint(Record->Id) != Record || !B3_ID_EQUALS(Record->Joint, Event.jointId)) continue;
+					if (Record->Description.BreakForce > 0.0f || Record->Description.BreakTorque > 0.0f)
+						Result.BrokenConstraints.push_back(Record->Id);
+				}
+				std::sort(Result.BrokenConstraints.begin(), Result.BrokenConstraints.end());
+				Result.BrokenConstraints.erase(std::unique(Result.BrokenConstraints.begin(), Result.BrokenConstraints.end()),
+					Result.BrokenConstraints.end());
+				for (const auto Constraint : Result.BrokenConstraints) (void)DestroyConstraint(Constraint);
 				return Result;
 			}
 
@@ -1590,8 +1753,8 @@ namespace gargantuan {
 				case PhysicsShapeKind::Cylinder: {
 					auto *Cylinder = b3CreateCylinder(
 						Size.y,
-						std::min(HalfSize.x, HalfSize.z * 0.5f),
-						0.0f,
+						std::min(HalfSize.x, HalfSize.z),
+						-HalfSize.y,
 						CylinderSides
 					);
 					if (Cylinder) {

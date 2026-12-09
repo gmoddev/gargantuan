@@ -11,6 +11,7 @@
 #include "render/sdl/SDLSceneDepth.hpp"
 #include "render/sdl/SDLPipelineBuilder.hpp"
 #include "gargantuan/services/Workspace.hpp"
+#include "RendererMeshBackingChecks.hpp"
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
@@ -38,6 +39,9 @@ using namespace gargantuan;
 namespace gargantuan {
 	struct EditorViewportRendererTestAccess {
 		static SDLRendererMetrics Metrics(const EditorViewportRenderer &Renderer) { return Renderer.GetMetricsForTesting(); }
+		static void Visibility(EditorViewportRenderer &Renderer, RenderVisibilityMode Mode) { Renderer.SetVisibilityModeForTesting(Mode); }
+		static void Compact(EditorViewportRenderer &Renderer, bool Enabled) { Renderer.SetCompactTraversalForTesting(Enabled); }
+		static void AbortAfterResolve(EditorViewportRenderer &Renderer) { Renderer.InjectPostResolveFailureForTesting(); }
 	};
 }
 
@@ -710,7 +714,36 @@ void CheckInstancingOrdering(const std::filesystem::path &Output) {
 
 	const auto Initial = MakeInstanceScene(Next++, First, Second);
 	Compare("before-rehash", Initial);
-	RenderPublication VisibilityOff{.Id = Next++, .BaseId = Initial.Id, .Frame = Initial.Frame};
+	// The first empty delta normalizes the map reservation; subsequent unchanged
+	// deltas must reuse the prepared grouping with identical pixels and picking.
+	RenderPublication StaticDelta{.Id = Next++, .BaseId = Initial.Id, .Frame = Initial.Frame};
+	Compare("first-empty-order-normalization", StaticDelta);
+	StaticDelta.BaseId = StaticDelta.Id;
+	StaticDelta.Id = Next++;
+	const auto BeforeReuse = EditorViewportRendererTestAccess::Metrics(Candidate);
+	Compare("unchanged-group-reuse", StaticDelta);
+	const auto AfterReuse = EditorViewportRendererTestAccess::Metrics(Candidate);
+	if (Vulkan && AfterReuse.InstancePreparationReuses != BeforeReuse.InstancePreparationReuses + 1)
+		throw std::runtime_error("Unchanged instancing did not reuse prepared grouping");
+	StaticDelta.BaseId = StaticDelta.Id;
+	StaticDelta.Id = Next++;
+	StaticDelta.Frame.Camera.ViewMatrix[3].x += .025f;
+	StaticDelta.Frame.Camera.ViewProjectionMatrix = StaticDelta.Frame.Camera.ProjectionMatrix * StaticDelta.Frame.Camera.ViewMatrix;
+	const auto BeforeCamera = EditorViewportRendererTestAccess::Metrics(Candidate);
+	Compare("camera-group-invalidation", StaticDelta);
+	const auto AfterCamera = EditorViewportRendererTestAccess::Metrics(Candidate);
+	if (Vulkan && AfterCamera.InstancePreparationBuilds != BeforeCamera.InstancePreparationBuilds + 1)
+		throw std::runtime_error("Camera motion reused an obsolete instancing group");
+	StaticDelta.BaseId = StaticDelta.Id;
+	StaticDelta.Id = Next++;
+	StaticDelta.Frame.Camera.ProjectionMatrix[0].x *= 1.1f;
+	StaticDelta.Frame.Camera.ViewProjectionMatrix = StaticDelta.Frame.Camera.ProjectionMatrix * StaticDelta.Frame.Camera.ViewMatrix;
+	const auto BeforeProjection = EditorViewportRendererTestAccess::Metrics(Candidate);
+	Compare("projection-group-invalidation", StaticDelta);
+	if (Vulkan && EditorViewportRendererTestAccess::Metrics(Candidate).InstancePreparationBuilds !=
+		BeforeProjection.InstancePreparationBuilds + 1)
+		throw std::runtime_error("Projection change reused an obsolete instancing group");
+	RenderPublication VisibilityOff{.Id = Next++, .BaseId = StaticDelta.Id, .Frame = Initial.Frame};
 	const auto &FirstCreate = Initial.Creates.front();
 	VisibilityOff.Updates.push_back({.Object = FirstCreate.Item.Object,
 		.Domains = RenderUpdateDomain::Visibility, .Item = FirstCreate.Item,
@@ -757,7 +790,12 @@ void CheckInstancingOrdering(const std::filesystem::path &Output) {
 		Update.Item.InverseModelMatrix = glm::inverse(Update.Item.ModelMatrix);
 		Dense.Updates.push_back(Update);
 	}
+	const auto BeforeDense = EditorViewportRendererTestAccess::Metrics(Candidate);
 	Compare("dense-update", Dense);
+	const auto AfterDense = EditorViewportRendererTestAccess::Metrics(Candidate);
+	if (Vulkan && (AfterDense.InstancePreparationBuilds != BeforeDense.InstancePreparationBuilds + 1 ||
+		AfterDense.InstancePreparationRevalidations != BeforeDense.InstancePreparationRevalidations))
+		throw std::runtime_error("Proof-mode dynamic coverage did not rebuild");
 	Compare("full-resync", MakeInstanceScene(Next++, First, Second));
 	EditorViewportRenderer Restarted(ORDER_WIDTH, ORDER_HEIGHT, true, true);
 	EditorViewportRenderer RestartReference(ORDER_WIDTH, ORDER_HEIGHT, true, false);
@@ -772,6 +810,12 @@ void CheckInstancingOrdering(const std::filesystem::path &Output) {
 	if (Candidate.Capture(std::make_shared<const RenderPublication>(Compact)).RgbPixels !=
 		Reference.Capture(std::make_shared<const RenderPublication>(Control)).RgbPixels)
 		throw std::runtime_error("Compact instanced/shadow index binding changed visible pixels");
+	Candidate.Resize(ORDER_WIDTH + 11, ORDER_HEIGHT + 7);
+	Reference.Resize(ORDER_WIDTH + 11, ORDER_HEIGHT + 7);
+	auto Resized = MakeInstanceScene(++Next, First, Second);
+	Resized.Frame.ViewportWidth = ORDER_WIDTH + 11;
+	Resized.Frame.ViewportHeight = ORDER_HEIGHT + 7;
+	Compare("resize-group-invalidation", Resized);
 }
 
 void CheckSceneEnvelopePixels(const std::filesystem::path &Output) {
@@ -978,6 +1022,178 @@ void CheckContiguousInstancing(const std::filesystem::path &Output) {
 	Compare("masked-material", MakeOrderingScene(Id++, Identity, Identity, false, true, false), false);
 	Compare("separate-meshes", WithoutSharedMesh(MakeInstanceScene(Id++, Identity, Identity)), false);
 }
+
+void CheckDynamicInstanceReuse(const std::filesystem::path &Output) {
+	for (const auto Mode : {RenderVisibilityMode::Linear, RenderVisibilityMode::Indexed})
+	for (const bool Compact : {false, true}) {
+		EditorViewportRenderer Candidate(ORDER_WIDTH, ORDER_HEIGHT, true, true, false, true);
+		EditorViewportRenderer Reference(ORDER_WIDTH, ORDER_HEIGHT);
+		EditorViewportRendererTestAccess::Visibility(Candidate, Mode);
+		EditorViewportRendererTestAccess::Visibility(Reference, Mode);
+		EditorViewportRendererTestAccess::Compact(Candidate, Compact);
+		EditorViewportRendererTestAccess::Compact(Reference, Compact);
+		SDLRenderer Forced({ORDER_WIDTH, ORDER_HEIGHT}, {.Offscreen = true, .WaitForGpuCompletion = true,
+			.DebugDevice = false, .UseCompactTraversal = Compact, .VisibilityMode = Mode,
+			.EnableInstancing = true, .UseContiguousInstancing = true, .ReuseInstancePreparation = false});
+		RenderPublicationId Next = 1;
+		const auto Translate = [](float X, float Z = 0.f) { return glm::translate(glm::mat4(1), glm::vec3(X, 0, Z)); };
+		const auto Prefix = std::format("{}-{}-", Mode == RenderVisibilityMode::Linear ? "linear" : "indexed",
+			Compact ? "compact" : "map");
+		const auto Compare = [&](std::string_view Name, const RenderPublication &Value, bool Reuse, bool Revalidation) {
+			const auto Before = EditorViewportRendererTestAccess::Metrics(Candidate);
+			const auto ForcedBefore = Forced.GetMetrics();
+			const auto Publication = std::make_shared<const RenderPublication>(Value);
+			const auto Actual = Candidate.Capture(Publication);
+			const auto Expected = Reference.Capture(Publication);
+			Forced.Draw(Publication);
+			const auto After = EditorViewportRendererTestAccess::Metrics(Candidate);
+			const auto ForcedAfter = Forced.GetMetrics();
+			if (Actual.RgbPixels != Expected.RgbPixels)
+				throw std::runtime_error(std::format("Dynamic instancing changed pixels for {}{}", Prefix, Name));
+			bool PickedVisibleObject = false;
+			for (float X = ORDER_WIDTH * .5f - 10; X <= ORDER_WIDTH * .5f + 10; ++X) {
+				const auto Pick = Candidate.Pick(X, ORDER_HEIGHT * .5f);
+				const auto ExpectedPick = Reference.Pick(X, ORDER_HEIGHT * .5f);
+				if (Pick.has_value() != ExpectedPick.has_value() || (Pick && Pick->Object != ExpectedPick->Object))
+					throw std::runtime_error(std::format("Dynamic instancing changed picking for {}{}", Prefix, Name));
+				PickedVisibleObject |= Pick.has_value();
+			}
+			if (!PickedVisibleObject) throw std::runtime_error("Dynamic fixture picking probes missed all visible objects");
+			if (Forced.GetDriverName() == "vulkan" &&
+				(After.InstancePreparationReuses - Before.InstancePreparationReuses != std::uint64_t(Reuse) ||
+				 After.InstancePreparationRevalidations - Before.InstancePreparationRevalidations != std::uint64_t(Revalidation) ||
+				 After.InstancePreparationBuilds - Before.InstancePreparationBuilds != std::uint64_t(!Reuse) ||
+				 ForcedAfter.InstancePreparationBuilds != ForcedBefore.InstancePreparationBuilds + 1 ||
+				 ForcedAfter.InstancePreparationReuses != ForcedBefore.InstancePreparationReuses ||
+				 After.InstancedObjects - Before.InstancedObjects != ForcedAfter.InstancedObjects - ForcedBefore.InstancedObjects ||
+				 After.InstancedDrawCalls - Before.InstancedDrawCalls != ForcedAfter.InstancedDrawCalls - ForcedBefore.InstancedDrawCalls ||
+				 After.InstanceUploadBytes - Before.InstanceUploadBytes != ForcedAfter.InstanceUploadBytes - ForcedBefore.InstanceUploadBytes ||
+				 After.CameraCulledObjects - Before.CameraCulledObjects != ForcedAfter.CameraCulledObjects - ForcedBefore.CameraCulledObjects))
+				throw std::runtime_error(std::format("Unexpected dynamic preparation/work counters for {}{}", Prefix, Name));
+			if (!Output.empty()) {
+				WriteFrame(Output / (Prefix + std::string(Name) + "-retained.ppm"), Actual);
+				WriteFrame(Output / (Prefix + std::string(Name) + "-ordinary.ppm"), Expected);
+			}
+			std::cout << "[Render:DynamicInstances] " << Prefix << Name << " reuse=" << Reuse
+				<< " revalidation=" << Revalidation << " objects=" << After.InstancedObjects - Before.InstancedObjects << '\n';
+			return Actual.RgbPixels;
+		};
+		auto Current = MakeInstanceScene(Next++, Translate(-.045f), Translate(.045f));
+		// An initially rejected third object exercises exact membership and broad
+		// candidate-list changes independently of compatibility of the visible pair.
+		auto Hidden = Current.Creates.front();
+		Hidden.Item.Object = {3, 1};
+		Hidden.Item.ModelMatrix = Translate(100.f);
+		Hidden.Item.InverseModelMatrix = glm::inverse(Hidden.Item.ModelMatrix);
+		Current.Creates.push_back(Hidden);
+		auto OtherMesh = Current.MeshCreates.front();
+		OtherMesh.Mesh = {11, 1};
+		Current.MeshCreates.push_back(OtherMesh);
+		const auto Prime = [&] {
+			Current.Id = Next++;
+			Compare("full-prime", Current, false, false);
+			RenderPublication Normalize{.Id = Next++, .BaseId = Current.Id, .Frame = Current.Frame};
+			Compare("first-reservation", Normalize, false, false);
+			return Normalize.Id;
+		};
+		auto Accepted = Prime();
+		RenderPublication Quiet{.Id = Next++, .BaseId = Accepted, .Frame = Current.Frame};
+		const auto StaticPixels = Compare("unchanged", Quiet, true, false);
+		Accepted = Quiet.Id;
+		std::vector<std::uint8_t> MovedPixels;
+		for (int Step = 1; Step <= 4; ++Step) {
+			RenderPublication Move{.Id = Next++, .BaseId = Accepted, .Frame = Current.Frame};
+			for (std::size_t Index = 0; Index < 2; ++Index) {
+				const auto &Source = Current.Creates[Index];
+				RenderObjectUpdate Update{.Object = Source.Item.Object, .Domains = RenderUpdateDomain::Transform,
+					.Item = Source.Item, .Mesh = Source.Mesh, .Material = Source.Material, .Primitives = Source.Primitives};
+				Update.Item.ModelMatrix = Translate((Index ? .045f : -.045f) + .003f * Step);
+				Update.Item.InverseModelMatrix = glm::inverse(Update.Item.ModelMatrix);
+				Move.Updates.push_back(Update);
+			}
+			MovedPixels = Compare("within-frustum-" + std::to_string(Step), Move, true, true);
+			Accepted = Move.Id;
+		}
+		if (MovedPixels == StaticPixels) throw std::runtime_error("Dynamic fixture did not visibly exercise transform uploads");
+		// Value-only material changes are fetched from the current GPU records;
+		// reusing a group must not freeze the previous color payload.
+		RenderPublication Color{.Id = Next++, .BaseId = Accepted, .Frame = Current.Frame};
+		const auto &Source = Current.Creates.front();
+		RenderObjectUpdate ColorUpdate{.Object = Source.Item.Object, .Domains = RenderUpdateDomain::Material,
+			.Item = Source.Item, .Mesh = Source.Mesh, .Material = Source.Material};
+		ColorUpdate.Item.ModelMatrix = Translate(-.045f + .012f);
+		ColorUpdate.Item.InverseModelMatrix = glm::inverse(ColorUpdate.Item.ModelMatrix);
+		ColorUpdate.Material.BaseColorFactor = {.2f, .3f, 1.f, 1.f};
+		ColorUpdate.Primitives = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+			std::initializer_list<RenderPrimitiveMaterialState>{{0, 6, ColorUpdate.Material}});
+		Color.Updates.push_back(ColorUpdate);
+		if (Compare("current-record-color", Color, true, true) == MovedPixels)
+			throw std::runtime_error("Dynamic fixture did not visibly exercise current material records");
+		RenderPublication Mirrored{.Id = Next++, .BaseId = Color.Id, .Frame = Current.Frame};
+		for (std::size_t Index = 0; Index < 2; ++Index) {
+			const auto &Base = Current.Creates[Index];
+			RenderObjectUpdate Update{.Object = Base.Item.Object, .Domains = RenderUpdateDomain::Transform,
+				.Item = Base.Item, .Mesh = Base.Mesh, .Material = Index ? Base.Material : ColorUpdate.Material};
+			Update.Item.ModelMatrix = Translate((Index ? .045f : -.045f) + .012f) *
+				glm::scale(glm::mat4(1), glm::vec3(-1, 1, 1));
+			Update.Item.InverseModelMatrix = glm::inverse(Update.Item.ModelMatrix);
+			Update.Primitives = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+				std::initializer_list<RenderPrimitiveMaterialState>{{0, 6, Update.Material}});
+			Mirrored.Updates.push_back(Update);
+		}
+		Compare("mirrored-transform", Mirrored, true, true);
+		auto Aborted = Mirrored;
+		Aborted.Id = Next++;
+		Aborted.BaseId = Mirrored.Id;
+		Aborted.Updates.front().Item.ModelMatrix[3].x += .002f;
+		Aborted.Updates.front().Item.InverseModelMatrix = glm::inverse(Aborted.Updates.front().Item.ModelMatrix);
+		const auto BeforeAbort = EditorViewportRendererTestAccess::Metrics(Candidate);
+		EditorViewportRendererTestAccess::AbortAfterResolve(Candidate);
+		bool Failed = false;
+		try { (void)Candidate.Capture(std::make_shared<const RenderPublication>(Aborted)); }
+		catch (const std::runtime_error &) { Failed = true; }
+		const auto AfterAbort = EditorViewportRendererTestAccess::Metrics(Candidate);
+		if (!Failed || AfterAbort.FramesSubmitted != BeforeAbort.FramesSubmitted ||
+			(Forced.GetDriverName() == "vulkan" &&
+			 AfterAbort.InstancePreparationRevalidations != BeforeAbort.InstancePreparationRevalidations + 1))
+			throw std::runtime_error("Dynamic validated group did not reach the explicit recording-abort control");
+		Compare("abort-retry-rebuild", Aborted, false, false);
+		RenderPublication Camera{.Id = Next++, .BaseId = Aborted.Id, .Frame = Current.Frame};
+		Camera.Frame.Camera.ViewMatrix[3].x += .025f;
+		Camera.Frame.Camera.ViewProjectionMatrix = Camera.Frame.Camera.ProjectionMatrix * Camera.Frame.Camera.ViewMatrix;
+		Compare("camera-invalidates", Camera, false, false);
+		for (const auto Name : {"enter-frustum", "leave-frustum", "visibility", "transparent", "texture", "range", "double-sided", "shading", "mesh"}) {
+			Accepted = Prime();
+			const auto &Base = Current.Creates[std::string_view(Name) == "enter-frustum" ? 2 : 0];
+			RenderPublication Change{.Id = Next++, .BaseId = Accepted, .Frame = Current.Frame};
+			RenderObjectUpdate Update{.Object = Base.Item.Object, .Domains = RenderUpdateDomain::Transform,
+				.Item = Base.Item, .Mesh = Base.Mesh, .Material = Base.Material};
+			if (std::string_view(Name) == "enter-frustum") Update.Item.ModelMatrix = Translate(0);
+			if (std::string_view(Name) == "leave-frustum") Update.Item.ModelMatrix = Translate(100);
+			if (std::string_view(Name) == "visibility") Update.Visible = false;
+			if (std::string_view(Name) == "transparent") Update.Material.OpacityMode = RenderOpacityMode::Transparent;
+			if (std::string_view(Name) == "texture") {
+				constexpr RenderTextureIdentity Texture{99, 1};
+				Change.TextureCreates.push_back({Texture, 1, 1, 1, RenderTextureFormat::Rgba8Unorm,
+					std::make_shared<const std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{255, 255, 255, 255})});
+				Update.Material.BaseColorTexture = Texture;
+			}
+			if (std::string_view(Name) == "double-sided") Update.Material.DoubleSided = !Update.Material.DoubleSided;
+			if (std::string_view(Name) == "shading") Update.Material.ShadingModel = RenderShadingModel::MetallicRoughness;
+			if (std::string_view(Name) == "mesh") Update.Mesh = OtherMesh.Mesh;
+			Update.Item.InverseModelMatrix = glm::inverse(Update.Item.ModelMatrix);
+			Update.Primitives = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+				std::initializer_list<RenderPrimitiveMaterialState>{{0, std::string_view(Name) == "range" ? 3u : 6u, Update.Material}});
+			Change.Updates.push_back(Update);
+			const auto Before = EditorViewportRendererTestAccess::Metrics(Candidate);
+			Compare(Name, Change, false, false);
+			const auto After = EditorViewportRendererTestAccess::Metrics(Candidate);
+			if (Forced.GetDriverName() == "vulkan" &&
+				After.InstancePreparationRevalidationMisses != Before.InstancePreparationRevalidationMisses + 1)
+				throw std::runtime_error(std::format("Unsafe dynamic group was not denied for {}{}", Prefix, Name));
+		}
+	}
+}
 }
 
 int main(int Argc, char **Argv) {
@@ -988,7 +1204,7 @@ int main(int Argc, char **Argv) {
 		bool LogicalInstances=false;
 		bool Observe = false, Extended = false, OpaqueOrdering = false, InstancingOrdering = false,
 			SceneEnvelopePixels = false, ContiguousInstancing = false, PrimitiveInstancing = false, TransparentContribution = false,
-			FogHorizon = false, BlockGridLod = false;
+			FogHorizon = false, BlockGridLod = false, DynamicInstancing = false, MeshBacking = false;
 		float Near = .1f, Far = 100000;
 		std::string Projection = "production";
 		std::filesystem::path Output;
@@ -1000,6 +1216,8 @@ int main(int Argc, char **Argv) {
 			else if (Argument == "--instancing-ordering") InstancingOrdering = true;
 			else if (Argument == "--scene-envelope-pixels") SceneEnvelopePixels = true;
 			else if (Argument == "--contiguous-instancing") ContiguousInstancing = true;
+			else if (Argument == "--dynamic-instancing") DynamicInstancing = true;
+			else if (Argument == "--mesh-backing") MeshBacking = true;
 			else if (Argument == "--logical-instances") LogicalInstances=true;
 			else if (Argument == "--primitive-instancing") PrimitiveInstancing = true;
 			else if (Argument == "--transparent-contribution") TransparentContribution = true;
@@ -1013,6 +1231,13 @@ int main(int Argc, char **Argv) {
 		}
 		if (!Output.empty()) std::filesystem::create_directories(Output);
 		CheckPrimitivePositionBounds();
+		if (MeshBacking) {
+			mesh_backing_test::Cpu();
+			mesh_backing_test::Gpu();
+			std::cout << "[Renderer:MeshBacking] Immutable shared indices, moved arrays, native copies, partial updates and reupload passed\n";
+			return 0;
+		}
+		if (DynamicInstancing) { CheckDynamicInstanceReuse(Output); return 0; }
 		if (FogHorizon) { CheckFogHorizon(); return 0; }
 		if (BlockGridLod) { CheckBlockGridLod(Output); return 0; }
 		if (TransparentContribution) { CheckTransparentCameraContribution(); return 0; }

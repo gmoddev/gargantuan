@@ -94,19 +94,27 @@ namespace gargantuan {
 			"runtime/DefaultCamera.luau",
 			"runtime/DefaultPlayerRuntime.luau",
 			"runtime/GargantuanSans.ttf",
-			"shaders/gui.frag.spv",
-			"shaders/gui.vert.spv",
-			"shaders/opaque.frag.spv",
-			"shaders/opaque.vert.spv",
-			"shaders/shadow.frag.spv",
-			"shaders/shadow.vert.spv",
-			"shaders/sky.frag.spv",
-			"shaders/sky.vert.spv",
 			"notices/Gargantuan.txt",
 			"notices/SDL3.txt",
 			"notices/SDL3_image.txt",
 			"notices/SDL3_ttf.txt",
 		};
+		constexpr std::array RequiredRendererShaders{
+			"shaders/atmosphere-lut.frag.spv",
+			"shaders/gui.frag.spv", "shaders/gui.vert.spv", "shaders/ibl_brdf.frag.spv",
+			"shaders/ibl_convolve.frag.spv", "shaders/ibl_fullscreen.vert.spv", "shaders/ibl_source.frag.spv",
+			"shaders/occlusion-depth-terrain.frag.spv", "shaders/occlusion-depth.frag.spv",
+			"shaders/opaque-instanced.vert.spv", "shaders/opaque-portable.frag.spv", "shaders/opaque.frag.spv",
+			"shaders/opaque.vert.spv", "shaders/post-process.frag.spv", "shaders/scene-resolve-base.frag.spv",
+			"shaders/scene-resolve.frag.spv", "shaders/scene-resolve.vert.spv", "shaders/screen-occlusion.frag.spv",
+			"shaders/shadow-instanced.vert.spv", "shaders/shadow-opaque.frag.spv", "shaders/shadow.frag.spv",
+			"shaders/shadow.vert.spv", "shaders/sky.frag.spv", "shaders/sky.vert.spv",
+			"shaders/surface-opaque-portable.frag.spv", "shaders/surface-opaque.frag.spv",
+			"shaders/surface-terrain-blend-portable.frag.spv", "shaders/surface-terrain-blend.frag.spv",
+			"shaders/terrain-blend-portable.frag.spv", "shaders/terrain-blend.frag.spv",
+			"shaders/temporal-resolve.frag.spv",
+		};
+		static_assert(RequiredRendererShaders.size() <= MaximumRequiredShaders);
 
 		struct ContentEntry {
 			std::string Path;
@@ -142,15 +150,10 @@ namespace gargantuan {
 				"runtime/DefaultLocomotion.luau", "runtime/DefaultNetworkLocomotion.luau",
 				"runtime/DefaultNetworkCharacterRuntime.luau", "runtime/DefaultPlayerRuntime.luau",
 				"runtime/DefaultNetworkClientRuntime.luau", "runtime/DefaultNetworkServerRuntime.luau",
+				"runtime/PopulationLocomotion.luau", "runtime/PopulationEmbodimentPolicy.luau",
+				"runtime/PopulationNavigation.luau",
+				"runtime/PopulationNavigationDemand.luau",
 				"runtime/GargantuanSans.ttf",
-			};
-			constexpr std::array Shaders{
-				"shaders/gui.frag.spv", "shaders/gui.vert.spv", "shaders/ibl_brdf.frag.spv",
-				"shaders/ibl_convolve.frag.spv", "shaders/ibl_fullscreen.vert.spv", "shaders/ibl_source.frag.spv",
-				"shaders/opaque-instanced.vert.spv", "shaders/opaque-portable.frag.spv", "shaders/opaque.frag.spv",
-				"shaders/opaque.vert.spv", "shaders/scene-resolve.frag.spv", "shaders/scene-resolve.vert.spv",
-				"shaders/shadow-instanced.vert.spv", "shaders/shadow-opaque.frag.spv", "shaders/shadow.frag.spv",
-				"shaders/shadow.vert.spv", "shaders/sky.frag.spv", "shaders/sky.vert.spv",
 			};
 			constexpr std::array Notices{
 				"notices/Gargantuan.txt", "notices/argparse.txt", "notices/Box3D.txt", "notices/Manifold.txt",
@@ -168,7 +171,7 @@ namespace gargantuan {
 				"libcrypto-3-x64.dll", "libcrypto-3.dll", "libcrypto-3-arm64.dll", "libcrypto.so.3", "libcrypto.3.dylib",
 			};
 			auto Contains = [Path](const auto &Names) { return std::ranges::find(Names, Path) != Names.end(); };
-			if (Category == "Shader") return Contains(Shaders);
+			if (Category == "Shader") return Contains(RequiredRendererShaders);
 			if (Category == "Notice") return Contains(Notices);
 			if (Category != "Runtime") return false;
 			if (IsPlayerExecutable(Path) || Contains(RuntimeResources) || Contains(Libraries)) return true;
@@ -566,6 +569,7 @@ namespace gargantuan {
 				if (Result.Platform.empty() || Result.Platform.size() > 64 || !IsSafeRelativePath(Result.Player))
 					throw std::runtime_error("Runtime distribution identity is invalid");
 				std::unordered_set<std::string> Seen;
+				std::unordered_set<std::string> SeenShaders;
 				std::string Prior;
 				std::size_t RuntimeCount = 0;
 				std::size_t ShaderCount = 0;
@@ -586,6 +590,7 @@ namespace gargantuan {
 						throw std::runtime_error("Runtime distribution shader count exceeds its bound");
 					if (!ResolvePackageFile(Root, Path, true))
 						throw std::runtime_error("Runtime distribution file is missing or escapes its root");
+					if (Category == "Shader") SeenShaders.insert(LowerPath(Path));
 					Prior = Path;
 					Result.Files.push_back({std::move(Path), std::move(Category)});
 				}
@@ -594,6 +599,9 @@ namespace gargantuan {
 				for (const auto Required : RequiredRuntimeFiles)
 					if (!Seen.contains(LowerPath(Required)))
 						throw std::runtime_error("Runtime distribution is incomplete");
+				for (const auto Required : RequiredRendererShaders)
+					if (!SeenShaders.contains(LowerPath(Required)))
+						throw std::runtime_error("Runtime distribution renderer shader is absent: " + std::string(Required));
 				return Result;
 			} catch (const std::exception &Error) {
 				AddDiagnostic(
@@ -790,6 +798,7 @@ namespace gargantuan {
 				if (Content.empty() || Content.size() > MaximumContentEntries)
 					throw std::runtime_error("Package content count exceeds its bound");
 				std::unordered_set<std::string> Seen;
+				std::unordered_set<std::string> SeenShaders;
 				std::string Prior;
 				std::uint64_t Aggregate = 0;
 				for (const auto &Encoded : Content) {
@@ -827,6 +836,7 @@ namespace gargantuan {
 					if (Aggregate > MaximumAggregateContentBytes - Entry.Size)
 						throw std::runtime_error("Package aggregate content size exceeds its bound");
 					Aggregate += Entry.Size;
+					if (Entry.Category == "Shader") SeenShaders.insert(LowerPath(Entry.Path));
 					Prior = Entry.Path;
 					Result.Content.push_back(std::move(Entry));
 				}
@@ -874,6 +884,9 @@ namespace gargantuan {
 				for (const auto Required : RequiredRuntimeFiles)
 					if (!Seen.contains(LowerPath(Required)))
 						throw std::runtime_error("Package runtime resource is absent");
+				for (const auto Required : RequiredRendererShaders)
+					if (!SeenShaders.contains(LowerPath(Required)))
+						throw std::runtime_error("Package renderer shader is absent: " + std::string(Required));
 				Result.Inspection.ContentCount = Result.Content.size();
 				Result.Inspection.ContentBytes = Aggregate;
 
@@ -935,10 +948,12 @@ namespace gargantuan {
 				);
 				if (!Parsed || !Parsed->is_object() || Parsed->size() != 3 || !Parsed->contains("Format") ||
 					(*Parsed)["Format"] != "GargantuanRuntimeAssets" || !Parsed->contains("Version") ||
-					!(*Parsed)["Version"].is_number_unsigned() || (*Parsed)["Version"].get<std::uint32_t>() != 1 ||
+					!(*Parsed)["Version"].is_number_unsigned() ||
+					((*Parsed)["Version"] != 1 && (*Parsed)["Version"] != 2) ||
 					!Parsed->contains("Assets") || !(*Parsed)["Assets"].is_array() ||
 					(*Parsed)["Assets"].size() > AssetLimits::MaximumCatalogRecords)
 					throw std::runtime_error("Runtime asset catalog is invalid");
+				const bool HasPrepared = (*Parsed)["Version"] == 2;
 				std::unordered_map<std::string, std::string> ContentHashes;
 				for (const auto &Entry : Manifest.Content)
 					ContentHashes.emplace(LowerPath(Entry.Path), Entry.Sha256);
@@ -946,7 +961,7 @@ namespace gargantuan {
 				std::unordered_set<std::string> ArtifactPaths;
 				std::vector<std::string> ReferencedDependencies;
 				for (const auto &Asset : (*Parsed)["Assets"]) {
-					if (!Asset.is_object() || Asset.size() != 8 || !Asset.contains("AssetId") ||
+					if (!Asset.is_object() || Asset.size() != (HasPrepared ? 10u : 8u) || !Asset.contains("AssetId") ||
 						!Asset["AssetId"].is_string() || !Asset.contains("Reference") ||
 						!Asset["Reference"].is_string() || !Asset.contains("Kind") || !Asset["Kind"].is_string() ||
 						!Asset.contains("Name") || !Asset["Name"].is_string() || !Asset.contains("ContentId") ||
@@ -981,6 +996,28 @@ namespace gargantuan {
 					if (!AssetContentId::Parse(ContentId) || Content == ContentHashes.end() ||
 						Content->second != ContentId)
 						throw std::runtime_error("Runtime asset artifact is absent");
+					if (HasPrepared) {
+						if (!Asset.contains("PreparedContentId") ||
+							(!Asset["PreparedContentId"].is_null() && !Asset["PreparedContentId"].is_string()) ||
+							!Asset.contains("PreparedDiagnostic"))
+							throw std::runtime_error("Runtime prepared asset metadata is malformed");
+						const auto &Diagnostic = Asset["PreparedDiagnostic"];
+						if (!Diagnostic.is_null() && (!Diagnostic.is_object() || Diagnostic.size() != 2 ||
+							!Diagnostic.contains("Code") || !Diagnostic["Code"].is_string() ||
+							!Diagnostic.contains("Message") || !Diagnostic["Message"].is_string() ||
+							Diagnostic["Code"].get_ref<const std::string &>().size() > AssetLimits::MaximumDiagnosticBytes ||
+							Diagnostic["Message"].get_ref<const std::string &>().size() > AssetLimits::MaximumDiagnosticBytes))
+							throw std::runtime_error("Runtime prepared asset diagnostic is malformed");
+						if (Asset["PreparedContentId"].is_string()) {
+							const auto PreparedId = Asset["PreparedContentId"].get<std::string>();
+							const auto PreparedPath = "content/assets/artifacts/" + PreparedId + ".gasset";
+							const auto PreparedContent = ContentHashes.find(LowerPath(PreparedPath));
+							if ((*Kind != AssetKind::Image && *Kind != AssetKind::Mesh) || !AssetContentId::Parse(PreparedId) ||
+								PreparedContent == ContentHashes.end() || PreparedContent->second != PreparedId)
+								throw std::runtime_error("Declared prepared asset artifact is absent");
+							ArtifactPaths.insert(PreparedPath);
+						}
+					}
 					if (State == "Stale")
 						AddDiagnostic(
 							Diagnostics,
@@ -1123,7 +1160,7 @@ namespace gargantuan {
 				auto Parsed = JsonCodec::Parse(Catalog, 1024 * 1024, "spatial asset catalog");
 				if (!Parsed || !Parsed->is_object() || !Parsed->contains("Format") ||
 					(*Parsed)["Format"] != "GargantuanRuntimeAssets" || !Parsed->contains("Version") ||
-					(*Parsed)["Version"] != 1 || !Parsed->contains("Assets") ||
+					((*Parsed)["Version"] != 1 && (*Parsed)["Version"] != 2) || !Parsed->contains("Assets") ||
 					!(*Parsed)["Assets"].is_array() || (*Parsed)["Assets"].size() > AssetLimits::MaximumCatalogRecords)
 					throw std::runtime_error("Spatial asset catalog is invalid");
 				for (const auto &Entry : (*Parsed)["Assets"]) {
@@ -1738,6 +1775,16 @@ namespace gargantuan {
 		}
 		auto Assets = std::dynamic_pointer_cast<AssetService>(World->FindFirstChildOfClass("AssetService", false));
 		if (!Assets) throw std::runtime_error("Project has no canonical AssetService");
+		// Package-time preparation uses the existing bounded asset worker batch.
+		// Optional denial preserves canonical closure and never runs in Draw.
+		AssetTexturePreparationOptions Preparation;
+		Preparation.MaterialRoots = Assets->CaptureTexturePreparationMaterials(*World);
+		(void)Assets->PrepareProjectTextures(Preparation);
+		if (const auto *Mode=std::getenv("GARGANTUAN_RENDER_MESH_LOD");Mode && std::string_view(Mode)=="1") {
+			AssetMeshPreparationOptions MeshPreparation;
+			MeshPreparation.MeshRoots=Assets->CaptureMeshPreparationRoots(*World);
+			(void)Assets->PrepareProjectMeshes(MeshPreparation);
+		}
 		std::optional<AssetRuntimeSnapshot> SharedSnapshot;
 		if (SpatialContent && World->Filesystem &&
 			World->Filesystem->Exists(World->Filesystem->Root / ".gargantuan/package-audience.json")) {
@@ -2660,6 +2707,8 @@ namespace gargantuan {
 							for (const auto &Leaf : WorkspaceTerrain.Source->GetBaseline().Chunks)
 								if (!WorkspaceTerrain.Source->ReadAuthored(Leaf.Key))
 									throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
+							if(!WorkspaceTerrain.Source->VerifyExteriorHeightArchive())
+								throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
 						}
 						if (SpatialServerTerrain && WorkspaceTerrain.Resident->GetGrid().SpacingShift != Manifest->RuntimeDistribution->WorkspaceTerrainSpacingShift)
 							throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::InvalidBinding);
@@ -2673,6 +2722,8 @@ namespace gargantuan {
 							for (const auto &Leaf : Domain.Source->GetBaseline().Chunks)
 								if (!Domain.Source->ReadAuthored(Leaf.Key))
 									throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
+							if(!Domain.Source->VerifyExteriorHeightArchive())
+								throw terrain::TerrainPersistenceFailure(terrain::TerrainPersistenceError::CorruptArtifact);
 						}
 					}
 					Admitted = AdmittedIds.size();
@@ -2893,8 +2944,11 @@ namespace gargantuan {
 			if (!Catalog || !Catalog->contains("Assets") || !(*Catalog)["Assets"].is_array())
 				throw std::runtime_error("Runtime asset catalog is malformed");
 			std::set<std::string> ContentIds;
-			for (const auto &Asset : (*Catalog)["Assets"])
+			for (const auto &Asset : (*Catalog)["Assets"]) {
 				ContentIds.insert(Asset["ContentId"].get<std::string>());
+				if (Asset.contains("PreparedContentId") && Asset["PreparedContentId"].is_string())
+					ContentIds.insert(Asset["PreparedContentId"].get<std::string>());
+			}
 			for (const auto &ContentId : ContentIds) {
 				const auto Relative = "content/assets/artifacts/" + ContentId + ".gasset";
 				auto Path = ResolvePackageFile(PackageRoot, Relative, true);

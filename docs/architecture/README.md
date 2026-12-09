@@ -116,6 +116,17 @@ them in scope rather than silently selecting one source.
 
 ## Current architecture routing
 
+- [Rendering Foundation 12 composed renderer and static quality recipes](../../devdocs/CurrentArchitecture/RenderingFoundation12.md)
+  records isolated consolidation, settings authority, opt-in dispositions and
+  exact gameplay/resource/viewport qualification boundaries.
+
+- [Rendering Foundation 6 implementation candidate](../../devdocs/CurrentArchitecture/RenderingFoundation6.md)
+- [Rendering Foundation 7 execution](../../devdocs/CurrentArchitecture/RenderingFoundation7.md)
+- [Rendering Foundation 7B dynamic execution and Edit admission](../../devdocs/CurrentArchitecture/RenderingFoundation7B.md)
+- [Rendering Foundation 8 prepared resources](../../devdocs/CurrentArchitecture/RenderingFoundation8Resources.md)
+  records optional effects, local quality and isolated integration boundaries;
+  source implementation is distinct from final physical qualification.
+
 - [Optional creator platform candidate](../../devdocs/CurrentArchitecture/CreatorPlatformProvider.md)
   records real SDK-backed lobby/content operations and trusted session admission boundaries.
 
@@ -143,6 +154,27 @@ them in scope rather than silently selecting one source.
   bounded Engine/EditorHost diagnostics. KI-3M-001 remains open.
 
 The following documents describe recently implemented, source-verified slices:
+
+- [AI2A persistent-individual embodiment candidate](../../devdocs/CurrentArchitecture/AI2AEmbodiment.md)
+  records sparse body lifecycle, collision-authoritative movement and replaceable
+  Luau policy; qualification remains separately scoped in its acceptance ledger.
+- [AI2A Population API](../../devdocs/CurrentArchitecture/AI2ALuauAPI.md) and
+  [existing-owner Studio handoff](../../devdocs/CurrentArchitecture/AI2AStudioHandoff.md).
+- [AI2B resident navigation](../../devdocs/CurrentArchitecture/AI2BNavigation.md),
+  [API](../../devdocs/CurrentArchitecture/AI2BLuauAPI.md),
+  [decision](../adr/AI2B-resident-navigation.md),
+  [qualification ledger](../../devdocs/Validation/AI2BQualification.md) and
+  [existing-owner Studio extension](../../devdocs/CurrentArchitecture/AI2BStudioHandoff.md).
+- [AI2C bounded route demand](../../devdocs/CurrentArchitecture/AI2CRouteDemand.md),
+  [API](../../devdocs/CurrentArchitecture/AI2CLuauAPI.md),
+  [decision](../adr/AI2C-route-demand.md),
+  [qualification](../../devdocs/Validation/AI2CQualification.md) and
+  [existing-owner Studio handoff](../../devdocs/CurrentArchitecture/AI2CStudioHandoff.md).
+- [AI2D targeted navigation reads](../../devdocs/CurrentArchitecture/AI2DNavigationReads.md)
+  with [API](../../devdocs/CurrentArchitecture/AI2DLuauAPI.md),
+  [qualification](../../devdocs/Validation/AI2DQualification.md)
+  and [decision](../adr/AI2D-navigation-reads.md) retain current-value validation and
+  separate execution qualification from source implementation.
 
 - [Runtime schema](../src/content/docs/developing/runtime-schema.mdx)
 - [Concrete-class property default foundation](../../devdocs/CurrentArchitecture/ConcreteClassPropertyDefaults.md)

@@ -6,6 +6,7 @@
 #include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/classes/MeshPart.hpp"
 #include "gargantuan/classes/JointConstraint.hpp"
+#include "gargantuan/classes/WeldConstraint.hpp"
 #include "gargantuan/classes/Attachment.hpp"
 #include "gargantuan/classes/LocalLight.hpp"
 #include "gargantuan/classes/ReflectionProbe.hpp"
@@ -33,6 +34,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <lua.h>
 #include <map>
@@ -61,7 +63,7 @@ namespace gargantuan {
 		std::size_t Count = 0;
 		lua_pushnil(L);
 		while (lua_next(L, 2)) {
-			if (++Count > 14 || lua_type(L, -2) != LUA_TSTRING)
+			if (++Count > 16 || lua_type(L, -2) != LUA_TSTRING)
 				throw std::invalid_argument("[World:Visuals] Unknown options field");
 			std::size_t Size = 0;
 			const auto *Text = lua_tolstring(L, -2, &Size);
@@ -80,6 +82,14 @@ namespace gargantuan {
 			else if (Name == "BlockGridLod") Boolean(Policy.BlockGridLod);
 			else if (Name == "MaterialBlending") Boolean(Policy.MaterialBlending);
 			else if (Name == "HierarchicalTerrain") Boolean(Policy.HierarchicalTerrain);
+			else if(Name=="TerrainSurfaceView"){
+				if(lua_type(L,-1)!=LUA_TSTRING)throw std::invalid_argument("[World:Visuals] Expected Volume or HybridExterior");
+				std::size_t Length{};const auto*Value=lua_tolstring(L,-1,&Length);const std::string_view View(Value,Length);
+				if(View=="Volume")Policy.SurfaceView=TerrainSurfaceView::Volume;
+				else if(View=="HybridExterior")Policy.SurfaceView=TerrainSurfaceView::HybridExterior;
+				else throw std::invalid_argument("[World:Visuals] Expected Volume or HybridExterior");
+			}
+			else if(Name=="TerrainSurfaceErrorPixels")Policy.TerrainSurfaceErrorPixels=Number();
 			else if (Name == "BlockGridLodErrorPixels") Policy.BlockGridLodErrorPixels = Number();
 			else if (Name == "MaximumDistance") Policy.MaximumDistance = Number();
 			else if (Name == "DetailedDistance") Policy.DetailedDistance = Number();
@@ -88,7 +98,9 @@ namespace gargantuan {
 			else if (Name == "ResidentGeometryBudget" || Name == "PreparedGeometryBudget" ||
 				Name == "TerrainResidentGeometryBudget" || Name == "TerrainPreparedGeometryBudget") {
 				const auto Value = Number();
-				const auto Maximum = (Name == "ResidentGeometryBudget" || Name == "TerrainResidentGeometryBudget" ? 256.0 : 32.0) * 1024.0 * 1024.0;
+				const auto Maximum = static_cast<double>(Name == "ResidentGeometryBudget" || Name == "TerrainResidentGeometryBudget" ?
+					WorldVisualPolicy::MaximumResidentGeometryBudget : Name == "PreparedGeometryBudget" ?
+					WorldVisualPolicy::MaximumPreparedGeometryBudget : WorldVisualPolicy::MaximumTerrainPreparedGeometryBudget);
 				if (Value < 0 || Value > Maximum || std::floor(Value) != Value)
 					throw std::invalid_argument("[World:Visuals] Expected bounded whole byte count");
 				if (Name == "ResidentGeometryBudget") Policy.ResidentGeometryBudget = static_cast<std::size_t>(Value);
@@ -138,6 +150,19 @@ namespace gargantuan {
 			std::sort(Result.begin(), Result.end());
 			return Result;
 		}
+	}
+
+	glm::vec3 WorldRoot::GetWindVelocity() const { return WindVelocity; }
+
+	void WorldRoot::SetWindVelocity(glm::vec3 Value) {
+		AssertCanMutate();
+		if (!std::isfinite(Value.x) || !std::isfinite(Value.y) || !std::isfinite(Value.z) ||
+			glm::any(glm::greaterThan(glm::abs(Value), glm::vec3(1000.0f))))
+			throw std::invalid_argument("[Physics:Wind] Velocity components must be finite and within [-1000, 1000]");
+		ValidatePropertyMutation("WindVelocity", Value);
+		if (WindVelocity == Value) return;
+		WindVelocity = Value;
+		NotifyPropertyCommitted("WindVelocity");
 	}
 
 	PhysicsBodyDesc WorldRoot::DescribePart(const BasePart &Part) {
@@ -192,7 +217,7 @@ namespace gargantuan {
 		return Description;
 	}
 
-	SoftBodyDefinition WorldRoot::DescribeDeformable(DeformableBody &Body) const {
+	SoftBodyDefinition WorldRoot::DescribeDeformable(DeformableBody &Body) {
 		SoftBodyMaterialDesc Material;
 		if (const auto MaterialValue = Body.GetMaterial(); MaterialValue && *MaterialValue &&
 			!(*MaterialValue)->GetDestroyed() && !(*MaterialValue)->IsDestroying()) {
@@ -205,20 +230,36 @@ namespace gargantuan {
 				.VolumeCompliance = (*MaterialValue)->GetVolumeCompliance(),
 				.Friction = (*MaterialValue)->GetFriction(),
 				.Thickness = (*MaterialValue)->GetThickness(),
+				.AirDrag = (*MaterialValue)->GetAirDrag(),
 			};
 		}
 
 		std::map<std::uint32_t, std::pair<ObjectId, glm::vec3>> AttachmentPositions;
+		bool HasRigidTarget = false;
 		for (const auto &Candidate : Body.GetDescendants()) {
 			auto Attachment = std::dynamic_pointer_cast<SoftBodyAttachment>(Candidate);
 			if (!Attachment || !Attachment->GetEnabled() || Attachment->GetVertexIndex() < 0 ||
 				Attachment->GetDestroyed() || Attachment->IsDestroying()) continue;
+			glm::vec3 TargetPosition = Attachment->GetPosition();
+			if (const auto Target = Attachment->GetTarget(); Target) {
+				HasRigidTarget = true;
+				const auto RigidPart = *Target ? std::dynamic_pointer_cast<BasePart>((*Target)->GetParent().value_or(nullptr)) : nullptr;
+				if (!*Target || (*Target)->GetDestroyed() || (*Target)->IsDestroying() || !RigidPart ||
+					RigidPart->GetDestroyed() || RigidPart->IsDestroying() ||
+					GetEffectiveWorld(**Target).get() != this || GetEffectiveWorld(*RigidPart).get() != this)
+					continue;
+				TargetPosition = (*Target)->GetWorldCFrame().Position;
+				if (!std::isfinite(TargetPosition.x) || !std::isfinite(TargetPosition.y) ||
+					!std::isfinite(TargetPosition.z)) continue;
+			}
 			const auto Vertex = static_cast<std::uint32_t>(Attachment->GetVertexIndex());
 			const auto Position = AttachmentPositions.find(Vertex);
 			if (Position == AttachmentPositions.end() || Attachment->GetObjectId() < Position->second.first)
-				AttachmentPositions[Vertex] = {Attachment->GetObjectId(), Attachment->GetPosition()};
+				AttachmentPositions[Vertex] = {Attachment->GetObjectId(), TargetPosition};
 		}
 		std::vector<SoftBodyAttachmentDesc> Attachments;
+		if (HasRigidTarget) RigidSoftBodyAttachmentOwners.insert(Body.GetObjectId());
+		else RigidSoftBodyAttachmentOwners.erase(Body.GetObjectId());
 		Attachments.reserve(AttachmentPositions.size());
 		for (const auto &[Vertex, Entry] : AttachmentPositions)
 			Attachments.push_back({Vertex, Entry.second});
@@ -612,7 +653,7 @@ namespace gargantuan {
 				DirtyDeformables.insert(Found->second);
 		};
 		auto &Connections = PhysicsConnections[Id];
-		for (const std::string_view Name : {"Enabled", "VertexIndex", "Position"})
+		for (const std::string_view Name : {"Enabled", "VertexIndex", "Position", "Target"})
 			Connections.push_back(Attachment->GetPropertyChangedSignal(std::string(Name))->Connect(MarkDirty));
 	}
 
@@ -633,7 +674,7 @@ namespace gargantuan {
 		auto &Connections = PhysicsConnections[Id];
 		for (const std::string_view Name : {
 				 "ParticleMass", "Damping", "StretchCompliance", "BendCompliance", "ShapeCompliance",
-				 "VolumeCompliance", "Friction", "Thickness"
+				 "VolumeCompliance", "Friction", "Thickness", "AirDrag"
 			})
 			Connections.push_back(Material->GetPropertyChangedSignal(std::string(Name))->Connect(MarkUsersDirty));
 	}
@@ -655,7 +696,7 @@ namespace gargantuan {
 		if (std::dynamic_pointer_cast<JointConstraint>(Constraint)) {
 			for (const std::string_view Name : {"JointType", "CollideConnected", "EnableLimit", "LowerLimit",
 				"UpperLimit", "EnableMotor", "MotorSpeed", "MaximumMotorForce", "RestLength",
-				"SpringFrequency", "SpringDamping"})
+				"SpringFrequency", "SpringDamping", "EnableServo", "TargetPosition", "BreakForce", "BreakTorque"})
 				Connections.push_back(Constraint->GetPropertyChangedSignal(std::string(Name))->Connect(MarkDirty));
 			RefreshJointAttachmentConnections(Constraint);
 		}
@@ -721,6 +762,7 @@ namespace gargantuan {
 		const auto Object = Body->GetObjectId();
 		std::erase(SoftBodies, Body);
 		DirtyDeformables.erase(Object);
+		RigidSoftBodyAttachmentOwners.erase(Object);
 		TrackedDeformables.erase(Object);
 		if (auto Connections = PhysicsConnections.find(Object); Connections != PhysicsConnections.end()) {
 			for (const auto &Connection : Connections->second) Connection->Disconnect();
@@ -816,8 +858,29 @@ namespace gargantuan {
 			DirtyConstraints.insert(Object);
 			return;
 		}
-		const auto Replacement = Physics.TryCreateConstraint(Constraint->GetPhysicsConstraint(BodyA, BodyB));
+		const auto Description = Constraint->GetPhysicsConstraint(BodyA, BodyB);
+		// JointConstraint owns live tuning. Legacy WeldConstraint retains its
+		// historical candidate-first reconciliation and native admission history.
+		if (std::dynamic_pointer_cast<JointConstraint>(Constraint) &&
+			Existing != ConstraintJoints.end() && Physics.IsConstraintValid(Existing->second) &&
+			Physics.UpdateConstraint(Existing->second, Description).Succeeded()) {
+			FailedConstraintUpdatesLogged.erase(Object);
+			return;
+		}
+		const auto Replacement = Physics.TryCreateConstraint(Description);
 		if (!Replacement.Succeeded()) {
+			if (Replacement.Operation.Status == PhysicsOperationStatus::ResourceLimit) {
+				// A saturated legacy weld may already match its admitted state.
+				// Acknowledge that no-op without changing normal-capacity ordering;
+				// changed endpoints still require replacement and remain pending.
+				if (std::dynamic_pointer_cast<WeldConstraint>(Constraint) &&
+					Existing != ConstraintJoints.end() && Physics.IsConstraintValid(Existing->second) &&
+					Physics.UpdateConstraint(Existing->second, Description).Succeeded()) {
+					FailedConstraintUpdatesLogged.erase(Object);
+					return;
+				}
+				DirtyConstraints.insert(Object);
+			}
 			if (FailedConstraintUpdatesLogged.insert(Object).second)
 				LOG_ERROR(App, "[Physics:Constraint] Constraint update failed for %s: %s",
 					Constraint->GetFullName().c_str(), Replacement.Operation.Message.c_str());
@@ -919,6 +982,18 @@ namespace gargantuan {
 			}
 		}
 
+		ApplyPendingDeformableChanges();
+
+		const auto ConstraintUpdates = SortedIds(DirtyConstraints);
+		DirtyConstraints.clear();
+		for (const auto Object : ConstraintUpdates) {
+			auto Tracked = TrackedConstraints.find(Object);
+			auto Constraint = Tracked == TrackedConstraints.end() ? nullptr : Tracked->second.lock();
+			if (Constraint) ReconcileConstraint(Constraint);
+		}
+	}
+
+	void WorldRoot::ApplyPendingDeformableChanges() {
 		const auto DeformableUpdates = SortedIds(DirtyDeformables);
 		DirtyDeformables.clear();
 		for (const auto Object : DeformableUpdates) {
@@ -956,14 +1031,38 @@ namespace gargantuan {
 				);
 			}
 		}
+	}
 
-		const auto ConstraintUpdates = SortedIds(DirtyConstraints);
-		DirtyConstraints.clear();
-		for (const auto Object : ConstraintUpdates) {
-			auto Tracked = TrackedConstraints.find(Object);
-			auto Constraint = Tracked == TrackedConstraints.end() ? nullptr : Tracked->second.lock();
-			if (Constraint) ReconcileConstraint(Constraint);
+	void WorldRoot::RefreshRigidSoftBodyAttachments() {
+		// Only admitted bodies participate (at most MaximumSoftBodies). Capture
+		// targets after rigid publication; jobs receive copied positions only.
+		if (RigidSoftBodyAttachmentOwners.empty()) {
+			ApplyPendingDeformableChanges();
+			return;
 		}
+		std::vector<ObjectId> Owners;
+		Owners.reserve(DeformableIds.size());
+		for (const auto &[Object, Id] : DeformableIds)
+			if (RigidSoftBodyAttachmentOwners.contains(Object)) Owners.push_back(Object);
+		std::sort(Owners.begin(), Owners.end());
+		for (const auto Object : Owners) {
+			const auto Tracked = TrackedDeformables.find(Object);
+			auto Body = Tracked == TrackedDeformables.end() ? nullptr : Tracked->second.lock();
+			if (!Body || Body->GetDestroyed() || Body->IsDestroying() || GetEffectiveWorld(*Body).get() != this) continue;
+			const auto Id = DeformableIds.at(Object);
+			const auto State = Deformables.GetBodyState(Id);
+			const auto Info = Deformables.GetBodyInspection(Id);
+			if (!State || !State->Positions || !Info) continue;
+			const auto Description = DescribeDeformable(*Body);
+			bool Changed = Info->AttachmentCount != Description.Attachments.size();
+			for (const auto &Pin : Description.Attachments)
+				if (Pin.Vertex >= State->Positions->size() || (*State->Positions)[Pin.Vertex] != Pin.Position) {
+					Changed = true;
+					break;
+				}
+			if (Changed) DirtyDeformables.insert(Object);
+		}
+		ApplyPendingDeformableChanges();
 	}
 
 	void WorldRoot::ApplyPendingImpulses() {
@@ -1073,6 +1172,8 @@ namespace gargantuan {
 	void WorldRoot::ShutdownPhysics() {
 		if (ShuttingDownPhysics) return;
 		ShuttingDownPhysics = true;
+		FluidProvider.reset();
+		LastFluidProfile = {};
 		while (BlockGridState && !BlockGridState->Members.empty())
 			RemoveBlockGrid(BlockGridState->Members.begin()->second.Grid);
 		BlockGridState.reset();
@@ -1094,6 +1195,7 @@ namespace gargantuan {
 		FullPartScanNeeded = false;
 		FailedMeshUpdatesLogged.clear();
 		DirtyDeformables.clear();
+		RigidSoftBodyAttachmentOwners.clear();
 		DirtyConstraints.clear();
 		FailedConstraintUpdatesLogged.clear();
 		TrackedParts.clear();
@@ -1128,6 +1230,20 @@ namespace gargantuan {
 		if (!Part || Part->GetDestroyed() || Part->IsDestroying()) return nullptr;
 		auto Current = PartBodies.find(Part->GetObjectId());
 		return Current != PartBodies.end() && Current->second == Body ? Part : nullptr;
+	}
+
+	bool WorldRoot::HasCurrentPartCollision(std::span<const std::shared_ptr<BasePart>> RequiredParts) {
+		AssertAuthoritativeMutation("[Physics:Admission] Resident Part collision proof");
+		if (RequiredParts.size()>MaximumRaycastFilterTraversal || SteppingPhysics || ShuttingDownPhysics || !Physics.IsValid()) return false;
+		ApplyPendingPhysicsChanges();
+		if (FullPartScanNeeded) return false;
+		for (const auto &Part:RequiredParts) {
+			if (!Part || Part->GetDestroyed() || Part->IsDestroying() || GetEffectiveWorld(*Part).get()!=this) return false;
+			const auto Object=Part->GetObjectId();
+			const auto Found=PartBodies.find(Object);
+			if (DirtyBodies.contains(Object) || Found==PartBodies.end() || !Physics.GetBodyState(Found->second)) return false;
+		}
+		return true;
 	}
 
 	std::optional<SoftBodyState> WorldRoot::GetDeformableState(ObjectId Object) const {
@@ -1297,13 +1413,33 @@ namespace gargantuan {
 		if (!Physics.IsValid() && !Materialized) return;
 		const bool AllowEdits = Mode == RuntimeMode::Offline || (Mode == RuntimeMode::NetworkServer && AdmitNetworkTerrain);
 		const bool AllowReplicaReplacement = Mode == RuntimeMode::NetworkClient && AdmitNetworkTerrain;
+		// Ordinary attributes persist through GAS; the runtime policy remains an
+		// initialization snapshot. An explicitly configured policy always wins.
+		std::unique_ptr<const WorldVisualPolicy> InitialVisualPolicy;
+		if (!VisualPolicy) {
+			if (const auto Setting = GetAttributeValue("TerrainMaterialBlending")) {
+				if (const auto Enabled = std::get_if<bool>(&*Setting); Enabled && *Enabled) {
+					if (VisualPolicyRevision == std::numeric_limits<std::uint64_t>::max())
+						throw std::runtime_error("[Terrain:Material] Visual policy revision exhausted");
+					WorldVisualPolicy Policy;
+					Policy.Enabled = true;
+					Policy.MaterialBlending = true;
+					InitialVisualPolicy = std::make_unique<const WorldVisualPolicy>(Policy);
+				}
+			}
+		}
+		const auto Policy = VisualPolicy ? VisualPolicy.get() : InitialVisualPolicy.get();
 		auto Tickets = AllowEdits ? std::make_unique<TerrainTickets>() : nullptr;
 		auto Runtime = terrain::TerrainRuntime::Start(*Owner->Field, Owner->GetObjectId(), Physics, AllowEdits,
             AllowReplicaReplacement, ExperimentalVisualDensity, std::move(Palette),
-            GetVisualPolicy() && GetVisualPolicy()->Enabled && GetVisualPolicy()->MaterialBlending);
+            Policy && Policy->Enabled && Policy->MaterialBlending);
 		if (!Runtime)
 			throw std::runtime_error("[Terrain:Startup] Restore residency failed: " +
 				std::string(terrain::GetEditStatusName(Runtime.error())));
+		if (InitialVisualPolicy) {
+			VisualPolicy = std::move(InitialVisualPolicy);
+			++VisualPolicyRevision;
+		}
 		TerrainEditTickets = std::move(Tickets);
 		TerrainRuntimeValue = std::move(*Runtime);
 		TerrainReplicaCoverageRequired = AllowReplicaReplacement;
@@ -1338,7 +1474,7 @@ namespace gargantuan {
     }
     bool WorldRoot::HasPendingPhysicalSourceWork()const {
         if(TerrainRuntimeValue&&TerrainRuntimeValue->NeedsPoll())return true;
-        if(TerrainSourceValue){const auto I=TerrainSourceValue->GetInfo();return I.Requested||I.Generating||I.Loading||I.Admitting||I.Retiring;}
+        if(TerrainSourceValue){const auto I=TerrainSourceValue->GetPhysicalInfo();return I.Requested||I.Generating||I.Loading||I.Admitting||I.Retiring;}
         return false;
     }
 
@@ -1466,6 +1602,13 @@ namespace gargantuan {
 	std::shared_ptr<const terrain::RenderState> WorldRoot::GetTerrainRenderState() const noexcept {
 		return HasTerrainRuntime() ? TerrainRuntimeValue->CaptureRender() : nullptr;
 	}
+	std::optional<std::shared_ptr<const terrain::RenderState>> WorldRoot::GetPhysicalTerrainRenderState() const noexcept {
+		if(!HasTerrainRuntime())return std::shared_ptr<const terrain::RenderState>{};
+		const auto Raw=TerrainRuntimeValue->CaptureRetainedPhysicalRender();
+		const auto Fine=TerrainRuntimeValue->CapturePhysicalRender();
+		if(Raw&&!Raw->Chunks.empty()&&!Fine)return std::nullopt;
+		return Fine;
+	}
     terrain::SourceVisualInfo WorldRoot::GetTerrainVisualInfo() const {
         auto Info = TerrainSourceValue ? TerrainSourceValue->GetInfo().Visual : terrain::SourceVisualInfo{};
         Info.Configured = GetVisualPolicy() && GetVisualPolicy()->Enabled && GetVisualPolicy()->TerrainLod;
@@ -1505,6 +1648,8 @@ namespace gargantuan {
 			return {PhysicsOperationStatus::BackendFailure, "[Terrain:Query] Terrain collision is unavailable"};
 		ApplyPendingPhysicsChanges();
 		Filter.IncludeBlockGrids = Params.IncludeBlockGrids;
+		Filter.ControllerGroups = Params.CharacterMotion;
+		Filter.RequireCollidable = Params.CharacterMotion;
 		if (Filter.IncludeBlockGrids && !SyncBlockGridCollision())
 			return {PhysicsOperationStatus::ResourceLimit, "[BlockGrid:Query] Collision is unavailable"};
 		if (Params.CollisionGroup < 0 || Params.CollisionGroup > MaximumPhysicsCollisionGroup ||
@@ -1575,6 +1720,16 @@ namespace gargantuan {
 				for (const auto &[Id, Weak] : ExplicitSpatialRoots)
 					if (!Enqueue(Weak.lock()))
 						return {PhysicsOperationStatus::InvalidDescription, "RaycastParams descendant traversal limit reached"};
+		}
+		if (const auto Exact=Params.ExactExcludedPart.lock()) {
+			if (!Params.CharacterMotion || Params.FilterType!=Enums::RaycastFilterType::Exclude ||
+				Exact->GetDestroyed() || Exact->IsDestroying() || !std::dynamic_pointer_cast<BasePart>(Exact) ||
+				GetEffectiveWorld(*Exact).get()!=this)
+				return {PhysicsOperationStatus::InvalidDescription,"[Physics:Query] Invalid exact Character support exclusion"};
+			const auto Object=Exact->GetObjectId(); const auto Found=PartBodies.find(Object);
+			if (DirtyBodies.contains(Object) || Found==PartBodies.end() || !Physics.IsBodyValid(Found->second))
+				return {PhysicsOperationStatus::BackendFailure,"[Physics:Query] Character support collision is unavailable"};
+			Filter.Bodies.push_back(Found->second);
 		}
 		std::ranges::sort(Filter.Bodies);
 		std::ranges::sort(Filter.Providers);
@@ -1872,10 +2027,12 @@ namespace gargantuan {
 		int Steps = 0;
 		while (StepAccumulator >= STEP_INTERVAL && Steps < MAX_STEPS_PER_FRAME) {
 			ApplyPendingImpulses();
+			ApplyFluidForces();
 			ApplyPendingDeformableForces();
 			auto Result = runtime_detail::MeasureWork(runtime_detail::WorkPhase::PhysicsRigidStep,
-				[&] { return Physics.Step({.DeltaTime = STEP_INTERVAL, .SubStepCount = SUB_STEP_COUNT}); });
+				[&] { return Physics.Step({.DeltaTime = STEP_INTERVAL, .SubStepCount = GetRigidSubsteps()}); });
 			StepAccumulator -= STEP_INTERVAL;
+			FluidSimulationTime += STEP_INTERVAL;
 			++Steps;
 			if (Steps == MAX_STEPS_PER_FRAME) StepAccumulator = 0.0f;
 			ReadbackDynamicBodies();
@@ -1884,6 +2041,30 @@ namespace gargantuan {
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::PhysicsEvents);
 			if (Result.EventsTruncated)
 				LOG_ERROR(App, "[Physics:Backend] Step event limit reached; excess events were rejected");
+			if (Result.ConstraintEventsTruncated)
+				LOG_ERROR(App, "[Physics:Constraint] Native break-event limit reached; breakage history is incomplete");
+			// Snapshot value identities before setters can synchronously destroy or
+			// reconstruct another mechanism. No native pointer enters the graph.
+			std::vector<std::pair<ObjectId, PhysicsConstraintId>> BrokenObjects;
+			if (!Result.BrokenConstraints.empty()) {
+				BrokenObjects.reserve(std::min(ConstraintJoints.size(), MaximumPhysicsConstraints));
+				for (const auto &[Object, Joint] : ConstraintJoints)
+					if (std::binary_search(Result.BrokenConstraints.begin(), Result.BrokenConstraints.end(), Joint))
+						BrokenObjects.emplace_back(Object, Joint);
+				std::sort(BrokenObjects.begin(), BrokenObjects.end());
+			}
+			std::exception_ptr BreakObserverFailure;
+			for (const auto &[Object, Joint] : BrokenObjects) {
+				auto Existing = ConstraintJoints.find(Object);
+				if (Existing == ConstraintJoints.end() || Existing->second != Joint) continue;
+				ConstraintJoints.erase(Existing);
+				auto Tracked = TrackedConstraints.find(Object);
+				auto Constraint = Tracked == TrackedConstraints.end() ? nullptr : Tracked->second.lock();
+				if (!Constraint || Constraint->GetDestroyed() || Constraint->IsDestroying()) continue;
+				try { Constraint->SetEnabled(false); }
+				catch (...) { if (!BreakObserverFailure) BreakObserverFailure = std::current_exception(); }
+			}
+			if (BreakObserverFailure) std::rethrow_exception(BreakObserverFailure);
 			for (const auto &Motion : Result.Motions) {
 				auto Part = ResolvePart(Motion.Body);
 				if (!Part || Part->GetCFrame().FuzzyEq(Motion.Transform)) continue;
@@ -1926,6 +2107,7 @@ namespace gargantuan {
 
 			}
 			// The ordered rigid collider list is consumed only by registered deformables.
+			RefreshRigidSoftBodyAttachments();
 			auto Colliders = IdDeformables.empty() ? std::vector<SoftBodyCollider>{}
 				: runtime_detail::MeasureWork(runtime_detail::WorkPhase::PhysicsSoftColliders,
 					[&] { return BuildSoftBodyColliders(); });
@@ -1933,6 +2115,7 @@ namespace gargantuan {
 				.DeltaTime = STEP_INTERVAL,
 				.Gravity = {0.0f, -GetGravity(), 0.0f},
 				.Colliders = std::move(Colliders),
+				.WindVelocity = GetWindVelocity(),
 			}); });
 			LastSoftBodyProfile = SoftResult.Profile;
 			if (SoftResult.CollidersTruncated)

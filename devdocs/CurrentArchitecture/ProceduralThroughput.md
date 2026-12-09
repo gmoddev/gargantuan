@@ -6,10 +6,15 @@ last_verified: 2026-11-30
 
 # Source-backed preparation throughput
 
-This candidate optimizes the existing [source-backed Terrain](SourceBackedTerrain.md)
-boundary. It adds no Luau native generator, worker-VM API, storage format or
-authority exemption. The [validation ledger](../Validation/ProceduralThroughput.md)
-separates executed evidence from open qualification.
+This preparation slice optimizes the existing
+[source-backed Terrain](SourceBackedTerrain.md) boundary. The slice itself adds
+no Luau native generator, worker-VM API, storage format or authority exemption.
+The later composed candidate also contains the separately documented
+[isolated Compute runtime](ComputeRuntime.md) and
+[source-backed visual residency](SourceVisualResidency.md). The
+[validation ledger](../Validation/ProceduralThroughput.md) separates executed
+evidence from open qualification; historical deferrals below describe this
+slice's original decision, not the whole composed candidate.
 
 ## Bounded source admission
 
@@ -79,12 +84,34 @@ and gameplay-hold guards. No public script ability to call this helper is added.
 
 `GARGANTUAN_WORK_TRACE` builds bounded diagnostic scopes. Without
 `GARGANTUAN_TERRAIN_TRACE_FILE`, no record buffer is allocated. The optional
-capacity is 1..262,144 records (maximum 23,068,672 bytes on measured Windows);
+capacity is 1..1,048,576 records (maximum 92,274,688 bytes on measured Windows);
 overflow increments the dropped count. The process exports JSONL after owned
 workers have joined, refuses to overwrite an existing output, and contains
 diagnostic allocation/export failures. Names are static literals. Writers reserve
 distinct fixed slots; a join, not an atomic count alone, makes their writes ready
 for export.
+
+The larger opt-in ceiling supports a complete bounded multi-kilometre journey:
+earlier 262,144-record captures dropped events before the relevant failure or
+required delayed, partial windows. The default remains 131,072 records; disabled
+diagnostics still allocate no buffer. The explicit maximum is 88 MiB on this
+target, remains charged in process-memory observations, and changes no runtime
+admission or visual resource budget. Matched journey arms must use the same
+capacity. Historical truncated traces retain their original scope and verdicts.
+
+`GARGANTUAN_TERRAIN_TRACE_START_SECONDS` optionally delays capture by a whole
+number of monotonic seconds from the trace owner's creation (0..3600; default0).
+Invalid values disable this diagnostic without allocating its record buffer.
+Before-window traffic consumes no slots and does not increment dropped records.
+Spans are included only when their start is inside the window; an earlier span
+that ends later is omitted rather than clipped or assigned a partial duration.
+Nested spans after opening can therefore lack their pre-window parent ID;
+the window contains incomplete stage history and must be interpreted as such.
+The JSONL header retains `origin_ns` and adds `start_delay_ns`, absolute monotonic
+`capture_start_ns`, and export-time `capture_end_ns`. Event `at_ns` stays relative
+to the original origin, so a delayed file is not mistaken for startup coverage.
+An owner retired before the scheduled start can have end earlier than start and
+zero records. The capacity ceiling and output overwrite protection are unchanged.
 
 Source generations and native edit tickets correlate demand, dispatch, decode,
 admission, retirement and readiness. Nested stages include exact Field
@@ -96,7 +123,11 @@ added into a critical-path total. GPU device execution/fences and durable provid
 IO/mutex/fsync are not exposed by these scopes. Multi-domain ticket IDs require
 domain context; the retained measurements contain one source world.
 
-## Deliberately deferred
+## Historical deferrals of the original preparation slice
+
+The following records the original throughput decision. Later implementation of
+Compute and source-backed visual residency does not retroactively qualify their
+performance or close the current campaign's remaining coverage and gameplay gates.
 
 The measured dominant path was serial small-cohort preparation/publication and
 frame opportunities, with repeated work, rather than a saturated VM worker pool.

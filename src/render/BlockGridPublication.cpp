@@ -6,6 +6,7 @@
 #include "BlockGridVisualAggregation.hpp"
 #include "BlockGridFaceMaterial.hpp"
 #include "BlockGridVisualClipping.hpp"
+#include "LogicalDrawOrder.hpp"
 #include "gargantuan/blockgrid/VisualSource.hpp"
 #include "terrain/ThroughputTrace.hpp"
 
@@ -15,6 +16,7 @@
 #include <glm/ext/matrix_transform.hpp>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <set>
 
 namespace gargantuan {
@@ -483,7 +485,7 @@ namespace gargantuan {
 				Entry.second.OwnerStamp==std::array<std::uint64_t,5>{Owner->Revisions[0],Dependencies.Activation,Owner->Revisions[4],Owner->Revisions[5],Owner->Revisions[6]};
 		};
 		std::erase_if(Descriptors,[&](const auto&Entry){return !CurrentDescriptor(Entry);});
-		const auto DescriptorFor=[&](const BlockGrid &Grid,const blockgrid::VisualFeature &Part)->std::optional<LogicalDescriptorKey>{
+		const auto DescriptorFor=[&](const BlockGrid &Grid,const blockgrid::VisualFeature &Part,const blockgrid::VisualSourceInfo &SourceInfo)->std::optional<LogicalDescriptorKey>{
 			const auto &Definitions=Grid.GetVisualDefinitions();const auto &D=Definitions.GetDefinition(Part.Value.Definition);
 			if(Part.Clipped&&(D.Geometry==blockgrid::Shape::Mesh||(D.Assets&&D.Assets->Resolved&&D.Assets->Resolved->VisualMesh))){UnsupportedDescriptor=true;return {};}
 			const bool Cube=D.Geometry==blockgrid::Shape::Cube&&(!D.Assets||!D.Assets->Resolved->VisualMesh);
@@ -504,7 +506,10 @@ namespace gargantuan {
 			blockgrid_visual::Box Clip{glm::vec3(0),glm::vec3(1)};
 			if(Part.Clipped){const auto Span=Part.GeometryMaximum-Part.GeometryMinimum;Clip={(Part.Minimum-Part.GeometryMinimum)/Span,(Part.Maximum-Part.GeometryMinimum)/Span};}
 			for(unsigned I=0;I<3;++I){Bits[I+8]=std::bit_cast<std::uint32_t>(Clip.Minimum[I]);Bits[I+11]=std::bit_cast<std::uint32_t>(Clip.Maximum[I]);}
-			const auto SourceInfo=Grid.InspectVisualSource();
+			// Main owns this entire synchronous preparation. The per-grid source
+			// snapshot remains current through its part loop; querying it here
+			// would rescan the complete source/coverage graph for every instance,
+			// including hits in the immutable descriptor cache.
 			LogicalDescriptorKey Key{Grid.GetObjectId(),Definitions.GetPublicRevision(),SourceInfo.Revision,Bits};
 			if(Descriptors.contains(Key))return Key;
 			if(DescriptorPreparations>=32)return {};
@@ -545,7 +550,7 @@ namespace gargantuan {
 			};
 			for(const auto &[Key,Prior]:PublishedLogicalTiles)if(std::get<0>(Key)==Grid.GetObjectId()&&Prior.SourceLifetime==SourceInfo.Lifetime&&
 				Prior.SourceRevision==SourceInfo.Revision&&Grid.OwnsVisualSourceTile({std::get<1>(Key),std::get<2>(Key),std::get<3>(Key),std::get<4>(Key)},Prior.SourceIdentity)&&Prior.Clips==ClipsFor({std::get<1>(Key),std::get<2>(Key),std::get<3>(Key),std::get<4>(Key)})){
-				Next.emplace(Key,Prior);ValidPriorTiles.insert(Key);RetainedBytes+=Prior.Bytes;Instances+=Prior.Instances.size();
+				Next.emplace(Key,Prior);ValidPriorTiles.insert(Key);RetainedBytes+=Prior.Bytes;Instances+=Prior.GetInstances().size();
 			}
 			const auto Pose=Grid.GetCFrame();auto Base=glm::mat4(Pose.Rotation*static_cast<float>(Grid.GetCellSize()));Base[3]=glm::vec4(Pose.Position,1);
 			for(const auto &Tile:Tiles){
@@ -559,17 +564,18 @@ namespace gargantuan {
 				// Optional geometry never blocks exact near publication. At most one
 				// new immutable tile recipe is constructed per publication opportunity.
 				if(Preparations++>=1)continue;
-				const auto Parts=LogicalParts(Grid.GetVisualDefinitions(),*Tile,Residents,MaximumRenderLogicalBlockGridInstances);
+				const auto Parts=LogicalParts(Grid.GetVisualDefinitions(),*Tile,Residents,MaximumRenderLogicalBlockGridTileParts);
 				if(!Parts){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical Boolean piece capacity unavailable; tile remains incomplete"});continue;}
 				PublishedLogicalTile Candidate;Candidate.SourceIdentity=Tile->Identity;Candidate.SourceLifetime=SourceInfo.Lifetime;Candidate.SourceRevision=SourceInfo.Revision;Candidate.Clips=Clips;
+				RenderTerrainDraws PreparedInstances;
 				// Primitive cube parts are known nonempty. Avoid geometric vector
 				// growth charging up to twice their actual fixed-budget residency.
-				if(Parts->size()<=RetainedBudget/sizeof(RenderObjectCreate)&&std::ranges::all_of(*Parts,[&](const auto &P){return CubePrimitive(Grid.GetVisualDefinitions(),P.Value);}))Candidate.Instances.reserve(Parts->size());
-				const auto Prior=Next.find(Key);const auto PriorInstances=Prior==Next.end()?0:Prior->second.Instances.size();
+				if(Parts->size()<=RetainedBudget/sizeof(RenderObjectCreate)&&std::ranges::all_of(*Parts,[&](const auto &P){return CubePrimitive(Grid.GetVisualDefinitions(),P.Value);}))PreparedInstances.reserve(Parts->size());
+				const auto Prior=Next.find(Key);const auto PriorInstances=Prior==Next.end()?0:Prior->second.GetInstances().size();
 				bool Accepted=true;
 				for(const auto &Part:*Parts){
-					if(Instances-PriorInstances+Candidate.Instances.size()>=MaximumRenderLogicalBlockGridInstances){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical instance capacity exceeded; tile remains incomplete"});Accepted=false;break;}
-					UnsupportedDescriptor=false;const auto Descriptor=DescriptorFor(Grid,Part);if(!Descriptor){Result.Diagnostics.push_back({UnsupportedDescriptor?RenderExtractionIssue::UnsupportedGeometry:RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),UnsupportedDescriptor?"[BlockGrid:VisualSource] Imported mesh Boolean caps are unsupported; tile remains incomplete":"[BlockGrid:VisualSource] Logical descriptor preparation allowance unavailable; tile remains incomplete"});Accepted=false;break;}
+					if(Instances-PriorInstances+PreparedInstances.size()>=MaximumRenderLogicalBlockGridInstances){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical instance capacity exceeded; tile remains incomplete"});Accepted=false;break;}
+					UnsupportedDescriptor=false;const auto Descriptor=DescriptorFor(Grid,Part,SourceInfo);if(!Descriptor){Result.Diagnostics.push_back({UnsupportedDescriptor?RenderExtractionIssue::UnsupportedGeometry:RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),UnsupportedDescriptor?"[BlockGrid:VisualSource] Imported mesh Boolean caps are unsupported; tile remains incomplete":"[BlockGrid:VisualSource] Logical descriptor preparation allowance unavailable; tile remains incomplete"});Accepted=false;break;}
 					if(Descriptors.at(*Descriptor).Empty){Candidate.EmptyDescriptorProofs.insert(*Descriptor);continue;}
 					Candidate.DescriptorMeshes.insert(Descriptors.at(*Descriptor).Resource.Mesh);
 					static std::atomic_uint64_t NextInstance{1};auto Identity=NextInstance.load();
@@ -578,11 +584,12 @@ namespace gargantuan {
 					const auto &D=Descriptors.at(*Descriptor);RenderItem Item;Item.Object=Grid.GetObjectId();
 					const auto Minimum=Part.Clipped?Part.GeometryMinimum:Part.Minimum,Maximum=Part.Clipped?Part.GeometryMaximum:Part.Maximum;
 					Item.ModelMatrix=glm::scale(glm::translate(Base,Minimum),Maximum-Minimum);Item.InverseModelMatrix=glm::inverse(Item.ModelMatrix);
-					Candidate.Instances.push_back({Item,D.Resource.Mesh,{},true,D.Primitives,{},Identity});
+					PreparedInstances.push_back({Item,D.Resource.Mesh,{},true,D.Primitives,{},Identity});
 				}
 				// Incomplete candidates retain descriptor progress, not discarded
 				// instance-vector high-water capacity that could prevent finishing.
-				if(!Accepted)std::vector<RenderObjectCreate>().swap(Candidate.Instances);
+				if(Accepted&&!PreparedInstances.empty())Candidate.Instances=std::make_shared<const RenderTerrainDraws>(std::move(PreparedInstances));
+				else RenderTerrainDraws{}.swap(PreparedInstances);
 				Candidate.Prepared=Accepted;
 				if(Prior!=Next.end()&&Prior->second.Selected&&Prior->second.Prepared){
 					if(Accepted)Candidate.Selected=true;
@@ -593,22 +600,23 @@ namespace gargantuan {
 						Candidate=Prior->second;Candidate.DescriptorMeshes.insert(Meshes.begin(),Meshes.end());Candidate.EmptyDescriptorProofs.insert(Proofs.begin(),Proofs.end());
 					}
 				}
-			Candidate.Bytes=sizeof(PublishedLogicalTile)+sizeof(LogicalTileIdentity)+3*sizeof(void*)+Candidate.Instances.capacity()*sizeof(RenderObjectCreate)+Candidate.Clips.capacity()*sizeof(Candidate.Clips.front())+Candidate.DescriptorMeshes.size()*(sizeof(RenderMeshIdentity)+3*sizeof(void*))+Candidate.EmptyDescriptorProofs.size()*(sizeof(LogicalDescriptorKey)+3*sizeof(void*));
+			Candidate.Bytes=sizeof(PublishedLogicalTile)+sizeof(LogicalTileIdentity)+3*sizeof(void*)+(Candidate.Instances?sizeof(RenderTerrainDraws)+2*sizeof(void*)+Candidate.Instances->capacity()*sizeof(RenderObjectCreate):0)+Candidate.Clips.capacity()*sizeof(Candidate.Clips.front())+Candidate.DescriptorMeshes.size()*(sizeof(RenderMeshIdentity)+3*sizeof(void*))+Candidate.EmptyDescriptorProofs.size()*(sizeof(LogicalDescriptorKey)+3*sizeof(void*));
 				const auto PriorBytes=Prior==Next.end()?0:Prior->second.Bytes;
 				if(Candidate.Bytes>RetainedBudget-std::min(RetainedBytes-PriorBytes,RetainedBudget)){Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,Grid.GetObjectId(),"[BlockGrid:VisualSource] Logical tile retained capacity exceeded; tile remains incomplete"});continue;}
-				if(const auto Prior=Next.find(Key);Prior!=Next.end()){RetainedBytes-=Prior->second.Bytes;Instances-=Prior->second.Instances.size();Next.erase(Prior);}
-				RetainedBytes+=Candidate.Bytes;Instances+=Candidate.Instances.size();Next.emplace(Key,std::move(Candidate));
+				if(const auto Prior=Next.find(Key);Prior!=Next.end()){RetainedBytes-=Prior->second.Bytes;Instances-=Prior->second.GetInstances().size();Next.erase(Prior);}
+				RetainedBytes+=Candidate.Bytes;Instances+=Candidate.GetInstances().size();Next.emplace(Key,std::move(Candidate));
 			}
 			bool Complete=true;std::set<LogicalTileIdentity> Desired;
 			for(const auto &Tile:Tiles){const auto &K=Tile->Key;const LogicalTileIdentity Key{Grid.GetObjectId(),K.X,K.Y,K.Z,K.Level};Desired.insert(Key);const auto Found=Next.find(Key);Complete&=Found!=Next.end()&&Found->second.Prepared&&Found->second.SourceIdentity==Tile->Identity;}
 			if(Complete){
 				for(auto It=Next.begin();It!=Next.end();)if(std::get<0>(It->first)==Grid.GetObjectId()){
-					if(!Desired.contains(It->first)){RetainedBytes-=It->second.Bytes;Instances-=It->second.Instances.size();It=Next.erase(It);}else{It->second.Selected=true;++It;}
+					if(!Desired.contains(It->first)){RetainedBytes-=It->second.Bytes;Instances-=It->second.GetInstances().size();It=Next.erase(It);}else{It->second.Selected=true;++It;}
 				}else ++It;
 			}
 		});
 		for(const auto &[Key,T]:Next){
-			for(const auto &I:T.Instances)UsedMeshes.insert(*I.Mesh);
+			// Every instance is created from one of this immutable tile's
+			// descriptor entries; the set also retains bounded partial progress.
 			UsedMeshes.insert(T.DescriptorMeshes.begin(),T.DescriptorMeshes.end());
 			UsedEmptyProofs.insert(T.EmptyDescriptorProofs.begin(),T.EmptyDescriptorProofs.end());
 		}
@@ -619,7 +627,7 @@ namespace gargantuan {
 			// progress. A failed same-key replacement must not erase its valid
 			// fallback or cycle an unselected preparation cohort under capacity.
 			Next.clear();for(const auto &[Key,T]:PublishedLogicalTiles)if(ValidPriorTiles.contains(Key))Next.emplace(Key,T);
-			UsedMeshes.clear();UsedEmptyProofs.clear();RetainedBytes=DependencyBytes;for(const auto &[Key,T]:Next){RetainedBytes+=T.Bytes;for(const auto &I:T.Instances)UsedMeshes.insert(*I.Mesh);UsedMeshes.insert(T.DescriptorMeshes.begin(),T.DescriptorMeshes.end());UsedEmptyProofs.insert(T.EmptyDescriptorProofs.begin(),T.EmptyDescriptorProofs.end());}
+			UsedMeshes.clear();UsedEmptyProofs.clear();RetainedBytes=DependencyBytes;for(const auto &[Key,T]:Next){RetainedBytes+=T.Bytes;UsedMeshes.insert(T.DescriptorMeshes.begin(),T.DescriptorMeshes.end());UsedEmptyProofs.insert(T.EmptyDescriptorProofs.begin(),T.EmptyDescriptorProofs.end());}
 			Descriptors=PublishedLogicalDescriptors;for(auto It=Descriptors.begin();It!=Descriptors.end();)if(!CurrentDescriptor(*It)||(It->second.Empty?!UsedEmptyProofs.contains(It->first):!UsedMeshes.contains(It->second.Resource.Mesh)))It=Descriptors.erase(It);else{RetainedBytes+=It->second.Bytes;++It;}
 			if(RetainedBytes>RetainedBudget){Next.clear();Descriptors.clear();}
 			Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,{},"[BlockGrid:VisualSource] Logical retained geometry capacity exceeded; replacement was not admitted"});
@@ -655,7 +663,7 @@ namespace gargantuan {
 					for(;;){
 						SourceReady|=Ready.contains({Key.X,Key.Y,Key.Z,Key.Level});
 						if(const auto Found=Next.find({Source.Object,Key.X,Key.Y,Key.Z,Key.Level});Found!=Next.end()){
-							const auto &Tile=Found->second;const bool Empty=Tile.Instances.empty()&&Tile.DescriptorMeshes.empty();
+							const auto &Tile=Found->second;const bool Empty=Tile.GetInstances().empty()&&Tile.DescriptorMeshes.empty();
 							Held|=Tile.Prepared&&(Tile.Selected||Empty)&&Tile.SourceLifetime==Owner.Lifetime&&Tile.SourceRevision==Owner.Revision;
 						}
 						if(Key.Level==VisualTileKey::MaximumLevel)break;
@@ -669,34 +677,152 @@ namespace gargantuan {
 			Result.LogicalBlockGridCoverage=Coverage;
 		};
 		if(PublishedLogicalTiles.empty()&&Next.empty()){FinishReuse();return true;}
-		auto Draws=std::make_shared<RenderTerrainDraws>();
-		if(Result.BlockGridDraws)*Draws=*Result.BlockGridDraws;
-		else for(const auto &Draw:*LastBlockGridDraws)if(!Draw.LogicalInstance)Draws->push_back(Draw);
-		for(const auto &[Key,T]:Next)if(T.Selected)Draws->insert(Draws->end(),T.Instances.begin(),T.Instances.end());
-		std::ranges::sort(*Draws,[](const auto &A,const auto &B){
-			if(bool(A.LogicalInstance)!=bool(B.LogicalInstance))return !A.LogicalInstance;
-			return A.LogicalInstance?A.LogicalInstance<B.LogicalInstance:*A.Mesh<*B.Mesh;
-		});
-		std::size_t BindingBytes{};
-		for(const auto &Draw:*Draws){const auto Bytes=sizeof(RenderObjectCreate)+(Draw.Primitives?Draw.Primitives->size()*sizeof(RenderPrimitiveMaterialState):0);
-			if(Draw.LogicalInstance)Reuse.BindingBytes+=Bytes;
-			if(Draw.LogicalInstance||!Result.BlockGridDraws)BindingBytes+=Bytes;
-		}
-		if(Result.FullResync)for(const auto &[Key,D]:Descriptors)if(!D.Empty&&PublishedLogicalDescriptors.contains(Key))BindingBytes+=D.Bytes;
-		if(BindingBytes>Budget){
-			Reuse.RequiredPublicationBudget=std::max(Reuse.RequiredPublicationBudget,InitialBudget-Budget+BindingBytes);
-			if(!Result.FullResync&&!Result.BlockGridDraws&&ValidPriorTiles.size()==PublishedLogicalTiles.size()){
-				Next=PublishedLogicalTiles;Descriptors=PublishedLogicalDescriptors;
-				Reuse.BindingBytes=PublishedLogicalReuse?PublishedLogicalReuse->BindingBytes:0;
-				Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,{},"[BlockGrid:VisualSource] Replacement publication deferred; valid owned logical closure retained"});
-				FinishReuse();return true;
+		const auto PublishDescriptors=[&](){
+			if(!Result.FullResync)for(const auto &[Key,D]:PublishedLogicalDescriptors)if(!D.Empty&&std::ranges::none_of(Descriptors,[&](const auto &P){return !P.second.Empty&&P.second.Resource.Mesh==D.Resource.Mesh;}))Result.MeshRemoves.push_back({D.Resource.Mesh});
+			for(const auto &[Key,D]:Descriptors)if(!D.Empty&&(Result.FullResync||!PublishedLogicalDescriptors.contains(Key)||PublishedLogicalDescriptors.at(Key).Resource.Mesh!=D.Resource.Mesh))Result.MeshCreates.push_back(D.Resource);
+		};
+		const auto SameDisplayContext=[&](){
+			if(!PublishedLogicalReuse)return false;
+			const auto &Old=PublishedLogicalReuse->Dependencies;
+			if(Old.World!=Dependencies.World||Old.Activation!=Dependencies.Activation||Old.PolicyRevision!=Dependencies.PolicyRevision||Old.Policy!=Dependencies.Policy||Old.Sources.size()!=Dependencies.Sources.size())return false;
+			for(std::size_t I=0;I<Dependencies.Sources.size();++I){const auto &A=Old.Sources[I],&B=Dependencies.Sources[I];
+				if(A.Object!=B.Object||A.Eligible!=B.Eligible||A.Residents!=B.Residents)return false;
+				for(const auto R:{0u,1u,4u,5u,6u,7u})if(A.Revisions[R]!=B.Revisions[R])return false;
 			}
-			Next.clear();Descriptors.clear();std::erase_if(*Draws,[](const auto &D){return D.LogicalInstance!=0;});
-			Reuse.BindingBytes=0;
-			Result.Diagnostics.push_back({RenderExtractionIssue::PublicationOverflow,{},"[BlockGrid:VisualSource] Optional logical draw closure exceeds publication budget"});
+			return true;
+		};
+		const auto SameSelectedInstances=[&](){
+			const auto Displayed=[](const auto &Entry){return Entry.second.Selected&&!Entry.second.GetInstances().empty();};
+			auto A=PublishedLogicalTiles.begin();auto B=Next.begin();
+			for(;;){
+				while(A!=PublishedLogicalTiles.end()&&!Displayed(*A))++A;
+				while(B!=Next.end()&&!Displayed(*B))++B;
+				if(A==PublishedLogicalTiles.end()||B==Next.end())return A==PublishedLogicalTiles.end()&&B==Next.end();
+				if(A->first!=B->first||A->second.Instances!=B->second.Instances)return false;
+				++A;++B;
+			}
+		};
+		// Source/descriptor progress can change without changing displayed
+		// instances. Retain that exact owned closure instead of copying, sorting
+		// and comparing it merely to discover that no draw publication is needed.
+		if(!Result.FullResync&&!Result.BlockGridDraws&&SameDisplayContext()&&SameSelectedInstances()){
+			Reuse.BindingBytes=PublishedLogicalReuse->BindingBytes;
+			PublishDescriptors();FinishReuse();
+			terrain::trace::Event("LogicalSceneryDrawClosureReused",0,0,0,0,0,Next.size());
+			return true;
 		}
-		if(!Result.FullResync)for(const auto &[Key,D]:PublishedLogicalDescriptors)if(!D.Empty&&std::ranges::none_of(Descriptors,[&](const auto &P){return !P.second.Empty&&P.second.Resource.Mesh==D.Resource.Mesh;}))Result.MeshRemoves.push_back({D.Resource.Mesh});
-		for(const auto &[Key,D]:Descriptors)if(!D.Empty&&(Result.FullResync||!PublishedLogicalDescriptors.contains(Key)||PublishedLogicalDescriptors.at(Key).Resource.Mesh!=D.Resource.Mesh))Result.MeshCreates.push_back(D.Resource);
+		terrain::trace::Scope DrawClosureTrace("LogicalSceneryDrawClosure");
+		const auto Before = LogicalDrawOrder::Before;
+		const auto Visit = [&](auto &&Read) {
+			if (Result.BlockGridDraws)
+				for (const auto &Draw : *Result.BlockGridDraws)
+					Read(Draw);
+			else
+				for (const auto &Draw : *LastBlockGridDraws)
+					if (!Draw.LogicalInstance) Read(Draw);
+			for (const auto &[Key, T] : Next)
+				if (T.Selected)
+					for (const auto &Draw : T.GetInstances())
+						Read(Draw);
+		};
+		std::size_t BindingBytes{}, DrawCount{}, OrderingBytes{}, RunCount{};
+		const RenderObjectCreate *PreviousDraw{};
+		bool Overflow{};
+		const auto Add = [&](std::size_t &A, std::size_t B) {
+			if (B > std::numeric_limits<std::size_t>::max() - A) {
+				A = std::numeric_limits<std::size_t>::max();
+				Overflow = true;
+			} else
+				A += B;
+		};
+		{
+			terrain::trace::Scope CountTrace("LogicalSceneryDrawClosureCount");
+			Visit([&](const auto &Draw) {
+				if (!PreviousDraw || Before(Draw, *PreviousDraw)) ++RunCount;
+				PreviousDraw = &Draw;
+				Add(DrawCount, 1);
+				const auto Count = Draw.Primitives ? Draw.Primitives->size() : 0;
+				std::size_t Bytes = sizeof(RenderObjectCreate);
+				if (Count > (std::numeric_limits<std::size_t>::max() - Bytes) / sizeof(RenderPrimitiveMaterialState)) {
+					Overflow = true;
+					Bytes = std::numeric_limits<std::size_t>::max();
+				} else
+					Bytes += Count * sizeof(RenderPrimitiveMaterialState);
+				if (Draw.LogicalInstance) Add(Reuse.BindingBytes, Bytes);
+				if (Draw.LogicalInstance || !Result.BlockGridDraws) Add(BindingBytes, Bytes);
+			});
+			if (Result.FullResync)
+				for (const auto &[Key, D] : Descriptors)
+					if (!D.Empty && PublishedLogicalDescriptors.contains(Key)) Add(BindingBytes, D.Bytes);
+			// The temporary raw-reference array is operation-local and cannot
+			// escape. Charge its exact count plus a small control allowance under
+			// the existing publication budget BEFORE allocating it; no new pool,
+			// capacity grant or unmetered sorting scratch is introduced.
+			constexpr auto ControlBytes = 2 * sizeof(void *);
+			if (DrawCount >
+				(std::numeric_limits<std::size_t>::max() - ControlBytes) / sizeof(const RenderObjectCreate *))
+				Overflow = true;
+			else if (DrawCount)
+				OrderingBytes = ControlBytes + DrawCount * sizeof(const RenderObjectCreate *);
+			if (RunCount > (std::numeric_limits<std::size_t>::max() - ControlBytes) / sizeof(LogicalDrawOrder::Run))
+				Overflow = true;
+			else if (RunCount) Add(OrderingBytes, ControlBytes + RunCount * sizeof(LogicalDrawOrder::Run));
+			Add(BindingBytes, OrderingBytes);
+		}
+		auto Draws = std::make_shared<RenderTerrainDraws>();
+		if (Overflow || BindingBytes > Budget) {
+			auto Required = InitialBudget - Budget;
+			Add(Required, BindingBytes);
+			Reuse.RequiredPublicationBudget = std::max(Reuse.RequiredPublicationBudget, Required);
+			if (!Result.FullResync && !Result.BlockGridDraws &&
+				ValidPriorTiles.size() == PublishedLogicalTiles.size()) {
+				Next = PublishedLogicalTiles;
+				Descriptors = PublishedLogicalDescriptors;
+				Reuse.BindingBytes = PublishedLogicalReuse ? PublishedLogicalReuse->BindingBytes : 0;
+				Result.Diagnostics.push_back(
+					{RenderExtractionIssue::PublicationOverflow,
+					 {},
+					 "[BlockGrid:VisualSource] Replacement publication deferred; valid owned logical closure retained"}
+				);
+				FinishReuse();
+				return true;
+			}
+			// The ordinary producer already admitted these bindings. Preserve
+			// their prior comparator/order even when optional logical work fails.
+			if (Result.BlockGridDraws) {
+				for (const auto &Draw : *Result.BlockGridDraws)
+					if (!Draw.LogicalInstance) Draws->push_back(Draw);
+			} else {
+				for (const auto &Draw : *LastBlockGridDraws)
+					if (!Draw.LogicalInstance) Draws->push_back(Draw);
+			}
+			std::ranges::sort(*Draws, Before);
+			Next.clear();
+			Descriptors.clear();
+			Reuse.BindingBytes = 0;
+			Result.Diagnostics.push_back(
+				{RenderExtractionIssue::PublicationOverflow,
+				 {},
+				 "[BlockGrid:VisualSource] Optional logical draw closure exceeds publication budget"}
+			);
+		} else {
+			std::unique_ptr<const RenderObjectCreate *[]> Order;
+			std::unique_ptr<LogicalDrawOrder::Run[]> Runs;
+			{
+				terrain::trace::Scope AssemblyTrace("LogicalSceneryDrawClosureAssembly");
+				if (DrawCount) Order = std::make_unique_for_overwrite<const RenderObjectCreate *[]>(DrawCount);
+				if (RunCount) Runs = std::make_unique_for_overwrite<LogicalDrawOrder::Run[]>(RunCount);
+				std::size_t At{};
+				Visit([&](const auto &Draw) { Order[At++] = &Draw; });
+			}
+			{
+				terrain::trace::Scope CopyTrace("LogicalSceneryDrawClosureCopy");
+				Draws->reserve(DrawCount);
+				LogicalDrawOrder::Copy(std::span(Order.get(), DrawCount), std::span(Runs.get(), RunCount), *Draws);
+			}
+			Order.reset(); // all source arrays remain pinned by Next/old packet
+		}
+		PublishDescriptors();
 		const auto Same=[](const auto &A,const auto &B){return A.LogicalInstance==B.LogicalInstance&&A.Item==B.Item&&A.Mesh==B.Mesh&&A.Primitives==B.Primitives&&A.Material==B.Material&&A.Visible==B.Visible&&A.GeometryVariants==B.GeometryVariants;};
 		if(Result.FullResync||Result.BlockGridDraws||!std::ranges::equal(*Draws,*LastBlockGridDraws,Same))Result.BlockGridDraws=std::move(Draws);
 		FinishReuse();

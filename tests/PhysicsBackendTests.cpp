@@ -76,6 +76,10 @@ namespace gargantuan {
 		}
 		static const std::vector<std::shared_ptr<BasePart>> &OrderedParts(const WorldRoot &World) { return World.Parts; }
 		static std::size_t ConstraintCount(const WorldRoot &World) { return World.ConstraintJoints.size(); }
+		static std::size_t DirtyConstraintCount(const WorldRoot &World) { return World.DirtyConstraints.size(); }
+		static void SetInitialConstraintLimit(WorldRoot &World, std::size_t Limit) {
+			World.Physics = PhysicsWorld(PhysicsWorldConfig{.ConstraintLimit = Limit});
+		}
 		static PhysicsBodyId Body(const WorldRoot &World, const BasePart &Part) {
 			auto Found = World.PartBodies.find(Part.GetObjectId());
 			return Found == World.PartBodies.end() ? PhysicsBodyId{} : Found->second;
@@ -102,6 +106,7 @@ namespace gargantuan {
 
 namespace {
 	using namespace gargantuan;
+	std::shared_ptr<gargantuan::Workspace> MakeWorkspace();
 
 	int Failures = 0;
 
@@ -119,6 +124,7 @@ namespace {
 	  public:
 		int CreateCalls = 0;
 		int UpdateCalls = 0;
+		int ConstraintUpdateCalls = 0;
 		int StepCalls = 0;
 		bool Live = true;
 		gargantuan::PhysicsBodyDesc LastDescription{};
@@ -141,6 +147,8 @@ namespace {
 		}
 		gargantuan::PhysicsOperationResult DestroyBody(gargantuan::PhysicsBodyId) override { return {}; }
 		gargantuan::PhysicsConstraintId CreateConstraint(const gargantuan::PhysicsConstraintDesc &) override { return {}; }
+		gargantuan::PhysicsOperationResult UpdateConstraint(gargantuan::PhysicsConstraintId,
+			const gargantuan::PhysicsConstraintDesc &) override { ++ConstraintUpdateCalls; return {}; }
 		gargantuan::PhysicsOperationResult DestroyConstraint(gargantuan::PhysicsConstraintId) override { return {}; }
 		gargantuan::PhysicsOperationResult ApplyLinearImpulse(gargantuan::PhysicsBodyId, glm::vec3) override { return {}; }
 		gargantuan::PhysicsOperationResult SetGravity(glm::vec3) override { return {}; }
@@ -176,6 +184,8 @@ namespace {
 		Description.CanCollide = false;
 		Check(World.UpdateBody(Body, Description).Succeeded() && Recorder->UpdateCalls == 1,
 			"neutral world delegates semantic body updates");
+		Check(World.UpdateConstraint({1, 1}, {}).Succeeded() && Recorder->ConstraintUpdateCalls == 1,
+			"neutral world delegates semantic constraint tuning without backend types");
 		(void)World.Step({});
 		Check(Recorder->StepCalls == 1, "neutral world delegates explicit stepping");
 	}
@@ -304,6 +314,255 @@ namespace {
 		const auto DisabledB = Disabled.CreateBody(Description);
 		Check(Disabled.TryCreateConstraint({.BodyA = DisabledA, .BodyB = DisabledB}).Operation.Status ==
 			PhysicsOperationStatus::ResourceLimit, "zero configured joint capacity fails closed");
+	}
+
+	void TestConstraintRuntimeControl() {
+		PhysicsWorld World(PhysicsWorldConfig{.Gravity = {}, .ConstraintLimit = 1});
+		PhysicsBodyDesc AnchorDescription;
+		AnchorDescription.Anchored = true;
+		AnchorDescription.CanCollide = false;
+		const auto Anchor = World.CreateBody(AnchorDescription);
+		auto MovingDescription = AnchorDescription;
+		MovingDescription.Anchored = false;
+		const auto Moving = World.CreateBody(MovingDescription);
+		PhysicsConstraintDesc Description{.Kind = PhysicsConstraintKind::Hinge, .BodyA = Anchor, .BodyB = Moving,
+			.CollideConnected = false, .EnableMotor = true, .MotorSpeed = 2.0f, .MaximumMotorForce = 1000.0f};
+		const auto Hinge = World.CreateConstraint(Description);
+		Check(Hinge.IsValid(), "runtime control hinge fills configured joint capacity");
+		for (int Step = 0; Step < 30; ++Step) (void)World.Step({});
+		Description.MotorSpeed = -2.0f;
+		Check(World.UpdateConstraint(Hinge, Description).Succeeded() && World.IsConstraintValid(Hinge) &&
+			World.TryCreateConstraint(Description).Operation.Status == PhysicsOperationStatus::ResourceLimit,
+			"motor target changes in place with no spare admission slot");
+		for (int Step = 0; Step < 30; ++Step) (void)World.Step({});
+		const auto Reversed = World.GetBodyState(Moving);
+		Check(Reversed && Reversed->AngularVelocity.z < -1.5f,
+			"updated hinge velocity motor reverses native angular response");
+		auto Invalid = Description;
+		Invalid.MotorSpeed = std::numeric_limits<float>::quiet_NaN();
+		Check(World.UpdateConstraint(Hinge, Invalid).Status == PhysicsOperationStatus::InvalidDescription,
+			"non-finite live motor target fails before native mutation");
+		for (int Step = 0; Step < 5; ++Step) (void)World.Step({});
+		const auto Retained = World.GetBodyState(Moving);
+		Check(Retained && Retained->AngularVelocity.z < -1.5f && World.IsConstraintValid(Hinge),
+			"invalid update preserves coherent old motor response and identity");
+		auto Reframed = Description;
+		Reframed.LocalFrameA.Position.x = 1.0f;
+		Check(!World.UpdateConstraint(Hinge, Reframed).Succeeded() && World.IsConstraintValid(Hinge),
+			"structural update requests replacement without changing the live joint");
+
+		Description.EnableMotor = false;
+		Description.EnableServo = true;
+		Description.SpringFrequency = 4.0f;
+		Description.SpringDamping = 1.0f;
+		Description.TargetPosition = 0.7f;
+		Check(World.UpdateConstraint(Hinge, Description).Succeeded(), "hinge switches from velocity motor to position servo");
+		for (int Step = 0; Step < 120; ++Step) (void)World.Step({});
+		const auto ServoState = World.GetBodyState(Moving);
+		const float Angle = ServoState ? std::atan2(ServoState->Transform.Rotation[0][1],
+			ServoState->Transform.Rotation[0][0]) : 0.0f;
+		Check(ServoState && Near(Angle, 0.7f, 0.03f), "native hinge position spring converges to its authored target");
+		(void)World.SetAwake(Moving, false);
+		const bool UnchangedUpdate = World.UpdateConstraint(Hinge, Description).Succeeded();
+		const auto StillSleeping = World.GetBodyState(Moving);
+		Check(UnchangedUpdate && StillSleeping && !StillSleeping->Awake,
+			"identical tuning update preserves sleeping state");
+		Description.TargetPosition = -0.6f;
+		const bool ChangedUpdate = World.UpdateConstraint(Hinge, Description).Succeeded();
+		const auto Woken = World.GetBodyState(Moving);
+		Check(ChangedUpdate && Woken && Woken->Awake,
+			"changed servo target wakes its sleeping connected mechanism");
+		for (int Step = 0; Step < 120; ++Step) (void)World.Step({});
+		const auto Retargeted = World.GetBodyState(Moving);
+		const float RetargetedAngle = Retargeted ? std::atan2(Retargeted->Transform.Rotation[0][1],
+			Retargeted->Transform.Rotation[0][0]) : 0.0f;
+		Check(Retargeted && Near(RetargetedAngle, -0.6f, 0.03f), "retargeted hinge servo converges after waking");
+		Description.EnableLimit = true;
+		Description.LowerLimit = -0.4f;
+		Description.UpperLimit = 0.4f;
+		Description.TargetPosition = 0.9f;
+		Check(World.UpdateConstraint(Hinge, Description).Succeeded(), "servo target can request travel beyond a physical limit");
+		for (int Step = 0; Step < 120; ++Step) (void)World.Step({});
+		const auto Limited = World.GetBodyState(Moving);
+		const float LimitedAngle = Limited ? std::atan2(Limited->Transform.Rotation[0][1],
+			Limited->Transform.Rotation[0][0]) : 0.0f;
+		Check(Limited && LimitedAngle > 0.3f && LimitedAngle < 0.45f,
+			"angular travel limit wins over an unreachable servo target");
+		Invalid = Description;
+		Invalid.EnableMotor = true;
+		Check(World.UpdateConstraint(Hinge, Invalid).Status == PhysicsOperationStatus::InvalidDescription,
+			"simultaneous velocity and position policies reject atomically");
+		Invalid = Description;
+		Invalid.SpringFrequency = 0.0f;
+		Check(World.UpdateConstraint(Hinge, Invalid).Status == PhysicsOperationStatus::InvalidDescription,
+			"enabled position servo requires a positive spring frequency");
+		Invalid = Description;
+		Invalid.TargetPosition = std::numeric_limits<float>::infinity();
+		Check(World.UpdateConstraint(Hinge, Invalid).Status == PhysicsOperationStatus::InvalidDescription,
+			"non-finite position target fails closed without retiring the prior joint");
+		for (int Cycle = 0; Cycle < 128; ++Cycle) {
+			Description.TargetPosition = Cycle % 2 ? 0.25f : -0.25f;
+			Check(World.UpdateConstraint(Hinge, Description).Succeeded() && World.IsConstraintValid(Hinge),
+				"repeated live target changes retain a valid existing joint generation");
+			(void)World.Step({});
+		}
+		Check(World.TryCreateConstraint(Description).Operation.Status == PhysicsOperationStatus::ResourceLimit,
+			"runtime control churn does not release or expand the world's admitted joint ceiling");
+		Check(World.DestroyConstraint(Hinge).Succeeded() &&
+			World.UpdateConstraint(Hinge, Description).Status == PhysicsOperationStatus::InvalidId,
+			"destroyed constraint control fails through its stale generation");
+		std::cout << "[Physics:Servo] HingeTarget=0.7 Angle=" << Angle << " Retarget=-0.6 Angle="
+			<< RetargetedAngle << " Limit=0.4 Angle=" << LimitedAngle << '\n';
+
+		for (const int Substeps : {1, 4}) {
+			for (const float DeltaTime : {1.0f / 60.0f, 1.0f / 120.0f}) {
+				PhysicsWorld SliderWorld(PhysicsWorldConfig{.Gravity = {}, .ConstraintLimit = 1});
+				const auto Rail = SliderWorld.CreateBody(AnchorDescription);
+				const auto Carriage = SliderWorld.CreateBody(MovingDescription);
+				PhysicsConstraintDesc SliderDescription{.Kind = PhysicsConstraintKind::Slider, .BodyA = Rail,
+					.BodyB = Carriage, .CollideConnected = false, .EnableLimit = true,
+					.LowerLimit = -1.0f, .UpperLimit = 1.0f, .SpringFrequency = 4.0f, .SpringDamping = 1.0f,
+					.EnableServo = true, .TargetPosition = 0.75f};
+				const auto Slider = SliderWorld.CreateConstraint(SliderDescription);
+				Check(Slider.IsValid(), "slider admits native position servo without a velocity motor");
+				for (int Step = 0; Step < 240; ++Step)
+					(void)SliderWorld.Step({.DeltaTime = DeltaTime, .SubStepCount = Substeps});
+				const auto AtTarget = SliderWorld.GetBodyState(Carriage);
+				Check(AtTarget && Near(AtTarget->Transform.Position.x, 0.75f, 0.03f) &&
+					glm::length(glm::vec2(AtTarget->Transform.Position.y, AtTarget->Transform.Position.z)) < 0.01f,
+					"slider servo converges on its axis across measured step/substep choices");
+				SliderDescription.TargetPosition = -0.5f;
+				Check(SliderWorld.UpdateConstraint(Slider, SliderDescription).Succeeded() && SliderWorld.IsConstraintValid(Slider),
+					"full-capacity slider retarget preserves neutral identity");
+				for (int Step = 0; Step < 240; ++Step)
+					(void)SliderWorld.Step({.DeltaTime = DeltaTime, .SubStepCount = Substeps});
+				const auto AtNewTarget = SliderWorld.GetBodyState(Carriage);
+				Check(AtNewTarget && Near(AtNewTarget->Transform.Position.x, -0.5f, 0.03f),
+					"slider servo follows an in-place target change");
+				SliderDescription.EnableServo = false;
+				Check(SliderWorld.UpdateConstraint(Slider, SliderDescription).Succeeded(),
+					"servo disable accepts dormant nonzero frequency and target");
+				(void)SliderWorld.SetLinearVelocity(Carriage, {1.0f, 0.0f, 0.0f});
+				for (int Step = 0; Step < 30; ++Step)
+					(void)SliderWorld.Step({.DeltaTime = DeltaTime, .SubStepCount = Substeps});
+				const auto Disabled = SliderWorld.GetBodyState(Carriage);
+				Check(Disabled && Disabled->Transform.Position.x > -0.3f,
+					"disabled position spring releases its body to authored native velocity");
+				std::cout << "[Physics:Servo] SliderDt=" << DeltaTime << " Substeps=" << Substeps
+					<< " Target=0.75 Position=" << (AtTarget ? AtTarget->Transform.Position.x : 0.0f)
+					<< " Retarget=-0.5 Position=" << (AtNewTarget ? AtNewTarget->Transform.Position.x : 0.0f) << '\n';
+			}
+		}
+		for (const float MassRatio : {1.0f, 100.0f}) {
+			PhysicsWorld AssemblyWorld(PhysicsWorldConfig{.Gravity = {}});
+			auto LightDescription = MovingDescription;
+			LightDescription.Density = 1.0f;
+			auto HeavyDescription = LightDescription;
+			HeavyDescription.Density = MassRatio;
+			const auto Heavy = AssemblyWorld.CreateBody(HeavyDescription);
+			const auto Light = AssemblyWorld.CreateBody(LightDescription);
+			const auto Servo = AssemblyWorld.CreateConstraint({.Kind = PhysicsConstraintKind::Hinge,
+				.BodyA = Heavy, .BodyB = Light, .CollideConnected = false,
+				.SpringFrequency = 4.0f, .SpringDamping = 1.0f, .EnableServo = true, .TargetPosition = 0.6f});
+			for (int Step = 0; Step < 240; ++Step) (void)AssemblyWorld.Step({});
+			const auto HeavyState = AssemblyWorld.GetBodyState(Heavy);
+			const auto LightState = AssemblyWorld.GetBodyState(Light);
+			const auto RelativeRotation = HeavyState && LightState ?
+				glm::transpose(HeavyState->Transform.Rotation) * LightState->Transform.Rotation : glm::mat3(1.0f);
+			const float RelativeAngle = std::atan2(RelativeRotation[0][1], RelativeRotation[0][0]);
+			Check(Servo.IsValid() && HeavyState && LightState && Near(RelativeAngle, 0.6f, 0.04f),
+				"hinge servo controls relative frames between dynamic endpoints at measured mass ratios");
+			std::cout << "[Physics:Servo] DynamicMassRatio=" << MassRatio << " RelativeTarget=0.6 Angle="
+				<< RelativeAngle << '\n';
+		}
+	}
+
+	void TestAttachmentFrameWeldAndCylinderDimensions() {
+		PhysicsWorld World(PhysicsWorldConfig{.Gravity = {}});
+		PhysicsBodyDesc AnchorDescription;
+		AnchorDescription.Anchored = true;
+		AnchorDescription.CanCollide = false;
+		AnchorDescription.Transform = CFrame(4.0f, 2.0f, -3.0f) * CFrame::Angles(0.0f, 0.0f, 0.3f);
+		const auto Anchor = World.CreateBody(AnchorDescription);
+		auto MovingDescription = AnchorDescription;
+		MovingDescription.Anchored = false;
+		MovingDescription.Transform = AnchorDescription.Transform * CFrame(3.0f, 1.0f, 0.0f) * CFrame::Angles(0.0f, 0.4f, 0.0f);
+		const auto Moving = World.CreateBody(MovingDescription);
+		const auto LocalA = CFrame(1.0f, 0.5f, 0.0f);
+		const auto LocalB = MovingDescription.Transform.Inverse() * AnchorDescription.Transform * LocalA;
+		const auto Weld = World.CreateConstraint({.Kind = PhysicsConstraintKind::Weld,
+			.BodyA = Anchor, .BodyB = Moving, .CollideConnected = false,
+			.LocalFrameA = LocalA, .LocalFrameB = LocalB});
+		Check(Weld.IsValid(), "neutral weld admits explicit offset and rotated attachment frames");
+		(void)World.ApplyLinearImpulse(Moving, {10.0f, 0.0f, 0.0f});
+		for (int Step = 0; Step < 120; ++Step) (void)World.Step({});
+		const auto Welded = World.GetBodyState(Moving);
+		Check(Welded && Welded->Transform.FuzzyEq(MovingDescription.Transform, 0.02),
+			"explicit-frame weld preserves relative separation and orientation under impulse");
+
+		auto WeldGame = std::make_shared<DataModel>();
+		auto WorkspaceValue = std::dynamic_pointer_cast<Workspace>(WeldGame->GetService("Workspace"));
+		WorkspaceValue->SetGravity(0.0f);
+		auto Frame = std::make_shared<Part>();
+		auto Body = std::make_shared<Part>();
+		Frame->SetAnchored(true);
+		Body->SetCFrame(CFrame(3.0f, 1.0f, 0.0f) * CFrame::Angles(0.0f, 0.4f, 0.0f));
+		const auto AuthoredPose = Body->GetCFrame();
+		Frame->SetCanCollide(false);
+		Body->SetCanCollide(false);
+		Frame->SetParent(WorkspaceValue);
+		Body->SetParent(WorkspaceValue);
+		auto AttachmentA = std::make_shared<Attachment>();
+		auto AttachmentB = std::make_shared<Attachment>();
+		AttachmentA->SetCFrame(CFrame(1.0f, 0.5f, 0.0f));
+		AttachmentB->SetCFrame(AuthoredPose.Inverse() * AttachmentA->GetCFrame());
+		AttachmentA->SetParent(Frame);
+		AttachmentB->SetParent(Body);
+		auto AuthoredWeld = std::make_shared<JointConstraint>();
+		AuthoredWeld->SetName("ExplicitFrameWeld");
+		AuthoredWeld->SetJointType("Weld");
+		AuthoredWeld->SetAttachment0(AttachmentA);
+		AuthoredWeld->SetAttachment1(AttachmentB);
+		AuthoredWeld->SetParent(WorkspaceValue);
+		Body->ApplyImpulse({10.0f, 0.0f, 0.0f});
+		for (int Step = 0; Step < 120; ++Step) WorkspaceValue->StepPhysics(1.0 / 60.0, std::nullopt);
+		Check(WorldRootTestAccess::Constraint(*WorkspaceValue, *AuthoredWeld).IsValid() &&
+			Body->GetCFrame().FuzzyEq(AuthoredPose, 0.02),
+			"attachment-authored Weld preserves its offset through the ordinary WorldRoot path");
+		for (const auto &Object : std::vector<std::shared_ptr<Instance>>{WeldGame, WorkspaceValue, Frame, Body,
+			AttachmentA, AttachmentB, AuthoredWeld}) Object->SetArchivable(true);
+		std::shared_ptr<Instance> Root = WeldGame;
+		const auto Encoded = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		std::istringstream WeldInput(Encoded);
+		const auto Decoded = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, WeldInput);
+		const auto LoadedWeld = Decoded.Instance ? std::dynamic_pointer_cast<JointConstraint>(
+			Decoded.Instance->FindFirstDescendant("ExplicitFrameWeld")) : nullptr;
+		Check(Decoded.Ok && LoadedWeld && LoadedWeld->GetJointType() == "Weld" &&
+			LoadedWeld->GetAttachment0() && *LoadedWeld->GetAttachment0() &&
+			LoadedWeld->GetAttachment1() && *LoadedWeld->GetAttachment1() &&
+			(*LoadedWeld->GetAttachment0())->GetCFrame().FuzzyEq(AttachmentA->GetCFrame()) &&
+			(*LoadedWeld->GetAttachment1())->GetCFrame().FuzzyEq(AttachmentB->GetCFrame()),
+			"explicit weld kind, endpoint references and local frames survive save/reopen");
+
+		PhysicsWorld CylinderWorld(PhysicsWorldConfig{.Gravity = {}});
+		PhysicsBodyDesc CylinderDescription;
+		CylinderDescription.Shape.Kind = PhysicsShapeKind::Cylinder;
+		CylinderDescription.Shape.Size = {4.0f, 2.0f, 4.0f};
+		const auto Cylinder = CylinderWorld.CreateBody(CylinderDescription);
+		Check(Cylinder.IsValid(), "dimension fixture admits the native cylindrical hull");
+		for (const auto &[Origin, Direction, ExpectedDistance] : std::array{
+			std::tuple{glm::vec3(5, 0, 0), glm::vec3(-10, 0, 0), 3.0f},
+			std::tuple{glm::vec3(-5, 0, 0), glm::vec3(10, 0, 0), 3.0f},
+			std::tuple{glm::vec3(0, 5, 0), glm::vec3(0, -10, 0), 4.0f},
+			std::tuple{glm::vec3(0, -5, 0), glm::vec3(0, 10, 0), 4.0f}}) {
+			const auto Hit = CylinderWorld.Raycast({.Origin = Origin, .Direction = Direction});
+			Check(Hit.HasHit() && Hit.Candidates.front().Body == Cylinder &&
+				Near(Hit.Candidates.front().Distance, ExpectedDistance, 0.02f),
+				"cylinder collision uses full requested diameter and a centered requested height");
+		}
+		const auto Mass = CylinderWorld.GetMassProperties(Cylinder);
+		Check(Mass && glm::length(Mass->LocalCenter) < 0.001f,
+			"cylindrical mass center coincides with the authored body origin");
 	}
 
 	void TestStaticTriangleMeshBackend() {
@@ -1083,6 +1342,238 @@ namespace {
 		Check(WorldRootTestAccess::ConstraintCount(*Workspace) == 0, "body removal clears attached constraint identity");
 	}
 
+	void TestAuthoredConstraintCapacityRecovery() {
+		auto World = MakeWorkspace();
+		WorldRootTestAccess::SetInitialConstraintLimit(*World, 2);
+		auto A = std::make_shared<Part>();
+		auto B = std::make_shared<Part>();
+		A->SetAnchored(true);
+		B->SetAnchored(true);
+		A->SetParent(World);
+		B->SetParent(World);
+		auto AttachmentA = std::make_shared<Attachment>();
+		auto AttachmentB = std::make_shared<Attachment>();
+		AttachmentA->SetParent(A);
+		AttachmentB->SetParent(B);
+		auto Hinge = std::make_shared<JointConstraint>();
+		Hinge->SetJointType("Hinge");
+		Hinge->SetAttachment0(AttachmentA);
+		Hinge->SetAttachment1(AttachmentB);
+		Hinge->SetParent(World);
+		auto Other = std::make_shared<JointConstraint>();
+		Other->SetAttachment0(AttachmentA);
+		Other->SetAttachment1(AttachmentB);
+		Other->SetParent(World);
+		const auto Original = WorldRootTestAccess::Constraint(*World, *Hinge);
+		Check(Original.IsValid() && WorldRootTestAccess::ConstraintCount(*World) == 2,
+			"authored recovery fixture reaches its configured constraint ceiling");
+		AttachmentA->SetCFrame(CFrame(0.25f, 0.0f, 0.0f));
+		World->StepPhysics(0.0, std::nullopt);
+		Check(WorldRootTestAccess::Constraint(*World, *Hinge) == Original &&
+			WorldRootTestAccess::IsConstraintValid(*World, Original) &&
+			WorldRootTestAccess::DirtyConstraintCount(*World) == 2,
+			"denied structural replacement retains prior joint and bounded pending intent");
+		Other->Destroy();
+		World->StepPhysics(0.0, std::nullopt);
+		const auto Recovered = WorldRootTestAccess::Constraint(*World, *Hinge);
+		Check(Recovered.IsValid() && Recovered != Original &&
+			!WorldRootTestAccess::IsConstraintValid(*World, Original) &&
+			WorldRootTestAccess::ConstraintCount(*World) == 1 && WorldRootTestAccess::DirtyConstraintCount(*World) == 0,
+			"released capacity retries pending structural edit without another authored property change");
+		Hinge->SetEnableLimit(true);
+		Hinge->SetLowerLimit(1.0f);
+		Hinge->SetUpperLimit(0.0f);
+		World->StepPhysics(0.0, std::nullopt);
+		Check(WorldRootTestAccess::Constraint(*World, *Hinge) == Recovered &&
+			WorldRootTestAccess::DirtyConstraintCount(*World) == 0,
+			"invalid authored configuration retains prior joint without perpetual safe-point retry");
+	}
+
+	void TestSaturatedLegacyWeldReconciliation() {
+		auto World = MakeWorkspace();
+		WorldRootTestAccess::SetInitialConstraintLimit(*World, 2);
+		auto A = std::make_shared<Part>();
+		auto B = std::make_shared<Part>();
+		auto C = std::make_shared<Part>();
+		for (const auto &Part : {A, B, C}) {
+			Part->SetAnchored(true);
+			Part->SetParent(World);
+		}
+		auto First = std::make_shared<WeldConstraint>();
+		First->SetPart0(A); First->SetPart1(B); First->SetParent(World);
+		auto Reserve = std::make_shared<WeldConstraint>();
+		Reserve->SetPart0(A); Reserve->SetPart1(C); Reserve->SetParent(World);
+		Check(WorldRootTestAccess::ConstraintCount(*World) == 2,
+			"legacy weld fixture reaches its configured native joint ceiling");
+		auto Added = std::make_shared<Part>();
+		Added->SetAnchored(true);
+		Added->SetParent(World); // Existing admission policy dirties tracked constraints.
+		World->StepPhysics(0.0, std::nullopt);
+		Check(WorldRootTestAccess::ConstraintCount(*World) == 2 && WorldRootTestAccess::DirtyConstraintCount(*World) == 0,
+			"saturated legacy weld no-op reconciliation clears redundant pending work");
+		runtime_detail::WorkSample IdleWork{};
+		{
+			runtime_detail::WorkCapture Capture(&IdleWork);
+			for (int Step = 0; Step < 3; ++Step) World->StepPhysics(0.0, std::nullopt);
+		}
+		Check(IdleWork[static_cast<std::size_t>(runtime_detail::WorkPhase::PhysicsConstraintCreate)].Calls == 0,
+			"settled saturated legacy welds do not keep retrying native allocation at every safe point");
+		const auto Before = WorldRootTestAccess::Constraint(*World, *First);
+		First->SetPart1(C);
+		World->StepPhysics(0.0, std::nullopt);
+		Check(WorldRootTestAccess::Constraint(*World, *First) == Before &&
+			WorldRootTestAccess::DirtyConstraintCount(*World) == 1,
+			"a saturated legacy endpoint change retains its accepted predecessor and pending structural edit");
+		Reserve->Destroy();
+		World->StepPhysics(0.0, std::nullopt);
+		const auto Rebound = WorldRootTestAccess::Constraint(*World, *First);
+		Check(Rebound.IsValid() && Rebound != Before && !WorldRootTestAccess::IsConstraintValid(*World, Before) &&
+			WorldRootTestAccess::ConstraintCount(*World) == 1 && WorldRootTestAccess::DirtyConstraintCount(*World) == 0,
+			"releasing capacity completes a real legacy endpoint change without another authored edit");
+	}
+
+	void TestNativeAndAuthoredConstraintBreakage() {
+		PhysicsWorld Native(PhysicsWorldConfig{.Gravity = {0.0f, -10.0f, 0.0f}, .ConstraintLimit = 1});
+		PhysicsBodyDesc AnchorDescription;
+		AnchorDescription.Anchored = true;
+		AnchorDescription.CanCollide = false;
+		AnchorDescription.CanTouch = false;
+		const auto Anchor = Native.CreateBody(AnchorDescription);
+		auto WeightDescription = AnchorDescription;
+		WeightDescription.Anchored = false;
+		WeightDescription.Transform = CFrame(0.0f, -2.0f, 0.0f);
+		const auto Weight = Native.CreateBody(WeightDescription);
+		PhysicsConstraintDesc Description{.Kind = PhysicsConstraintKind::Distance, .BodyA = Anchor, .BodyB = Weight,
+			.CollideConnected = false, .RestLength = 2.0f};
+		const auto Joint = Native.CreateConstraint(Description);
+		for (int Step = 0; Step < 10; ++Step)
+			Check(Native.Step({}).BrokenConstraints.empty() && Native.IsConstraintValid(Joint),
+				"zero break thresholds preserve a loaded native distance joint");
+		auto Invalid = Description;
+		Invalid.BreakForce = -1.0f;
+		Check(Native.UpdateConstraint(Joint, Invalid).Status == PhysicsOperationStatus::InvalidDescription &&
+			Native.IsConstraintValid(Joint), "negative break threshold rejects without mutating a loaded joint");
+		Description.BreakForce = 0.1f;
+		Check(Native.UpdateConstraint(Joint, Description).Succeeded(), "live force threshold updates within full joint capacity");
+		const auto Broken = Native.Step({});
+		Check(Broken.BrokenConstraints == std::vector{Joint} && !Native.IsConstraintValid(Joint) &&
+			!Broken.ConstraintEventsTruncated && !Broken.EventsTruncated,
+			"native solver reaction event retires and reports exactly one generation-safe force-broken joint");
+		Check(Native.Step({}).BrokenConstraints.empty(), "broken native event is not replayed on a later step");
+		Description.BreakForce = 0.0f;
+		const auto Replacement = Native.CreateConstraint(Description);
+		Check(Replacement.IsValid() && Replacement != Joint && Native.Step({}).BrokenConstraints.empty() &&
+			Native.IsConstraintValid(Replacement), "a broken joint slot cannot make an unbreakable replacement inherit an old event");
+
+		PhysicsWorld TorqueWorld(PhysicsWorldConfig{.Gravity = {}});
+		const auto TorqueAnchor = TorqueWorld.CreateBody(AnchorDescription);
+		WeightDescription.Transform = CFrame{};
+		const auto TorqueBody = TorqueWorld.CreateBody(WeightDescription);
+		const auto TorqueJoint = TorqueWorld.CreateConstraint({.Kind = PhysicsConstraintKind::Weld,
+			.BodyA = TorqueAnchor, .BodyB = TorqueBody, .CollideConnected = false, .BreakTorque = 0.1f});
+		(void)TorqueWorld.ApplyAngularImpulse(TorqueBody, {0.0f, 0.0f, 10.0f});
+		const auto TorqueBroken = TorqueWorld.Step({});
+		Check(TorqueBroken.BrokenConstraints == std::vector{TorqueJoint} && !TorqueWorld.IsConstraintValid(TorqueJoint),
+			"native weld torque reaction crosses the independent break-torque threshold");
+
+		// Retain an explicit observation of the pinned native reaction limitation:
+		// hinge/slider axial spring impulses are omitted by b3GetJointReaction.
+		PhysicsWorld SpringOnly(PhysicsWorldConfig{.Gravity = {}});
+		const auto SpringAnchor = SpringOnly.CreateBody(AnchorDescription);
+		const auto SpringSliderBody = SpringOnly.CreateBody(WeightDescription);
+		const auto SpringHingeBody = SpringOnly.CreateBody(WeightDescription);
+		const auto SpringSlider = SpringOnly.CreateConstraint({.Kind = PhysicsConstraintKind::Slider,
+			.BodyA = SpringAnchor, .BodyB = SpringSliderBody, .CollideConnected = false,
+			.SpringFrequency = 4.0f, .SpringDamping = 1.0f, .EnableServo = true, .TargetPosition = 1.0f, .BreakForce = 0.01f});
+		const auto SpringHinge = SpringOnly.CreateConstraint({.Kind = PhysicsConstraintKind::Hinge,
+			.BodyA = SpringAnchor, .BodyB = SpringHingeBody, .CollideConnected = false,
+			.SpringFrequency = 4.0f, .SpringDamping = 1.0f, .EnableServo = true, .TargetPosition = 0.7f, .BreakTorque = 0.01f});
+		std::size_t SpringBreakEvents = 0;
+		for (int Step = 0; Step < 60; ++Step) SpringBreakEvents += SpringOnly.Step({}).BrokenConstraints.size();
+		const auto SpringSliderState = SpringOnly.GetBodyState(SpringSliderBody);
+		const auto SpringHingeState = SpringOnly.GetBodyState(SpringHingeBody);
+		const float SpringAngle = SpringHingeState ? std::atan2(SpringHingeState->Transform.Rotation[0][1],
+			SpringHingeState->Transform.Rotation[0][0]) : 0.0f;
+		Check(SpringBreakEvents == 0 && SpringOnly.IsConstraintValid(SpringSlider) && SpringOnly.IsConstraintValid(SpringHinge) &&
+			SpringSliderState && Near(SpringSliderState->Transform.Position.x, 1.0f, 0.03f) && Near(SpringAngle, 0.7f, 0.03f),
+			"known native limitation: spring-only servo work is excluded from axial reaction break thresholds");
+		std::cout << "[Physics:BreakageKnownLimit] SpringOnlyEvents=" << SpringBreakEvents
+			<< " SliderTarget=1 Position=" << (SpringSliderState ? SpringSliderState->Transform.Position.x : 0.0f)
+			<< " HingeTarget=0.7 Angle=" << SpringAngle << " TotalSpringLoadQualification=UNSUPPORTED\n";
+
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->SetGravity(10.0f);
+		auto Fixed = std::make_shared<Part>();
+		Fixed->SetAnchored(true);
+		Fixed->SetCanCollide(false);
+		Fixed->SetParent(World);
+		auto MakeDistance = [&](const std::shared_ptr<Part> &Body, float Length, const char *Name, float BreakForce) {
+			auto A = std::make_shared<Attachment>();
+			auto B = std::make_shared<Attachment>();
+			A->SetArchivable(true); B->SetArchivable(true);
+			A->SetParent(Fixed); B->SetParent(Body);
+			auto Constraint = std::make_shared<JointConstraint>();
+			Constraint->SetArchivable(true);
+			Constraint->SetName(Name);
+			Constraint->SetJointType("Distance");
+			Constraint->SetRestLength(Length);
+			Constraint->SetBreakForce(BreakForce);
+			Constraint->SetAttachment0(A); Constraint->SetAttachment1(B);
+			Constraint->SetParent(World);
+			return Constraint;
+		};
+		auto FirstBody = std::make_shared<Part>();
+		auto SecondBody = std::make_shared<Part>();
+		FirstBody->SetCFrame(CFrame(0.0f, -2.0f, 0.0f));
+		SecondBody->SetCFrame(CFrame(0.0f, -3.0f, 0.0f));
+		FirstBody->SetCanCollide(false); SecondBody->SetCanCollide(false);
+		FirstBody->SetParent(World); SecondBody->SetParent(World);
+		auto First = MakeDistance(FirstBody, 2.0f, "BrokenDistance", 0.1f);
+		auto Second = MakeDistance(SecondBody, 3.0f, "ReplacedDistance", 0.1f);
+		const auto OldSecondId = WorldRootTestAccess::Constraint(*World, *Second);
+		std::shared_ptr<JointConstraint> NewSecond;
+		int DisabledNotifications = 0;
+		auto Observer = First->GetPropertyChangedSignal("Enabled")->Connect([&](std::monostate) {
+			if (First->GetEnabled()) return;
+			++DisabledNotifications;
+			Second->Destroy();
+			NewSecond = MakeDistance(SecondBody, 3.0f, "ReplacementDistance", 0.0f);
+		});
+		World->StepPhysics(1.0 / 60.0, std::nullopt);
+		const auto NewSecondId = NewSecond ? WorldRootTestAccess::Constraint(*World, *NewSecond) : PhysicsConstraintId{};
+		Check(!First->GetEnabled() && DisabledNotifications == 1 && NewSecond && NewSecond->GetEnabled() &&
+			NewSecondId.IsValid() && NewSecondId != OldSecondId && WorldRootTestAccess::IsConstraintValid(*World, NewSecondId),
+			"Main publishes one disable and stale batched break events cannot disable a callback-created replacement");
+		World->StepPhysics(1.0 / 60.0, std::nullopt);
+		Check(!WorldRootTestAccess::Constraint(*World, *First).IsValid() && WorldRootTestAccess::ConstraintCount(*World) == 1,
+			"authored disabled state prevents a broken native joint from being reconstructed");
+		for (const auto &Object : std::vector<std::shared_ptr<Instance>>{Game, World, Fixed, FirstBody, SecondBody})
+			Object->SetArchivable(true);
+		std::shared_ptr<Instance> Root = Game;
+		const auto Encoded = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
+		std::istringstream Input(Encoded);
+		const auto Decoded = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Input);
+		const auto Loaded = Decoded.Instance ? std::dynamic_pointer_cast<JointConstraint>(
+			Decoded.Instance->FindFirstDescendant("BrokenDistance")) : nullptr;
+		Check(Decoded.Ok && Loaded && !Loaded->GetEnabled() && Near(Loaded->GetBreakForce(), 0.1f) &&
+			Near(Loaded->GetBreakTorque(), 0.0f), "broken enablement and configured thresholds survive save/reopen");
+
+		auto Throwing = MakeDistance(FirstBody, 2.0f, "ThrowingBreak", 0.1f);
+		auto Following = MakeDistance(SecondBody, 3.0f, "FollowingBreak", 0.1f);
+		NewSecond->Destroy();
+		auto ThrowObserver = Throwing->GetPropertyChangedSignal("Enabled")->Connect([&](std::monostate) {
+			if (!Throwing->GetEnabled()) throw std::runtime_error("break observer failure");
+		});
+		bool Threw = false;
+		try { World->StepPhysics(1.0 / 60.0, std::nullopt); }
+		catch (const std::runtime_error &) { Threw = true; }
+		Check(Threw && !Throwing->GetEnabled() && !Following->GetEnabled() && WorldRootTestAccess::ConstraintCount(*World) == 0,
+			"one synchronous observer failure cannot drop remaining authoritative break disablements");
+		World->StepPhysics(1.0 / 60.0, std::nullopt);
+		Check(WorldRootTestAccess::ConstraintCount(*World) == 0, "observer failure cannot resurrect retired broken solver resources");
+	}
+
 	void TestAuthoredJointLifecycle() {
 		using namespace gargantuan;
 		auto Workspace = MakeWorkspace();
@@ -1265,6 +1756,33 @@ namespace {
 			"WorldRoot slider motor moves a platform within its authored travel limit");
 		Check(Weight->GetCFrame().Position.y > 3.2f && Weight->GetCFrame().Position.y < 4.8f,
 			"WorldRoot spring pulls a suspended weight toward its rest length");
+		const auto SliderIdentity = WorldRootTestAccess::Constraint(*WorkspaceValue, *Slider);
+		const auto ServoBytecode = Luau::compile(R"(
+			local Slider = game:GetService("Workspace"):FindFirstChild("DrivenSlider")
+			Slider.EnableMotor = false
+			Slider.SpringFrequency = 4
+			Slider.SpringDamping = 1
+			Slider.TargetPosition = -0.75
+			Slider.EnableServo = true
+		)");
+		const int ServoLoaded = luau_load(Engine.L, "physics-authored-servo", ServoBytecode.data(), ServoBytecode.size(), 0);
+		const int ServoStatus = ServoLoaded == LUA_OK ? lua_pcall(Engine.L, 0, 0, 0) : ServoLoaded;
+		Check(ServoStatus == LUA_OK, "ordinary Luau switches an existing slider to native position control");
+		if (ServoStatus != LUA_OK) return;
+		for (int Index = 0; Index < 120; ++Index) WorkspaceValue->StepPhysics(1.0 / 60.0, std::nullopt);
+		Check(WorldRootTestAccess::Constraint(*WorkspaceValue, *Slider) == SliderIdentity &&
+			Near(Slide->GetCFrame().Position.x, 9.25f, 0.03f),
+			"safe-point servo updates retain identity and publish native motion to the authored Part");
+		Slider->SetEnableServo(false);
+		Slide->SetLinearVelocity({1.0f, 0.0f, 0.0f});
+		for (int Index = 0; Index < 30; ++Index) WorkspaceValue->StepPhysics(1.0 / 60.0, std::nullopt);
+		Check(WorldRootTestAccess::Constraint(*WorkspaceValue, *Slider) == SliderIdentity &&
+			Slide->GetCFrame().Position.x > 9.6f && Near(Slider->GetSpringFrequency(), 4.0f),
+			"authored servo enablement flag disables the native spring while retaining its configuration");
+		Slider->SetEnableServo(true);
+		for (int Index = 0; Index < 120; ++Index) WorkspaceValue->StepPhysics(1.0 / 60.0, std::nullopt);
+		Check(Near(Slide->GetCFrame().Position.x, 9.25f, 0.03f),
+			"re-enabling the position servo restores its saved target and spring tuning");
 
 		std::shared_ptr<Instance> Root = Game;
 		const auto Encoded = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
@@ -1287,6 +1805,8 @@ namespace {
 			LoadedHinge->GetEnableLimit() && LoadedHinge->GetEnableMotor() &&
 			Near(LoadedHinge->GetUpperLimit(), 0.4f) &&
 			LoadedSlider->GetJointType() == "Slider" && Near(LoadedSlider->GetMaximumMotorForce(), 1000.0f) &&
+			LoadedSlider->GetEnableServo() && !LoadedSlider->GetEnableMotor() &&
+			Near(LoadedSlider->GetTargetPosition(), -0.75f) && Near(LoadedSlider->GetSpringFrequency(), 4.0f) &&
 			LoadedSpring->GetJointType() == "Distance" && Near(LoadedSpring->GetSpringFrequency(), 8.0f),
 			"gameplay joint frames, references, limits, motors, and springs survive save and reopen");
 	}
@@ -2966,6 +3486,8 @@ int main() {
 	TestBackendIdentityAndLifecycle();
 	TestAdvancedConstraintBackend();
 	TestBoundedConstraintAdmission();
+	TestConstraintRuntimeControl();
+	TestAttachmentFrameWeldAndCylinderDimensions();
 	TestStaticTriangleMeshBackend();
 	TestDenseMeshContactCandidateOverflow();
 	TestDetachedWorldRootKinematicMotion();
@@ -2979,6 +3501,9 @@ int main() {
 	TestMeshPartCollisionFallback();
 	TestConstraintAndPendingDestroy();
 	TestAuthoredJointLifecycle();
+	TestAuthoredConstraintCapacityRecovery();
+	TestSaturatedLegacyWeldReconciliation();
+	TestNativeAndAuthoredConstraintBreakage();
 	TestGameplayLuauJointAssembly(false);
 	TestGameplayLuauJointAssembly(true);
 	TestSimulationPublicationAndImpulse();

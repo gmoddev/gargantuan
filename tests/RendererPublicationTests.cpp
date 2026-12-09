@@ -21,11 +21,14 @@
 #include "gargantuan/services/Lighting.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "terrain/RenderStage.hpp"
+#include "terrain/VisualMemoryPolicy.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
 #include "render/CameraContribution.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -33,7 +36,9 @@
 #include <limits>
 #include <memory>
 #include <sstream>
+#include <string_view>
 #include <type_traits>
+#include <glm/ext/matrix_clip_space.hpp>
 
 namespace {
 	int Failures = 0;
@@ -60,6 +65,50 @@ namespace {
 		Item.ModelMatrix[3].x = X;
 		Item.InverseModelMatrix[3].x = -X;
 		return Item;
+	}
+
+	void TestSavedTerrainVisualPreparation() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		RenderPublisher Publisher;
+		RenderProjection Projection;
+		const auto Verify = [&](bool Bounded, double Distance) {
+			Publisher.RequestFullResync();
+			for (const bool Full : {true, false}) {
+				const auto Publication = Publisher.Publish(*World, RenderCameraInput{}, 64, 64);
+				Check(Publication->FullResync == Full, "saved preparation intent covers full and incremental publication paths");
+				Check(Publication->Frame.BoundedVisualPreparation == Bounded &&
+					Publication->Frame.VisualDistanceLimit == Distance,
+					"saved preparation intent preserves strict bool and explicit policy precedence without implicit distance culling");
+				(void)Projection.Apply(*Publication);
+				Check(Projection.GetFrame().BoundedVisualPreparation == Bounded &&
+					Projection.GetFrame().VisualDistanceLimit == Distance,
+					"saved preparation intent reaches the renderer projection");
+			}
+			Check(!World->IsTerrainCollisionReady(), "Edit publication does not initialize TerrainRuntime");
+		};
+		Verify(false, 0);
+		for (const auto &Value : {WireValue{false}, WireValue{std::string("true")}, WireValue{1.0}, WireValue{true}, WireValue{false}}) {
+			Check(World->ApplyAttributeMutation("TerrainMaterialBlending", Value) == MutationStatus::Success,
+				"set saved preparation fixture attribute");
+			const auto Enabled = std::get_if<bool>(&Value);
+			Verify(Enabled && *Enabled, 0);
+			Check(!World->GetVisualPolicy(), "Edit preparation does not install a runtime visual policy");
+		}
+		Check(World->ApplyAttributeMutation("TerrainMaterialBlending", WireValue{true}) == MutationStatus::Success,
+			"set saved intent before explicit policy override");
+		MutationGateway Gateway;
+		WorldVisualPolicy Policy;
+		for (const bool Enabled : {false, true, false}) {
+			Policy.Enabled = Enabled;
+			Policy.MaximumDistance = 384;
+			const auto Configured = Gateway.Apply(ConfigureWorldVisualsCommand{
+				World->GetObjectId(), World->GetReplicationScopeId(), Policy}, ScriptSecurityContext::ServerRuntime());
+			Check(Configured.Succeeded(), "configure explicit preparation policy through normal mutation admission");
+			Verify(Enabled, Enabled ? Policy.MaximumDistance : 0);
+		}
+		Game->Destroy();
 	}
 
 	void TestCameraTransparencyContribution() {
@@ -253,6 +302,7 @@ namespace {
 		(void)Projection.Apply(Initial);
 		MirrorsMap();
 		const auto *StableData = Projection.GetCompactTraversal().data();
+		const auto StableRebuilds = Projection.GetCompactTraversalRebuilds();
 		std::unordered_map<ObjectId, RenderProjectedObject> LegacyOrder;
 		LegacyOrder.reserve(2);
 		LegacyOrder.emplace(ObjectId{10, 1}, RenderProjectedObject{MakeItem({10, 1})});
@@ -263,8 +313,9 @@ namespace {
 		(void)Projection.Apply(Move);
 		Check(Projection.GetObjects().bucket_count() == LegacyOrder.bucket_count() &&
 			Projection.GetCompactTraversal().data() == StableData &&
+			Projection.GetCompactTraversalRebuilds() == StableRebuilds &&
 			Projection.GetItem({10, 1})->ModelMatrix[3].x == 4.0f,
-			"in-place transform updates follow legacy reserve and reuse traversal storage");
+			"in-place transform updates preserve legacy order without rebuilding compact traversal");
 		{
 			auto Actual = Projection.GetObjects().begin();
 			for (auto Expected = LegacyOrder.begin(); Expected != LegacyOrder.end(); ++Expected, ++Actual)
@@ -299,14 +350,16 @@ namespace {
 		(void)Projection.Apply(BindMesh);
 		MirrorsMap();
 		const auto *StableBounds = Projection.GetCompactTraversal().front().MeshBounds;
+		const auto BoundsRebuilds = Projection.GetCompactTraversalRebuilds();
 		RenderPublication MoveBounds{.Id = 102, .BaseId = 101, .Frame = MakeFrame()};
 		MoveBounds.MeshVertexUpdates.push_back({Mesh, 2, 0,
 			std::make_shared<const std::vector<RenderVertex>>(std::vector<RenderVertex>(1)),
 			{glm::vec3(-2.0f), glm::vec3(2.0f)}});
 		(void)Projection.Apply(MoveBounds);
 		Check(Projection.GetCompactTraversal().front().MeshBounds == StableBounds &&
+			Projection.GetCompactTraversalRebuilds() == BoundsRebuilds &&
 			StableBounds->Maximum.x == 2.0f,
-			"in-place mesh bounds updates retain a live compact traversal pointer");
+			"in-place mesh bounds updates retain live pointers without rebuilding compact traversal");
 		const RenderMeshIdentity OtherMesh{8, 1};
 		RenderPublication Rebind{.Id = 103, .BaseId = 102, .Frame = MakeFrame()};
 		Rebind.MeshCreates.push_back({OtherMesh, 1, 1, Vertices, Indices,
@@ -319,6 +372,254 @@ namespace {
 			"mesh rebinding refreshes cached bounds identity");
 		Projection.Clear();
 		Check(Projection.GetCompactTraversal().empty(), "clearing projection retires compact traversal pointers");
+	}
+
+	void TestCompactTraversalStableDeltas() {
+		using namespace gargantuan;
+		for (const std::uint32_t Count : {1u, 2u, 7u, 8u, 9u, 31u, 32u, 33u, 127u, 128u, 129u, 511u, 512u, 513u}) {
+			RenderProjection Projection;
+			std::unordered_map<ObjectId, RenderProjectedObject> Legacy;
+			RenderPublicationId PublicationId = 0;
+			const auto CheckOrder = [&] {
+				const auto &Records = Projection.GetCompactTraversal();
+				Check(Records.size() == Legacy.size() &&
+					Projection.GetObjects().bucket_count() == Legacy.bucket_count(),
+					"compact cache retains legacy reserve capacity across cardinality boundaries");
+				auto Actual = Projection.GetObjects().begin();
+				auto Expected = Legacy.begin();
+				for (std::size_t Index = 0; Index < Records.size() && Expected != Legacy.end() &&
+					Actual != Projection.GetObjects().end(); ++Index, ++Expected, ++Actual) {
+					Check(Actual->first == Expected->first && Records[Index].Object == Expected->first &&
+						Records[Index].Projected == &Actual->second,
+						"stable deltas preserve legacy enumeration and exact cached entry addresses");
+				}
+			};
+			const auto Apply = [&](RenderPublication Publication) {
+				Publication.BaseId = PublicationId;
+				Publication.Id = ++PublicationId;
+				Publication.Frame = MakeFrame();
+				if (Publication.FullResync) Legacy.clear();
+				for (const auto &Remove : Publication.Removes) Legacy.erase(Remove.Object);
+				// Reference the actual legacy reserve on every publication, including
+				// empty/update-only deltas; bucket count alone cannot prove tie order.
+				Legacy.reserve(Legacy.size() + Publication.Creates.size());
+				for (const auto &Create : Publication.Creates)
+					Legacy.emplace(Create.Item.Object, RenderProjectedObject{Create.Item});
+				for (const auto &Update : Publication.Updates)
+					Legacy.at(Update.Object).Item = Update.Item;
+				(void)Projection.Apply(Publication);
+				CheckOrder();
+			};
+			RenderPublication Initial{.FullResync = true};
+			for (std::uint32_t Slot = 1; Slot <= Count; ++Slot) Initial.Creates.push_back({MakeItem({Slot, 1})});
+			Apply(Initial);
+			const auto CheckStable = [&] {
+				const auto Rebuilds = Projection.GetCompactTraversalRebuilds();
+				const auto *Entry = Projection.GetCompactTraversal().front().Projected;
+				for (unsigned Attempt = 0; Attempt < 4; ++Attempt) {
+					Apply(RenderPublication{});
+					RenderPublication Changed;
+					const auto Object = Legacy.begin()->first;
+					Changed.Updates.push_back({Object, RenderUpdateDomain::Transform, MakeItem(Object, float(Attempt + 1))});
+					Changed.Updates.back().Visible = Attempt % 2 == 0;
+					Changed.Updates.back().Material.Roughness = .25f;
+					Apply(Changed);
+					const auto *Cached = Projection.GetCompactTraversal().front().Projected;
+					Check(Cached->Item.ModelMatrix[3].x == float(Attempt + 1) &&
+						Cached->Visible == Changed.Updates.back().Visible && Cached->Material.Roughness == .25f,
+						"retained compact records expose current transform, visibility and material values");
+				}
+				Check(Projection.GetCompactTraversalRebuilds() == Rebuilds &&
+					Projection.GetCompactTraversal().front().Projected == Entry,
+					"empty and value-only deltas reuse the complete compact cache without rebuilds");
+			};
+			CheckStable();
+			RenderPublication Remove;
+			for (std::uint32_t Slot = 2; Slot <= Count; ++Slot) Remove.Removes.push_back({{Slot, 1}});
+			Apply(Remove);
+			CheckStable();
+			RenderPublication Grow;
+			for (std::uint32_t Slot = 2; Slot <= Count + 3; ++Slot) Grow.Creates.push_back({MakeItem({Slot, 2})});
+			Apply(Grow);
+			CheckStable();
+			// The snapshot path may retain excess buckets while pruning. The first
+			// subsequent publication must preserve the old reserve normalization.
+			RenderSnapshot Snapshot;
+			Snapshot.Id = 1;
+			Snapshot.Items.push_back(MakeItem({901, 4}));
+			Legacy.reserve(Snapshot.Items.size());
+			Legacy.emplace(Snapshot.Items.front().Object, RenderProjectedObject{Snapshot.Items.front()});
+			std::erase_if(Legacy, [&](const auto &Value) { return Value.first != Snapshot.Items.front().Object; });
+			(void)Projection.Apply(Snapshot);
+			CheckOrder();
+			Apply(RenderPublication{});
+			CheckStable();
+			RenderPublication Resync{.FullResync = true};
+			Resync.Creates.push_back({MakeItem({900, 3})});
+			Apply(Resync);
+			CheckStable();
+		}
+	}
+
+	void TestIndexedVisibilityLifecycle() {
+		using namespace gargantuan;
+		RenderProjection Projection;
+		RenderVisibilityQuery Query;
+		const RenderMeshIdentity Mesh{808,1};
+		auto Vertices=std::make_shared<const std::vector<RenderVertex>>(3);
+		auto Indices=std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{0,1,2});
+		RenderPublication Initial{.Id=1,.FullResync=true,.Frame=MakeFrame()};
+		Initial.Frame.Camera.ProjectionMatrix=glm::perspectiveRH_ZO(glm::radians(60.f),16.f/9,.1f,1000.f);
+		Initial.Frame.Camera.ViewProjectionMatrix=Initial.Frame.Camera.ProjectionMatrix;
+		Initial.MeshCreates.push_back({Mesh,1,1,Vertices,Indices,{glm::vec3(-.25f),glm::vec3(.25f)}});
+		std::size_t MeshUsers=0;
+		for (std::uint32_t I=1;I<=128;++I) {
+			auto Item=MakeItem({I,1},I%2?0:200); Item.ModelMatrix[3].z=-5;Item.InverseModelMatrix[3].z=5;
+			RenderObjectCreate Object{.Item=Item};
+			if (I==127) Object.Visible=false;
+			if (I==125) Object.Item.Color.a=0;
+			if (I%3==0) { Object.Mesh=Mesh; ++MeshUsers; }
+			Initial.Creates.push_back(Object);
+		}
+		(void)Projection.Apply(Initial);
+		const auto Planes=GetRenderClipPlanes(Initial.Frame.Camera);
+		const auto Verify=[&] {
+			Check(Projection.QueryVisibility(Planes,Query,RenderVisibilityMode::Indexed),"forced indexed discovery must build ordinary spatial metadata");
+			const auto &Traversal=Projection.GetCompactTraversal();
+			std::vector<ObjectId> Expected,Actual;
+			const RenderBounds Primitive{glm::vec3(-.5f),glm::vec3(.5f)};
+			const auto Visible=[&](const RenderProjectedTraversal &Record) {
+				const auto &Object=*Record.Projected;
+				if (!Object.Visible || !HasCameraContribution(Object.Item)) return false;
+				const auto *Bounds=Object.Mesh?Record.MeshBounds:&Primitive;
+				return !Bounds || (Record.Pose && Record.Pose->Mode==RenderAnimationSkinningMode::GpuPalette) ||
+					!OutsideRenderView(Planes,Object.Item.ModelMatrix,*Bounds);
+			};
+			for (const auto &Record:Traversal) if (Visible(Record)) Expected.push_back(Record.Object);
+			for (const auto &Candidate:Query.Candidates) {
+				Check(Candidate.Ordinal<Traversal.size() && Candidate.Traversal.Object==Traversal[Candidate.Ordinal].Object,
+					"indexed discovery preserves the actual legacy ordinal after structural publications");
+				if (Visible(Candidate.Traversal)) Actual.push_back(Candidate.Traversal.Object);
+			}
+			Check(Actual==Expected,"incremental indexed visibility matches exact local-frustum selected order");
+			Check(Query.Statistics.IndexedObjects==Projection.GetObjects().size(),"ordinary index population excludes separate Terrain/BlockGrid inventories");
+		};
+		Verify();
+		for (const ObjectId Hidden: {ObjectId{125,1},ObjectId{127,1}})
+			Check(std::ranges::any_of(Query.Candidates,[&](const auto &Candidate) { return Candidate.Traversal.Object==Hidden; }),
+				"generic visibility candidates retain camera-alpha-zero and hidden potential shadow casters");
+		RenderProjection Copied(Projection), Assigned;
+		Assigned=Projection;
+		const auto CheckIndependent=[&](RenderProjection &Value) {
+			RenderVisibilityQuery Result;
+			Check(Value.QueryVisibility(Planes,Result,RenderVisibilityMode::Indexed),"copied/moved projection rebuilds independent spatial metadata");
+			for (const auto &Candidate:Result.Candidates)
+				Check(Candidate.Traversal.Projected==&Value.GetObjects().at(Candidate.Traversal.Object) &&
+					Candidate.Traversal.Projected!=&Projection.GetObjects().at(Candidate.Traversal.Object),
+					"copied/moved traversal pointers belong to their destination map");
+		};
+		CheckIndependent(Copied); CheckIndependent(Assigned);
+		RenderProjection MovedProjection(std::move(Copied)); CheckIndependent(MovedProjection);
+		Check(Copied.GetObjects().empty(),"moved-from projection retires semantic and prepared state");
+		Assigned=std::move(MovedProjection); CheckIndependent(Assigned);
+		Check(MovedProjection.GetObjects().empty(),"move assignment leaves no live source identities");
+		Check(!Projection.QueryVisibility(Planes,Query,RenderVisibilityMode::Automatic),"small automatic scenes retain the linear path");
+		const auto Before=Projection.GetVisibilityStatistics();
+		RenderPublication Empty{.Id=2,.BaseId=1,.Frame=Initial.Frame}; (void)Projection.Apply(Empty); Verify();
+		Check(Projection.GetVisibilityStatistics().Updates==Before.Updates,"empty publications do not refit the spatial tree");
+		RenderPublication Move{.Id=3,.BaseId=2,.Frame=Initial.Frame};
+		auto Moved=Projection.GetObjects().at({1,1}); Moved.Item.ModelMatrix[3].x=300;Moved.Item.InverseModelMatrix[3].x=-300;
+		Move.Updates.push_back({Moved.Item.Object,RenderUpdateDomain::Transform,Moved.Item,Moved.Mesh,Moved.Material,Moved.Visible,Moved.Primitives});
+		(void)Projection.Apply(Move); Verify();
+		Check(Assigned.GetItem({1,1})->ModelMatrix[3].x==Initial.Creates.front().Item.ModelMatrix[3].x,
+			"original mutation cannot alter a copied displayed-frame projection");
+		const auto BeforeBounds=Projection.GetVisibilityStatistics();
+		RenderPublication Bounds{.Id=4,.BaseId=3,.Frame=Initial.Frame};
+		Bounds.MeshVertexUpdates.push_back({Mesh,2,0,std::make_shared<const std::vector<RenderVertex>>(1),{glm::vec3(-2),glm::vec3(2)}});
+		(void)Projection.Apply(Bounds); Verify();
+		Check(Projection.GetVisibilityStatistics().Updates-BeforeBounds.Updates==MeshUsers,
+			"shared mesh-bound updates refit only their reverse-indexed ordinary users");
+		RenderPublication Remove{.Id=5,.BaseId=4,.Frame=Initial.Frame};Remove.Removes.push_back({{1,1}});
+		(void)Projection.Apply(Remove); Verify();
+		RenderPublication Replace{.Id=6,.BaseId=5,.Frame=Initial.Frame};
+		auto New=Initial.Creates.front();New.Item.Object.Generation=2;Replace.Creates.push_back(New);
+		(void)Projection.Apply(Replace); Verify();
+		RenderPublication Resync=Initial;Resync.Id=100;(void)Projection.Apply(Resync);Verify();
+		Projection.Clear();
+		Check(Projection.QueryVisibility(Planes,Query,RenderVisibilityMode::Indexed) && Query.Candidates.empty(),
+			"cleared projection cannot return retired visibility identities");
+	}
+
+	void TestIndexedTranslationMaintenance() {
+		using namespace gargantuan;
+		RenderProjection Projection;
+		const RenderMeshIdentity Mesh{818,1};
+		RenderPublication Initial{.Id=1,.FullResync=true,.Frame=MakeFrame()};
+		Initial.Frame.Camera.ProjectionMatrix=glm::perspectiveRH_ZO(glm::radians(60.f),16.f/9,.1f,1000.f);
+		Initial.MeshCreates.push_back({Mesh,1,1,std::make_shared<const std::vector<RenderVertex>>(3),
+			std::make_shared<const std::vector<std::uint32_t>>(std::initializer_list<std::uint32_t>{0,1,2}),
+			{glm::vec3(-.5f),glm::vec3(.5f)}});
+		for (std::uint32_t I=1;I<=3;++I) {
+			auto Item=MakeItem({I,1},float(I-1)*100); Item.ModelMatrix[3].z=-5; Item.InverseModelMatrix[3].z=5;
+			Initial.Creates.push_back({.Item=Item,.Mesh=I==2?std::optional(Mesh):std::nullopt});
+		}
+		(void)Projection.Apply(Initial);
+		const auto Planes=GetRenderClipPlanes(Initial.Frame.Camera);
+		const auto Verify=[&] {
+			RenderVisibilityQuery Query;
+			Check(Projection.QueryVisibility(Planes,Query,RenderVisibilityMode::Indexed),"translation controls must execute indexed discovery");
+			const RenderBounds Primitive{glm::vec3(-.5f),glm::vec3(.5f)};
+			const auto &Traversal=Projection.GetCompactTraversal();
+			std::vector<ObjectId> Expected,Actual;
+			const auto Selected=[&](const RenderProjectedTraversal &Record) {
+				const auto &Object=*Record.Projected;
+				return Object.Visible && HasCameraContribution(Object.Item) &&
+					(!Object.Mesh || Record.MeshBounds) && !OutsideRenderView(Planes,Object.Item.ModelMatrix,Object.Mesh?*Record.MeshBounds:Primitive);
+			};
+			for (const auto &Record:Traversal) if (Selected(Record)) Expected.push_back(Record.Object);
+			for (const auto &Candidate:Query.Candidates) {
+				Check(Candidate.Ordinal<Traversal.size() && Traversal[Candidate.Ordinal].Object==Candidate.Traversal.Object,
+					"translation shortcut preserves the original map ordinal");
+				if (Selected(Candidate.Traversal)) Actual.push_back(Candidate.Traversal.Object);
+			}
+			Check(Expected==Actual,"translation shortcut preserves exact selected output and order");
+		};
+		Verify();
+		std::uint64_t Id=1;
+		const auto Change=[&](RenderProjectedObject Value, RenderUpdateDomain Domain=RenderUpdateDomain::Transform) {
+			RenderPublication Delta{.Id=Id+1,.BaseId=Id,.Frame=Initial.Frame}; ++Id;
+			Delta.Updates.push_back({Value.Item.Object,Domain,Value.Item,Value.Mesh,Value.Material,Value.Visible,Value.Primitives,Value.GeometryVariants});
+			return Delta;
+		};
+		auto Value=Projection.GetObjects().at({1,1}); Value.Item.ModelMatrix[3].x+=.01f; Value.Item.InverseModelMatrix[3].x-=.01f;
+		Value.Visible=false;
+		auto Before=Projection.GetVisibilityStatistics(); (void)Projection.Apply(Change(Value)); Verify();
+		auto After=Projection.GetVisibilityStatistics();
+		Check(After.TranslationRetained-Before.TranslationRetained==1 && After.FullBoundsCalculations==Before.FullBoundsCalculations &&
+			After.ActiveObjects+1==Before.ActiveObjects,"retained translation avoids full bounds while updating active metadata");
+		Value.Visible=true; Value.Item.ModelMatrix[0].y=.25f; Value.Item.InverseModelMatrix=glm::inverse(Value.Item.ModelMatrix);
+		Before=After; (void)Projection.Apply(Change(Value,RenderUpdateDomain::Material)); Verify(); After=Projection.GetVisibilityStatistics();
+		Check(After.TranslationRetained==Before.TranslationRetained && After.FullBoundsCalculations==Before.FullBoundsCalculations+1,
+			"actual linear-matrix changes take full bounds even when dirty domains omit Transform");
+		Value.Item.ModelMatrix[1].y=2; Value.Item.InverseModelMatrix=glm::inverse(Value.Item.ModelMatrix);
+		Before=After; (void)Projection.Apply(Change(Value)); Verify(); After=Projection.GetVisibilityStatistics();
+		Check(After.FullBoundsCalculations==Before.FullBoundsCalculations+1,"nonuniform scale invalidates translation-only eligibility");
+		Value.Mesh=Mesh;
+		Before=After; (void)Projection.Apply(Change(Value)); Verify(); After=Projection.GetVisibilityStatistics();
+		Check(After.FullBoundsCalculations==Before.FullBoundsCalculations+1,"mesh binding changes invalidate translation-only eligibility");
+		Value.Item.ModelMatrix[3].y+=.01f; Value.Item.InverseModelMatrix=glm::inverse(Value.Item.ModelMatrix);
+		auto Bounds=Change(Value);
+		Bounds.MeshVertexUpdates.push_back({Mesh,2,0,std::make_shared<const std::vector<RenderVertex>>(1),{glm::vec3(-2),glm::vec3(2)}});
+		auto Unrelated=Projection.GetObjects().at({3,1}); Unrelated.Item.ModelMatrix[3].y+=.01f; Unrelated.Item.InverseModelMatrix[3].y-=.01f;
+		Bounds.Updates.push_back({Unrelated.Item.Object,RenderUpdateDomain::Transform,Unrelated.Item});
+		Before=After; (void)Projection.Apply(Bounds); Verify(); After=Projection.GetVisibilityStatistics();
+		Check(After.TranslationAttempts==Before.TranslationAttempts+1 && After.TranslationRetained==Before.TranslationRetained+1 &&
+			After.FullBoundsCalculations==Before.FullBoundsCalculations+3,
+			"local bounds changes refit their own users while an unrelated primitive can retain its translation");
+		Value.Item.ModelMatrix[3].x=2000000; Value.Item.InverseModelMatrix=glm::inverse(Value.Item.ModelMatrix);
+		Before=After; (void)Projection.Apply(Change(Value)); Verify(); After=Projection.GetVisibilityStatistics();
+		Check(After.UnknownBounds==1 && After.FullBoundsCalculations==Before.FullBoundsCalculations+1,
+			"unsupported translation falls back to full validation and conservative unknown bounds");
 	}
 
 	void TestCompactIndexPayloads() {
@@ -793,9 +1094,9 @@ namespace {
 			Projection.GetMeshBounds(LargeScene) && !Projection.GetMeshBounds(Reduced) && DrawsMesh(Fine),
 			"oversized incremental retains scene changes and binds the exact fine terrain");
 		const auto Quiet = Publish();
-		Check(Quiet->MeshCreates.empty() && Quiet->MeshRemoves.empty() && !Quiet->TerrainDraws &&
-			!Projection.GetMeshBounds(Reduced) && DrawsMesh(Fine),
-			"an identical rejected cache state leaves the published fine delta baseline unchanged");
+		Check(Quiet->MeshCreates.size()==1&&Quiet->MeshRemoves.empty()&&Quiet->TerrainDraws&&
+			Projection.GetMeshBounds(Reduced)&&DrawsMesh(Reduced),
+			"quiet publication room readmits the unchanged legacy variant after transient scene pressure");
 
 		constexpr RenderMeshIdentity SmallScene{100, 1};
 		Publisher.SetAssetMeshChanges({MakeSceneMesh(SmallScene, 230)}, {{LargeScene}});
@@ -827,6 +1128,161 @@ namespace {
 			"a scene that exceeds the limit by itself still fails the original publication gate");
 		Check(Publisher.GetLastPublicationId() == Restored->Id && DrawsMesh(Fine),
 			"a hard budget failure leaves the last published terrain in place");
+		Game->Destroy();
+	}
+
+	void TestHierarchicalTerrainPublicationBudget() {
+		using namespace gargantuan;using namespace gargantuan::terrain;
+		auto Game=std::make_shared<DataModel>();auto World=std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		RenderDirtyLimits Limits;Limits.MaximumPublicationBytes=32*1024;
+		RenderDirtyAccumulator Dirty(Limits);RenderPublisher Publisher(&Dirty);RenderProjection Projection;
+		const auto Surface=[](std::size_t Triangles){auto S=std::make_shared<SurfaceMesh>();
+			for(std::size_t N=0;N<Triangles;++N){const auto V=std::uint32_t(S->Vertices.size());const auto X=float(N%16),Z=float(N/16);
+				S->Vertices.push_back({{X,0,Z},{0,1,0},1});S->Vertices.push_back({{X,0,Z+.5f},{0,1,0},1});S->Vertices.push_back({{X+.5f,0,Z},{0,1,0},1});
+				S->Indices.insert(S->Indices.end(),{V,V+1,V+2});}return S;};
+		const auto Publish=[&]{const auto R=Publisher.Publish(*World,RenderCameraInput{},64,64);(void)Projection.Apply(*R);
+			Check(R->Frame.TerrainPublicationAvailable&&Projection.GetFrame().TerrainPublicationAvailable&&
+				Projection.GetFrame().TerrainPublicationComplete==R->Frame.TerrainPublicationComplete&&
+				Projection.GetFrame().TerrainRequestedDraws==R->Frame.TerrainRequestedDraws&&
+				Projection.GetFrame().TerrainChosenDraws==R->Frame.TerrainChosenDraws,"Terrain intent witness was not copied into projection");return R;};
+		const auto Install=[](auto Prepared,std::uint64_t Revision,const char*Label){
+			if(!Prepared)throw std::runtime_error(std::string("[Render:PublicationTest] Fixture ")+Label+
+				" rejected with EditStatus="+std::to_string(static_cast<unsigned>(Prepared.error())));
+			(*Prepared)->Install(Revision);};
+		RenderStage Physical(World->GetObjectId()),Huge(World->GetObjectId()),Medium(World->GetObjectId());
+		const std::array FineInput{ChunkPublicationCandidate{{0,0,0},Surface(4)}};
+		Install(Physical.Stage({},FineInput),1,"initial physical");auto Fine=Physical.Capture();const auto OldFine=Fine->Chunks.begin()->second.Resource.Mesh;
+		const std::array HugeInput{VisualTilePublicationCandidate{{4,0,0,0},Surface(1000)}};
+		Install(Huge.StageVisualTiles({},HugeInput,RenderStage::MaximumBytes),1,"large hierarchy");
+		const std::array MediumInput{VisualTilePublicationCandidate{{4,0,0,0},Surface(Limits.MaximumPublicationBytes/(6*sizeof(RenderVertex)))}};
+		Install(Medium.StageVisualTiles({},MediumInput,RenderStage::MaximumBytes),1,"medium hierarchy");
+		const auto Combine=[](const std::shared_ptr<const RenderState>&P,const std::shared_ptr<const RenderState>&V){
+			auto R=P?std::make_shared<RenderState>(*P):std::make_shared<RenderState>();R->VisualTiles=V->VisualTiles;
+			R->Bytes+=V->Bytes;R->AdmissionBytes+=V->AdmissionBytes;auto Draws=std::make_shared<RenderTerrainDraws>();
+			for(const auto&[K,C]:R->Chunks)Draws->push_back(C.Draw);for(const auto&[K,C]:R->VisualTiles)Draws->push_back(C.Draw);
+			std::ranges::sort(*Draws,{},&RenderObjectCreate::Mesh);R->Draws=std::move(Draws);return std::shared_ptr<const RenderState>(R);};
+		Publisher.SetTerrainRenderState(Fine,Fine);const auto Initial=Publish();
+		Check(Initial->Frame.TerrainPublicationComplete&&Initial->Frame.TerrainRequestedDraws==1&&Initial->Frame.TerrainChosenDraws==1,
+			"physical-only publication is not complete");
+		for(unsigned Fault=0;Fault<3;++Fault){RenderPublication Bad;Bad.Id=Initial->Id+1;Bad.BaseId=Initial->Id;Bad.Frame=Initial->Frame;
+			if(Fault==0){Bad.Frame.TerrainPublicationComplete=false;Bad.Frame.TerrainChosenDraws=2;}
+			if(Fault==1)Bad.Frame.TerrainRequestedDraws=2;
+			if(Fault==2){Bad.Frame.TerrainPublicationComplete=false;Bad.Frame.TerrainRequestedDraws=MaximumRenderTerrainChunks+1;}
+			CheckThrows<std::invalid_argument>([&]{(void)Projection.Apply(Bad);},"malformed Terrain publication witness was accepted");
+			Check(Projection.GetLastPublicationId()==Initial->Id,"invalid Terrain witness mutated the projection");}
+		auto Equivalent=std::make_shared<RenderState>(*Fine);Equivalent->Draws=std::make_shared<const RenderTerrainDraws>(*Fine->Draws);
+		Publisher.SetTerrainRenderState(Equivalent,Fine);Check(Publish()->Frame.TerrainPublicationComplete,
+			"value-equivalent independent draw vectors were mistaken for incomplete intent");
+		const auto HugeId=Huge.Capture()->VisualTiles.begin()->second.Resource.Mesh;
+		auto Binding=std::make_shared<RenderState>(*Huge.Capture());auto BindingDraws=std::make_shared<RenderTerrainDraws>(*Fine->Draws);
+		BindingDraws->front().Material.Roughness=.123f;Binding->Draws=std::move(BindingDraws);
+		Publisher.SetTerrainRenderState(Binding,Fine);const auto BindingFallback=Publish();
+		Check(!BindingFallback->Frame.TerrainPublicationComplete&&BindingFallback->Frame.TerrainRequestedDraws==1&&
+			BindingFallback->Frame.TerrainChosenDraws==1,"equal-count same-mesh changed binding was falsely complete after fallback");
+		const auto HierarchyOnly=Combine(Fine,Huge.Capture());
+		Check(HierarchyOnly->VisualVariants.empty(),"hierarchy-only fixture unexpectedly contains legacy variants");
+		Publisher.SetTerrainRenderState(HierarchyOnly,Fine);const auto PureFallback=Publish();
+		Check(!PureFallback->Frame.TerrainPublicationComplete&&PureFallback->Frame.TerrainRequestedDraws==2&&PureFallback->Frame.TerrainChosenDraws==1,
+			"hierarchical physical fallback falsely certified requested distant Terrain");
+		Check(Projection.GetTerrainDraws().size()==1&&Projection.GetTerrainDraws().front().Mesh==OldFine&&
+			!Projection.GetMeshBounds(HugeId),"hierarchy without legacy variants falls back to current verified physical terrain");
+		const std::array Warm{RenderVisualChange{{0,0,0},OldFine,RenderVisualAction::Warm,FineInput.front().Visual,Surface(1)}};
+		Install(Physical.StageVisualDensity({}, {},Warm),2,"legacy warm");
+		const std::array Reduced{RenderVisualChange{{0,0,0},OldFine,RenderVisualAction::Reduced,FineInput.front().Visual}};
+		Install(Physical.StageVisualDensity({}, {},Reduced),3,"legacy selection");Fine=Physical.Capture();
+		Check(!Fine->VisualVariants.empty()&&Fine->Chunks.begin()->second.Resource.Mesh!=OldFine,
+			"explicit physical-family control did not select a legacy proxy");
+		const auto MixedHuge=Combine(Fine,Huge.Capture());
+		Publisher.SetTerrainRenderState(MixedHuge,Fine);const auto Fallback=Publish();
+		Check(!Fallback->Frame.TerrainPublicationComplete,"mixed hierarchy fallback falsely certified requested draw intent");
+		Check(!Fallback->FullResync&&Projection.GetTerrainDraws().size()==1&&Projection.GetTerrainDraws().front().Mesh==OldFine&&
+			!Projection.GetMeshBounds(HugeId),"mixed hierarchy and legacy variants fall back to exact current physical geometry");
+		const auto Quiet=Publish();Check(Quiet->MeshCreates.empty()&&Quiet->MeshRemoves.empty()&&!Quiet->TerrainDraws,
+			"identical truly oversized hierarchy preserves its fine baseline without repeated publication work");
+		const std::array ChangedInput{ChunkPublicationCandidate{{0,0,0},Surface(2)}};
+		Install(Physical.Stage({},ChangedInput),4,"changed physical");Fine=Physical.Capture();const auto NewFine=Fine->Chunks.begin()->second.Resource.Mesh;
+		Publisher.SetTerrainRenderState(MixedHuge,Fine);(void)Publish();
+		Check(NewFine!=OldFine&&Projection.GetTerrainDraws().size()==1&&Projection.GetTerrainDraws().front().Mesh==NewFine&&
+			!Projection.GetMeshBounds(OldFine)&&!Projection.GetFrame().TerrainPublicationComplete,"fallback follows changed physical identity even for an unchanged requested hierarchy pointer");
+		Publisher.SetTerrainRenderState(Huge.Capture(),std::shared_ptr<const RenderState>{});const auto EmptyFallback=Publish();
+		Check(!EmptyFallback->Frame.TerrainPublicationComplete&&EmptyFallback->Frame.TerrainRequestedDraws==1&&EmptyFallback->Frame.TerrainChosenDraws==0,
+			"verified-empty fallback falsely certified a requested height draw");
+		Check(Projection.GetTerrainDraws().empty()&&!Projection.GetMeshBounds(NewFine)&&!Projection.GetMeshBounds(HugeId),
+			"verified-empty fallback withdraws old physical and optional terrain rather than inferring unknown data");
+		{
+			RenderDirtyAccumulator UnknownDirty(Limits);RenderPublisher Unknown(&UnknownDirty);Unknown.SetTerrainRenderState(Huge.Capture());
+			CheckThrows<std::length_error>([&]{(void)Unknown.Publish(*World,RenderCameraInput{},64,64);},
+				"unknown physical closure cannot be reinterpreted as a verified-empty hierarchy fallback");
+			Check(Unknown.GetLastPublicationId()==0,"unknown fallback committed an oversized initial publication");
+		}
+		Publisher.SetTerrainRenderState(Fine,Fine);(void)Publish();
+		const auto MixedMedium=Combine(Fine,Medium.Capture());const auto MediumId=Medium.Capture()->VisualTiles.begin()->second.Resource.Mesh;
+		constexpr RenderMeshIdentity Scene{700,1};
+		const auto MakeScene=[](RenderMeshIdentity Id,std::size_t Count){return RenderMeshCreate{Id,1,1,
+			std::make_shared<const std::vector<RenderVertex>>(Count),std::make_shared<const std::vector<std::uint32_t>>(std::vector<std::uint32_t>{0,1,2})};};
+		Publisher.SetAssetMeshChanges({MakeScene(Scene,Limits.MaximumPublicationBytes*3/(5*sizeof(RenderVertex)))},{});
+		Publisher.SetTerrainRenderState(MixedMedium,Fine);const auto Pressure=Publish();
+		Check(!Pressure->FullResync&&Projection.GetMeshBounds(Scene)&&!Projection.GetMeshBounds(MediumId)&&Projection.GetTerrainDraws().size()==1,
+			"temporary nonterrain pressure preserves ordinary changes and exact fine fallback");
+		const auto Recovery=Publish();
+		Check(Recovery->Frame.TerrainPublicationComplete&&Recovery->Frame.TerrainRequestedDraws==2&&Recovery->Frame.TerrainChosenDraws==2&&
+			!Recovery->FullResync&&Recovery->MeshCreates.size()==1&&Projection.GetMeshBounds(MediumId)&&Projection.GetTerrainDraws().size()==2,
+			"quiet reduced publication pressure readmits the SAME immutable hierarchy without requiring full resync");
+		Publisher.RequestFullResync();const auto Full=Publish();
+		Check(!Full->Frame.TerrainPublicationComplete&&Full->FullResync&&Projection.GetMeshBounds(Scene)&&!Projection.GetMeshBounds(MediumId)&&Projection.GetTerrainDraws().size()==1,
+			"full resync falls back transactionally while retaining current nonterrain content");
+		Publisher.SetAssetMeshChanges({},{{Scene}});Publisher.RequestFullResync();const auto Recovered=Publish();
+		Check(Recovered->Frame.TerrainPublicationComplete&&Recovered->FullResync&&!Projection.GetMeshBounds(Scene)&&Projection.GetMeshBounds(MediumId)&&Projection.GetTerrainDraws().size()==2,
+			"full resync recovers complete hierarchy when current scene pressure shrinks");
+		Publisher.SetTerrainRenderState({},std::shared_ptr<const RenderState>{});const auto Removed=Publish();
+		Check(Removed->Frame.TerrainPublicationComplete&&Removed->Frame.TerrainRequestedDraws==0&&Removed->Frame.TerrainChosenDraws==0&&
+			Removed->MeshRemoves.size()==2&&Projection.GetTerrainDraws().empty()&&!Projection.GetMeshBounds(NewFine)&&!Projection.GetMeshBounds(MediumId),
+			"hierarchy removal uses the actual recovered delta baseline");
+		constexpr RenderMeshIdentity OversizedScene{701,1};const auto Last=Publisher.GetLastPublicationId();
+		Publisher.SetAssetMeshChanges({MakeScene(OversizedScene,Limits.MaximumPublicationBytes/sizeof(RenderVertex)+100)},{});
+		CheckThrows<std::length_error>([&]{(void)Publisher.Publish(*World,RenderCameraInput{},64,64);},
+			"hard nonterrain publication overflow still fails the original byte policy");
+		Check(Publisher.GetLastPublicationId()==Last&&Projection.GetTerrainDraws().empty()&&!Projection.GetMeshBounds(OversizedScene),
+			"hard failure acknowledged or installed an over-budget partial scene");
+		{
+			RenderDirtyAccumulator WarmDirty(Limits);RenderPublisher WarmPublisher(&WarmDirty);RenderProjection WarmProjection;RenderStage WarmStage(World->GetObjectId());
+			const std::array WFine{ChunkPublicationCandidate{{0,0,0},Surface(120)}};
+			Install(WarmStage.Stage({},WFine),1,"warm witness physical");const auto WId=WarmStage.Capture()->Chunks.begin()->second.Resource.Mesh;
+			const auto WP=[&]{auto R=WarmPublisher.Publish(*World,RenderCameraInput{},64,64);(void)WarmProjection.Apply(*R);return R;};
+			WarmPublisher.SetTerrainRenderState(WarmStage.Capture());(void)WP();
+			const std::array WWarm{RenderVisualChange{{0,0,0},WId,RenderVisualAction::Warm,WFine.front().Visual,Surface(90)}};
+			Install(WarmStage.StageVisualDensity({}, {},WWarm),2,"warm witness optional");
+			const auto Reduced=WarmStage.Capture()->VisualVariants.begin()->second.Reduced.Resource.Mesh;
+			WarmPublisher.SetAssetMeshChanges({MakeScene({702,1},Limits.MaximumPublicationBytes*3/(5*sizeof(RenderVertex)))},{});
+			WarmPublisher.SetTerrainRenderState(WarmStage.Capture(),WarmStage.Capture());const auto WarmResult=WP();
+			Check(!WarmProjection.GetMeshBounds(Reduced)&&WarmProjection.GetTerrainDraws().front().Mesh==WId&&
+				WarmResult->Frame.TerrainPublicationComplete&&WarmResult->Frame.TerrainRequestedDraws==1&&WarmResult->Frame.TerrainChosenDraws==1,
+				"resource-only legacy warm fallback with unchanged draw intent was falsely incomplete");
+		}
+		constexpr std::size_t MiB=1024u*1024u;
+		WorldVisualPolicy Policy;Policy.Enabled=Policy.TerrainLod=Policy.HierarchicalTerrain=true;
+		Policy.ResidentGeometryBudget=2*MiB;Policy.TerrainResidentGeometryBudget=MiB;
+		MutationGateway Gateway;const auto Configured=Gateway.Apply(ConfigureWorldVisualsCommand{World->GetObjectId(),World->GetReplicationScopeId(),Policy},ScriptSecurityContext::ServerRuntime());
+		Check(Configured.Succeeded(),"explicit publication allowance profile failed normal native mutation admission");
+		WorldVisualPolicy Maximum=Policy;Maximum.ResidentGeometryBudget=256*MiB;Maximum.TerrainResidentGeometryBudget=255*MiB;
+		auto Implicit=Policy;Implicit.TerrainResidentGeometryBudget=0;
+		auto Historical=Maximum;Historical.TerrainResidentGeometryBudget=224*MiB;
+		Check(GetCombinedTerrainRenderLimit(&Maximum)-RenderStage::MaximumBytes==255*MiB&&
+			GetCombinedTerrainRenderLimit(&Historical)-RenderStage::MaximumBytes==224*MiB&&
+			GetCombinedTerrainRenderLimit(&Implicit)==RenderStage::MaximumBytes&&GetCombinedTerrainRenderLimit(nullptr)==RenderStage::MaximumBytes&&
+			RenderDirtyLimits{}.MaximumPublicationBytes==64*MiB,"publication calibration changed legacy base or escaped selected/historical Terrain shares");
+		RenderDirtyAccumulator CalibratedDirty(Limits);RenderPublisher Calibrated(&CalibratedDirty);RenderProjection CalibratedProjection;
+		Check(Huge.Capture()->AdmissionBytes<Policy.GetTerrainResidentGeometryBudget(),"calibration input exceeds admitted optional allowance");
+		Calibrated.SetTerrainRenderState(Huge.Capture(),std::shared_ptr<const RenderState>{});
+		const auto Large=Calibrated.Publish(*World,RenderCameraInput{},64,64);(void)CalibratedProjection.Apply(*Large);
+		Check(Large->Frame.TerrainPublicationComplete&&Large->Frame.TerrainRequestedDraws==1&&Large->Frame.TerrainChosenDraws==1&&
+			CalibratedProjection.GetMeshBounds(HugeId),"explicit admitted Terrain allowance did not carry above-base geometry completely");
+		const auto CalibratedId=Calibrated.GetLastPublicationId();
+		Calibrated.SetAssetMeshChanges({MakeScene({703,1},Limits.MaximumPublicationBytes/sizeof(RenderVertex)+100)},{});
+		CheckThrows<std::length_error>([&]{(void)Calibrated.Publish(*World,RenderCameraInput{},64,64);},
+			"optional publication extension admitted nonterrain base payload above its original budget");
+		Check(Calibrated.GetLastPublicationId()==CalibratedId&&CalibratedProjection.GetMeshBounds(HugeId),
+			"base overflow under explicit policy advanced or damaged the accepted complete projection");
 		Game->Destroy();
 	}
 
@@ -1016,6 +1472,155 @@ namespace {
 		Scoped.Acknowledge(SecondScope);
 	}
 
+	gargantuan::RenderPublication MakeMeshLookupCohort(std::size_t Count) {
+		using namespace gargantuan;
+		RenderPublication Publication{.Id = 1, .FullResync = true, .Frame = MakeFrame()};
+		auto Vertices = std::make_shared<const std::vector<RenderVertex>>(std::vector<RenderVertex>(3));
+		auto FineIndices = std::make_shared<const std::vector<std::uint32_t>>(
+			std::initializer_list<std::uint32_t>{0, 1, 2, 0, 2, 1});
+		auto CoarseIndices = std::make_shared<const std::vector<std::uint16_t>>(
+			std::initializer_list<std::uint16_t>{0, 1, 2});
+		auto Draws = std::make_shared<RenderTerrainDraws>();
+		for (std::size_t Index = 0; Index < Count; ++Index) {
+			const RenderMeshIdentity Fine{2 * Index + 1, 1, RenderMeshDomain::Terrain};
+			const RenderMeshIdentity Coarse{2 * Index + 2, 1, RenderMeshDomain::Terrain};
+			Publication.MeshCreates.push_back({Fine, 2, 3, Vertices, FineIndices,
+				{glm::vec3(-1), glm::vec3(1)}});
+			RenderMeshCreate Reduced{Coarse, 5, 7, Vertices, {}, {glm::vec3(-1), glm::vec3(1)}};
+			Reduced.Indices16 = CoarseIndices;
+			Publication.MeshCreates.push_back(std::move(Reduced));
+			auto Primitives = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+				std::initializer_list<RenderPrimitiveMaterialState>{{0, 6, {}}});
+			auto Variants = std::make_shared<const std::vector<RenderGeometryVariant>>(
+				std::initializer_list<RenderGeometryVariant>{{Coarse, 5, 7,
+					std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+						std::initializer_list<RenderPrimitiveMaterialState>{{0, 3, {}}}), 12, 10}});
+			Draws->push_back({MakeItem({9001, 1}), Fine, {}, true, Primitives, Variants});
+		}
+		// Draw order is canonical, but create order deliberately is not.
+		std::ranges::reverse(Publication.MeshCreates);
+		Publication.TerrainDraws = std::move(Draws);
+		return Publication;
+	}
+
+	void TestPublicationMeshLookupContracts() {
+		using namespace gargantuan;
+		RenderProjection Projection;
+		auto Initial = MakeMeshLookupCohort(2);
+		const auto First = Projection.Apply(Initial);
+		Check(First.MeshesCreated == 4 && Projection.GetTerrainDraws().size() == 2 &&
+			Projection.GetTerrainDraws().front().Primitives == Initial.TerrainDraws->front().Primitives,
+			"unsorted create lookup preserves exact bindings and shared immutable ranges");
+		const auto Reject = [&](const RenderPublication &Publication, std::string_view Expected) {
+			const auto Id = Projection.GetLastPublicationId();
+			const auto Count = Projection.GetMeshCount();
+			const auto Draws = Projection.GetTerrainDraws();
+			bool Rejected = false;
+			try { (void)Projection.Apply(Publication); }
+			catch (const std::invalid_argument &Error) { Rejected = true;
+				Check(Error.what() == Expected, "mesh lookup retains original validation rejection ordering"); }
+			Check(Rejected && Projection.GetLastPublicationId() == Id && Projection.GetMeshCount() == Count &&
+				Projection.GetTerrainDraws().size() == Draws.size() &&
+				Projection.GetTerrainDraws().front().Mesh == Draws.front().Mesh &&
+				Projection.GetTerrainDraws().front().GeometryVariants == Draws.front().GeometryVariants,
+				"malformed indexed publication is atomically rejected before projection mutation");
+		};
+		const RenderMeshIdentity Coarse{2, 1, RenderMeshDomain::Terrain};
+		auto RevisedDraws = std::make_shared<RenderTerrainDraws>(*Initial.TerrainDraws);
+		auto RevisedVariants = std::make_shared<std::vector<RenderGeometryVariant>>(*RevisedDraws->front().GeometryVariants);
+		RevisedVariants->front().VertexRevision = 8;
+		RevisedDraws->front().GeometryVariants = RevisedVariants;
+		RenderPublication Update{.Id = 2, .BaseId = 1, .Frame = MakeFrame()};
+		Update.MeshVertexUpdates.push_back({Coarse, 8, 0,
+			std::make_shared<const std::vector<RenderVertex>>(3), {glm::vec3(-2), glm::vec3(2)}});
+		Update.TerrainDraws = Initial.TerrainDraws;
+		Reject(Update, "Render publication contains an invalid terrain chunk"); // old variant revision
+		Update.TerrainDraws = RevisedDraws;
+		auto DuplicateUpdate = Update;
+		DuplicateUpdate.MeshVertexUpdates.push_back(Update.MeshVertexUpdates.front());
+		Reject(DuplicateUpdate, "Render publication mesh update is invalid");
+		auto Conflicting = Update;
+		Conflicting.MeshRemoves.push_back({Coarse});
+		Reject(Conflicting, "Render publication mesh update is invalid");
+		auto OutOfRange = MakeMeshLookupCohort(2);
+		OutOfRange.Id = 2;
+		OutOfRange.MeshCreates.front().Indices16 = std::make_shared<const std::vector<std::uint16_t>>(
+			std::initializer_list<std::uint16_t>{0, 1, 3});
+		Reject(OutOfRange, "Render publication rejects out-of-range mesh indices");
+		auto DuplicateCreate = MakeMeshLookupCohort(2);
+		DuplicateCreate.Id = 2;
+		DuplicateCreate.MeshCreates.push_back(DuplicateCreate.MeshCreates.front());
+		Reject(DuplicateCreate, "Render publication mesh creation is invalid");
+		const auto Changed = Projection.Apply(Update);
+		Check(Changed.MeshesUpdated == 1 && Projection.GetTerrainDraws().front().GeometryVariants == RevisedVariants,
+			"same-call update revision overrides retained mesh revision in exact variant validation");
+
+		RenderPublication Retained{.Id = 3, .BaseId = 2, .Frame = MakeFrame()};
+		Retained.TerrainDraws = RevisedDraws;
+		(void)Projection.Apply(Retained);
+		Check(Projection.GetLastPublicationId() == 3, "fresh empty lookup table resolves retained revisions on the next call");
+		RenderPublication Remove{.Id = 4, .BaseId = 3, .Frame = MakeFrame()};
+		Remove.MeshRemoves.push_back({Coarse});
+		Reject(Remove, "Render publication removes a bound terrain mesh");
+		auto Detached = std::make_shared<RenderTerrainDraws>(*RevisedDraws);
+		Detached->front().GeometryVariants.reset();
+		Remove.TerrainDraws = Detached;
+		const auto Removed = Projection.Apply(Remove);
+		Check(Removed.MeshesRemoved == 1 && Projection.GetMeshCount() == 3,
+			"atomic binding replacement permits exact variant removal");
+
+		auto Resync = MakeMeshLookupCohort(2);
+		Resync.Id = 5;
+		// A new full state with the SAME identities has different index counts and
+		// revisions. Lookup must use this publication, never a retained old mesh.
+		for (auto &Mesh : Resync.MeshCreates) if (Mesh.Mesh.Slot % 2 == 0) {
+			Mesh.TopologyRevision = 9; Mesh.VertexRevision = 10; Mesh.Indices16.reset();
+			Mesh.Indices = std::make_shared<const std::vector<std::uint32_t>>(
+				std::initializer_list<std::uint32_t>{0, 1, 2, 2, 1, 0});
+		}
+		auto ResyncDraws = std::make_shared<RenderTerrainDraws>(*Resync.TerrainDraws);
+		for (auto &Draw : *ResyncDraws) {
+			auto Variants = std::make_shared<std::vector<RenderGeometryVariant>>(*Draw.GeometryVariants);
+			Variants->front().TopologyRevision = 9; Variants->front().VertexRevision = 10;
+			Variants->front().Primitives = std::make_shared<const std::vector<RenderPrimitiveMaterialState>>(
+				std::initializer_list<RenderPrimitiveMaterialState>{{0, 6, {}}});
+			Draw.GeometryVariants = std::move(Variants);
+		}
+		Resync.TerrainDraws = ResyncDraws;
+		auto Missing = Resync;
+		std::erase_if(Missing.MeshCreates, [](const auto &Mesh) { return Mesh.Mesh.Slot == 4; });
+		Reject(Missing, "Render publication contains an invalid terrain chunk");
+		const auto Replaced = Projection.Apply(Resync);
+		Check(Replaced.MeshesCreated == 4 && Replaced.MeshesRemoved == 3 && Projection.GetMeshCount() == 4 &&
+			Projection.GetTerrainDraws().front().GeometryVariants == ResyncDraws->front().GeometryVariants,
+			"full resync uses exact newly created counts/revisions and replaces the old projection");
+		RenderPublication Empty{.Id = 6, .FullResync = true, .Frame = MakeFrame()};
+		(void)Projection.Apply(Empty);
+		Check(Projection.GetMeshCount() == 0 && Projection.GetTerrainDraws().empty(),
+			"empty full resync releases all indexed mesh and binding state");
+	}
+
+	void MeasurePublicationMeshLookupCohorts() {
+		using namespace gargantuan;
+		for (const std::size_t Count : {128u, 512u, 1024u}) {
+			auto Publication = MakeMeshLookupCohort(Count);
+			RenderProjection Projection;
+			std::uint64_t Validation = 0, Mutation = 0;
+			const auto Start = std::chrono::steady_clock::now();
+			for (std::uint64_t Round = 1; Round <= 4; ++Round) {
+				Publication.Id = Round;
+				const auto Changes = Projection.Apply(Publication);
+				Validation += Changes.ValidationNanoseconds; Mutation += Changes.MutationNanoseconds;
+				Check(Changes.MeshesCreated == 2 * Count && Projection.GetMeshCount() == 2 * Count &&
+					Projection.GetTerrainDraws().size() == Count,
+					"bounded large cohort admits every exact fine/variant binding");
+			}
+			const auto Elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - Start).count();
+			std::cout << "[Render:MeshLookupMeasure] Draws=" << Count << " Creates=" << 2 * Count <<
+				" Rounds=4 ValidationNs=" << Validation << " MutationNs=" << Mutation << " ElapsedNs=" << Elapsed << '\n';
+		}
+	}
+
 	void TestAnimationPaletteContracts() {
 		using namespace gargantuan;
 		const ObjectId Object{30, 1};
@@ -1072,6 +1677,14 @@ namespace {
 			SourceMesh,
 		});
 		(void)Projection.Apply(Offscreen);
+		RenderVisibilityQuery Spatial;
+		const auto CheckSpatialRig=[&](bool Unknown) {
+			Check(Projection.QueryVisibility(GetRenderClipPlanes(MakeFrame().Camera),Spatial,RenderVisibilityMode::Indexed),
+				"rig lifecycle uses the actual indexed discovery path");
+			Check(Spatial.Statistics.UnknownBounds==(Unknown?1u:0u) && Spatial.Candidates.size()==(Unknown?1u:0u),
+				"GPU palettes remain conservative unknowns and pose removal restores offscreen bind-box rejection");
+		};
+		CheckSpatialRig(true);
 		Check(
 			Projection.BuildAnimationVisibilityFeedback(VisibleAnimationObjects, 1) && VisibleAnimationObjects.empty(),
 			"animation visibility feedback excludes a posed rig wholly outside the accepted view"
@@ -1150,11 +1763,16 @@ namespace {
 			.PoseRevision = 2,
 			.Palette = {Skeleton, DeformedPalette},
 		});
+		const auto *StablePose = Projection.GetCompactTraversal().front().Pose;
+		const auto PoseRebuilds = Projection.GetCompactTraversalRebuilds();
 		(void)Projection.Apply(Deformed);
+		CheckSpatialRig(true);
 		Check(Projection.GetCompactTraversal().size() == 1 &&
 			Projection.GetCompactTraversal().front().Pose == Projection.GetAnimationPose(Object) &&
+			Projection.GetCompactTraversal().front().Pose == StablePose &&
+			Projection.GetCompactTraversalRebuilds() == PoseRebuilds &&
 			Projection.GetCompactTraversal().front().Pose->PoseRevision == 2,
-			"existing pose updates retain a live compact traversal pointer");
+			"existing pose updates retain a live compact traversal pointer without a rebuild");
 		Check(
 			Projection.BuildAnimationVisibilityFeedback(VisibleAnimationObjects, 1) &&
 				VisibleAnimationObjects == std::vector<ObjectId>{Object},
@@ -1163,9 +1781,89 @@ namespace {
 		RenderPublication RemovePose{.Id = 4, .BaseId = 3, .Frame = MakeFrame()};
 		RemovePose.AnimationPoseRemoves.push_back({Object});
 		(void)Projection.Apply(RemovePose);
+		CheckSpatialRig(false);
 		Check(Projection.GetCompactTraversal().size() == 1 &&
-			Projection.GetCompactTraversal().front().Pose == nullptr,
+			Projection.GetCompactTraversal().front().Pose == nullptr &&
+			Projection.GetCompactTraversalRebuilds() == PoseRebuilds + 1,
 			"pose removal invalidates compact traversal without retaining a dangling pointer");
+		RenderPublication RestorePose{.Id = 5, .BaseId = 4, .Frame = MakeFrame()};
+		RestorePose.AnimationPoseUpdates = Deformed.AnimationPoseUpdates;
+		(void)Projection.Apply(RestorePose);
+		CheckSpatialRig(true);
+		Check(Projection.GetCompactTraversal().front().Pose == Projection.GetAnimationPose(Object) &&
+			Projection.GetCompactTraversal().front().Pose != nullptr &&
+			Projection.GetCompactTraversalRebuilds() == PoseRebuilds + 2,
+			"new pose creation refreshes a previously null compact pose binding");
+	}
+
+	void TestAnimationVisibilityNearPlane() {
+		using namespace gargantuan;
+		const ObjectId Object{40, 1};
+		const RenderMeshIdentity SourceMesh{40, 1}, PosedMesh{41, 1};
+		RenderSkeletonIdentity Skeleton;
+		Skeleton.Bytes[0] = 1;
+		const auto Vertices = std::make_shared<const std::vector<RenderVertex>>(
+			std::initializer_list<RenderVertex>{{{-.003f, -.003f, 0}}, {{.003f, -.003f, 0}}, {{0, .003f, 0}}});
+		const auto Indices = std::make_shared<const std::vector<std::uint32_t>>(
+			std::initializer_list<std::uint32_t>{0, 1, 2});
+		auto Influences = std::make_shared<std::vector<RenderSkinInfluence>>(3);
+		for (auto &Influence : *Influences) Influence.Weights = {1, 0, 0, 0};
+		const auto Verify = [&](RenderAnimationSkinningMode Mode, float Z, float HalfDepth,
+			float PaletteZ, bool ExpectedVisible, bool Overflow, const char *Message) {
+			RenderPublication Publication{.Id = 1, .FullResync = true, .Frame = MakeFrame()};
+			auto &Camera = Publication.Frame.Camera;
+			Camera.NearPlane = .1f; Camera.FarPlane = 1000; Camera.VerticalFieldOfView = 45;
+			Camera.ProjectionMatrix = glm::perspectiveRH_ZO(glm::radians(Camera.VerticalFieldOfView), 16.0f / 9.0f,
+				Camera.NearPlane, Camera.FarPlane);
+			Camera.ViewProjectionMatrix = Camera.ProjectionMatrix * Camera.ViewMatrix;
+			const RenderBounds Bounds{{-.003f, -.003f, -HalfDepth}, {.003f, .003f, HalfDepth}};
+			Publication.MeshCreates.push_back({SourceMesh, 1, 1, Vertices, Indices, Bounds, Influences, Skeleton, 1});
+			const bool Fallback = Mode == RenderAnimationSkinningMode::CpuFallback;
+			if (Fallback) Publication.MeshCreates.push_back({PosedMesh, 1, 1, Vertices, Indices, Bounds});
+			auto Item = MakeItem(Object);
+			Item.ModelMatrix[3].z = Z; Item.InverseModelMatrix[3].z = -Z;
+			if (Overflow) {
+				Item.ModelMatrix[3].x = std::numeric_limits<float>::max();
+				Item.InverseModelMatrix[3].x = -std::numeric_limits<float>::max();
+				const auto Clip = Camera.ViewProjectionMatrix * Item.ModelMatrix * glm::vec4(0, 0, 0, 1);
+				Check(!std::isfinite(Clip.x), "finite published transforms exercise clip arithmetic overflow");
+			}
+			Publication.Creates.push_back({Item, Fallback ? PosedMesh : SourceMesh});
+			auto Palette = std::make_shared<std::vector<RenderSkinPaletteEntry>>(1);
+			Palette->front().PositionMatrix[3].z = PaletteZ;
+			Publication.AnimationPoseUpdates.push_back({
+				.Object = Object, .SourceMesh = SourceMesh, .PosedMesh = Fallback ? PosedMesh : RenderMeshIdentity{},
+				.PoseRevision = 1, .Palette = {Skeleton, Palette}, .Mode = Mode});
+			RenderProjection Projection;
+			(void)Projection.Apply(Publication);
+			std::vector<ObjectId> Visible;
+			Check(Projection.BuildAnimationVisibilityFeedback(Visible, 1) &&
+				Visible == (ExpectedVisible ? std::vector<ObjectId>{Object} : std::vector<ObjectId>{}), Message);
+			Check(!Projection.BuildAnimationVisibilityFeedback(Visible, 0) && Visible.empty(),
+				"near-plane feedback retains its bounded-capacity fallback");
+		};
+		for (const auto Mode : {RenderAnimationSkinningMode::GpuPalette, RenderAnimationSkinningMode::CpuFallback}) {
+			Verify(Mode, -.075f, .005f, 0, false, false,
+				"zero-to-one visibility excludes a rig wholly between the eye and near plane");
+			Verify(Mode, -.11f, .002f, 0, true, false,
+				"zero-to-one visibility includes a rig just beyond the near plane");
+			Verify(Mode, -.1f, .02f, 0, true, false,
+				"zero-to-one visibility conservatively includes a rig straddling the near plane");
+			Verify(Mode, .05f, .005f, 0, false, false,
+				"zero-to-one visibility excludes a rig wholly behind the eye");
+			Verify(Mode, -2000, .005f, 0, false, false,
+				"zero-to-one visibility retains the far-plane rejection");
+			Verify(Mode, -.11f, .005f, 0, true, true,
+				"non-finite clip arithmetic conservatively retains an otherwise valid published rig");
+		}
+		Verify(RenderAnimationSkinningMode::GpuPalette, -.075f, .005f, -.05f, true, false,
+			"palette deformation can move a near-culled bind pose into the view");
+		Verify(RenderAnimationSkinningMode::GpuPalette, -.11f, .002f, .05f, false, false,
+			"palette deformation can move a visible bind pose entirely before the near plane");
+		Verify(RenderAnimationSkinningMode::CpuFallback, -.075f, .005f, -.05f, false, false,
+			"CPU fallback tests the posed mesh without applying the GPU palette twice");
+		Verify(RenderAnimationSkinningMode::CpuFallback, -.11f, .002f, .05f, true, false,
+			"CPU fallback preserves visible posed bounds independently of the source palette");
 	}
 
 	void TestEnvironmentLightingFoundation() {
@@ -1405,6 +2103,80 @@ namespace {
 		(void)Projection.Apply(Remove);
 		Check(Projection.GetTextureCount() == 0 && Projection.GetUi().Batches.empty(),
 			"explicit UI teardown and texture removal commit together");
+	}
+
+	void TestRenderingEffectsPublication() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Light = std::dynamic_pointer_cast<Lighting>(Game->GetService("Lighting"));
+		RenderPublisher Publisher;
+		RenderProjection Projection;
+		const auto Camera = MakeLookAtRenderCameraInput({0, 2, 8}, {0, 0, 0}, {0, 1, 0});
+		const auto Initial = Publisher.Publish(*World, Camera, 127, 73);
+		(void)Projection.Apply(*Initial);
+		const auto &Defaults = Initial->Frame.Environment;
+		Check(!Defaults.PostProcessing.BloomEnabled && !Defaults.PostProcessing.AutoExposureEnabled &&
+			Defaults.PostProcessing.Saturation == 1 && Defaults.PostProcessing.Contrast == 1 &&
+			Defaults.PostProcessing.ColorBalance == glm::vec3(1) && !Defaults.Atmosphere.Enabled &&
+			Defaults.Atmosphere.HeightFogDensity == 0 && !Defaults.Occlusion.Enabled && !Defaults.Occlusion.ContactShadowsEnabled,
+			"all optional effects default disabled and grading defaults to identity");
+		CheckThrows<std::invalid_argument>([&] { Light->SetBloomIntensity(9); }, "bloom rejects excessive intensity");
+		CheckThrows<std::invalid_argument>([&] { Light->SetAtmosphereDensity(std::numeric_limits<float>::quiet_NaN()); },
+			"atmosphere authoring rejects NaN");
+		CheckThrows<std::invalid_argument>([&] { Light->SetAmbientOcclusionRadius(0); }, "AO rejects zero radius");
+		CheckThrows<std::invalid_argument>([&] { Light->SetAutoExposureMinimum(32); }, "automatic exposure rejects inverted minimum");
+		CheckThrows<std::invalid_argument>([&] { Light->SetAutoExposureMaximum(0.01f); }, "automatic exposure rejects inverted maximum");
+		Light->SetBloomEnabled(true); Light->SetBloomIntensity(0.4f); Light->SetBloomSpread(0.8f);
+		CheckThrows<std::invalid_argument>([&] { Light->SetColorBalance(glm::vec3(2.1f, 1, 1)); }, "color gains reject excessive components");
+		Light->SetColorSaturation(0.85f); Light->SetColorBalance(glm::vec3(1.1f, 1, 0.9f));
+		Light->SetAutoExposureEnabled(true); Light->SetAutoExposureMinimum(0.25f); Light->SetAutoExposureMaximum(8);
+		Light->SetAtmosphereEnabled(true); Light->SetAtmosphereDensity(1.5f); Light->SetHeightFogDensity(0.01f);
+		Light->SetAmbientOcclusionEnabled(true); Light->SetAmbientOcclusionRadius(3);
+		Light->SetContactShadowsEnabled(true); Light->SetContactShadowDistance(0.8f);
+		const auto Authored = Publisher.Publish(*World, Camera, 127, 73);
+		Check(Authored->EnvironmentChanged && Authored->Creates.empty() && Authored->Updates.empty() &&
+			Authored->Frame.Environment.PostProcessing.BloomIntensity == 0.4f && Authored->Frame.Environment.Atmosphere.Density == 1.5f &&
+			Authored->Frame.Environment.PostProcessing.ColorBalance == glm::vec3(1.1f, 1, 0.9f) &&
+			Authored->Frame.Environment.Occlusion.Radius == 3 && Authored->Frame.Environment.Occlusion.ContactShadowsEnabled,
+			"effect writes coalesce into one environment-only immutable publication");
+		(void)Projection.Apply(*Authored);
+		Light->SetBloomIntensity(0.6f);
+		Check(Authored->Frame.Environment.PostProcessing.BloomIntensity == 0.4f, "later mutation cannot alter published effects");
+		const auto Mutated = Publisher.Publish(*World, Camera, 127, 73);
+		(void)Projection.Apply(*Mutated);
+		const auto Static = Publisher.Publish(*World, Camera, 127, 73);
+		Check(!Static->EnvironmentChanged, "unchanged effects retain the existing projected environment");
+		(void)Projection.Apply(*Static);
+		auto Invalid = *Static; ++Invalid.Id; Invalid.BaseId = Static->Id; Invalid.EnvironmentChanged = true;
+		Invalid.Frame.Environment.PostProcessing.ExposureMinimum = 16; Invalid.Frame.Environment.PostProcessing.ExposureMaximum = 1;
+		CheckThrows<std::invalid_argument>([&] { (void)Projection.Apply(Invalid); }, "neutral publication rejects inverted exposure interval");
+		Invalid.Frame.Environment = Static->Frame.Environment;
+		Invalid.Frame.Environment.Atmosphere.HeightFogFalloff = std::numeric_limits<float>::infinity();
+		CheckThrows<std::invalid_argument>([&] { (void)Projection.Apply(Invalid); }, "neutral publication rejects nonfinite height fog");
+		Invalid.Frame.Environment = Static->Frame.Environment;
+		Invalid.Frame.Environment.Occlusion.ContactShadowDistance = 100;
+		CheckThrows<std::invalid_argument>([&] { (void)Projection.Apply(Invalid); }, "neutral publication rejects excessive contact ray length");
+		Check(Projection.GetLastPublicationId() == Static->Id && Projection.GetFrame().Environment.PostProcessing.BloomIntensity == 0.6f,
+			"invalid effects leave the previous projection and sequence intact");
+		RenderExtractor Extractor;
+		const auto Snapshot = Extractor.Extract(*World, Camera, 127, 73);
+		Check(Snapshot->Environment.PostProcessing == Static->Frame.Environment.PostProcessing &&
+			Snapshot->Environment.Atmosphere == Static->Frame.Environment.Atmosphere && Snapshot->Environment.Occlusion == Static->Frame.Environment.Occlusion,
+			"compatibility snapshot and normal publication agree on authored effects");
+		Game->MarkPersistenceSubtreeArchivable();
+		std::shared_ptr<Instance> Root = Game;
+		std::istringstream Document(InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root));
+		auto Saved = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Document);
+		auto SavedGame = std::dynamic_pointer_cast<DataModel>(Saved.Instance);
+		auto SavedLight = SavedGame ? std::dynamic_pointer_cast<Lighting>(SavedGame->GetService("Lighting")) : nullptr;
+		Check(Saved.Ok && SavedLight && SavedLight->GetBloomEnabled() && SavedLight->GetBloomIntensity() == 0.6f &&
+			SavedLight->GetAtmosphereDensity() == 1.5f && SavedLight->GetAmbientOcclusionRadius() == 3 &&
+			SavedLight->GetAutoExposureMinimum() == 0.25f && SavedLight->GetAutoExposureMaximum() == 8 &&
+			SavedLight->GetColorBalance() == glm::vec3(1.1f, 1, 0.9f),
+			"existing schema serialization round-trips authored rendering effects");
+		if (Saved.Instance) Saved.Instance->Destroy();
+		Game->Destroy();
 	}
 
 	void TestReflectionProbeContracts() {
@@ -1745,24 +2517,49 @@ namespace {
 static_assert(std::is_same_v<gargantuan::RenderPublicationPtr, std::shared_ptr<const gargantuan::RenderPublication>>);
 static_assert(!std::is_pointer_v<decltype(gargantuan::RenderObjectCreate::Item)>);
 
-int main() {
+int main(int Argc,char**Argv) {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
+		if (Argc == 2 && std::string_view(Argv[1]) == "--rendering6-effects") {
+			TestRenderingEffectsPublication(); return Failures ? 1 : 0;
+		}
+		if (Argc == 2 && std::string_view(Argv[1]) == "--terrain-edit-preparation") {
+			TestSavedTerrainVisualPreparation(); return Failures ? 1 : 0;
+		}
+		if(Argc==2&&std::string_view(Argv[1])=="--mesh-lookup"){
+			TestPublicationMeshLookupContracts();TestCompactIndexPayloads();TestAnimationPaletteContracts();TestDeformableAndGuiContracts();
+			return Failures?1:0;
+		}
+		if(Argc==2&&std::string_view(Argv[1])=="--mesh-lookup-measure"){
+			MeasurePublicationMeshLookupCohorts();return Failures?1:0;
+		}
+		if(Argc==2&&std::string_view(Argv[1])=="--terrain-budget-recovery"){
+			TestOptionalTerrainPublicationBudget();TestHierarchicalTerrainPublicationBudget();
+			return Failures?1:0;
+		}
 		TestCameraDepthConvention();
+		TestSavedTerrainVisualPreparation();
 		TestSceneEnvelopeLifecycle();
 		TestProjectionOrderingAndIdentity();
 		TestCompactTraversalOrderAndLifecycle();
+		TestCompactTraversalStableDeltas();
+		TestIndexedVisibilityLifecycle();
+		TestIndexedTranslationMaintenance();
 		TestCameraTransparencyContribution();
 		TestDeformableAndGuiContracts();
 		TestCompactIndexPayloads();
 		TestAnimationPaletteContracts();
+		TestAnimationVisibilityNearPlane();
+		TestPublicationMeshLookupContracts();
 		TestIncrementalPublisher();
 		TestIncrementalWorldMembership();
 		TestDirtyDomainsDoNotMaskFinalState();
 		TestOptionalTerrainPublicationBudget();
+		TestHierarchicalTerrainPublicationBudget();
 		TestDirtyAccumulatorBoundsAndConsumers();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();
+		TestRenderingEffectsPublication();
 		TestLocalLights();
 		TestReflectionProbeContracts();
 		TestReflectionProbePublicationBudget();

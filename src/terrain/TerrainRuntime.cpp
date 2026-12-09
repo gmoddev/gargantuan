@@ -15,13 +15,41 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <limits>
 #include <numbers>
+#include <string_view>
 
 namespace gargantuan::terrain {
+    std::array<MaterialId,64>TerrainRuntime::CaptureVisualMaterialIds()const noexcept{
+        return VisualPalette?VisualPalette->CaptureIds():std::array<MaterialId,64>{};
+    }
     namespace {
+        // Rejected service/physical-busy modes have no runtime owner. Refuse
+        // explicit requests before materializing Field state or creating native
+        // bodies/workers.
+        bool LegacyStartupControls()noexcept{
+            if(const auto*Value=std::getenv("GARGANTUAN_TERRAIN_SERVICE_POLICY");Value&&std::string_view(Value)!="Legacy")return false;
+            for(const auto*Name:{"GARGANTUAN_TERRAIN_NUMERICAL_OVERLAP","GARGANTUAN_TERRAIN_PHYSICAL_PLAN_OVERLAP",
+                "GARGANTUAN_TERRAIN_PHYSICAL_PLAN_ADMISSION","GARGANTUAN_TERRAIN_PHYSICAL_PLAN_BUILD","GARGANTUAN_TERRAIN_PHYSICAL_BASELINE_INTAKE"}){
+                if(const auto*Value=std::getenv(Name);Value&&std::string_view(Value)!="Disabled")return false;
+            }
+            return true;
+        }
+        std::size_t PreparationWorkers()noexcept{
+            const auto*Value=std::getenv("GARGANTUAN_TERRAIN_NATIVE_WORKERS");
+            return Value&&std::string_view(Value)=="4"?4u:2u;
+        }
         std::size_t RenderCharge(const std::shared_ptr<const RenderState> &State) noexcept {
             return State ? State->AdmissionBytes + State->VisualVariantBytes : 0;
+        }
+        std::expected<std::size_t,EditStatus> PresentedPhysicalCount(const TerrainRuntime&Runtime,
+            const std::shared_ptr<const RenderState>&Raw) noexcept {
+            const auto Fine=Runtime.CapturePhysicalRender();
+            // A valid empty verified mask has a nonnull empty snapshot. Do not
+            // turn failure to construct that snapshot into free draw capacity.
+            if(Raw&&!Raw->Chunks.empty()&&!Fine)return std::unexpected(EditStatus::Unavailable);
+            return Fine?Fine->Chunks.size():0;
         }
         bool ClearVisualStage(RenderStage &Stage, GridSpec Grid, Revision Publication) {
             const auto Before = Stage.Capture();
@@ -163,17 +191,20 @@ namespace gargantuan::terrain {
                                           : std::make_unique<PhysicsStage>(Physics,
               PhysicsStageLimits{.MaxCohortChunks = EditCoordinator::MaximumSourceCohortChunks})),
           Render(TerrainOwner, Palette, MaterialBlending ? TerrainMaterialRenderMode::BlendedPbr : Palette && Palette->HasTexturedBindings() ? TerrainMaterialRenderMode::PrimitivePbr : TerrainMaterialRenderMode::Tint),
-          VisualPalette(Palette), MaterialBlending(MaterialBlending), Edits(std::in_place, World, Jobs,MaterialBlending) {
+          VisualPalette(Palette), MaterialBlending(MaterialBlending),
+          Jobs(PreparationWorkers(),JobSystem::StartPolicy::OnFirstSubmission), Edits(std::in_place, World, Jobs,MaterialBlending) {
         SourceEdits.reserve(EditCoordinator::MaximumOutstanding);
         if (ExperimentalVisualDensity) Detail = std::make_unique<VisualDensityView>(Jobs, Render);
     }
 
-    TerrainRuntime::~TerrainRuntime() = default;
+    TerrainRuntime::~TerrainRuntime() {
+        Detail.reset();Edits.reset();Jobs.Shutdown(true);
+    }
 
     std::expected<std::unique_ptr<TerrainRuntime>, EditStatus>
     TerrainRuntime::Start(Field &World, ObjectId TerrainOwner, PhysicsWorld &Physics, bool AllowEdits,
         bool AllowReplicaReplacement, bool ExperimentalVisualDensity, std::shared_ptr<const TerrainMaterialPalette> Palette, bool MaterialBlending) {
-        if (!TerrainOwner.IsValid() || !Physics.IsValid() || (AllowEdits && AllowReplicaReplacement))
+        if (!LegacyStartupControls() || !TerrainOwner.IsValid() || !Physics.IsValid() || (AllowEdits && AllowReplicaReplacement))
             return std::unexpected(EditStatus::Unavailable);
         try {
             auto Candidate = std::unique_ptr<TerrainRuntime>(
@@ -212,17 +243,21 @@ namespace gargantuan::terrain {
     bool TerrainRuntime::Cancel(EditTicket Ticket) noexcept {
         return Edits && Edits->Cancel(Ticket);
     }
+    bool TerrainRuntime::HasPendingEditDependency(ChunkKey Key)const noexcept{
+        if(GetCurrentExecutionDomain()!=ExecutionDomain::Main||!IsValid(Key))return true;
+        return Edits&&Edits->HasPendingDependency(Key);
+    }
 
-    std::expected<EditTicket, EditStatus> TerrainRuntime::SubmitMaterialization(EditRequest Request) {
+    std::expected<EditTicket, EditStatus> TerrainRuntime::SubmitMaterialization(EditRequest Request, bool RequireDisjoint) {
         if (!Edits || !AllowEdits || !Physics->IsHealthy()) return std::unexpected(EditStatus::Unavailable);
-        return Edits->SubmitMaterialization(std::move(Request));
+        return Edits->SubmitMaterialization(std::move(Request), RequireDisjoint);
     }
 
     std::expected<EditTicket, EditStatus> TerrainRuntime::SubmitSourceMaterialization(ChunkKey Key,
-        std::vector<SampleWrite> Writes) {
+        std::vector<SampleWrite> Writes, bool RequireDisjoint) {
         if (!Edits || !AllowEdits || AllowReplicaReplacement || !LogicalSource || !Physics->IsHealthy())
             return std::unexpected(EditStatus::Unavailable);
-        return Edits->SubmitSourceMaterialization(Key, std::move(Writes));
+        return Edits->SubmitSourceMaterialization(Key, std::move(Writes), RequireDisjoint);
     }
 
     void TerrainRuntime::BindLogicalSource(std::shared_ptr<RegionSource> Source){
@@ -233,7 +268,7 @@ namespace gargantuan::terrain {
     }
     void TerrainRuntime::SetSourceVisualCoverage(std::vector<ChunkKey> Keys){
         AssertAuthoritativeMutation("[Terrain:Source] Set verified visual coverage");
-        if((!LogicalSource&&!Keys.empty())||Keys.size()>MaximumRenderTerrainChunks||!std::ranges::is_sorted(Keys)||
+        if((!LogicalSource&&!Keys.empty())||Keys.size()>RenderStage::MaximumPhysicalChunks||!std::ranges::is_sorted(Keys)||
             std::adjacent_find(Keys.begin(),Keys.end())!=Keys.end()||std::ranges::any_of(Keys,[](auto K){return !IsValid(K);}))
             throw std::invalid_argument("[Terrain:Source] Invalid verified visual coverage");
         if(Keys==SourceVisualCoverage)return;
@@ -402,8 +437,9 @@ namespace gargantuan::terrain {
         const auto Fine=Render.Capture();const auto FineBytes=RenderCharge(Fine);
         const auto Ceiling=GetCombinedTerrainRenderLimit(&*VisualPolicy);
         const auto Limit=std::min(Ceiling-std::min(Ceiling,FineBytes),Budget-SourceGeometryBytes);
+        const auto Count=PresentedPhysicalCount(*this,Fine);if(!Count)return Count.error();
         trace::Event("SourceHierarchyResidentLimits",0,SourceGeometryBytes,FineBytes,Budget-SourceGeometryBytes,Ceiling-std::min(Ceiling,FineBytes),Limit);
-        auto Prepared=DistantRender->StageVisualTiles(Grid,Changes,Limit,Fine?Fine->Chunks.size():0,Preparation,Transfer.SourceBytes?&Transfer:nullptr);
+        auto Prepared=DistantRender->StageVisualTiles(Grid,Changes,Limit,*Count,Preparation,Transfer.SourceBytes?&Transfer:nullptr);
         if(!Prepared)return Prepared.error();
         (*Prepared)->Install(++DistantPublication);
         if(!(*Prepared)->IsInstalled())return EditStatus::Unavailable;
@@ -422,8 +458,12 @@ namespace gargantuan::terrain {
             const auto Fine=Render.Capture();const auto FineBytes=RenderCharge(Fine);
             const auto Ceiling=GetCombinedTerrainRenderLimit(&*VisualPolicy);
             const auto Limit=std::min(Ceiling-std::min(Ceiling,FineBytes),Budget-SourceGeometryBytes);
+            const auto Count=PresentedPhysicalCount(*this,Fine);if(!Count)return std::unexpected(Count.error());
             trace::Event("SourceHierarchyDetachedReservation",0,SourceGeometryBytes,FineBytes,Budget-SourceGeometryBytes,VisualPolicy->GetTerrainPreparedGeometryBudget(),Limit);
-            return DistantRender->ReserveVisualTiles(Grid,Changes,Limit,Fine?Fine->Chunks.size():0,VisualPolicy->GetTerrainPreparedGeometryBudget());
+            const auto Old=DistantRender->Capture();
+            trace::Event("SourceHierarchyDetachedCounts",0,Fine?Fine->Chunks.size():0,*Count,
+                Old?Old->Chunks.size()+Old->VisualTiles.size():0,Changes.size(),MaximumRenderTerrainChunks);
+            return DistantRender->ReserveVisualTiles(Grid,Changes,Limit,*Count,VisualPolicy->GetTerrainPreparedGeometryBudget());
         }catch(const std::bad_alloc&){return std::unexpected(EditStatus::LimitExceeded);}
     }
     EditStatus TerrainRuntime::PublishPreparedVisualTiles(std::span<const VisualTilePublicationCandidate> Changes,
@@ -435,7 +475,8 @@ namespace gargantuan::terrain {
         const auto Fine=Render.Capture();const auto FineBytes=RenderCharge(Fine);
         const auto Ceiling=GetCombinedTerrainRenderLimit(&*VisualPolicy);
         const auto Limit=std::min(Ceiling-std::min(Ceiling,FineBytes),Budget-SourceGeometryBytes);
-        auto Prepared=DistantRender->StagePreparedVisualTiles(Grid,Changes,Limit,Fine?Fine->Chunks.size():0,
+        const auto Count=PresentedPhysicalCount(*this,Fine);if(!Count)return Count.error();
+        auto Prepared=DistantRender->StagePreparedVisualTiles(Grid,Changes,Limit,*Count,
             VisualPolicy->GetTerrainPreparedGeometryBudget(),Preparation);
         if(!Prepared)return Prepared.error();
         (*Prepared)->Install(++DistantPublication);

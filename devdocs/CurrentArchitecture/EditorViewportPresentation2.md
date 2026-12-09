@@ -1,6 +1,90 @@
 # Editor Viewport Presentation Foundation 2
 
+The [Foundation 7B continuation](RenderingFoundation7B.md) now services one queued
+owner request before pumping optional presentation and admits one outstanding
+Edit image by default, coalescing Edit extraction before native admission. Play
+keeps its three-slot semantic-delta/recovery policy. The fixed three native slots,
+completion ownership, exact captured identities and explicit capture contracts
+below remain; the original three-image routine Edit policy is historical.
+
 Status: implemented and validated on Windows on 2026-08-25.
+
+## Foundation 7 asynchronous Engine readback (2026-12-03)
+
+The Foundation 7 source candidate replaces the routine synchronous readback
+below with three fixed Engine-owned download/fence slots. Source fixtures are
+provided; native execution and performance qualification remain separate in the
+[asynchronous readback validation plan](../Validation/EditorViewportAsyncReadback.md).
+The mailbox layout/version, Studio bitmap leases and wire schema do not change.
+
+EditorHost applies every ordered semantic publication to its CPU viewport
+projection. `TrySubmitPresentation` skips both native publication/resource work
+and the optional image when all three slots are occupied, marks the native chain
+as requiring full resync, and returns normal backpressure status without waiting.
+The host requests one fresh complete publication only after a slot becomes free,
+then resumes native application from that full state. It drains all queued Play
+deltas into the CPU projection before the existing Play full-resync request clears
+that pending queue; no skipped native delta is replayed or stored in a new queue.
+An explicit capture after a gap also requests full state. Successfully submitted commands commit renderer cache state immediately;
+image delivery never controls cache commits. `TakeLatestPresentation` uses
+`SDL_QueryGPUFence`, maps only completed storage, and returns the newest completed
+sequence. Older completed images retire without extraction. An older outstanding
+sequence cannot replace an image already delivered. No render thread or
+unbounded command/publication queue is added.
+
+EditorHost retains three capture-time records: generation, Edit/Play mode, exact
+PlaySessionId, camera/publication revisions, edit-domain activation/revision and
+the immutable GUI layout/placement witness. Completion publishes those values,
+including the captured GUI layout, rather than borrowing newer owner state.
+Existing live-registry, document, camera and displayed-frame picking checks still
+apply. A changed editor-camera ray retires its pick epoch without cancelling
+pending pixels: older-camera images may display with their exact capture metadata,
+but receive no retired-epoch 3D pick receipt, including when a revision was reused
+for a different ray. GUI/project/size/session/transport retirement still cancels
+old images. The source-backed Studio compatibility evidence is recorded in the
+validation plan; no client change is included.
+The owner polls outstanding work at an interruptible one-millisecond deadline,
+independently of the next submission deadline, and continues servicing requests
+and nominal Play steps. This is a polling bound, not a display-latency guarantee.
+
+Cancellation marks slots ineligible but retains their fence and download buffer
+until actual GPU completion. Resize allocates replacement targets without a GPU
+idle wait, then releases old targets through SDL's deferred-safe release API.
+It keeps the same three slots across successive sizes; occupied old-size slots
+apply backpressure to new-size images until completion. No ring is allocated per
+generation. At most three async transfer buffers plus one separate, lazy explicit
+capture buffer are owned, each bounded by accepted viewport dimensions. The
+reused CPU BGRA buffer and unchanged two-slot shared mailbox are separate memory.
+SDL may internally retain submitted target references until completion; staging
+counters are owned transfer bytes, not complete device-memory/VRAM accounting.
+The ring bounds optional image batches, not arbitrary external calls to native
+`ApplyPublication` or all SDL-deferred resource backing. Native mesh and texture
+application can submit separate upload command buffers; normal host backpressure
+therefore suppresses those calls while the ring is full. Existing bounded
+publication batches, asset/cache budgets and SDL retirement remain separate
+resource bounds, not a new aggregate GPU-memory certification.
+
+Explicit `CaptureBgra`/`CaptureViewport` still waits for its own capture using the
+separate slot; that ordered submission can also complete preceding optional work.
+`CaptureRadiance` remains an explicit synchronous diagnostic, but reuses the
+production recorder without downloading/extracting a discarded SDR image. Its
+ordered HDR/depth copy has one explicit fence wait. Final renderer
+destruction/recovery still waits for device idle before releasing all slots and
+device resources. These exceptional/explicit lifecycle boundaries are distinct
+from the normal presentation path; device-loss recovery is not newly certified.
+
+`GetReadbackMetrics()` returns C++ scalar diagnostics: submissions, completions,
+busy skips, dropped/cancelled images, pending/peak slots, owned/peak transfer bytes,
+fence polls, explicit wait count/time, observed submission-to-extraction latency,
+frame age at extraction, current age of the last extracted image, oldest pending
+age and submitted SDR color-download bytes. The observed latency includes
+owner polling/scheduling; it is not a GPU timestamp. Frame age starts at native
+recording, not at a camera command or Studio display. Counts reset on renderer
+recreation. The existing default-off `GARGANTUAN_RENDER_AUDIT_DIAGNOSTICS=1` query
+also writes a bounded `[Renderer:Readback]` row to stderr, with no Draw-time logging
+or response-schema changes. Existing wire `GpuReadbackUs` is zero for asynchronous images because
+no GPU fence wait is performed; explicit capture retains its host fence-wait
+duration. Studio consume/display metrics remain Studio-owned.
 
 Historical Studio presentation receipt: the Avalonia observations and
 recommendations below apply to the pinned pre-LUI Studio implementation at that
@@ -210,8 +294,8 @@ renderer creation belongs only to explicit capture or active presentation. The
 mailbox/state-machine test uses a deterministic injected CPU frame source, while
 the separate GPU viewport tests continue to own real renderer/readback coverage.
 
-Remaining work is not a return to capture polling: remove synchronous GPU fence
-readback with supported asynchronous transfer primitives, obtain display-paced
-callbacks from Avalonia rather than treating Adaptive as 144 Hz, add renderer
-device-loss fault injection at the platform boundary, and reevaluate official
-GPU sharing only when both SDL export and Avalonia import are supported.
+The historical receipt's deferred nonblocking transfer work is addressed by the
+Foundation 7 source candidate above; execution evidence is tracked separately.
+Display-paced callbacks remain a Studio-owned LUI concern. Platform device-loss
+fault injection and GPU sharing remain separate work, conditional on supported
+SDL export and client import capabilities.

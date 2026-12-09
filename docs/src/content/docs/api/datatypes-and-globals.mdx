@@ -49,6 +49,31 @@ description: Native Luau constructors, returned value types, task, require, and 
 
 `task.synchronize` and `task.desynchronize` are unimplemented. Native type errors, invalid values, permission denials, and resource limits are Luau errors. Use `pcall` when an error is expected.
 
+`Compute.CreatePool(Modules, Entry, Options)` snapshots an explicit map of
+accessible `ModuleScript` instances into isolated numerical VMs. `Entry` names
+one map entry. Source strings, bytecode strings and arbitrary host imports are
+not accepted. The entry module returns a function taking and returning one
+`buffer`; its relative imports resolve only within the immutable snapshot.
+Workers cannot access `game`, Instances, services, filesystem, network, input,
+tasks or the authoritative VM. Main retains authority to validate and admit any
+result. This facility does not make `task.desynchronize` available.
+
+Options are `Workers` (1–2, default1), `MemoryBytes` (4–64MiB per VM, default64MiB)
+and `DeadlineMilliseconds` (1–2000, default250, including queue time). The process
+admits at most4 VM slots/256MiB reserved heap; each runtime retains at most8
+queued/running/unconsumed jobs. Each input and output is at most1MiB. Admission
+returns a handle or `nil, Status`; capacity refusal is bounded backpressure.
+`Pool:Submit(Buffer)` copies its input, `Job:Poll()` returns a read-only status
+record, and a terminal result is consumed once. Successful records include
+`Buffer`, `ProgramIdentity`, `QueueSeconds`, `ExecutionSeconds` and `PeakVmBytes`.
+`Job:Cancel()` requests cancellation; `Pool:Close()` retires its jobs. Neither
+operation grants early reuse of resources still held by actual worker execution.
+Deadlines are checked at VM safepoints, not hard realtime preemption of native
+library calls. The [native Compute reference](../reference/datatypes/compute.md)
+records the public binding source; the repository's
+`docs/adr/IsolatedBufferCompute.md` defines its security, lifetime and accounting
+contract.
+
 Ordinary gameplay gets a default 250 ms wall-clock budget each time the
 Engine enters Luau. Nested calls inherit the remaining time. A long loop can
 raise a catchable `[Runtime:ExecutionBudget]` error at a VM safepoint. Split

@@ -5,10 +5,19 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
+#include "gargantuan/runtime/ObjectId.hpp"
 
 namespace gargantuan {
+	struct Engine;
+	class WorldRoot;
+	class Workspace;
+	class ScriptEngine;
+	class ProcessService;
 	inline std::chrono::steady_clock::time_point NextPresentationDeadline(std::chrono::steady_clock::time_point Deadline,
 		std::chrono::steady_clock::time_point Now, std::uint32_t FrameRateLimit) {
 		if (!FrameRateLimit) return Now;
@@ -34,6 +43,7 @@ namespace gargantuan {
 		bool Windowed = false, Borderless = false, Exclusive = false;
 		bool VSync = false, Immediate = false, Mailbox = false;
 		bool ShadowQuality = false, RenderDistance = false, RenderQuality = false, Antialiasing = false, Fog = false;
+		bool RenderingEffects = false;
 		std::vector<PlayerDisplayInfo> Displays;
 	};
 	// Native host interface. No platform handle, monitor serial, filesystem path,
@@ -52,11 +62,34 @@ namespace gargantuan {
 		std::string RenderQuality = "High", ShadowQuality = "Authored";
 		std::string Antialiasing = "Off";
 		std::string Fog = "Authored";
+		std::string BloomQuality = "Authored", AmbientOcclusionQuality = "Authored", AtmosphereQuality = "Authored";
+		std::string ContactShadowQuality = "Authored", ReflectionQuality = "Authored", AutoExposure = "Authored";
+		std::string SurfaceVariation = "Off", FoliageFiltering = "Authored";
 		double RenderDistance = 0; // zero preserves the authored camera far plane
 		bool operator==(const PlayerGraphicsSettings &) const = default;
 	};
+	[[nodiscard]] inline bool IsValidRenderQuality(const std::string &Value) {
+		return Value == "Off" || Value == "Low" || Value == "Medium" || Value == "High" || Value == "Ultra" || Value == "Custom";
+	}
+	[[nodiscard]] inline bool IsValidEffectQuality(const std::string &Value) {
+		return Value == "Authored" || (Value != "Custom" && IsValidRenderQuality(Value));
+	}
+	[[nodiscard]] inline bool IsValidPlayerEffects(const PlayerGraphicsSettings &Value) {
+		return IsValidEffectQuality(Value.BloomQuality) && IsValidEffectQuality(Value.AmbientOcclusionQuality) &&
+			IsValidEffectQuality(Value.AtmosphereQuality) && IsValidEffectQuality(Value.ContactShadowQuality) &&
+			(Value.ReflectionQuality == "Authored" || Value.ReflectionQuality == "Off") &&
+			(Value.AutoExposure == "Authored" || Value.AutoExposure == "Off") &&
+			(Value.SurfaceVariation == "Off" || Value.SurfaceVariation == "High") &&
+			(Value.FoliageFiltering == "Authored" || Value.FoliageFiltering == "Off");
+	}
+	[[nodiscard]] inline bool IsValidPlayerAntialiasing(const std::string &Value) {
+		return Value == "Off" || Value == "FXAA" || Value == "TAA";
+	}
+	[[nodiscard]] inline bool IsValidPlayerShadowQuality(const std::string &Value) {
+		return Value == "Authored" || Value == "Off" || Value == "Low" || Value == "Medium" || Value == "High";
+	}
 	[[nodiscard]] inline std::string GetEffectivePlayerShadowQuality(const PlayerGraphicsSettings &Settings) {
-		if (Settings.ShadowQuality == "Off") return "Off";
+		if (Settings.RenderQuality == "Off" || Settings.ShadowQuality == "Off") return "Off";
 		if (Settings.RenderQuality == "Low") return "Low";
 		if (Settings.RenderQuality == "Medium" && (Settings.ShadowQuality == "Authored" || Settings.ShadowQuality == "High")) return "Medium";
 		return Settings.ShadowQuality;
@@ -77,6 +110,22 @@ namespace gargantuan {
 		PlayerVisualDistanceMode VisualDistanceMode{PlayerVisualDistanceMode::Unavailable};
 		double EffectiveRenderDistance{},RenderDistanceMaximum{};
 		std::uint64_t VisualTargets{},VisualReadyTargets{},VisualLeaves{},VisualJobs{},VisualBytes{},VisualFailures{};
+	};
+	// A completed view's cheap ceiling and weak native scope witnesses, never a
+	// cached readiness result. Only an explicit observation assembles full facts.
+	class PlayerVisualDistanceObservation final {
+	  public:
+		[[nodiscard]] PlayerVisualDistanceState GetDistanceState() const { return Distance; }
+		[[nodiscard]] PlayerVisualDistanceState Observe() const;
+	  private:
+		friend struct Engine;
+		PlayerVisualDistanceState Distance;
+		std::weak_ptr<WorldRoot> World, DefaultWorld;
+		std::weak_ptr<Workspace> View;
+		std::weak_ptr<ScriptEngine> Runtime;
+		std::weak_ptr<ProcessService> Process;
+		ObjectId WorldId;
+		std::uint64_t Activation{}, PolicyRevision{};
 	};
 	[[nodiscard]] inline bool IsValidPlayerVisualDistance(double Value) {
 		return std::isfinite(Value) && (Value==0 || (Value>=16 && Value<=100000));
@@ -111,7 +160,17 @@ namespace gargantuan {
 			static_cast<PlayerVisualDistanceState &>(Result)=VisualDistance;
 			return Result;
 		}
-		void SetVisualDistanceState(PlayerVisualDistanceState Value) { VisualDistance=Value; }
+		// Used only by explicit native/public settings responses. Ordinary host
+		// audio, pacing and preference reads must remain independent of GetInfo.
+		[[nodiscard]] PlayerSettings GetObservedSettings() const {
+			auto Result=GetSettings();
+			if (VisualObservation) static_cast<PlayerVisualDistanceState &>(Result)=VisualObservation->Observe();
+			return Result;
+		}
+		void SetVisualDistanceObservation(PlayerVisualDistanceObservation Value) {
+			VisualDistance=Value.GetDistanceState(); VisualObservation=std::move(Value);
+		}
+		void SetVisualDistanceState(PlayerVisualDistanceState Value) { VisualObservation.reset(); VisualDistance=Value; }
 		[[nodiscard]] std::string Apply(const PlayerSettings &Value) {
 			if (Value.FrameRateLimit != 0 && (Value.FrameRateLimit < 15 || Value.FrameRateLimit > 1000)) return "InvalidFrameRateLimit";
 			for (const auto Gain : {Value.MasterVolume, Value.MenuMusicVolume, Value.GameplayMusicVolume, Value.EffectsVolume})
@@ -119,13 +178,19 @@ namespace gargantuan {
 			if (Value.Width < 320 || Value.Width > 16384 || Value.Height < 200 || Value.Height > 16384) return "InvalidResolution";
 			if (Value.WindowMode != "Windowed" && Value.WindowMode != "Borderless" && Value.WindowMode != "Exclusive") return "InvalidWindowMode";
 			if (Value.PresentationMode != "VSync" && Value.PresentationMode != "Immediate" && Value.PresentationMode != "Mailbox") return "InvalidPresentationMode";
-			if (Value.RenderQuality != "Low" && Value.RenderQuality != "Medium" && Value.RenderQuality != "High") return "InvalidRenderQuality";
-			if (Value.Antialiasing != "Off" && Value.Antialiasing != "FXAA") return "InvalidAntialiasing";
+			if (!IsValidRenderQuality(Value.RenderQuality)) return "InvalidRenderQuality";
+			if (!IsValidPlayerEffects(Value)) return "InvalidEffectQuality";
+			if (!IsValidPlayerAntialiasing(Value.Antialiasing)) return "InvalidAntialiasing";
 			if (Value.Fog != "Authored" && Value.Fog != "Light" && Value.Fog != "Off") return "InvalidFog";
-			if (Value.ShadowQuality != "Authored" && Value.ShadowQuality != "Off" && Value.ShadowQuality != "Low" && Value.ShadowQuality != "Medium" && Value.ShadowQuality != "High") return "InvalidShadowQuality";
+			if (!IsValidPlayerShadowQuality(Value.ShadowQuality)) return "InvalidShadowQuality";
 			if (!IsValidPlayerVisualDistance(Value.RenderDistance)) return "InvalidRenderDistance";
 			if (!Provider) return "Unavailable";
 			const auto Capabilities = Provider->GetPlayerSettingsCapabilities();
+			if (!Capabilities.RenderingEffects && (Value.BloomQuality != Settings.BloomQuality ||
+				Value.AmbientOcclusionQuality != Settings.AmbientOcclusionQuality || Value.AtmosphereQuality != Settings.AtmosphereQuality ||
+				Value.ContactShadowQuality != Settings.ContactShadowQuality || Value.ReflectionQuality != Settings.ReflectionQuality ||
+				Value.AutoExposure != Settings.AutoExposure || Value.SurfaceVariation != Settings.SurfaceVariation ||
+				Value.FoliageFiltering != Settings.FoliageFiltering)) return "UnsupportedSetting";
 			if ((!Capabilities.Antialiasing && Value.Antialiasing != "Off") ||
 				(!Capabilities.RenderQuality && Value.RenderQuality != Settings.RenderQuality) ||
 				(!Capabilities.ShadowQuality && Value.ShadowQuality != Settings.ShadowQuality) ||
@@ -143,6 +208,7 @@ namespace gargantuan {
 		PlayerDisplayProvider *Provider;
 		PlayerSettings Settings;
 		PlayerVisualDistanceState VisualDistance;
+		std::optional<PlayerVisualDistanceObservation> VisualObservation;
 	};
 
 	// Simulation cadence is independent from presentation requests. The host

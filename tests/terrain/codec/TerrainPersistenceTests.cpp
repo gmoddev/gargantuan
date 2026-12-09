@@ -229,8 +229,16 @@ namespace {
         const auto ManifestPath = GetTerrainArtifactPath({TerrainArtifactPurpose::Manifest, First.ManifestDigest});
         Verify(ManifestPath && ManifestPath->starts_with(".gargantuan/terrain/manifests/") &&
             ManifestPath->ends_with(First.ManifestDigest.ToString() + ".gtmf"), "fixed content-addressed manifest path");
-        Verify(!GetTerrainArtifactPath({static_cast<TerrainArtifactPurpose>(2), First.ManifestDigest}) &&
-            !GetTerrainArtifactPath({TerrainArtifactPurpose::Chunk, {}}), "invalid artifact path denied");
+        Verify(GetTerrainArtifactPath({TerrainArtifactPurpose::ExteriorManifest,First.ManifestDigest})==
+                ".gargantuan/terrain/exterior/"+First.ManifestDigest.ToString()+".ghm" &&
+            GetTerrainArtifactPath({TerrainArtifactPurpose::ExteriorPatch,First.ManifestDigest})==
+                ".gargantuan/terrain/exterior/"+First.ManifestDigest.ToString()+".ghp",
+            "fixed content-addressed exterior manifest and patch paths");
+        Verify(!GetTerrainArtifactPath({static_cast<TerrainArtifactPurpose>(255),First.ManifestDigest}),
+            "unknown artifact purpose denied");
+        for (const auto Purpose:{TerrainArtifactPurpose::Chunk,TerrainArtifactPurpose::Manifest,
+                TerrainArtifactPurpose::ExteriorManifest,TerrainArtifactPurpose::ExteriorPatch})
+            Verify(!GetTerrainArtifactPath({Purpose,{}}),"empty artifact digest denied for every supported purpose");
 
         auto Idle = Take(CaptureTerrain(Frozen, Project, Dataset, &First.Index), "capture unchanged durable closure");
         Verify(Idle.ManifestDigest == First.ManifestDigest && Idle.Artifacts.size() == 1 &&

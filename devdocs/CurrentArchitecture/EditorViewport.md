@@ -7,6 +7,58 @@
 
 ## Implemented now
 
+Edit terrain previews resolve the existing Workspace `TerrainMaterialBindings`
+only after the candidate project's AssetService has hydrated. The detached
+preview retains that immutable palette: positive `TextureScale` selects the
+existing scalar-field primitive PBR ranges, while zero-scale bindings remain
+project tint. Missing or invalid bindings log the existing terrain-material
+fallback diagnostic and keep the compatible built-in tint preview. No new
+terrain material model, blend policy, GPU path or serialization is introduced.
+
+OpenProject preserves its early tint/capacity preflight before changing schema
+or replacing the current document. A nonnull hydrated palette replaces that
+candidate after retiring its tint mesh payload, using the same render and reopen
+limits. OpenGasPlace prepares its palette-aware candidate before replacing the
+old world. Edit brush and domain runtime initialization carry the same project
+palette so subsequent edits retain the mapped appearance. Palette resolution is
+a startup snapshot; this does not add live binding or asset-reimport refresh.
+Default/empty palettes preserve the original preview path and payload.
+
+The saved ordinary bool `TerrainMaterialBlending` additionally opts a WorldRoot
+into its existing continuous material path at initialization. Preview preparation
+then captures halo material samples as well as selecting BlendedPbr. An existing
+runtime visual policy overrides the attribute through its Enabled and
+MaterialBlending flags; absent/false/non-bool attributes preserve default behavior.
+Full and incremental Edit publications also request the existing bounded visual
+preparation when that strict saved bool is true and no explicit policy exists.
+This lets queued blend palettes become ready without creating TerrainRuntime or
+installing a policy. It adds no visual distance limit; an explicit policy keeps
+precedence for preparation and distance. Existing upload/resource/mip limits apply.
+Runtime admission seeds the normal blending policy only when no explicit policy
+exists and admission succeeds, so subsequent local visual-distance changes keep
+the material mode. This is not a live attribute refresh or a way to bypass the
+existing post-admission ConfigureVisuals restriction. See
+[Terrain texture projection](TerrainTextureProjection.md#initialization-only-continuous-material-opt-in)
+for precedence, per-owner scope and qualification limits.
+
+Optional `ViewportGraphicsQualityV1` capture selects the seven player effect
+qualities plus AA and shadow quality through `ConfigureViewport.GraphicsQuality`.
+The exact bounded object, null-clear/omission semantics, errors and effective
+state reporting are specified in
+[EditorHost protocol](EditorHostProtocol.md#optional-viewport-graphics-capture-quality-v1).
+The original capture default remains AA Off and authored shadows; legacy
+EffectsQualityV1 never acquires shadow/AA overrides. Native
+`SetGraphicsQuality(optional<PlayerGraphicsSettings>)` rejects nondefault fog or
+render distance and unsupported FXAA. A changed policy invalidates shadow caches
+and requires a full source publication; EditorHost requests it through the
+existing viewport generation transition. Native callers must likewise supply
+full state after changing or clearing the policy. The overlay touches a copied
+frame, preserving the caller's camera, authored environment and resource stream.
+The native API and protocol consume the same player-quality predicates and
+actual SDL pass flags. CaptureGraphics reports effective policy, not completion
+of an isolated GPU pass. Source denial/default and GPU pixel/pass tests cover
+the new controls; adding tests alone is not native execution evidence.
+
 Explicit `CaptureViewport` also updates the existing presentation-state
 `RenderSubmissionUs`, `GpuReadbackUs` and `CpuExtractionUs` fields. Previously
 these were only updated by continuous presentation and remained zero during

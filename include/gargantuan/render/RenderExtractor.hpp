@@ -30,6 +30,7 @@ namespace gargantuan {
 	class AttachmentMesh;
 	class AnimationRuntime;
 	class AssetService;
+	struct AssetGeometryPreparationSnapshot;
 	class DataModel;
 	class SemanticSpatialResolver;
 	class Camera;
@@ -102,6 +103,12 @@ namespace gargantuan {
 			std::uint32_t ViewportHeight
 		);
 		void RequestFullResync() { FullResyncRequested = true; }
+		void SetMeshLodEnabled(bool Enabled) {
+			if (MeshLodEnabled!=Enabled) {MeshLodEnabled=Enabled;FullResyncRequested=true;}
+		}
+		// Cumulative descriptor omissions during queue/publication admission,
+		// including attempted publications; not GPU failure or canonical loss.
+		[[nodiscard]] std::uint64_t GetPreparedTextureFallbacks() const { return PreparedTextureFallbacks; }
 		[[nodiscard]] RenderPublicationPtr PublishPresentation(std::uint32_t Width, std::uint32_t Height);
 		void SetUiFrame(RenderUiFrame UiFrame, ObjectId Source = {}, std::uint64_t SourceGeneration = 0);
 		void SetUiFrame(
@@ -113,8 +120,10 @@ namespace gargantuan {
 			return UiSource == Source && UiSourceGeneration == SourceGeneration;
 		}
 		void SetViewportScenes(std::shared_ptr<const RenderViewportScenes> Scenes);
-		void SetTerrainRenderState(std::shared_ptr<const terrain::RenderState> State) {
+		void SetTerrainRenderState(std::shared_ptr<const terrain::RenderState> State,
+			std::optional<std::shared_ptr<const terrain::RenderState>> Physical = std::nullopt) {
 			CurrentTerrain = std::move(State);
+			CurrentPhysicalTerrain = std::move(Physical);
 		}
 		void SetUiTextureChanges(
 			std::vector<RenderTextureCreate> Creates,
@@ -140,8 +149,13 @@ namespace gargantuan {
 		static constexpr std::size_t MaximumVisualAncestry = 64;
 		static constexpr std::size_t MaximumVisualAssetDependencies = 258;
 		std::shared_ptr<const terrain::RenderState> CurrentTerrain;
+		// Unknown preserves legacy variant derivation; engaged null is verified empty.
+		std::optional<std::shared_ptr<const terrain::RenderState>> CurrentPhysicalTerrain;
 		std::shared_ptr<const terrain::RenderState> PublishedTerrain;
 		std::weak_ptr<const terrain::RenderState> SuppressedTerrainVariants;
+		std::weak_ptr<const terrain::RenderState> SuppressedTerrainBaseline;
+		std::optional<std::weak_ptr<const terrain::RenderState>> SuppressedPhysicalTerrain;
+		std::size_t SuppressedTerrainBaseBytes{}, SuppressedTerrainLimit{};
 		struct VisualDependency {
 			std::vector<ObjectId> Sources;
 			std::vector<std::string> Assets;
@@ -197,7 +211,12 @@ namespace gargantuan {
 			bool Selected{};
 			bool Prepared{};
 			std::vector<std::array<std::int32_t,6>> Clips;
-			std::vector<RenderObjectCreate> Instances;
+			// Immutable after preparation. Unchanged tile maps share their owned
+			// instance records instead of copying the complete closure on progress.
+			std::shared_ptr<const RenderTerrainDraws> Instances;
+			[[nodiscard]] std::span<const RenderObjectCreate> GetInstances()const {
+				return Instances?std::span<const RenderObjectCreate>(*Instances):std::span<const RenderObjectCreate>{};
+			}
 			std::set<RenderMeshIdentity> DescriptorMeshes;
 			std::set<LogicalDescriptorKey> EmptyDescriptorProofs;
 			std::size_t Bytes{};
@@ -251,7 +270,11 @@ namespace gargantuan {
 			std::uint32_t Height = 0;
 			RenderTextureFormat Format = RenderTextureFormat::Rgba8Unorm;
 			std::shared_ptr<const std::vector<std::uint8_t>> Pixels;
+			std::shared_ptr<const RenderPreparedTextureViews> PreparedViews;
 		};
+		void FitPendingPreparedTextures();
+		void FitPreparedTexturePublication(RenderPublication &Publication, std::size_t Limit);
+		std::uint64_t PreparedTextureFallbacks = 0;
 		struct PublishedAssetMesh {
 			std::uint64_t TopologyRevision = 0;
 			std::uint64_t VertexRevision = 0;
@@ -288,6 +311,14 @@ namespace gargantuan {
 		std::unordered_map<ObjectId, PublishedDeformable> PublishedDeformables;
 		std::unordered_map<RenderTextureIdentity, PublishedTexture, RenderTextureIdentityHash> PublishedTextures;
 		std::unordered_map<RenderMeshIdentity, PublishedAssetMesh, RenderMeshIdentityHash> PublishedAssetMeshes;
+		bool MeshLodEnabled=false,MeshLodDenied=false;
+		std::weak_ptr<AssetService> MeshLodOwner;
+		std::uint64_t MeshLodObservedRevision=0;
+		std::shared_ptr<const AssetGeometryPreparationSnapshot> PublishedMeshLods;
+		std::unordered_map<ObjectId,std::shared_ptr<const std::vector<RenderGeometryVariant>>> PublishedMeshLodBindings;
+		std::unordered_set<ObjectId> SuppressedMeshLodObjects;
+		std::unordered_set<ObjectId> NonOpaqueMeshLodObjects;
+		std::size_t MeshLodDeniedUiBytes=0,CurrentUiGeometryBytes=0;
 		std::unordered_map<ObjectId, RenderAnimationPoseState> AnimationPoses;
 		std::unordered_map<ObjectId, RenderAnimationPoseState> CommittedAnimationPoses;
 		std::vector<ObjectId> PendingAnimationObjects;

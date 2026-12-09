@@ -31,14 +31,14 @@ namespace gargantuan {
         std::size_t GlobalVmSlots{},GlobalHeapReservation{},GlobalSnapshotReservation{};
     };
     struct ComputeResult {
+        // Declared first so destruction releases the reservation after payloads.
+        // Also retained through a consumer copy after Consume or worker drain.
+        std::shared_ptr<void> Retention;
         ComputeStatus Status{ComputeStatus::Pending};
         std::shared_ptr<const std::vector<std::uint8_t>> Buffer;
         std::string ProgramIdentity, Diagnostic;
         double QueueSeconds{}, ExecutionSeconds{};
         std::size_t PeakVmBytes{};
-        // Keeps the native input/result reservation until a consumer's copy and
-        // the actual worker have drained, even if Consume runs in the meantime.
-        std::shared_ptr<void> Retention;
     };
     class ComputeJob final {
     public:
@@ -65,6 +65,11 @@ namespace gargantuan {
     };
     class ComputeRuntime final {
     public:
+        // Per-pool/executor ceiling. The independent process ledger still owns
+        // At most eight VM slots and 512 MiB across all runtime owners. The
+        // default pool remains one worker; each VM still has a 64 MiB ceiling.
+        static constexpr std::size_t MaximumWorkers=8;
+        static constexpr std::size_t MaximumProcessHeapBytes=512u*1024u*1024u;
         static constexpr std::size_t MaximumModules=64,MaximumSnapshotBytes=4u*1024u*1024u;
         static constexpr std::size_t MaximumBufferBytes=1024u*1024u,MaximumJobs=8;
         using Capture = std::function<std::expected<ComputeProgram,ComputeStatus>()>;

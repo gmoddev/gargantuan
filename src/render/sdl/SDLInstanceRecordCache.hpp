@@ -54,7 +54,7 @@ namespace gargantuan {
 	// neither a slot nor a logical ID grants picking or gameplay authority.
 	class SDLInstanceRecordCache final {
 	  public:
-		static constexpr std::size_t MaximumRecords = 65'536;
+		static constexpr std::size_t MaximumRecords = 131'072;
 		static constexpr std::size_t MaximumSparseRanges = 256;
 
 		explicit SDLInstanceRecordCache(float OutputModeValue) : OutputMode(OutputModeValue) {}

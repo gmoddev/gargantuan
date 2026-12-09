@@ -1,5 +1,6 @@
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/Cloth.hpp"
+#include "gargantuan/classes/Attachment.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Folder.hpp"
 #include "gargantuan/classes/Part.hpp"
@@ -9,6 +10,7 @@
 #include "gargantuan/editor/PlaySession.hpp"
 #include "gargantuan/physics/SoftBodyBackend.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/runtime/Snapshot.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -188,6 +190,218 @@ namespace {
 		return Definition;
 	}
 
+	void TestNativeWindResponse() {
+		using namespace gargantuan;
+		const auto Simulate = [](glm::vec3 Wind, float Drag, glm::vec3 Velocity = {}, float Size = 2.0f,
+			SoftBodyExecutionMode Mode = SoftBodyExecutionMode::SynchronousReference) {
+			SoftBodyWorld World;
+			auto Definition = ClothDefinition(4, 4);
+			Definition.Position = {};
+			Definition.Size = {Size, Size, 0.1f};
+			Definition.Attachments.clear();
+			Definition.Material.Damping = 0.0f;
+			Definition.Material.AirDrag = Drag;
+			const auto Body = World.CreateBody(Definition);
+			(void)World.ApplyImpulse(Body, Velocity * (16.0f * Definition.Material.ParticleMass));
+			for (int Step = 0; Step < 30; ++Step)
+				(void)World.Step({.Gravity = {}, .ExecutionMode = Mode, .WindVelocity = Wind});
+			return *World.GetBodyState(Body)->Positions;
+		};
+		const auto MeanZ = [](const auto &Positions) {
+			float Sum = 0.0f;
+			for (const auto &Position : Positions) Sum += Position.z;
+			return Sum / static_cast<float>(Positions.size());
+		};
+		const auto Disabled = Simulate({0, 0, 10}, 0);
+		const auto Normal = Simulate({0, 0, 10}, 0.5f);
+		const auto EdgeOn = Simulate({10, 0, 0}, 0.5f);
+		const auto Larger = Simulate({0, 0, 10}, 0.5f, {}, 4.0f);
+		Check(MeanZ(Normal) > 0.1f && MeanZ(Disabled) == 0.0f && EdgeOn == Disabled,
+			"native wind acts on surface normal while zero response and edge-on airflow preserve the existing result");
+		Check(MeanZ(Larger) > MeanZ(Normal), "larger projected area produces stronger air response at equal total mass");
+		const auto CoMoving = Simulate({0, 0, 10}, 0.5f, {0, 0, 10});
+		const auto NoDragMoving = Simulate({}, 0, {0, 0, 10});
+		const auto StillAirMoving = Simulate({}, 0.5f, {0, 0, 10});
+		Check(Near(MeanZ(CoMoving), MeanZ(NoDragMoving), 0.0001f) &&
+			MeanZ(StillAirMoving) < MeanZ(NoDragMoving),
+			"air response uses fluid-relative surface velocity and damps motion through still air");
+		Check(Simulate({0, 0, 10}, 0.5f, {}, 2.0f, SoftBodyExecutionMode::Jobified) == Normal,
+			"wind snapshots produce identical jobified and synchronous results on this build");
+
+		SoftBodyWorld World;
+		auto Definition = ClothDefinition(4, 4);
+		Definition.Material.AirDrag = 0.5f;
+		const auto Body = World.CreateBody(Definition);
+		(void)World.Step({.Gravity = {}, .WindVelocity = {0, 0, 10}});
+		const auto Before = World.GetBodyState(Body);
+		Definition.Material.AirDrag = 2.0f;
+		Check(World.UpdateBody(Body, Definition).Succeeded() &&
+			*World.GetBodyState(Body)->Positions == *Before->Positions &&
+			World.GetBodyState(Body)->TopologyRevision == Before->TopologyRevision,
+			"changing only air response preserves accumulated deformation and topology");
+		const auto Revision = World.GetBodyState(Body)->VertexRevision;
+		Definition.Material.AirDrag = std::numeric_limits<float>::infinity();
+		Check(World.UpdateBody(Body, Definition).Status == PhysicsOperationStatus::InvalidDescription &&
+			World.GetBodyState(Body)->VertexRevision == Revision,
+			"nonfinite air material mutation rejects atomically");
+		const auto InvalidWind = World.Step({.WindVelocity = {1001, 0, 0}});
+		Check(InvalidWind.States.empty() && World.GetBodyState(Body)->VertexRevision == Revision,
+			"out-of-bound wind rejects before body admission or pending input consumption");
+		Check(World.Step({.WindVelocity = {std::numeric_limits<float>::quiet_NaN(), 0, 0}}).States.empty(),
+			"nonfinite native wind is rejected");
+		for (int Step = 0; Step < 4; ++Step)
+			(void)World.Step({.DeltaTime = 0.25f, .Gravity = {}, .WindVelocity = {0, 0, 1000}});
+		for (const auto &Position : *World.GetBodyState(Body)->Positions)
+			Check(std::isfinite(Position.x) && std::isfinite(Position.y) && std::isfinite(Position.z),
+				"bounded extreme wind and long native timestep retain finite solved vertices");
+
+		HeldSoftBodyStep Held;
+		SoftBodyWorld Reference;
+		auto MovingDefinition = ClothDefinition(8, 8);
+		const auto HeldBody = Held.World.CreateBody(MovingDefinition);
+		const auto ReferenceBody = Reference.CreateBody(MovingDefinition);
+		Held.Start();
+		if (!AwaitMerge(Held, 64)) return;
+		(void)Reference.Step({.Gravity = {0, -20, 0}});
+		MovingDefinition.Material.AirDrag = 0.5f;
+		Check(Held.World.UpdateBody(HeldBody, MovingDefinition).Succeeded(),
+			"air response can be changed while an old body record is held by a worker");
+		Held.Finish();
+		Check(Held.Result.Profile.StaleResults == 0 &&
+			*Held.World.GetBodyState(HeldBody)->Positions == *Reference.GetBodyState(ReferenceBody)->Positions,
+			"in-flight air mutation retains the completed authoritative deformation");
+		(void)Reference.UpdateBody(ReferenceBody, MovingDefinition);
+		(void)Held.World.Step({.Gravity = {0, -20, 0}, .WindVelocity = {0, 0, 10}});
+		(void)Reference.Step({.Gravity = {0, -20, 0}, .WindVelocity = {0, 0, 10}});
+		Check(*Held.World.GetBodyState(HeldBody)->Positions == *Reference.GetBodyState(ReferenceBody)->Positions,
+			"in-flight air mutation preserves velocities and installs its response before the next solve");
+	}
+
+	void TestRigidAttachmentTargets() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->SetGravity(0);
+		World->SetWindVelocity({0, 0, 10});
+		bool Rejected = false;
+		try { World->SetWindVelocity({0, std::numeric_limits<float>::infinity(), 0}); }
+		catch (const std::invalid_argument &) { Rejected = true; }
+		Check(Rejected && World->GetWindVelocity() == glm::vec3(0, 0, 10),
+			"nonfinite authored wind rejects without changing committed state");
+		auto Carrier = std::make_shared<Part>();
+		Carrier->SetName("FlagCarrier");
+		Carrier->SetCanCollide(false);
+		Carrier->SetCanTouch(false);
+		Carrier->SetCFrame(CFrame(-4, 12, 0));
+		Carrier->SetParent(World);
+		auto Target = std::make_shared<Attachment>();
+		Target->SetName("FlagTarget");
+		Target->SetCFrame(CFrame(0, 1, 0));
+		Target->SetParent(Carrier);
+		auto ClothBody = std::make_shared<Cloth>();
+		ClothBody->SetName("RigidFlag");
+		ClothBody->SetResolutionX(8); ClothBody->SetResolutionY(8);
+		auto Material = std::make_shared<SoftBodyMaterial>();
+		Material->SetName("FlagFabric");
+		Material->SetAirDrag(0.5f); Material->SetParent(ClothBody); ClothBody->SetMaterial(Material);
+		auto Pin = std::make_shared<SoftBodyAttachment>();
+		Pin->SetName("FlagPin");
+		Pin->SetTarget(Target); Pin->SetVertexIndex(0); Pin->SetParent(ClothBody);
+		ClothBody->SetParent(World);
+		{
+			ScriptEngine Engine(Game);
+			const auto Bytecode = Luau::compile(R"(
+				local W=game:GetService("Workspace")
+				assert(W.WindVelocity==Vector3.new(0,0,10))
+				assert(W.RigidFlag.FlagPin.Target==W.FlagCarrier.FlagTarget)
+				W.RigidFlag.FlagFabric.AirDrag=0.25
+				assert(not pcall(function() W.RigidFlag.FlagFabric.AirDrag=11 end))
+				assert(W.RigidFlag.FlagFabric.AirDrag==0.25)
+				assert(not pcall(function() W.WindVelocity=Vector3.new(1001,0,0) end))
+				assert(W.WindVelocity==Vector3.new(0,0,10))
+			)");
+			const int Loaded = luau_load(Engine.L, "wind-authoring", Bytecode.data(), Bytecode.size(), 0);
+			ScriptSecurityScope Security(ScriptSecurityContext::ClientRuntime());
+			const int Status = Loaded == LUA_OK ? lua_pcall(Engine.L, 0, 0, 0) : Loaded;
+			if (Status != LUA_OK) std::cerr << "[Physics:WindAuthoring] " << lua_tostring(Engine.L, -1) << '\n';
+			Check(Status == LUA_OK, "ordinary creator Luau discovers target references and authors bounded air state");
+		}
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		const auto InitialInfo = World->GetDeformableInspection(ClothBody->GetObjectId());
+		Check(World->GetDeformableVertex(ClothBody->GetObjectId(), 0) == Target->GetWorldCFrame().Position,
+			"rigid pin resolves the target local frame after body admission");
+		Carrier->SetLinearVelocity({6, 0, 0});
+		World->StepPhysics(4.0 * SoftBodyStepInterval, std::nullopt);
+		Check(World->GetDeformableVertex(ClothBody->GetObjectId(), 0) == Target->GetWorldCFrame().Position &&
+			World->GetDeformableInspection(ClothBody->GetObjectId())->TopologyRevision == InitialInfo->TopologyRevision,
+			"rigid-attached cloth follows every catch-up rigid step without rebuilding topology");
+		auto Detached = std::make_shared<Folder>();
+		Detached->SetName("OutsidePhysicalWorld");
+		Detached->SetParent(Game);
+		Target->SetParent(Detached);
+		Check(Target->GetDataModel() == Game && !WorldRoot::GetEffectiveWorld(*Target),
+			"target leaves the physical world while remaining confined to the same DataModel");
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		Check(World->GetDeformableInspection(ClothBody->GetObjectId())->AttachmentCount == 0,
+			"detaching a rigid target releases its pin at the next safe point");
+		Target->SetParent(Carrier);
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		Check(World->GetDeformableInspection(ClothBody->GetObjectId())->AttachmentCount == 1 &&
+			World->GetDeformableVertex(ClothBody->GetObjectId(), 0) == Target->GetWorldCFrame().Position,
+			"returning a target to the same rigid world restores pin participation");
+		Target->Destroy();
+		Check(!Pin->GetEnabled() && !Pin->GetTarget(),
+			"destroying a target immediately commits a disabled pin with no stale semantic reference");
+		const auto ReleasedPin = CaptureSnapshotObject(Pin);
+		Check(std::holds_alternative<std::monostate>(ReleasedPin.Properties.at("Target")),
+			"immediate late-join snapshot after target destruction has no dead reference");
+		Pin->MarkPersistenceSubtreeArchivable();
+		std::shared_ptr<Instance> PinRoot = Pin;
+		const auto SavedPin = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, PinRoot);
+		std::istringstream SavedPinInput(SavedPin);
+		const auto ReloadedPin = InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, SavedPinInput);
+		const auto ReloadedReleasedPin = std::dynamic_pointer_cast<SoftBodyAttachment>(ReloadedPin.Instance);
+		Check(ReloadedPin.Ok && ReloadedReleasedPin && !ReloadedReleasedPin->GetEnabled() && !ReloadedReleasedPin->GetTarget(),
+			"immediate save/reload preserves released pin semantics without a physics step");
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		Check(World->GetDeformableInspection(ClothBody->GetObjectId())->AttachmentCount == 0,
+			"destroyed attachment references cannot pin a replacement object");
+		Pin->SetTarget(std::nullopt); Pin->SetPosition({1, 2, 3}); Pin->SetEnabled(true);
+		World->StepPhysics(SoftBodyStepInterval, std::nullopt);
+		Check(World->GetDeformableVertex(ClothBody->GetObjectId(), 0) == glm::vec3(1, 2, 3),
+			"clearing Target restores explicit world-position pin authoring");
+
+		auto OldTarget = std::make_shared<Attachment>(); OldTarget->SetParent(Carrier);
+		auto NewTarget = std::make_shared<Attachment>(); NewTarget->SetParent(Carrier);
+		Pin->SetTarget(OldTarget);
+		const auto StaleHook = OldTarget->Destroying->Connections.back();
+		Pin->SetTarget(NewTarget);
+		StaleHook->Callback(std::any(std::monostate{}));
+		Check(Pin->GetEnabled() && Pin->GetTarget().value_or(nullptr) == NewTarget,
+			"retained old target callback cannot clear or disable a newer target");
+		Pin->SetTarget(OldTarget);
+		Pin->GetPropertyChangedSignal("Enabled")->Once([Pin, NewTarget](std::monostate) {
+			Pin->SetTarget(NewTarget); Pin->SetEnabled(true);
+		});
+		OldTarget->Destroy();
+		Check(Pin->GetEnabled() && Pin->GetTarget().value_or(nullptr) == NewTarget,
+			"synchronous disable observer can retarget and enable a new relationship without old-target cleanup erasing it");
+		auto ThrowTarget = std::make_shared<Attachment>(); ThrowTarget->SetParent(Carrier);
+		Pin->SetTarget(ThrowTarget);
+		Pin->GetPropertyChangedSignal("Enabled")->Once([](std::monostate) { throw std::runtime_error("injected disable observer"); });
+		Pin->GetPropertyChangedSignal("Target")->Once([](std::monostate) { throw std::runtime_error("injected target observer"); });
+		ThrowTarget->Destroy();
+		Check(!Pin->GetEnabled() && !Pin->GetTarget() && !ThrowTarget->GetParent(),
+			"observer exceptions do not interrupt target teardown or retain a dead pin reference");
+		(void)CaptureSnapshotObject(Pin);
+		Pin->SetTarget(NewTarget); Pin->SetEnabled(true);
+		const auto PinRetirementHook = NewTarget->Destroying->Connections.back();
+		Pin->Destroy();
+		PinRetirementHook->Callback(std::any(std::monostate{}));
+		Check(!Pin->GetTarget(), "pin destruction disconnects and clears its target relationship");
+		Game->Destroy();
+	}
+
 	void TestMovingAttachmentAndBoundedInspection() {
 		using namespace gargantuan;
 		SoftBodyWorld World;
@@ -328,6 +542,7 @@ namespace {
 				assert(not pcall(function() R:ApplyImpulse(Vector3.new(0,0,1)) end))
 				assert(not pcall(function() R:ApplyImpulseAtPosition(Vector3.new(0,0,1),Vector3.zero) end))
 				assert(not pcall(function() W:StepPhysics(1/60) end))
+				assert(not pcall(function() W.WindVelocity=Vector3.new(0,0,10) end))
 			)");
 			const int DeniedLoaded=luau_load(Engine.L,"soft-authority",DeniedBytecode.data(),DeniedBytecode.size(),0);
 			ScriptSecurityScope ReadOnly({ScriptExecutionDomain::Studio,{ScriptCapability::ReadDataModel}});
@@ -1270,12 +1485,21 @@ namespace {
 		PersistedMaterial->SetName("PersistedMaterial");
 		PersistedMaterial->SetDamping(0.2f);
 		PersistedMaterial->SetVolumeCompliance(0.00025f);
+		PersistedMaterial->SetAirDrag(0.4f);
 		PersistedMaterial->SetParent(PersistedRoot);
 		PersistedBody->SetMaterial(PersistedMaterial);
 		auto PersistedPin = std::make_shared<SoftBodyAttachment>();
 		PersistedPin->SetVertexIndex(3);
 		PersistedPin->SetPosition({1.0f, 2.0f, 3.0f});
 		PersistedPin->SetParent(PersistedBody);
+		auto PersistedCarrier = std::make_shared<Part>();
+		PersistedCarrier->SetName("PersistedCarrier");
+		PersistedCarrier->SetParent(PersistedRoot);
+		auto PersistedTarget = std::make_shared<Attachment>();
+		PersistedTarget->SetName("PersistedTarget");
+		PersistedTarget->SetParent(PersistedCarrier);
+		PersistedPin->SetName("PersistedPin");
+		PersistedPin->SetTarget(PersistedTarget);
 		PersistedBody->SetParent(PersistedRoot);
 		PersistedRoot->MarkPersistenceSubtreeArchivable();
 		const auto Serialized = InstanceSerialization::Serialize(
@@ -1312,9 +1536,16 @@ namespace {
 			Loaded.Instance->FindFirstChild("PersistedMaterial", false)
 		) : nullptr;
 		Check(
-			LoadedMaterial && Near(LoadedMaterial->GetVolumeCompliance(), 0.00025f),
-			"semantic volume compliance survives persistence reload"
+			LoadedMaterial && Near(LoadedMaterial->GetVolumeCompliance(), 0.00025f) &&
+				Near(LoadedMaterial->GetAirDrag(), 0.4f),
+			"semantic volume compliance and air response survive persistence reload"
 		);
+		auto LoadedPin = Loaded.Instance ? std::dynamic_pointer_cast<SoftBodyAttachment>(
+			Loaded.Instance->FindFirstChild("PersistedPin", true)) : nullptr;
+		auto LoadedTarget = Loaded.Instance ? std::dynamic_pointer_cast<Attachment>(
+			Loaded.Instance->FindFirstChild("PersistedTarget", true)) : nullptr;
+		Check(LoadedPin && LoadedTarget && LoadedPin->GetTarget() && *LoadedPin->GetTarget() == LoadedTarget,
+			"rigid pin targets round-trip as semantic references without native handles");
 
 		Body->Destroy();
 		auto Removed = Publisher.Publish(*WorkspaceValue, Camera, 640, 360);
@@ -1332,6 +1563,8 @@ int main() {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
 		TestIdentityBoundsAndDeterminism();
+		TestNativeWindResponse();
+		TestRigidAttachmentTargets();
 		TestMovingAttachmentAndBoundedInspection();
 		TestAttachmentCommitFailureIsAtomic();
 		TestMovingRigidColliderThroughWorldRoot();

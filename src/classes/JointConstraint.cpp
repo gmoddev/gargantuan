@@ -10,7 +10,7 @@ namespace gargantuan {
 
 	void JointConstraint::SetJointType(std::string Value) {
 		AssertCanMutate();
-		if (Value != "BallSocket" && Value != "Hinge" && Value != "Slider" && Value != "Distance")
+		if (Value != "Weld" && Value != "BallSocket" && Value != "Hinge" && Value != "Slider" && Value != "Distance")
 			throw std::invalid_argument("[Physics:Constraint] Unsupported joint type");
 		ValidatePropertyMutation("JointType", Value);
 		if (JointType == Value) return;
@@ -23,7 +23,8 @@ namespace gargantuan {
 		PhysicsBodyId BodyB
 	) const {
 		PhysicsConstraintKind Kind = static_cast<PhysicsConstraintKind>(255);
-		if (GetJointType() == "BallSocket") Kind = PhysicsConstraintKind::BallSocket;
+		if (GetJointType() == "Weld") Kind = PhysicsConstraintKind::Weld;
+		else if (GetJointType() == "BallSocket") Kind = PhysicsConstraintKind::BallSocket;
 		else if (GetJointType() == "Hinge") Kind = PhysicsConstraintKind::Hinge;
 		else if (GetJointType() == "Slider") Kind = PhysicsConstraintKind::Slider;
 		else if (GetJointType() == "Distance") Kind = PhysicsConstraintKind::Distance;
@@ -43,6 +44,10 @@ namespace gargantuan {
 			.RestLength = GetRestLength(),
 			.SpringFrequency = GetSpringFrequency(),
 			.SpringDamping = GetSpringDamping(),
+			.EnableServo = GetEnableServo(),
+			.TargetPosition = GetTargetPosition(),
+			.BreakForce = GetBreakForce(),
+			.BreakTorque = GetBreakTorque(),
 		};
 	}
 }

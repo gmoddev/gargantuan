@@ -68,8 +68,11 @@ Terrain shares still leave at least1MiB for BlockGrid; prepared totals remain
 with104MiB Terrain retention stopped at26/27 roots on a deterministic resident
 denial, despite a complete canonical collar. Supported High calibration is now
 192MiB resident split160/32MiB Terrain/BlockGrid, with unchanged32MiB preparation
-split16/16. The independent converted Terrain ceiling128MiB, source payload
-ceiling128MiB, fine renderer32MiB and chunk count512 do not increase. This is
+split16/16. The independent converted Terrain ceiling128MiB, fine renderer32MiB
+and chunk count512 do not increase. The subsequent retained-payload calibration
+uses `min(256MiB,max(64MiB,TerrainResident+TerrainPrepared))`, selecting176MiB for
+High after four late optional-refinement payload failures under the prior128MiB
+clamp. Captured worker reservations and every ownership charge remain unchanged. This is
 numerical policy calibration, not a claim of complete coverage or performance.
 
 This is a runtime startup policy, deliberately separate from canonical density,

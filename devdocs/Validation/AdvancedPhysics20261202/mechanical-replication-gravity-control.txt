@@ -1,0 +1,16 @@
+[Physics:MechanicalReplication] initialTarget=0.35 serverAngle=0.349943 poseConvergedClients=2
+[Physics:MechanicalReplication] retarget=-0.4 serverAngle=-0.399738 poseConvergedClients=2
+[Physics:MechanicalReplication] convergence tick=563 ready=2 server=2 failure=
+[Physics:MechanicalPose] server object=22:1 position=1.84209,4.22108,0 angle=-0.400047 matrix=0.921043,-0.389461,-0,0.389461,0.921043,0,0,-0,1, snapshotCFrame=1.84209,4.22108,0,0.921043,-0.389461,-0,0.389461,0.921043,0,0,-0,1,
+ serverGravity=0
+ client=0 status=5 graph=1 joint=1 target=-0.4 failure=
+[Physics:MechanicalPose] client object=160:1 position=1.84208,4.22106,0 angle=-0.400057 matrix=0.921039,-0.389471,-0,0.389471,0.921039,0,0,-0,1, snapshotCFrame=1.84208,4.22106,0,0.921039,-0.389471,-0,0.389471,0.921039,0,0,-0,1,
+ clientGravity=0
+ receivedSequence=212 lastWirePose=1.84209,4.22108,0,0.921043,-0.389461,-0,0.389461,0.921043,0,0,-0,1,
+ client=1 status=5 graph=1 joint=1 target=-0.4 failure=
+[Physics:MechanicalPose] client object=164:1 position=1.84208,4.22106,0 angle=-0.400057 matrix=0.921039,-0.389471,-0,0.389471,0.921039,0,0,-0,1, snapshotCFrame=1.84208,4.22106,0,0.921039,-0.389471,-0,0.389471,0.921039,0,0,-0,1,
+ clientGravity=0
+ receivedSequence=212 lastWirePose=1.84209,4.22108,0,0.921043,-0.389461,-0,0.389461,0.921043,0,0,-0,1,
+ client=2 status=8 graph=0 joint=0 target=0 failure=Game session handshake timed out
+ receivedSequence=0 lastWirePose=
+[Physics:MechanicalReplication] FAIL late third client receives current physics configuration and resolved optional references in its baseline

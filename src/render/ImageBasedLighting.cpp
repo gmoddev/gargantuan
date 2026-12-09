@@ -4,6 +4,7 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 #include "render/sdl/SDLImageBasedLighting.hpp"
+#include "render/sdl/SDLIblDeviceCapture.hpp"
 
 #include "gargantuan/render/SDLRenderer.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
@@ -81,6 +82,7 @@ namespace gargantuan {
 		}
 	}
 
+	SDLImageBasedLighting::SDLImageBasedLighting(SDL_GPUDevice *Device) : Gpu(Device) {}
 	SDLImageBasedLighting::~SDLImageBasedLighting() { Destroy(); }
 
 	void SDLImageBasedLighting::Release(SDL_GPUTexture *&Texture, SDLRendererMetrics *Metrics) {
@@ -90,6 +92,7 @@ namespace gargantuan {
 	}
 
 	void SDLImageBasedLighting::ReleaseSky(SDLRendererMetrics *Metrics) {
+		DeviceCapture.reset();
 		Release(Irradiance, Metrics);
 		Release(Reflections, Metrics);
 		ActiveKey.reset();
@@ -184,6 +187,7 @@ namespace gargantuan {
 	bool SDLImageBasedLighting::CanBuildSky() {
 		if (!PreparationFence) return true;
 		if (!SDL_QueryGPUFence(Gpu, PreparationFence)) return false;
+		if (DeviceCapture) DeviceCapture->MarkCompleted();
 		SDL_ReleaseGPUFence(Gpu, std::exchange(PreparationFence, nullptr));
 		return true;
 	}
@@ -196,6 +200,7 @@ namespace gargantuan {
 		SDL_GPUTexture *NextReflections = nullptr;
 		SDL_GPUTexture *NextBrdf = nullptr;
 		SDL_GPUCommandBuffer *Commands = nullptr;
+		std::unique_ptr<SDLIblDeviceCapture> NextCapture;
 		try {
 			SourceCube = CreateTexture(Gpu, SDL_GPU_TEXTURETYPE_CUBE, IBL_FORMAT, SourceSize, SourceLevels, Metrics);
 			NextIrradiance = CreateTexture(Gpu, SDL_GPU_TEXTURETYPE_CUBE, IBL_FORMAT, IRRADIANCE_SIZE, 1, Metrics);
@@ -228,9 +233,39 @@ namespace gargantuan {
 				const glm::vec4 BrdfDimensions(static_cast<float>(BRDF_SIZE), 0.0f, 0.0f, 0.0f);
 				DrawTarget(Commands, NextBrdf, 0, 0, BRDF_SIZE, Pipelines[2], nullptr, &BrdfDimensions, sizeof(BrdfDimensions));
 			}
+			if (SDLIblDeviceCapture::Enabled()) {
+				try {
+					NextCapture = std::make_unique<SDLIblDeviceCapture>(Gpu);
+					RenderSkyState SourceState{.FaceDimension = Key.Dimension};
+					for (std::size_t Face = 0; Face < Key.Faces.size(); ++Face)
+						SourceState.Faces[Face] = {Key.Faces[Face].first, Key.Faces[Face].second};
+					NextCapture->Metadata = {{"Stage", "IblPreparationBeforeTransientRelease"},
+						{"ResidencyGeneration", Key.ResidencyGeneration}, {"Source", SDLIblDeviceCapture::Source(SourceState)},
+						{"SourceSize", SourceSize}, {"SourceLevels", SourceLevels},
+						{"SourceInfo", {SourceInfo.x, SourceInfo.y, SourceInfo.z, SourceInfo.w}},
+						{"Sampler", {{"Handle", SDLIblDeviceCapture::Handle(Sampler)}, {"MinMag", "Linear"},
+							{"Mip", "Linear"}, {"AddressUVW", "ClampToEdge"}, {"MaxLod", 7}}},
+						{"InputBindings", nlohmann::json::array()}};
+					for (const auto &Face : Key.Faces) NextCapture->Metadata["InputBindings"].push_back({
+						{"TextureHandle", SDLIblDeviceCapture::Handle(Textures.Find(Face.first))},
+						{"Format", static_cast<int>(Textures.GetFormat(Face.first))},
+						{"LinearHdrUniform", Textures.GetFormat(Face.first) == RenderTextureFormat::Rgba32Float}});
+					NextCapture->Texture(Commands, "SourceRadiance", SourceCube, IBL_FORMAT, SourceSize, SourceLevels, 6);
+					NextCapture->Texture(Commands, "Irradiance", NextIrradiance, IBL_FORMAT, IRRADIANCE_SIZE, 1, 6);
+					NextCapture->Texture(Commands, "Reflections", NextReflections, IBL_FORMAT, REFLECTION_SIZE, REFLECTION_LEVELS, 6);
+					NextCapture->Texture(Commands, "Brdf", NextBrdf ? NextBrdf : BrdfLut, IBL_FORMAT, BRDF_SIZE, 1, 1);
+					DeviceCaptureError.clear();
+				} catch (const std::exception &Error) {
+					// Instrumentation failure cannot reject a valid lighting preparation.
+					NextCapture.reset();
+					DeviceCaptureError = Error.what();
+					SDL_LogWarn(SDL_LOG_CATEGORY_GPU, "[Renderer:IblDevice] %s", Error.what());
+				}
+			}
 			PreparationFence = SDL_SubmitGPUCommandBufferAndAcquireFence(std::exchange(Commands, nullptr));
 			if (!PreparationFence)
 				throw std::runtime_error(std::format("Could not submit IBL preparation: {}", SDL_GetError()));
+			if (NextCapture) NextCapture->MarkSubmitted();
 		} catch (...) {
 			if (Commands) SDL_CancelGPUCommandBuffer(Commands);
 			Release(SourceCube, Metrics);
@@ -245,10 +280,26 @@ namespace gargantuan {
 		Reflections = NextReflections;
 		if (NextBrdf) BrdfLut = NextBrdf;
 		ActiveKey = Key;
+		DeviceCapture = std::move(NextCapture);
 		if (Metrics) {
 			++Metrics->IblBuilds;
 			Metrics->IblPreprocessPasses += 6 * (2 + REFLECTION_LEVELS) + (NextBrdf ? 1 : 0);
 		}
+	}
+
+	void SDLImageBasedLighting::CollectIblDeviceCapture(SDLIblDeviceCapture &Capture,
+		SDL_GPUCommandBuffer *Commands, const std::string &Name) const {
+		Capture.Metadata[Name] = {{"Active", ActiveKey.has_value()}, {"PreparationPending", PreparationFence != nullptr},
+			{"PreparationCaptured", DeviceCapture != nullptr}, {"DiagnosticError", DeviceCaptureError},
+			{"SamplerHandle", SDLIblDeviceCapture::Handle(Sampler)},
+			{"IrradianceHandle", SDLIblDeviceCapture::Handle(Irradiance)},
+			{"ReflectionHandle", SDLIblDeviceCapture::Handle(Reflections)}, {"BrdfHandle", SDLIblDeviceCapture::Handle(BrdfLut)}};
+		if (ActiveKey && !DeviceCapture) Capture.Metadata["AllRequiredIblStagesCaptured"] = false;
+		Capture.Prepared(Name + "-Preparation", DeviceCapture.get(), PreparationFence);
+		Capture.Texture(Commands, Name + "-Irradiance", Irradiance, IBL_FORMAT, IRRADIANCE_SIZE, 1, 6);
+		Capture.Texture(Commands, Name + "-Reflections", Reflections, IBL_FORMAT, REFLECTION_SIZE, REFLECTION_LEVELS, 6);
+		Capture.Texture(Commands, Name + "-Brdf", BrdfLut, IBL_FORMAT, BRDF_SIZE, 1, 1);
+		Capture.Texture(Commands, Name + "-Fallback", FallbackCube, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, 1, 1, 6);
 	}
 
 	SDLImageBasedLightingBindings SDLImageBasedLighting::Prepare(

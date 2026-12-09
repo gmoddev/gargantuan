@@ -1,4 +1,4 @@
--- Three authored mechanisms using the same WorldRoot constraint path as gameplay scripts.
+-- Authored mechanisms using the same WorldRoot constraint path as gameplay scripts.
 local Workspace = game:GetService("Workspace")
 Workspace.Gravity = 18
 
@@ -8,6 +8,7 @@ local function MakePart(Name, Position, Size, Anchored)
 	Part.Position = Position
 	Part.Size = Size
 	Part.Anchored = Anchored
+	Part.Color = if Anchored then Color3.new(0.3, 0.34, 0.38) else Color3.new(0.95, 0.58, 0.16)
 	Part.Parent = Workspace
 	return Part
 end
@@ -57,3 +58,27 @@ local Spring = MakeJoint("SuspendedWeight", "Distance", SpringMount, SpringWeigh
 Spring.RestLength = 2
 Spring.SpringFrequency = 8
 Spring.SpringDamping = 0.8
+
+local ServoRail = MakePart("ServoRail", Vector3.new(24, 8, 0), Vector3.new(6, 0.5, 1), true)
+local Carriage = MakePart("ServoCarriage", Vector3.new(24, 8, 0), Vector3.new(1, 1, 1), false)
+local Servo = MakeJoint("PositionCarriage", "Slider", ServoRail, Carriage, CFrame.new(), CFrame.new())
+Servo.EnableLimit = true
+Servo.LowerLimit = -2
+Servo.UpperLimit = 2
+Servo.SpringFrequency = 4
+Servo.SpringDamping = 1
+Servo.TargetPosition = 1.5
+Servo.EnableServo = true
+-- Change Servo.TargetPosition to retarget native position control at runtime.
+-- MaximumMotorForce caps velocity motors; it does not cap the position spring.
+
+local BreakMount = MakePart("BreakMount", Vector3.new(34, 12, 0), Vector3.new(1, 1, 1), true)
+local BreakWeight = MakePart("BreakWeight", Vector3.new(34, 9, 0), Vector3.new(1, 1, 1), false)
+local Breakable = MakeJoint("BreakableTether", "Distance", BreakMount, BreakWeight, CFrame.new(), CFrame.new())
+Breakable.RestLength = 3
+Breakable.BreakForce = 9 -- The loaded native joint breaks and its Enabled becomes false.
+
+local WeldMount = MakePart("WeldMount", Vector3.new(42, 8, 0), Vector3.new(1, 1, 1), true)
+local WeldBody = MakePart("OffsetWeldBody", Vector3.new(45, 8, 0), Vector3.new(1, 1, 1), false)
+MakeJoint("ExplicitOffsetWeld", "Weld", WeldMount, WeldBody,
+	CFrame.new(1.5, 0, 0), CFrame.new(-1.5, 0, 0))

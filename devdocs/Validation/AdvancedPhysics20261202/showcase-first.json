@@ -1,0 +1,58 @@
+{
+  "Status": "Failed",
+  "Error": "{'Sequence': 7, 'TimestampMilliseconds': 1796247522183, 'Severity': 'Error', 'Category': 'Luau', 'Message': \"[Physics and Mechanical Systems.Vehicle] Cannot set JointConstraint.Attachment0 on 'Suspension1': the value or object reference failed validation\"}",
+  "EngineSHA256": "78b0d15b5231d9414fbfe49697080cfee14af0135a467ea4721ec29e7032a5ae",
+  "Project": "E:/GargantuanPhysics/PhysicsLab-Mixed",
+  "ElapsedSeconds": 0.6720000000204891,
+  "Diagnostics": [
+    {
+      "Sequence": 1,
+      "TimestampMilliseconds": 1796247522162,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Players.PlayerRuntimeModules.DefaultPlayerRuntime] completed"
+    },
+    {
+      "Sequence": 2,
+      "TimestampMilliseconds": 1796247522162,
+      "Severity": "Information",
+      "Category": "Runtime",
+      "Message": "Play session is running"
+    },
+    {
+      "Sequence": 3,
+      "TimestampMilliseconds": 1796247522163,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Input] completed"
+    },
+    {
+      "Sequence": 4,
+      "TimestampMilliseconds": 1796247522164,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Fluid] completed"
+    },
+    {
+      "Sequence": 5,
+      "TimestampMilliseconds": 1796247522166,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Mechanics] completed"
+    },
+    {
+      "Sequence": 6,
+      "TimestampMilliseconds": 1796247522177,
+      "Severity": "Information",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Control] completed"
+    },
+    {
+      "Sequence": 7,
+      "TimestampMilliseconds": 1796247522183,
+      "Severity": "Error",
+      "Category": "Luau",
+      "Message": "[Physics and Mechanical Systems.Vehicle] Cannot set JointConstraint.Attachment0 on 'Suspension1': the value or object reference failed validation"
+    }
+  ]
+}

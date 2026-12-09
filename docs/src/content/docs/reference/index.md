@@ -111,6 +111,7 @@ Declaration source `WORKTREE`. Declaration coverage establishes structure. Runti
 - [Base native binding](./datatypes/base.md)
 - [Require native binding](./datatypes/require.md)
 - [Task native binding](./datatypes/task.md)
+- [Compute native binding](./datatypes/compute.md)
 
 ## Native enums
 

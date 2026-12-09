@@ -329,6 +329,10 @@ namespace gargantuan::terrain {
     SurfaceStatus BuildCappedVisualDensity(const SurfaceMesh &Source, unsigned CellsPerAxis, unsigned Passes,
         double MaximumDisplacement,SurfaceMesh &Output,VisualDensityMetrics &Metrics,std::stop_token Stop) {
         G_PROFILE("Terrain::BuildVisualDensity");
+        if((Source.MaterialMode==TerrainMaterialFieldMode::SurfaceLayersTransitionV1)!=bool(Source.MaterialTransitions)||
+            (Source.MaterialTransitions&&!IsSurfaceMaterialTransitionsValid(*Source.MaterialTransitions,Source.Spacing)))return SurfaceStatus::InvalidInput;
+        if(!IsTerrainMaterialFieldMode(Source.MaterialMode)||(IsSurfaceMaterialField(Source.MaterialMode)&&
+            !IsTerrainMaterialFieldShape(Source.MaterialMode,Source.MaterialExtent[0],Source.MaterialExtent[1],Source.MaterialExtent[2],GetSurfaceMaterialFieldSize(Source))))return SurfaceStatus::InvalidInput;
         if (Stop.stop_requested())
             return SurfaceStatus::Canceled;
         if (!(MaximumDisplacement>0)||std::isnan(MaximumDisplacement)||CellsPerAxis == 0 || CellsPerAxis > ChunkSide || Passes == 0 || Passes > MaximumPasses ||
@@ -366,6 +370,8 @@ namespace gargantuan::terrain {
             Current.Mesh.MaterialField=Source.MaterialField;
             Current.Mesh.SharedMaterialField=Source.SharedMaterialField;
             Current.Mesh.MaterialExtent=Source.MaterialExtent;
+            Current.Mesh.MaterialMode=Source.MaterialMode;
+            Current.Mesh.MaterialTransitions=Source.MaterialTransitions;
             Output = std::move(Current.Mesh);
             return SurfaceStatus::Success;
         } catch (const std::bad_alloc &) {

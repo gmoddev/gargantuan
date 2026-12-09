@@ -6,7 +6,14 @@
 #include "gargantuan/editor/EditorViewport.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
 #include "render/sdl/SDLImageBasedLighting.hpp"
+#include "render/sdl/SDLIblDeviceCapture.hpp"
+#include "render/sdl/SDLReflectionProbes.hpp"
+#include "render/sdl/SDLRenderPass.hpp"
+#include "render/sdl/SDLDirectionalShadowCache.hpp"
+#include "render/sdl/SDLMeshCache.hpp"
+#include "render/sdl/SDLSkinPaletteCache.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
+#include "gargantuan/assets/AssetTypes.hpp"
 
 #include <SDL3/SDL.h>
 #include <glm/gtc/matrix_transform.hpp>
@@ -18,9 +25,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <fstream>
 #include <iostream>
+#include <iterator>
+#include <map>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -28,6 +40,14 @@
 #endif
 #include <windows.h>
 #endif
+
+namespace gargantuan {
+	struct EditorViewportRendererTestAccess {
+		static void InjectRadianceFailure(EditorViewportRenderer &Renderer, std::uint32_t Stage) {
+			Renderer.InjectRadianceFailureForTesting(Stage);
+		}
+	};
+}
 
 namespace {
 	using namespace gargantuan;
@@ -211,6 +231,264 @@ namespace {
 			Pressure.Cache.GetMaterialViewBytes() == 84 && Pressure.Cache.GetMaterialViewEvictions() > Evictions,
 			"stale ready palettes must yield the shared small budget to later ordinary material mips without a new palette request");
 		std::cout << "[Render:PalettePressure] previous-frame protection and stale shared-budget reclamation passed\n";
+	}
+
+	void CheckDeviceCapture() {
+		Require(SDLIblDeviceCapture::Enabled(), "device capture qualification requires its explicit absolute output directory");
+		const auto Output = SDLIblDeviceCapture::Directory() / "Qualification";
+		Require(!std::filesystem::exists(Output), "device capture qualification requires fresh output");
+		const std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> Gpu(
+			SDL_CreateGPUDevice(SHADER_FORMATS, false, nullptr), SDL_DestroyGPUDevice);
+		Require(Gpu != nullptr, SDL_GetError());
+		CacheFixture Fixture(Gpu.get());
+		RenderPublication Initial{.FullResync = true};
+		const auto Sky = PublishSky(Initial, 0);
+		Fixture.Cache.ApplyPublication(Initial);
+		const auto Lighting = Fixture.Lighting.Prepare(Sky, Fixture.Cache, &Fixture.Metrics);
+		Require(Lighting.Enabled, "diagnostic qualification has a complete lighting preparation");
+		const auto Before = ReadTexel(Gpu.get(), Lighting.Reflections.texture, 4, 0, 20, 20);
+		SDLIblDeviceCapture Capture(Gpu.get());
+		bool Refused = false;
+		try { Capture.Write(Output); } catch (const std::runtime_error &) { Refused = true; }
+		Require(Refused && !std::filesystem::exists(Output), "uncompleted capture must never map or create output");
+		auto *Commands = SDL_AcquireGPUCommandBuffer(Gpu.get());
+		Require(Commands != nullptr, SDL_GetError());
+		const SDL_GPUBufferCreateInfo RecordInfo{.usage = SDL_GPU_BUFFERUSAGE_GRAPHICS_STORAGE_READ, .size = 112};
+		const auto ReleaseRecord = [&](SDL_GPUBuffer *Value) { if (Value) SDL_ReleaseGPUBuffer(Gpu.get(), Value); };
+		const std::unique_ptr<SDL_GPUBuffer, decltype(ReleaseRecord)> Record(SDL_CreateGPUBuffer(Gpu.get(), &RecordInfo), ReleaseRecord);
+		const SDL_GPUTransferBufferCreateInfo UploadInfo{.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = 112};
+		const auto ReleaseUpload = [&](SDL_GPUTransferBuffer *Value) { if (Value) SDL_ReleaseGPUTransferBuffer(Gpu.get(), Value); };
+		const std::unique_ptr<SDL_GPUTransferBuffer, decltype(ReleaseUpload)> Upload(SDL_CreateGPUTransferBuffer(Gpu.get(), &UploadInfo), ReleaseUpload);
+		try {
+			// Invalid diagnostic shapes are rejected before recording GPU commands.
+			Refused = false;
+			try { Capture.Texture(Commands, "InvalidShape", Lighting.Reflections.texture,
+				SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, 1025, 1, 6); }
+			catch (const std::runtime_error &) { Refused = true; }
+			Require(Refused, "oversize diagnostic requests must fail before command recording");
+			Require(Record && Upload, SDL_GetError());
+			std::array<std::uint8_t, 112> ExpectedRecord;
+			for (std::size_t Index = 0; Index < ExpectedRecord.size(); ++Index) ExpectedRecord[Index] = static_cast<std::uint8_t>(Index ^ 0xa5);
+			auto *Mapped = SDL_MapGPUTransferBuffer(Gpu.get(), Upload.get(), false);
+			Require(Mapped != nullptr, SDL_GetError());
+			std::memcpy(Mapped, ExpectedRecord.data(), ExpectedRecord.size());
+			SDL_UnmapGPUTransferBuffer(Gpu.get(), Upload.get());
+			auto *Copy = SDL_BeginGPUCopyPass(Commands);
+			Require(Copy != nullptr, SDL_GetError());
+			const SDL_GPUTransferBufferLocation Source{.transfer_buffer = Upload.get()};
+			const SDL_GPUBufferRegion Target{.buffer = Record.get(), .size = 112};
+			SDL_UploadToGPUBuffer(Copy, &Source, &Target, false);
+			SDL_EndGPUCopyPass(Copy);
+			Capture.Buffer(Commands, "KnownRecordDevice", Record.get(), 112);
+			Capture.Cpu("KnownRecordCpu", ExpectedRecord);
+			Fixture.Lighting.CollectIblDeviceCapture(Capture, Commands, "Test");
+			Capture.Complete(Commands);
+			Capture.Write(Output);
+		} catch (...) { if (Commands) SDL_CancelGPUCommandBuffer(Commands); throw; }
+		const auto After = ReadTexel(Gpu.get(), Lighting.Reflections.texture, 4, 0, 20, 20);
+		Require(Before == After, "diagnostic downloads must preserve the sampled reflection texel exactly");
+		const auto Read = [](const std::filesystem::path &Path) {
+			std::ifstream Stream(Path, std::ios::binary);
+			Require(Stream.good(), "diagnostic file must exist");
+			return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(Stream), {});
+		};
+		const auto Verify = [&](const std::filesystem::path &Directory) {
+			std::ifstream Stream(Directory / "Manifest.json");
+			nlohmann::json Manifest; Stream >> Manifest;
+			Require(Manifest.at("Complete").get<bool>(), "device manifest must prove completed downloads");
+			for (const auto &Part : Manifest.at("Parts")) {
+				const auto Bytes = Read(Directory / Part.at("File").get<std::string>());
+				Require(Bytes.size() == Part.at("Bytes").get<std::size_t>() &&
+					AssetContentId::Hash(Bytes).ToString() == Part.at("Sha256").get<std::string>(),
+					"every exported byte count and SHA256 must match the raw artifact");
+				if (Part.at("Kind") == "DeviceTexture") Require(Bytes.size() ==
+					Part.at("Width").get<std::size_t>() * Part.at("Height").get<std::size_t>() * Part.at("TexelBytes").get<std::size_t>(),
+					"hashes and files must exclude transfer row padding");
+			}
+			return Manifest;
+		};
+		const auto Current = Verify(Output);
+		const auto Prepared = Verify(Output / "Test-Preparation");
+		Require(Current.at("Parts").size() == 57 && Prepared.at("Parts").size() == 73,
+			"capture must cover six live faces, every reflection/source mip, BRDF and initialized fallback faces");
+		Require(Read(Output / "KnownRecordDevice.bin") == Read(Output / "KnownRecordCpu.bin"),
+			"downloaded GPU record bytes must match their known upload exactly");
+		const auto Source = Read(Output / "Test-Preparation" / "SourceRadiance-L5-M0.bin");
+		for (std::size_t Offset = 0; Offset < Source.size(); Offset += 8) {
+			std::array<std::uint16_t, 4> Texel;
+			std::memcpy(Texel.data(), Source.data() + Offset, sizeof(Texel));
+			Require(glm::unpackHalf1x16(Texel[0]) == 0 && glm::unpackHalf1x16(Texel[1]) == 0 &&
+				std::abs(glm::unpackHalf1x16(Texel[2]) - 0.21586f) < 0.001f && glm::unpackHalf1x16(Texel[3]) == 1,
+				"raw transient source readback preserves known linear radiance, channel order and rows");
+		}
+		Refused = false;
+		try { Capture.Write(Output); } catch (const std::runtime_error &) { Refused = true; }
+		Require(Refused, "completed output cannot be overwritten by a repeated diagnostic request");
+		std::cout << "[Renderer:IblDevice] known radiance, all faces/mips, SHA256, padding, completion and no-overwrite controls passed\n";
+	}
+
+	class ProbeArrayCopyFixture final {
+	  public:
+		ProbeArrayCopyFixture(SDL_GPUDevice *Device, std::filesystem::path Directory)
+			: Gpu(Device), Output(std::move(Directory)), Textures(Device), Meshes(Device), Skin(Device), Probes(Device) {}
+		~ProbeArrayCopyFixture() { Probes.Destroy(); Skin.Destroy(); Meshes.Destroy(); Textures.Destroy(); }
+		static std::shared_ptr<const std::vector<std::uint8_t>> Pixels(unsigned Source, unsigned Face, unsigned Revision) {
+			constexpr unsigned Size = 256;
+			auto Data = std::make_shared<std::vector<std::uint8_t>>(Size * Size * 16);
+			for (unsigned Y = 0; Y < Size; ++Y) for (unsigned X = 0; X < Size; ++X) {
+				const std::array<float, 4> Value{.2f + Source * .3f + Face * .02f + X * .001f + Revision * .1f,
+					.1f + Source * .1f + Y * .001f, .05f + Face * .07f, 1.f};
+				std::memcpy(Data->data() + (Y * Size + X) * 16, Value.data(), 16);
+			}
+			return Data;
+		}
+		static RenderSkyState Source(unsigned Index, unsigned Revision = 1) {
+			RenderSkyState Result{.FaceDimension = 256};
+			for (unsigned Face = 0; Face < 6; ++Face) Result.Faces[Face] = {{1000u + Index * 6u + Face, 1}, Revision};
+			return Result;
+		}
+		static RenderReflectionProbeState Probe(unsigned Index, unsigned SourceIndex, unsigned Revision = 1) {
+			RenderReflectionProbeState Result;
+			Result.Object = {10u + Index, 1}; Result.HalfSize = glm::vec3(10); Result.Source = Source(SourceIndex, Revision);
+			return Result;
+		}
+		using Hashes = std::map<std::string, std::string>;
+		Hashes Step(std::string Name, std::vector<RenderReflectionProbeState> Wanted, unsigned Expected,
+			RenderPublication Publication = {}, bool Reflections = true) {
+			Publication.Id = NextId++; Publication.BaseId = Publication.FullResync ? 0 : PreviousId;
+			Publication.Frame.ViewportWidth = Publication.Frame.ViewportHeight = 64;
+			Publication.Frame.Environment.ReflectionProbes = std::make_shared<const std::vector<RenderReflectionProbeState>>(std::move(Wanted));
+			(void)Projection.Apply(Publication); Textures.ApplyPublication(Publication);
+			auto *Commands = SDL_AcquireGPUCommandBuffer(Gpu);
+			Require(Commands != nullptr, SDL_GetError());
+			try {
+				SDLFrameContext Frame(Projection, Meshes, Skin, Shadows, ShadowRevisions);
+				Frame.Commands = Commands; Frame.TextureResources = &Textures; Frame.Metrics = &Metrics;
+				Frame.Width = Frame.Height = 64; Frame.EffectsQuality.Reflections = Reflections;
+				const auto Binding = Probes.Prepare(Frame, true);
+				Require(Binding.Count == Expected, "probe copy fixture did not admit the expected source count");
+				if (!SDL_SubmitGPUCommandBuffer(std::exchange(Commands, nullptr))) throw std::runtime_error(SDL_GetError());
+				Probes.OnFrameSubmitted(); PreviousId = Publication.Id;
+			} catch (...) { if (Commands) SDL_CancelGPUCommandBuffer(Commands); Probes.OnFrameAborted(); throw; }
+			SDLIblDeviceCapture Capture(Gpu);
+			Commands = SDL_AcquireGPUCommandBuffer(Gpu);
+			Require(Commands != nullptr, SDL_GetError());
+			try { Probes.CollectIblDeviceCapture(Capture, Commands); Capture.Complete(Commands); Capture.Write(Output / Name); }
+			catch (...) { if (Commands) SDL_CancelGPUCommandBuffer(Commands); throw; }
+			std::ifstream Stream(Output / Name / "Manifest.json"); nlohmann::json Document; Stream >> Document;
+			Require(Document.at("Complete").get<bool>(), "probe byte qualification requires every diagnostic stage");
+			std::map<std::string, std::vector<std::uint8_t>> Data;
+			Hashes Result;
+			for (const auto &Part : Document.at("Parts")) {
+				const auto File = Part.at("File").get<std::string>();
+				std::ifstream Input(Output / Name / File, std::ios::binary);
+				Require(Input.good(), "probe raw part missing");
+				auto &Bytes = Data[File]; Bytes.assign(std::istreambuf_iterator<char>(Input), {});
+				Require(Bytes.size() == Part.at("Bytes").get<std::size_t>() && AssetContentId::Hash(Bytes).ToString() == Part.at("Sha256").get<std::string>(),
+					"probe raw file differs from its recorded byte/hash identity");
+				if (File.find("-Array") != std::string::npos) Result[File] = Part.at("Sha256").get<std::string>();
+			}
+			Require(Data.at("ProbeRecordsDevice.bin") == Data.at("ProbeRecordsCommittedCpu.bin"), "device probe records differ from committed CPU data");
+			Require(Document.at("ProbeArrays").at("CurrentCount").get<unsigned>() == Expected &&
+				Document.at("ProbeArrays").at("CommittedCount").get<unsigned>() == Expected,
+				"captured probe records do not match the expected admitted count");
+			unsigned CopiedSlots = 0;
+			for (const auto &Slot : Document.at("ProbeArrays").at("Slots")) {
+				if (Slot.at("CopiedSource").is_null()) continue;
+				++CopiedSlots;
+				const auto Index = Slot.at("Index").get<unsigned>(); const auto Prefix = "Probe" + std::to_string(Index);
+				for (unsigned Kind = 0; Kind < 2; ++Kind) for (unsigned Mip = 0; Mip < (Kind ? 7u : 1u); ++Mip)
+					for (unsigned Face = 0; Face < 6; ++Face) {
+						const std::string Type = Kind ? "Reflections" : "Irradiance";
+						const auto Live = Prefix + "-" + Type + "-L" + std::to_string(Face) + "-M" + std::to_string(Mip) + ".bin";
+						const auto Array = Prefix + "-Array" + Type + "-L" + std::to_string(Index * 6 + Face) + "-M" + std::to_string(Mip) + ".bin";
+						Require(Data.at(Live) == Data.at(Array), "live source differs from actual copied array face/mip");
+						bool NonzeroRgb = false;
+						for (std::size_t Pixel = 0; Pixel < Data.at(Live).size(); Pixel += 8)
+							for (unsigned Channel = 0; Channel < 3; ++Channel) {
+								std::uint16_t Bits; std::memcpy(&Bits, Data.at(Live).data() + Pixel + Channel * 2, 2);
+								NonzeroRgb |= (Bits & 0x7fff) != 0;
+							}
+						Require(NonzeroRgb, "probe source RGB unexpectedly all zero");
+					}
+			}
+			Require(CopiedSlots == Expected && Result.size() == std::size_t(Expected) * 48,
+				"probe copy qualification did not enumerate every expected array face/mip");
+			return Result;
+		}
+		void RetireSubmitted(std::vector<RenderReflectionProbeState> Wanted) {
+			RenderPublication Publication; Publication.Id = NextId++; Publication.BaseId = PreviousId;
+			Publication.Frame.ViewportWidth = Publication.Frame.ViewportHeight = 64;
+			Publication.Frame.Environment.ReflectionProbes = std::make_shared<const std::vector<RenderReflectionProbeState>>(std::move(Wanted));
+			(void)Projection.Apply(Publication);
+			auto *Commands = SDL_AcquireGPUCommandBuffer(Gpu); Require(Commands != nullptr, SDL_GetError());
+			SDL_GPUFence *Fence = nullptr;
+			try {
+				SDLFrameContext Frame(Projection, Meshes, Skin, Shadows, ShadowRevisions);
+				Frame.Commands = Commands; Frame.TextureResources = &Textures; Frame.Metrics = &Metrics;
+				Frame.Width = Frame.Height = 64; Frame.EffectsQuality.Reflections = true;
+				(void)Probes.Prepare(Frame, true);
+				Fence = SDL_SubmitGPUCommandBufferAndAcquireFence(std::exchange(Commands, nullptr));
+				Require(Fence != nullptr, SDL_GetError()); Probes.OnFrameSubmitted();
+				Probes.Destroy(); // release owned cubes/arrays/diagnostic buffers while submitted work may still be pending
+				const bool Done = SDL_WaitForGPUFences(Gpu, true, &Fence, 1);
+				SDL_ReleaseGPUFence(Gpu, std::exchange(Fence, nullptr)); Require(Done, SDL_GetError());
+			} catch (...) { if (Commands) SDL_CancelGPUCommandBuffer(Commands); if (Fence) SDL_ReleaseGPUFence(Gpu, Fence); Probes.OnFrameAborted(); throw; }
+		}
+	  private:
+		SDL_GPUDevice *Gpu;
+		std::filesystem::path Output;
+		SDLRendererMetrics Metrics;
+		SDLTextureCache Textures;
+		SDLMeshCache Meshes;
+		SDLSkinPaletteCache Skin;
+		SDLDirectionalShadowCache Shadows;
+		std::unordered_map<ObjectId, std::uint64_t> ShadowRevisions;
+		RenderProjection Projection;
+		SDLReflectionProbes Probes;
+		RenderPublicationId NextId = 1, PreviousId = 0;
+	};
+
+	void CheckProbeArrayCopies() {
+		Require(SDLIblDeviceCapture::Enabled(), "probe-array qualification requires an explicit fresh device capture directory");
+		const auto Root = SDLIblDeviceCapture::Directory() / "ProbeArrayCopy";
+		Require(!std::filesystem::exists(Root), "probe-array qualification refuses existing output");
+		for (unsigned Cold = 0; Cold < 4; ++Cold) {
+			const std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> Gpu(
+				SDL_CreateGPUDevice(SHADER_FORMATS, false, nullptr), SDL_DestroyGPUDevice);
+			Require(Gpu != nullptr, SDL_GetError());
+			ProbeArrayCopyFixture Fixture(Gpu.get(), Root / ("Cold" + std::to_string(Cold)));
+			RenderPublication Initial{.FullResync = true};
+			for (unsigned Source = 0; Source < 3; ++Source) for (unsigned Face = 0; Face < 6; ++Face)
+				Initial.TextureCreates.push_back({{1000u + Source * 6u + Face, 1}, 1, 256, 256,
+					RenderTextureFormat::Rgba32Float, ProbeArrayCopyFixture::Pixels(Source, Face, 1)});
+			const auto P0 = ProbeArrayCopyFixture::Probe(0, 0), P1 = ProbeArrayCopyFixture::Probe(1, 1), P2 = ProbeArrayCopyFixture::Probe(2, 2);
+			const auto Preserve = [](const auto &Before, const auto &After, const std::string &Excluded = "") {
+				for (const auto &[Role, Hash] : Before) if (Excluded.empty() || !Role.starts_with(Excluded))
+					Require(After.contains(Role) && After.at(Role) == Hash, "new probe copy changed a prior unaffected array slot");
+			};
+			const auto One = Fixture.Step("One", {P0}, 1, std::move(Initial));
+			const auto Two = Fixture.Step("Two", {P0, P1}, 2); Preserve(One, Two);
+			const auto Three = Fixture.Step("Three", {P0, P1, P2}, 3); Preserve(Two, Three);
+			const auto Warm = Fixture.Step("Warm", {P0, P1, P2}, 3); Require(Warm == Three, "warm probe arrays changed");
+			auto NewP0 = ProbeArrayCopyFixture::Probe(0, 0, 2);
+			RenderPublication Changed;
+			for (unsigned Face = 0; Face < 6; ++Face) Changed.TextureUpdates.push_back({{1000u + Face, 1}, 2, 0, 0, 256, 256,
+				ProbeArrayCopyFixture::Pixels(0, Face, 2)});
+			const auto Replaced = Fixture.Step("Replaced", {NewP0, P1, P2}, 3, std::move(Changed));
+			Preserve(Warm, Replaced, "Probe0-"); Require(Replaced != Warm, "source replacement did not change array contents");
+			const auto P3 = ProbeArrayCopyFixture::Probe(3, 1);
+			const auto Four = Fixture.Step("Four", {NewP0, P1, P2, P3}, 4); Preserve(Replaced, Four);
+			const auto Removed = Fixture.Step("Removed", {NewP0, P2, P3}, 3); Preserve(Four, Removed, "Probe1-");
+			const auto P4 = ProbeArrayCopyFixture::Probe(4, 2);
+			const auto Reused = Fixture.Step("Reused", {NewP0, P2, P3, P4}, 4); Preserve(Removed, Reused);
+			Require(Fixture.Step("Off", {NewP0, P2, P3, P4}, 0, {}, false).empty(), "reflection Off retained sampled array slots");
+			(void)Fixture.Step("RestoreOne", {NewP0}, 1);
+			(void)Fixture.Step("RestoreTwo", {NewP0, P1}, 2);
+			(void)Fixture.Step("RestoreThree", {NewP0, P1, P2}, 3);
+			Fixture.RetireSubmitted({NewP0, P1, P2, P3});
+		}
+		std::cout << "[Renderer:ProbeArrayCopy] four cold owners, source/array equality, prior slots, warm, replacement, reuse, Off and submitted retirement passed\n";
 	}
 
 	void CheckGpuResources() {
@@ -521,6 +799,48 @@ namespace {
 		return Publication;
 	}
 
+	void CheckRadianceFailureRetry() {
+		const auto Publication = WorldChart(1, false);
+		Publication->Frame.Environment.AmbientColor = {.2f, .3f, .4f};
+		EditorViewportRenderer Reference(VIEWPORT_SIZE, VIEWPORT_SIZE);
+		const auto ExpectedHdr = Reference.CaptureRadiance(Publication);
+		const auto BgraView = Reference.CaptureBgra(Publication);
+		const std::vector<std::uint8_t> ExpectedBgra(BgraView.BgraPixels.begin(), BgraView.BgraPixels.end());
+		Require(std::ranges::all_of(ExpectedHdr.RgbaPixels, [](float Value) { return std::isfinite(Value); }) &&
+			std::ranges::any_of(ExpectedHdr.RgbaPixels, [](float Value) { return Value > 0.f; }) &&
+			std::ranges::any_of(ExpectedHdr.DepthPixels, [](float Value) { return Value < 1.f; }),
+			"radiance retry reference requires finite color and actual visible geometry depth");
+		EditorViewportRenderer Viewport(VIEWPORT_SIZE, VIEWPORT_SIZE);
+		for (std::uint32_t Stage = 1; Stage <= 5; ++Stage) {
+			const auto Before = Viewport.GetReadbackMetrics();
+			EditorViewportRendererTestAccess::InjectRadianceFailure(Viewport, Stage);
+			bool Failed = false;
+			try { (void)Viewport.CaptureRadiance(Publication); }
+			catch (const std::runtime_error &Error) {
+				Failed = std::string_view(Error.what()).find("[Renderer:Radiance] injected setup failure") != std::string_view::npos;
+			}
+			Require(Failed, "radiance failure injection was not observed at the requested stage");
+			const auto AfterFailure = Viewport.GetReadbackMetrics();
+			Require(AfterFailure.SynchronousWaits == Before.SynchronousWaits + 1 &&
+				AfterFailure.ColorDownloadBytes == Before.ColorDownloadBytes,
+				"failed explicit HDR capture must retire its own scene once without an SDR download");
+			const auto Retry = Viewport.CaptureRadiance(Publication);
+			Require(Retry.RgbaPixels == ExpectedHdr.RgbaPixels && Retry.DepthPixels == ExpectedHdr.DepthPixels,
+				"HDR/depth retry after a transient failure differs from a fresh renderer");
+			const auto AfterRetry = Viewport.GetReadbackMetrics();
+			Require(AfterRetry.SynchronousWaits == Before.SynchronousWaits + 2 &&
+				AfterRetry.ColorDownloadBytes == Before.ColorDownloadBytes,
+				"successful HDR retry must use one explicit wait and no SDR download");
+			const auto Bgra = Viewport.CaptureBgra(Publication);
+			Require(std::ranges::equal(Bgra.BgraPixels, ExpectedBgra),
+				"BGRA capture after failed HDR capture must recover without renderer recreation");
+			Require(Viewport.GetReadbackMetrics().SynchronousWaits == Before.SynchronousWaits + 3 &&
+				!Viewport.GetPresentationReadiness().RequiresFullResync,
+				"explicit failure cleanup must preserve publication currentness and honest wait counters");
+		}
+		std::cout << "[Renderer:Radiance] allocation/acquire/copy/submit/map failure, fenced retirement, HDR/depth and BGRA retries passed\n";
+	}
+
 	void CheckWorldChart() {
 		EditorViewportRenderer Viewport(VIEWPORT_SIZE, VIEWPORT_SIZE);
 		const auto Dark = Viewport.Capture(WorldChart(1, false));
@@ -545,6 +865,18 @@ int main(int Argc, char **Argv) try {
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 #endif
 	VideoGuard Video;
+	if (Argc == 2 && std::string_view(Argv[1]) == "--radiance-failure-only") {
+		CheckRadianceFailureRetry();
+		return 0;
+	}
+	if (Argc == 2 && std::string_view(Argv[1]) == "--probe-array-copy-only") {
+		CheckProbeArrayCopies();
+		return 0;
+	}
+	if (Argc == 2 && std::string_view(Argv[1]) == "--device-capture-only") {
+		CheckDeviceCapture();
+		return 0;
+	}
 	if (Argc == 2 && std::string_view(Argv[1]) == "--palette-pressure-only") {
 		const std::unique_ptr<SDL_GPUDevice, decltype(&SDL_DestroyGPUDevice)> Gpu(
 			SDL_CreateGPUDevice(SHADER_FORMATS, false, nullptr), SDL_DestroyGPUDevice);

@@ -20,6 +20,23 @@ The governing dependency rule is:
 > Renderer/pass code consumes immutable extracted state and does not traverse
 > the DataModel.
 
+Foundation 10 extends the existing view and resolve owners with bounded
+submitted-frame history and opt-in native TAA. Publication/camera, submitted
+render, readback and presented-frame identities remain distinct. See
+[the verified temporal contract](../../../../../devdocs/CurrentArchitecture/RendererFoundation10.md),
+[the decision](../../../../../docs/adr/Rendering10TemporalReconstruction.md) and
+[the maintained renderer assumptions](../../../../../docs/architecture/rendering/Assumptions.md).
+
+Foundation 11's two bounded screen-diffuse experiments were rejected; production
+was restored to the accepted Foundation 10 code. See
+[the disposition and evidence limits](../../../../../devdocs/CurrentArchitecture/RendererFoundation11.md).
+
+Foundation 12 composes the accepted capabilities, consolidates inactive legacy
+shadow-image ownership and defines three explicit quality recipes through existing
+settings. Defaults remain unchanged. See
+[the composed contract](../../../../../devdocs/CurrentArchitecture/RenderingFoundation12.md)
+and [scoped qualification](../../../../../devdocs/Validation/RenderingFoundation12.md).
+
 ## Publication contract
 
 Published camera matrices use explicit right-handed, conventional zero-to-one
@@ -98,6 +115,39 @@ for picking, so selection remains headless and never requires GPU startup.
 Publication currently runs on the authoritative Main domain and rendering is
 synchronous. The value-only publication contract is suitable for later
 main-to-render-thread publication, but this pass does not add a render thread.
+
+Terrain publication keeps the original base-payload limit (64MiB by default).
+An explicit valid hierarchical visual profile can extend the total graph
+envelope by its already-admitted optional converted allowance, derived from
+GetCombinedTerrainRenderLimit minus the unchanged32MiB fine allowance (at most
+96MiB extra). Nonterrain base payload still must fit the original limit; legacy
+and implicit profiles do not gain this extension. Native owners can provide an explicit current verified-physical
+snapshot alongside their requested combined Terrain state. Unknown fallback and
+verified-empty are distinct. If the requested optional cohort exceeds the whole
+publication budget, construction rolls back only its Terrain mesh creates,
+removes and draw list before trying that current physical snapshot; ordinary
+scene, texture, UI and BlockGrid changes remain. Older callers may still derive
+the fine side of legacy visual variants. Hierarchical VisualTiles never become
+physical merely because the legacy variant map is empty.
+
+Only a complete within-budget publication advances the Terrain delta baseline
+and dirty acknowledgement. Stable rejected snapshots suppress repeated optional
+attempts, but reduced base-payload pressure, changed physical/baseline identity
+or full resync permits recovery. A physical or nonterrain payload that still
+exceeds the limit remains an explicit failure; fallback is not complete distant
+coverage. See `devdocs/Validation/TerrainPublicationBudgetRecovery.md` for exact
+scope, diagnostics and controls.
+
+Each world publication also copies TerrainPublicationAvailable,
+TerrainPublicationComplete and requested/chosen draw counts into its immutable
+frame. Completeness compares draw identities, transforms, visibility, material,
+primitive and geometry-variant bindings by value. Independent equivalent draw
+vectors and legacy resource-only warming remain complete; physical fallback
+which omits requested distant draws does not. Projection validates/copies the
+witness into additive EditorViewport/EditorHost visual diagnostics. This is
+publication-intent coherence only: it grants neither GPU upload/allocation or
+pixel readiness, nor source-plan/collision readiness. Legacy unobserved frames
+remain explicitly unavailable.
 
 Publication identity is a session-local unsigned 64-bit sequence. Zero is
 invalid, the first successful publication is 1, and exhaustion fails instead of
@@ -205,3 +255,13 @@ Windows primary viewport path uses a BGRA8 LatestFrameMailbox v2; ring v1/RGB8
 and Base64 remain compatibility/fallback paths. A shared GPU texture would
 require its own process-boundary and lifecycle review. See the
 [EditorHost viewport](../editor-host/) contract.
+
+An isolated native mesh LOD experiment extends the immutable alternate geometry
+contract with exact fine-source revisions and per-view projected-error selection
+for eligible opaque MeshParts. Its default is off. It grants no source, collision,
+picking, shadow, Terrain or gameplay authority and uses existing asset workers,
+publication and resource retirement. See
+[`Rendering9GeometryLod.md`](../../../../../docs/adr/Rendering9GeometryLod.md)
+for its implementation and qualification boundary.
+Verified ownership, lifecycle, compatibility and measured limits are recorded in
+[`RendererFoundation9.md`](../../../../../devdocs/CurrentArchitecture/RendererFoundation9.md).

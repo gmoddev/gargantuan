@@ -737,10 +737,15 @@ namespace gargantuan::terrain {
 	}
 
 	SurfaceStatus CompactSurfaceMaterialField(SurfaceMesh &Mesh) {
+		if(!IsTerrainMaterialFieldMode(Mesh.MaterialMode))return SurfaceStatus::InvalidInput;
+		if((Mesh.MaterialMode==TerrainMaterialFieldMode::SurfaceLayersTransitionV1)!=bool(Mesh.MaterialTransitions)||
+			(Mesh.MaterialTransitions&&!IsSurfaceMaterialTransitionsValid(*Mesh.MaterialTransitions,Mesh.Spacing)))return SurfaceStatus::InvalidInput;
+		if(IsSurfaceMaterialField(Mesh.MaterialMode)&&
+			!IsTerrainMaterialFieldShape(Mesh.MaterialMode,Mesh.MaterialExtent[0],Mesh.MaterialExtent[1],Mesh.MaterialExtent[2],GetSurfaceMaterialFieldSize(Mesh)))return SurfaceStatus::InvalidInput;
 		if(Mesh.SharedMaterialField)return Mesh.MaterialField.empty()&&Mesh.SharedMaterialField->IsValid()?SurfaceStatus::Success:SurfaceStatus::InvalidInput;
 		if(Mesh.MaterialField.empty())return SurfaceStatus::Success;
 		const auto &E=Mesh.MaterialExtent;
-		if(std::ranges::any_of(E,[](auto V){return V<4||V>35;})||std::size_t(E[0])*E[1]*E[2]!=Mesh.MaterialField.size())return SurfaceStatus::InvalidInput;
+		if(!IsTerrainMaterialFieldShape(Mesh.MaterialMode,E[0],E[1],E[2],Mesh.MaterialField.size()))return SurfaceStatus::InvalidInput;
 		try {
 			auto Field=std::make_shared<SurfaceMaterialField>();
 			Field->Indices.reserve(Mesh.MaterialField.size());
@@ -764,6 +769,9 @@ namespace gargantuan::terrain {
 	}
 
 	SurfaceStatus RefreshSurfaceMaterials(std::span<const Sample> Samples, SurfaceMesh &Mesh) {
+		// This operation consumes a volumetric density/material sample frame.
+		// SurfaceLayersV1 needs its separately declared top-ID input contract.
+		if(Mesh.MaterialMode!=TerrainMaterialFieldMode::VolumeV1)return SurfaceStatus::InvalidInput;
 		if(Mesh.SharedMaterialField&&(!Mesh.MaterialField.empty()||!Mesh.SharedMaterialField->IsValid()))return SurfaceStatus::InvalidInput;
 		const auto FieldSize=GetSurfaceMaterialFieldSize(Mesh);
 		if (FieldSize) {

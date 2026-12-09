@@ -15,6 +15,14 @@ BasePart / constraints -> PhysicsWorld -> IPhysicsBackend -> Box3D adapter
 Cloth / RubberBody    -> SoftBodyWorld -> ISoftBodyBackend -> CPU XPBD
 ```
 
+The advanced physics candidate adds opt-in native air response through
+`WorldRoot.WindVelocity` and `SoftBodyMaterial.AirDrag`, plus rigid pin targets
+through `SoftBodyAttachment.Target`. The
+[wind and attachment contract](../../../../../devdocs/CurrentArchitecture/PhysicsWindAndRigidSoftAttachments.md)
+documents units, safe points, limits and qualification boundaries. The
+[authored flag](../../../../../assets/examples/wind-sail.luau) uses native cloth
+and two ordinary rigid Attachments, with one global gust callback.
+
 The rigid backend owns Box3D bodies, shapes, joints, and native handles. The
 deformable backend owns solver particles and jobs. Neither native representation
 is an Instance identity or a renderer contract. `PhysicsBodyId`,
@@ -77,6 +85,15 @@ and [`Box3DAdvancedQueries.inl`](../../../../../src/physics/Box3DAdvancedQueries
 Controller movement policy stays in engine-shipped Luau.
 
 ## Deformable simulation
+
+The [advanced mechanical foundation](../../../../../devdocs/CurrentArchitecture/AdvancedPhysicsMechanicalFoundation.md)
+documents in-place motors, native position servos, reported-reaction breakage,
+explicit attachment-frame welds, authoritative `RigidSubsteps`, native cloth wind
+and rigid pins, bounded Box buoyancy, and the reusable
+[physics laboratory](../../../../../samples/PhysicsMechanicalSystems/README.md).
+The [fluid contract](../../../../../devdocs/CurrentArchitecture/FluidForcesFoundation.md)
+and [replication contract](../../../../../devdocs/CurrentArchitecture/AdvancedPhysicsReplication.md)
+state their approximation and authority limits.
 
 The sibling CPU XPBD backend simulates fixed-topology cloth and gameplay rubber
 with materials, quality tiers, and attachment pins. `WorldRoot` snapshots rigid

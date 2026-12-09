@@ -178,6 +178,10 @@ foreach(GARGANTUAN_RUNTIME_MODULE
 	DefaultPlayerRuntime.luau
 	DefaultNetworkClientRuntime.luau
 	DefaultNetworkServerRuntime.luau
+	PopulationLocomotion.luau
+	PopulationEmbodimentPolicy.luau
+	PopulationNavigation.luau
+	PopulationNavigationDemand.luau
 	GargantuanSans.ttf
 )
 	GargantuanStageRuntimeFile(
@@ -188,24 +192,37 @@ foreach(GARGANTUAN_RUNTIME_MODULE
 endforeach()
 
 foreach(GARGANTUAN_SHADER
+	atmosphere-lut.frag.spv
 	gui.frag.spv
 	gui.vert.spv
 	ibl_brdf.frag.spv
 	ibl_convolve.frag.spv
 	ibl_fullscreen.vert.spv
 	ibl_source.frag.spv
+	occlusion-depth-terrain.frag.spv
+	occlusion-depth.frag.spv
 	opaque-instanced.vert.spv
 	opaque-portable.frag.spv
 	opaque.frag.spv
 	opaque.vert.spv
+	post-process.frag.spv
+	scene-resolve-base.frag.spv
 	scene-resolve.frag.spv
 	scene-resolve.vert.spv
+	screen-occlusion.frag.spv
 	shadow-instanced.vert.spv
 	shadow-opaque.frag.spv
 	shadow.frag.spv
 	shadow.vert.spv
 	sky.frag.spv
 	sky.vert.spv
+	surface-opaque-portable.frag.spv
+	surface-opaque.frag.spv
+	surface-terrain-blend-portable.frag.spv
+	surface-terrain-blend.frag.spv
+	terrain-blend-portable.frag.spv
+	terrain-blend.frag.spv
+	temporal-resolve.frag.spv
 )
 	GargantuanStageRuntimeFile(
 		"${GARGANTUAN_BINARY_DIR}/shaders/${GARGANTUAN_SHADER}"

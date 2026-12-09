@@ -126,11 +126,14 @@ namespace {
 
 		std::uint64_t RedRevision = 1;
 		std::optional<RenderSkyState> GlobalOverride;
+		bool BluePixelsGreen = false;
+		glm::vec3 AmbientColor{0};
+		float IblIntensity = 1.0f;
 
 		EditorViewportFrame Run(std::string_view Name, std::vector<RenderReflectionProbeState> Probes,
 			float CameraX = 0.0f, bool FullResync = false, bool Glossy = false,
 			glm::vec3 Shift = {}, bool ReimportRed = false, unsigned Frames = 6, bool Cancel = false,
-			bool GlobalSky = false, bool SaveFrame = true) {
+			bool GlobalSky = false, bool SaveFrame = true, bool UnrelatedTexture = false, bool RemoveUnrelatedTexture = false) {
 			EditorViewportFrame Last;
 			for (auto &Value : Probes) Value.Position += Shift;
 			for (unsigned Iteration = 0; Iteration < Frames; ++Iteration) {
@@ -156,12 +159,16 @@ namespace {
 				Camera.ViewProjectionMatrix = Camera.ProjectionMatrix * Camera.ViewMatrix;
 				auto &Environment = Publication->Frame.Environment;
 				Environment.EnvironmentColor = glm::vec3(0);
-				Environment.AmbientColor = glm::vec3(0);
+				Environment.AmbientColor = AmbientColor;
 				Environment.SunIntensity = 0;
-				Environment.IblIntensity = 1;
+				Environment.IblIntensity = IblIntensity;
 				if (GlobalSky) Environment.Sky = GlobalOverride.value_or(Source(BlueImage, 1));
 				Environment.ReflectionProbes = std::make_shared<const std::vector<RenderReflectionProbeState>>(Probes);
 				if (Publication->FullResync) AppendScene(*Publication, Glossy, Shift);
+				if (UnrelatedTexture && Iteration == 0)
+					Publication->TextureCreates.push_back({{999,1},1,1,1,RenderTextureFormat::Rgba8Unorm,Solid(17,31,47)});
+				if (RemoveUnrelatedTexture && Iteration == 0)
+					Publication->TextureRemoves.push_back({{999,1}});
 				if (ReimportRed && Iteration == 0) Publication->TextureUpdates.push_back({RedImage,
 					RedRevision, 0, 0, 1, 1, Solid(0, 255, 0)});
 				if (Cancel) {
@@ -214,18 +221,31 @@ namespace {
 	  private:
 		void AppendScene(RenderPublication &Publication, bool Glossy, glm::vec3 Shift) {
 			const std::array<float, 4> Radiance{0.25f, 0.0f, 0.0f, 1.0f};
-			auto LinearPixels = std::make_shared<std::vector<std::uint8_t>>(sizeof(Radiance));
-			std::memcpy(LinearPixels->data(), Radiance.data(), sizeof(Radiance));
-			Publication.TextureCreates.push_back({LinearRedImage, 1, 1, 1, RenderTextureFormat::Rgba32Float, LinearPixels});
+			if (!LinearSourcePixels) {
+				auto Pixels = std::make_shared<std::vector<std::uint8_t>>(sizeof(Radiance));
+				std::memcpy(Pixels->data(), Radiance.data(), sizeof(Radiance));
+				LinearSourcePixels = Pixels;
+			}
+			// Match a creator-held immutable HDR source: a weak residency witness
+			// remains provable across full publications without a new cache ledger.
+			Publication.TextureCreates.push_back({LinearRedImage, 1, 1, 1, RenderTextureFormat::Rgba32Float, LinearSourcePixels});
 			// sRGB 137/255 decodes to approximately 0.25016 linear.
 			Publication.TextureCreates.push_back({EncodedRedImage, 1, 1, 1, RenderTextureFormat::Rgba8Unorm, Solid(137, 0, 0)});
 			Publication.TextureCreates.push_back({RedImage, RedRevision, 1, 1, RenderTextureFormat::Rgba8Unorm,
 				RedRevision == 1 ? Solid(255, 8, 8) : Solid(0, 255, 0)});
 			Publication.TextureCreates.push_back({BlueImage, 1, 1, 1, RenderTextureFormat::Rgba8Unorm,
-				Solid(8, 8, 255)});
+				BluePixelsGreen ? Solid(8,255,8) : Solid(8,8,255)});
 			for (std::size_t Face = 0; Face < 6; ++Face)
 				Publication.TextureCreates.push_back({{200 + Face, 1}, 1, 8, 8,
 					RenderTextureFormat::Rgba8Unorm, DirectionalFace(Face)});
+			if (FirstRgba8Sources.empty()) {
+				for (const auto &Texture : Publication.TextureCreates)
+					if (Texture.Format == RenderTextureFormat::Rgba8Unorm) FirstRgba8Sources.push_back(Texture);
+			} else for (const auto &Texture : Publication.TextureCreates) if (Texture.Format == RenderTextureFormat::Rgba8Unorm) {
+				const auto Found = std::ranges::find(FirstRgba8Sources,Texture.Texture,&RenderTextureCreate::Texture);
+				Require(Found != FirstRgba8Sources.end() && Found->Pixels.get() != Texture.Pixels.get(),
+					"[Render:ProbeGpu] Full-resync byte-proof fixture reused an RGBA8 vector address");
+			}
 			Publication.MeshCreates.push_back({
 				.Mesh = PanelMesh, .TopologyRevision = 1, .VertexRevision = 1,
 				.Vertices = std::make_shared<const std::vector<RenderVertex>>(
@@ -252,6 +272,9 @@ namespace {
 		}
 
 		std::filesystem::path Evidence;
+		std::shared_ptr<const std::vector<std::uint8_t>> LinearSourcePixels;
+		// Only the fixed first small source set is pinned, never churn history.
+		std::vector<RenderTextureCreate> FirstRgba8Sources;
 		EditorViewportRenderer CaptureRenderer;
 		SDLRenderer MetricsRenderer;
 		std::ofstream Csv;
@@ -267,6 +290,36 @@ namespace {
 		const auto EmptyCenter = Pixel(Empty, Width / 2, Height / 2);
 		Require(std::max({EmptyCenter[0], EmptyCenter[1], EmptyCenter[2]}) <= 8,
 			"[Render:ProbeGpu] Unlit baseline unexpectedly contains local radiance");
+		{
+			ProbeSuite FastPaths(Evidence / "EnvironmentFastPaths");
+			FastPaths.AmbientColor = {.12f,.06f,.02f};
+			const auto AmbientOnly = FastPaths.Run("ambient-without-environment", {}, 0, true);
+			const auto Ambient = Pixel(AmbientOnly, Width / 2, Height / 2);
+			Require(Ambient[0] > Ambient[1] + 10 && Ambient[1] > Ambient[2] + 10 && Ambient[2] > 8,
+				"[Render:ProbeGpu] Empty environment path lost nonzero colored ambient");
+			FastPaths.IblIntensity = 0;
+			const auto DisabledGlobal = FastPaths.Run("ambient-with-zero-global-intensity", {}, 0,
+				false, false, {}, false, 6, false, true);
+			Require(Pixel(DisabledGlobal, Width / 2, Height / 2) == Ambient,
+				"[Render:ProbeGpu] Zero global IBL intensity changed ambient-only lighting");
+			auto Local = Red;
+			Local.Position = {};
+			const auto ProbeOnly = FastPaths.Run("probe-with-zero-global-intensity", {Local}, 0,
+				false, false, {}, false, 6, false, true);
+			Require(Pixel(ProbeOnly, Width / 2, Height / 2)[0] > Ambient[0] + 15,
+				"[Render:ProbeGpu] Disabled global IBL suppressed an active local probe");
+			FastPaths.IblIntensity = 1;
+			const auto WithoutGlobal = FastPaths.Run("probe-without-global-sky", {Local});
+			Require(Pixel(WithoutGlobal, Width / 2, Height / 2) == Pixel(ProbeOnly, Width / 2, Height / 2),
+				"[Render:ProbeGpu] Global-only intensity scaled local probe lighting");
+			const auto Removed = FastPaths.Run("ambient-after-last-probe-removal", {});
+			Require(Pixel(Removed, Width / 2, Height / 2) == Ambient,
+				"[Render:ProbeGpu] Empty environment path retained removed probe light");
+			const auto Metallic = FastPaths.Run("metallic-without-environment", {}, 0, true, true);
+			const auto MetallicCenter = Pixel(Metallic, Width / 2, Height / 2);
+			Require(std::max({MetallicCenter[0], MetallicCenter[1], MetallicCenter[2]}) <= 8,
+				"[Render:ProbeGpu] Empty environment path changed metallic ambient semantics");
+		}
 		const auto Left = Suite.Run("red-room", {Red, Blue}, -2);
 		const auto BuildsAfterAdmission = Suite.Metrics().ProbePreprocessBuilds;
 		const auto Right = Suite.Run("blue-room", {Red, Blue}, 2);
@@ -278,6 +331,65 @@ namespace {
 		const auto Blend = Pixel(Doorway, Width / 2, Height / 2);
 		Require(Blend[0] > EmptyCenter[0] + 25 && Blend[2] > EmptyCenter[2] + 25,
 			"[Render:ProbeGpu] Doorway loses the two local contributions");
+		{
+			// A separate fixture preserves every existing camera/reimport/churn
+			// gate and its source-build accounting. Full resync changes texture
+			// residency but not either exact source identity/content revision.
+			ProbeSuite ResyncSuite(Evidence / "ResyncControls");
+			const auto Reference = ResyncSuite.Run("two-source-doorway-settled", {Red,Blue}, 0, true);
+			Require(ResyncSuite.CaptureMetrics().ResidentReflectionProbes == 2 && ResyncSuite.Metrics().ResidentReflectionProbes == 2,
+				"[Render:ProbeGpu] Same-source resync control did not warm both colored probes");
+			const auto BuildsBeforeDelta = ResyncSuite.CaptureMetrics().ProbePreprocessBuilds;
+			const auto Delta = ResyncSuite.Run("two-source-unrelated-texture-delta", {Red,Blue},
+				0, false, false, {}, false, 1, false, false, true, true);
+			Require(Delta.RgbPixels == Reference.RgbPixels && ResyncSuite.CaptureMetrics().ResidentReflectionProbes == 2 &&
+				ResyncSuite.CaptureMetrics().ProbePreprocessBuilds == BuildsBeforeDelta,
+				"[Render:ProbeGpu] An unrelated texture delta changed ready local radiance");
+			const auto RemovedDelta = ResyncSuite.Run("two-source-unrelated-texture-remove", {Red,Blue},
+				0, false, false, {}, false, 1, false, false, true, false, true);
+			Require(RemovedDelta.RgbPixels == Reference.RgbPixels && ResyncSuite.CaptureMetrics().ResidentReflectionProbes == 2 &&
+				ResyncSuite.CaptureMetrics().ProbePreprocessBuilds == BuildsBeforeDelta,
+				"[Render:ProbeGpu] Removing an unrelated texture changed ready local radiance");
+			const auto First = ResyncSuite.Run("two-source-identical-resync-first", {Red,Blue},
+				0, true, false, {}, false, 1);
+			const auto FirstCaptureMetrics = ResyncSuite.CaptureMetrics();
+			const auto FirstDrawMetrics = ResyncSuite.Metrics();
+			const auto Settled = ResyncSuite.Run("two-source-identical-resync-settled", {Red,Blue});
+			std::size_t ChangedPixels = 0;
+			int MaximumDifference = 0;
+			std::uint64_t AbsoluteSum = 0;
+			for (std::size_t At = 0; At < First.RgbPixels.size(); At += 3) {
+				bool Changed = false;
+				for (unsigned Channel = 0; Channel < 3; ++Channel) {
+					const auto Difference = std::abs(int(First.RgbPixels[At+Channel])-int(Reference.RgbPixels[At+Channel]));
+					Changed |= Difference != 0; MaximumDifference = std::max(MaximumDifference,Difference); AbsoluteSum += Difference;
+				}
+				ChangedPixels += Changed;
+			}
+			std::ofstream ResyncCsv(Evidence / "ProbeResyncFirstFrame.csv");
+			ResyncCsv << "capture_resident,draw_resident,changed_pixels,max_channel_difference,mean_absolute_rgb,capture_probe_builds,draw_probe_builds,capture_texture_creations,capture_uploaded_bytes\n"
+				<< FirstCaptureMetrics.ResidentReflectionProbes << ',' << FirstDrawMetrics.ResidentReflectionProbes << ','
+				<< ChangedPixels << ',' << MaximumDifference << ',' << double(AbsoluteSum)/First.RgbPixels.size() << ','
+				<< FirstCaptureMetrics.ProbePreprocessBuilds << ',' << FirstDrawMetrics.ProbePreprocessBuilds << ','
+				<< FirstCaptureMetrics.TextureCreations << ',' << FirstCaptureMetrics.UploadedBytes << '\n' << std::flush;
+			Require(bool(ResyncCsv),"[Render:ProbeGpu] Could not retain first-resync evidence");
+			Require(FirstCaptureMetrics.ResidentReflectionProbes == 2 && FirstDrawMetrics.ResidentReflectionProbes == 2,
+				"[Render:ProbeGpu] Identical-source full resync dropped a ready probe on its first draw");
+			Require(First.RgbPixels == Reference.RgbPixels && First.RgbPixels == Settled.RgbPixels,
+				"[Render:ProbeGpu] Identical-source full resync changed first-draw radiance before settling");
+			// Full resync can reuse identity/revision while replacing source bytes.
+			// An exact-source preservation shortcut must reject this changed set.
+			ResyncSuite.BluePixelsGreen = true;
+			const auto ChangedFirst = ResyncSuite.Run("two-source-changed-bytes-first", {Red,Blue},
+				2, true, false, {}, false, 1);
+			const auto ChangedFirstColor = Pixel(ChangedFirst,Width/2,Height/2);
+			Require(ChangedFirstColor[2] <= ChangedFirstColor[1] + 8,
+				"[Render:ProbeGpu] Changed same-identity/revision source displayed stale blue radiance");
+			const auto ChangedSettled = ResyncSuite.Run("two-source-changed-bytes-settled", {Red,Blue},2);
+			const auto ChangedColor = Pixel(ChangedSettled,Width/2,Height/2);
+			Require(ChangedColor[1] > ChangedColor[2] + 35 && ResyncSuite.CaptureMetrics().ResidentReflectionProbes == 2,
+				"[Render:ProbeGpu] Changed same-identity/revision bytes failed to rebuild fresh green radiance");
+		}
 		const auto Outside = Suite.Run("outside-both-volumes", {Red, Blue}, 5);
 		Require(Difference(Pixel(Outside, Width / 2, Height / 2), EmptyCenter) <= 8,
 			"[Render:ProbeGpu] Local lighting leaked outside both authored volumes");

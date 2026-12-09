@@ -193,6 +193,46 @@ Tests should enforce them where practical.
    across release and reacquisition, even when the entity generation stays
    the same. Client projection is limited to materialized entity references.
 
+## Persistent population and physical representations
+
+1. A persistent individual's durable identity is independent of any temporary
+   Character ObjectId, runtime population handle, record revision or embodiment epoch.
+2. Physical representation mechanisms compose population and Character owners;
+   they do not create a second population store, NPC controller or physics authority.
+3. One individual has at most one authoritative body association. Delayed work must
+   revalidate the current population lifetime and embodiment epoch before admission.
+4. Preparing, physical movement and retirement have exclusive location ownership.
+   Abstract policy cannot independently advance the same individual's logical pose.
+5. Failed or canceled representation preparation preserves the individual and its
+   activities/game data; provisional graphs remain owned until destroyed or retired.
+6. Ordinary hierarchy callbacks can supersede transitions. Attachment/destruction
+   must revalidate authority, association and current state after callback dispatch.
+7. Authored graph presence does not establish collision availability. Admission must
+   distinguish current accepted collision from missing, failed or unavailable data.
+8. Persistent dormant records create no mandatory body, coroutine or recurring
+   representation scan. Explicit sparse demand and bounded service own transitions.
+9. Population records and private game state are not automatic client publications.
+   A relevant body uses existing structural and Character replication ownership.
+10. Individual selection and inspection never fabricate Instance identities. Actual
+    body resolution remains separately scoped and generation-validated.
+11. Navigation workers consume immutable copied geometry and request values, never
+    live Instances, population owners or VMs. Main revalidates individual ownership,
+    body epoch, same-body intent revision, geometry generation and current start
+    before admitting a result. A route never bypasses Character movement authority.
+12. Cancellation retains physical draining owners until bounded jobs finish. An
+    unchanged unavailable navigation dependency cannot cause an unbounded retry storm.
+13. Game-owned demand coalesces replaceable targets without manufacturing durable
+    identity or dropping required interactions. Route-availability deadlines use
+    population simulation time and do not advance during pause. Newer external
+    movement intent cannot be silently reclaimed by stale demand.
+14. Navigation latency evidence includes upstream policy waiting, admitted native
+    queueing and Main completion adoption. Expired or outstanding demand is not
+    completed route work; native queue reduction alone is not an end-to-end win.
+15. Targeted navigation summaries are copied current observations, not cached
+    authority. They share full inspection's exact lifetime validation, omit full
+    paths/live Instance references, and cannot advance paused simulation or adopt
+    worker results. Historical body/route identities never redirect to replacements.
+
 ## EditorHost and Studio
 
 1. EditorHost is the versioned public process boundary between Studio and the engine.

@@ -7,6 +7,15 @@ return c({
 	since = "0.1.0",
 
 	properties = {
+		BuoyancyEnabled = {
+			description = "Opts this body into native eight-cell box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.",
+			type = t.Bool, unmodified = "false", serializable = true, replicated = true, category = "Fluid",
+		},
+		FluidDrag = {
+			description = "Fluid-relative linear resistance rate per displaced fluid mass. Distributed forces also resist rotation.",
+			type = t.Float, unmodified = "1.0f", serializable = true, replicated = true, category = "Fluid",
+			range = { minimum = 0, maximum = 100 },
+		},
 		SpatialRegion = {
 			description = "Explicit independent spatial domain for this part and its spatial descendants. An unset value uses the enclosing world.",
 			type = t.Optional(t.Instance("SpatialRegion", true)),

@@ -1,3 +1,19 @@
+# Scalar BC7 encoder
+
+`bc7enc/bc7enc.cpp` and `bc7enc/bc7enc.h` are pinned to
+[`richgel999/bc7enc_rdo` b9438627eef73a1157e84201b6fa6eb2ffd6d9f0](https://github.com/richgel999/bc7enc_rdo/tree/b9438627eef73a1157e84201b6fa6eb2ffd6d9f0).
+Only the scalar encoder subset is included, under its MIT license alternative;
+the complete upstream license is retained in `bc7enc/LICENSE`. No ISPC, RDO,
+container decoder or command-line tool enters the runtime dependency graph.
+The encoder prepares disposable native texture artifacts through trusted offline
+asset preparation; routine rendering does not compress source pixels.
+
+Upstream SHA-256: cpp `b90444a091530a13c61fa6375583fcc9bc9ca47e474fd71f818876de68c1b581`,
+header `f40f4a956ed6a8845b7909e83831de09512424408b32ca29551bf49aee2fecf6`,
+license `b3e843763e8d3bdeb0f469ecd4107fc32b5fa27ebee1af10d2066bc339292800`.
+The same revision's decoder under `tests/third_party/bc7decomp` is test-only for
+decoded quality controls. It is excluded from runtime source discovery.
+
 # stb_image
 
 `stb_image.h` is pinned to [nothings/stb `4e9b368bfc071e97206ea5c6adba68dd0cbf8897`](https://github.com/nothings/stb/blob/4e9b368bfc071e97206ea5c6adba68dd0cbf8897/stb_image.h).

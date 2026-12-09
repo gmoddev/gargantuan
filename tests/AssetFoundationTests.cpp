@@ -21,6 +21,8 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstdlib>
+#include <exception>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
@@ -53,11 +55,13 @@ namespace {
 		gargantuan::DiskFilesystem Backend;
 	  public:
 		std::function<void()> BeforeRead;
+		std::unordered_map<std::string, std::size_t> ReadCounts;
 		explicit ObservingFilesystem(const std::filesystem::path &Path) : BaseFilesystem(Path), Backend(Path) {}
 		gargantuan::FileMetadata Metadata(const std::filesystem::path &Path) const override { return Backend.Metadata(Path); }
 		bool Exists(const std::filesystem::path &Path) const override { return Backend.Exists(Path); }
 		std::unique_ptr<gargantuan::FileHandle> Open(const std::filesystem::path &Path,
 			const gargantuan::FileOpen &Mode = gargantuan::FileOpen::Read) override {
+			if (Mode == gargantuan::FileOpen::Read) ++ReadCounts[Path.generic_string()];
 			if (Mode == gargantuan::FileOpen::Read && BeforeRead) {
 				auto Observe = std::exchange(BeforeRead, {});
 				Observe();
@@ -323,6 +327,71 @@ namespace {
 		return std::dynamic_pointer_cast<gargantuan::AssetService>(World->GetService("AssetService"));
 	}
 
+	void CheckCatalogArtifactReadBudget(const std::filesystem::path &Root) {
+		using namespace gargantuan;
+		// Each canonical RGBA image is just over 1 MiB. 33 references cross the
+		// real 32 MiB read ceiling only when their content hashes are distinct.
+		constexpr std::size_t Records = 33;
+		constexpr std::size_t PixelBytes = 512 * 512 * 4;
+		for (const bool UniqueContent : {false, true}) {
+			const auto Directory = Root / (UniqueContent ? "unique-catalog" : "shared-catalog");
+			nlohmann::ordered_json Catalog{{"Version", 2}, {"Assets", nlohmann::ordered_json::array()}};
+			std::size_t ArtifactBytes = 0;
+			std::string SharedPath;
+			for (std::size_t Index = 0; Index < Records; ++Index) {
+				auto Pixels = std::make_shared<std::vector<std::uint8_t>>(PixelBytes, 255);
+				(*Pixels)[0] = UniqueContent ? static_cast<std::uint8_t>(Index) : 0;
+				const auto Encoded = EncodeAssetArtifact(ImportedImage{512, 512, Pixels}, AssetKind::Image);
+				if (!Encoded) throw std::runtime_error("Could not encode catalog budget image");
+				const auto Content = AssetContentId::Hash(**Encoded);
+				const auto Relative = ".gargantuan/assets/artifacts/" + Content.ToString() + ".gasset";
+				if (UniqueContent || Index == 0) {
+					WriteBytes(Directory / Relative, **Encoded);
+					ArtifactBytes += (*Encoded)->size();
+					SharedPath = std::filesystem::canonical(Directory / Relative).generic_string();
+				}
+				const AssetId Id{1, Index + 1};
+				Catalog["Assets"].push_back({
+					{"AssetId", Id.ToString()}, {"Reference", AssetReference::FromAssetId(Id).Value},
+					{"Kind", "Image"}, {"Name", "Budget Image " + std::to_string(Index)},
+					{"Source", "assets/budget-" + std::to_string(Index) + ".png"},
+					{"ContentId", Content.ToString()}, {"ContentRevision", 1}, {"State", "Ready"},
+					{"Diagnostic", nullptr}, {"SourceGroupId", Id.ToString()}, {"LogicalKey", "image"},
+					{"PrimarySourceAsset", true}, {"Dependencies", nlohmann::ordered_json::array()},
+				});
+			}
+			Check((ArtifactBytes > MaximumSourceMountAggregateBytes) == UniqueContent,
+				"catalog fixtures straddle the production unique artifact read ceiling");
+			WriteText(Directory / ".gargantuan/assets/catalog.json", Catalog.dump());
+			ObservingFilesystem Filesystem(Directory);
+			auto Assets = std::make_shared<AssetService>();
+			Assets->LoadProjectAssets(Filesystem);
+			const auto Loaded = Assets->GetCatalog(false);
+			Check(Loaded.size() == Records, "bounded catalog load retains every record");
+			if (!UniqueContent) {
+				Check(std::ranges::all_of(Loaded, [](const auto &Record) { return Record.State == AssetState::Ready; }),
+					"duplicate artifacts below the unique byte ceiling all reopen ready");
+				Check(Filesystem.ReadCounts[SharedPath] == 1,
+					"shared canonical artifact is read from the filesystem exactly once per catalog load");
+			} else {
+				const auto ReadyCount = std::ranges::count_if(Loaded, [](const auto &Record) {
+					return Record.State == AssetState::Ready;
+				});
+				const auto RejectedCount = std::ranges::count_if(Loaded, [](const auto &Record) {
+					return Record.State == AssetState::Missing && !Record.Asset && Record.Diagnostic &&
+						Record.Diagnostic->Code == "AggregateByteLimit";
+				});
+				const auto ExpectedReady = MaximumSourceMountAggregateBytes / (ArtifactBytes / Records);
+				Check(static_cast<std::size_t>(ReadyCount) == ExpectedReady &&
+					static_cast<std::size_t>(RejectedCount) == Records - ExpectedReady,
+					"genuinely oversized unique closure retains the aggregate read denial and diagnostic");
+			}
+			// These large, nested budget fixtures must not become inputs to the
+			// later legacy Windows relocation-path regression in the parent root.
+			std::filesystem::remove_all(Directory);
+		}
+	}
+
 	void CheckMaterialArtifactVersions() {
 		using namespace gargantuan;
 		ImportedMaterial Material;
@@ -377,6 +446,12 @@ namespace {
 }
 
 int main() {
+	std::set_terminate([] {
+		try { if (const auto Failure = std::current_exception()) std::rethrow_exception(Failure); }
+		catch (const std::exception &Failure) { std::cerr << "[Asset:Test] Unhandled exception: " << Failure.what() << '\n'; }
+		catch (...) { std::cerr << "[Asset:Test] Unhandled nonstandard exception\n"; }
+		std::_Exit(1);
+	});
 	using namespace gargantuan;
 	struct SdlProcessCleanup final { ~SdlProcessCleanup() { SDL_Quit(); } } SdlCleanup;
 	const auto *ExecutableBase = SDL_GetBasePath();
@@ -449,6 +524,7 @@ int main() {
 		std::filesystem::path Second;
 		~Cleanup() { std::error_code Ignored; std::filesystem::remove_all(First, Ignored); std::filesystem::remove_all(Second, Ignored); }
 	} CleanupValue{Root, Relocated};
+	CheckCatalogArtifactReadBudget(Root);
 	std::filesystem::create_directories(Root / "assets");
 	WriteBytes(Root / "assets" / "checker.bmp", MakeBmp(2, 2, 7));
 	WriteText(Root / "assets" / "triangle.obj",

@@ -1,0 +1,7 @@
+[Physics:MechanicalReplication] convergence tick=425 ready=2 server=2 failure=
+[Physics:MechanicalPose] server object=22:1 position=1.87879,5.68569,0 angle=0.349943 matrix=0.939392,0.342844,0,-0.342844,0.939392,0,0,0,1, snapshotCFrame=1.87879,5.68569,0,0.939392,0.342844,0,-0.342844,0.939392,0,0,0,1,
+ client=0 status=5 graph=1 joint=1 target=0.35 failure=
+[Physics:MechanicalPose] client object=160:1 position=1.87147,4.28923,0 angle=-0.353597 matrix=0.938133,-0.346275,-0,0.346275,0.938133,0,0,-0,1, snapshotCFrame=1.87147,4.28923,0,0.938133,-0.346275,-0,0.346275,0.938133,0,0,-0,1,
+ client=1 status=5 graph=1 joint=1 target=0.35 failure=
+[Physics:MechanicalPose] client object=164:1 position=1.87147,4.28923,0 angle=-0.353597 matrix=0.938133,-0.346275,-0,0.346275,0.938133,0,0,-0,1, snapshotCFrame=1.87147,4.28923,0,0.938133,-0.346275,-0,0.346275,0.938133,0,0,-0,1,
+[Physics:MechanicalReplication] FAIL both clients converge to the accepted authoritative physical pose after fixture simulation pauses

@@ -1,0 +1,3 @@
+[Physics:MechanicalReplication] initialTarget=0.35 serverAngle=0.349943 poseConvergedClients=2
+[Physics:MechanicalReplication] retarget=-0.4 serverAngle=-0.399738 poseConvergedClients=2
+[Physics:MechanicalReplication] PASS checks=33 transport=SimulatedNetwork peers=2+late1

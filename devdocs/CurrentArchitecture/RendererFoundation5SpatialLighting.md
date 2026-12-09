@@ -106,6 +106,17 @@ copies become reusable. A changed residency generation, source identity or
 revision requires preparation. Pose, priority, intensity and camera changes do
 not alter a source key. Array allocation failures retry after 120 preparation
 frames; unsupported format capability remains disabled until recreation.
+The Visual Maturity resync correction preserves source GPU textures and their
+residency generation only when a complete incoming texture set is proven equal
+in identities, revisions, dimensions, formats and current immutable pixel bytes.
+The proof scans at most64MiB and retains no additional HDR pixel ownership;
+missing/expired witnesses, changed bytes or an unproven set retain ordinary
+clear/recreate behavior. See [texture-cache lifecycle](RendererFoliageFiltering.md).
+This prevents an identical source resync from dropping the second ready probe
+while the one-source preparation budget refreshes its generation. It changes no
+probe identity/volume/record authority, mesh ownership or preprocessing budget.
+The two-ready-probe first-draw fixture requires exact radiance/resident-count
+continuity and separately rejects stale radiance after changed source bytes.
 Canceled frames invalidate the record-buffer upload acknowledgement. SDL can
 cycle the active backing while recording an upload; canceling that command does
 not restore the previous backing. The next frame uploads even if its records

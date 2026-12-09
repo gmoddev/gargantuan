@@ -48,6 +48,7 @@ offline authoritative server Script on Main with normal mutation capabilities.
 | Method | Meaning |
 | --- | --- |
 | `ConfigureSource({Kind, Slot, Version, Seed?, Configuration?, AutomaticDemand?})` | Configure once on idle Terrain. Procedural requires an empty initial Field. Kind is `Authored` or `Procedural`. |
+| `ConfigureVisualSource(Definition)` | Attach one source-bound `ExteriorHeightfieldV1`/`SurfaceLayersV1`/`ClosedOuterEnvelopeV1` render descriptor. This is not density, physical readiness, or an empty-volume certificate. Runtime configuration is reattached at startup; baked archive/package lifecycle is separately staged. |
 | `TakeSourceRequest()` | Pull an optional frozen `{Token, Min, MaxExclusive, Version, Seed, Configuration}` request. Coordinates are lattice samples, not metres. |
 | `CompleteSourceRequest(Token, Samples)` | Submit the exact packed result; returns success and an optional denial reason. |
 | `FailSourceRequest(Token)` | Explicitly fail a current request. |
@@ -61,6 +62,70 @@ then Z. Canonical air is `(32767, 0)`. Existing sample validation applies. A ful
 result is 196,608 bytes. A creator should yield cooperatively while generating.
 Requests expire after 30 seconds and bind issuing Script/run, source lifetime,
 address and request generation. Canceled, replaced and late results are stale.
+
+The native exterior integration uses the same public Take/Complete/Fail transport.
+`Representation="VolumeV1"` retains the original density frame and Min/MaxExclusive.
+`ExteriorHeightfieldV1` instead exposes PatchX/PatchZ, MinX/MinZ, Level/Stride,
+35 samples per XZ axis, exact u32 halves of epoch/generation and source/visual/
+override digests. Its GEH1 result is15,880bytes with no density/Y slabs. The
+registered descriptor and explicit `TerrainSurfaceView="HybridExterior"` policy
+do not themselves grant exterior coverage: `VisualCoverageKind` and separate
+exterior ready/fallback/interface counters report the actual selected path.
+The owner publishes a complete mixed cohort only after exterior observer,
+geometry, material, dependency and current-camera error checks succeed. Eligible
+distant surfaces use direct height meshes; canonical contacts and explicit
+three-dimensional fallback domains retain volumetric preparation, including
+coarse deeper siblings. Neighbor and diagonal plans share immutable geometry and
+material proofs. Main revalidates captured source/override generations, physical
+resources and complete membership before atomic publication. Unknown topology
+uses strict contour capture; a level-zero address alone cannot authorize
+canonical component omission. No volume completion or canonical air is derived
+from omitted vertical addresses.
+
+The existing source owner, worker slots and resource accounting own this work.
+Cancellation retains captured resources until actual drain; old coverage is
+retained only while its inputs and camera error remain valid. Source-info
+queries share exact currentness results and a conservative domain index in at
+most128KiB of query-local metadata (at most two nested contexts,256KiB total);
+they retain no cross-query cache or authority. Native procedural/baked lifecycle
+qualification and its retained failures are recorded in
+[mixed admission](../Validation/ExteriorMixedOwnerAdmission.md). This does not
+establish actual-game performance or foreground qualification.
+
+Physical-work scheduling reads the same native region-state counters through
+`GetPhysicalInfo`, without evaluating the optional visual-currentness graph.
+Public full source diagnostics still compose those physical counters with the
+current visual query. No readiness predicate, status or authority changes.
+
+Source visual Work records its immutable worker completion time before publishing
+Done with release/acquire ordering. Pending work expires by current time; finished
+work expires by its completion time, so delayed Main collection after pause does
+not cancel an otherwise timely candidate. Late completion still rejects, and
+all independent source/issuer/epoch/override/physical/cancellation fences remain.
+
+At a Terrain reservation of at least128MiB, mixed exterior planning permits a
+bounded combined1536 leaves/2304 records/2048 certificates. Each pure height or
+volume planner still receives at most1024 leaves/1536 records, with its original
+validation and charged scratch. Smaller profiles and ordinary volumetric
+planning retain their previous counts. This metadata calibration follows the
+actual512m case where537 height leaves left487 slots and blocked the next
+486-leaf volume-plan split despite byte headroom. It increases no renderer,
+converted-byte, preparation, physical or collision allowance. All retained graph
+metadata and replacement scratch remain charged before allocation; a numeric
+metadata allowance is not a coverage or performance promise.
+
+Runtime density relations bind an override digest to a verified baseline density
+comparison. Material-only semantic edits carry an existing Unchanged fact;
+geometry changes revoke it to Unknown (an edit may also undo a prior edit).
+These facts are not GTCH/CAS data, and reopened overrides start Unknown. When an
+exterior descriptor is configured, restored procedural overrides can use the
+ordinary32³ generation claim for a baseline, followed by native exact override
+composition and density comparison. Authored sources compare their native
+baseline. Results are fenced by current override digest before admission. The
+existing16MiB physical preparation quota includes a second encoded leaf plus
+8KiB bitset/control in each captured worker reservation; no pool or claim cap is
+added. Observer readers require current Ready source content or verified authored
+air, not an unqualified sparse Field read. Paint data remain exact volume islands.
 
 The throughput candidate first admits one leaf as a bounded native-only cohort:
 at most 32³ writes, 27 affected contour chunks and 125 dependency keys. Ordinary
@@ -155,3 +220,61 @@ Old Groundwork worlds retain their original contracts. The source-backed game
 variant has a distinct project and `GWIS1` save envelope; it does not reinterpret
 GWI1/Classic saves. Existing slope, material-blending and Studio defects remain
 separate findings.
+
+### Bounded completed-source admission
+
+A valid procedural completion that encounters an existing native preparation or
+publication records one of at most two bounded admission-handoff identities
+(source epoch, tile, generation and issuer), in first-observation FIFO order.
+No sample buffer is retained. After actual native work
+drains, and only when the current plan/physical collar could otherwise schedule
+another optional owner, Main can leave that slot free through a strict 8 ms grace
+from the FIRST actual free and eligible native slot, followed by one due producer
+retry opportunity. Busy observations record identity only; they start no clock.
+This covers the game's 5 ms task wait under fast hosted ticks. It rechecks token
+state, issuer lifetime, generation, epoch and the unchanged deadline. Repeated
+Busy calls cannot extend that clock or rearm the identity's consumed offer; a
+provider that does not retry consumes its offer once. Two fixed nonretrying
+identities can delay optional scheduling by at most two grace intervals and two
+due source scheduling steps. This is not a hard real-time native-call bound.
+Physical preemption and reset clear both; acceptance or failure removes only
+its identity. Expired/revoked identities are pruned before new observations can
+occupy either fixed slot. Source/override, resource, stale and collision guards remain.
+This is opportunity scheduling, not readiness or an elapsed-time completion
+guarantee. See [Journey06 evidence](../Validation/VisualPreparationCoverProgress.md#journey06-completed-source-admission).
+
+### Exact publication neighbor lookup
+
+The publication owner retains one prepared variant per tile. A selected actual
+renderer resource may remain while that variant targets a different future
+neighborhood, provided its recorded source epoch/generation/revision, renderer
+mesh identity, clipping/physical dependency identities and exact ordered
+published neighbor signature are all still current. Dirty cache state alone
+cannot authorize this reuse. The same predicate runs during cover construction
+and pending collection; actual retained stamps keep their existing source,
+override, resource and lifetime fences. This avoids overwriting future work
+merely to recreate a compatible already-published tile, without adding a mesh
+cache or changing exact contour requirements. See the
+[Journey05 evidence and qualification limits](../Validation/VisualPreparationCoverProgress.md#journey05-exact-tail-observations-and-current-resource-reuse).
+
+The Native21 High192/worker1 trace recorded 3,502 Main
+`SourceHierarchyPublish` spans (4.663 seconds cumulative elapsed, 34.523 ms
+maximum). The slowest span contained cover rollback gates, with 681 to 667
+wanted tiles, rather than renderer conversion or commit. Each rollback had
+repeated six full wanted-set scans per drawable tile to locate next-level
+coarse neighbors. A dyadic face has at most one such covering neighbor.
+
+Publication now derives that neighbor from the adjacent same-level coordinate
+and floor division by two, then performs a set lookup. The original plane,
+coverage, empty-proof, transition signature and whole-root rollback checks
+still run. Negative coordinates use mathematical floor, and invalid faces or
+maximum-level keys produce no neighbor. Level-gap filtering now precedes
+the unchanged touching predicate in balance scans. There is no new cache,
+extra source work, change to contour extraction, or readiness grant.
+
+`gargantuan_sourceresidencytests --visual-neighbors` compares this lookup
+against the original ordered brute-force relationships over mixed levels,
+negative coordinates, coordinate-envelope edges and overlapping candidate
+sets. Existing rejected-transition rollback controls also compare the actual
+old/new covers. Native execution and matched gameplay measurements remain
+required before claiming a performance improvement.

@@ -8,6 +8,7 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
+#include <unordered_set>
 
 namespace gargantuan {
 	namespace {
@@ -44,14 +45,33 @@ namespace gargantuan {
 
 	void SDLMeshCache::ApplyPublication(const RenderPublication &Publication) {
 		if (!Gpu) throw std::logic_error("Cannot apply dynamic meshes without an SDL GPU device");
-		if (Publication.FullResync) DestroyDynamic();
+		if (Publication.FullResync) {
+			std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> Retained;
+			Retained.reserve(Publication.MeshCreates.size());
+			// This proof is only needed on full recovery. Ordinary incremental
+			// publications retain their existing preparation/upload path.
+			for (const auto &Create : Publication.MeshCreates) {
+				const auto Found = DynamicMeshes.find(Create.Mesh);
+				if (Found != DynamicMeshes.end() && Found->second->VertexBuffer && Found->second->IndexBuffer &&
+					Found->second->ImmutableCreate && Found->second->ImmutableCreate->Matches(Create))
+					Retained.insert(Create.Mesh);
+			}
+			for (auto Entry = DynamicMeshes.begin(); Entry != DynamicMeshes.end();) {
+				if (Retained.contains(Entry->first)) { ++Entry; continue; }
+				Entry->second->Destroy(Gpu);
+				Entry = DynamicMeshes.erase(Entry);
+			}
+		}
 		for (const auto &Remove : Publication.MeshRemoves) {
 			auto Found = DynamicMeshes.find(Remove.Mesh);
 			if (Found == DynamicMeshes.end()) continue;
 			Found->second->Destroy(Gpu);
 			DynamicMeshes.erase(Found);
 		}
-		if (Publication.MeshCreates.empty() && Publication.MeshVertexUpdates.empty()) return;
+		const bool NeedsCreates = Publication.FullResync ?
+			std::ranges::any_of(Publication.MeshCreates, [&](const auto &Create) { return !DynamicMeshes.contains(Create.Mesh); }) :
+			!Publication.MeshCreates.empty();
+		if (!NeedsCreates && Publication.MeshVertexUpdates.empty()) return;
 		auto *Commands = SDL_AcquireGPUCommandBuffer(Gpu);
 		if (!Commands) throw std::runtime_error(std::format("Failed to acquire dynamic mesh commands: {}", SDL_GetError()));
 		auto *CopyPass = SDL_BeginGPUCopyPass(Commands);
@@ -63,6 +83,7 @@ namespace gargantuan {
 		bool SubmitAttempted = false;
 		try {
 			for (const auto &Create : Publication.MeshCreates) {
+				if (Publication.FullResync && DynamicMeshes.contains(Create.Mesh)) continue;
 				const bool CpuSkinned = std::ranges::any_of(Publication.AnimationPoseUpdates,
 					[&](const auto &Pose) {
 						return Pose.Mode == RenderAnimationSkinningMode::CpuFallback && Pose.PosedMesh == Create.Mesh;

@@ -2,6 +2,7 @@
 #include "render/sdl/SDLMaterialMips.hpp"
 
 #include "gargantuan/render/SDLRenderer.hpp"
+#include "terrain/ThroughputTrace.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -12,6 +13,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 namespace gargantuan {
@@ -19,6 +21,20 @@ namespace gargantuan {
 		constexpr std::uint32_t MATERIAL_CHAIN_LIMIT = 8u * 1024 * 1024;
 		constexpr std::uint8_t LINEAR_VIEW = 1u;
 		constexpr std::uint8_t SRGB_VIEW = 2u;
+		SDL_GPUTextureFormat PreparedFormat(RenderPreparedTextureStorage Storage) {
+			using S=RenderPreparedTextureStorage;
+			switch (Storage) {
+			case S::Rgba8Unorm:return SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+			case S::Rgba8Srgb:return SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB;
+			case S::Bc1RgbaUnorm:return SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM;
+			case S::Bc1RgbaSrgb:return SDL_GPU_TEXTUREFORMAT_BC1_RGBA_UNORM_SRGB;
+			case S::Bc3RgbaUnorm:return SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM;
+			case S::Bc3RgbaSrgb:return SDL_GPU_TEXTUREFORMAT_BC3_RGBA_UNORM_SRGB;
+			case S::Bc7RgbaUnorm:return SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM;
+			case S::Bc7RgbaSrgb:return SDL_GPU_TEXTUREFORMAT_BC7_RGBA_UNORM_SRGB;
+			default:return SDL_GPU_TEXTUREFORMAT_INVALID;
+			}
+		}
 	}
 	SDLTextureCache::Entry SDLTextureCache::CreateEntry(
 		std::uint32_t Width, std::uint32_t Height, std::uint64_t Revision, RenderTextureFormat Format
@@ -65,23 +81,28 @@ namespace gargantuan {
 	}
 
 	void SDLTextureCache::DestroyView(MaterialView &View) {
+		const auto Coverage = View.Coverage;
 		CancelPreparation(View);
 		if (View.Texture) {
+			BumpMaterialViewGeneration();
+			if (Coverage) ++MaskViewGeneration;
 			SDL_ReleaseGPUTexture(Gpu, View.Texture);
 			MaterialViewBytes -= View.Bytes;
 			if (Metrics) ++Metrics->TextureReleases;
 		}
 		View = {};
+		View.Coverage = Coverage;
 	}
 
 	void SDLTextureCache::CancelPreparation(MaterialView &View) {
 		if (!View.Preparing) return;
 		if (View.Preparing->Texture) {
 			SDL_ReleaseGPUTexture(Gpu, View.Preparing->Texture);
-			MaterialViewBytes -= View.Preparing->Layout.Bytes;
+			MaterialViewBytes -= View.Preparing->UploadLayout.Bytes;
 			if (Metrics) ++Metrics->TextureReleases;
 		}
-		MaterialPreparationBytes -= View.Preparing->Layout.Bytes;
+		if (View.Preparing->PublishedBytes) PreparedSourceHoldBytes-=View.Preparing->PublishedBytes->size();
+		else MaterialPreparationBytes -= View.Preparing->Layout.Bytes;
 		View.Preparing.reset();
 	}
 
@@ -99,6 +120,8 @@ namespace gargantuan {
 
 	bool SDLTextureCache::EvictRetainedSources(std::uint64_t RequiredBytes, Entry &Except) {
 		if (RequiredBytes > MaterialSourceBudget) return false;
+		if (PreparedSourceHoldBytes>MaterialSourceBudget-RequiredBytes) return false;
+		RequiredBytes+=PreparedSourceHoldBytes;
 		while (RequiredBytes > MaterialSourceBudget - TerrainPaletteSourceBytes)
 			if (!EvictStaleTerrainPalette()) return false;
 		while (MaterialSourceBytes > MaterialSourceBudget - TerrainPaletteSourceBytes - RequiredBytes) {
@@ -141,12 +164,14 @@ namespace gargantuan {
 	void SDLTextureCache::RetainSource(Entry &Value, const std::shared_ptr<const std::vector<std::uint8_t>> &Pixels,
 		std::uint64_t Revision) {
 		ForgetSource(Value);
-		if (Value.Format != RenderTextureFormat::Rgba8Unorm) return;
 		Value.SourceBacking = Pixels;
 		Value.SourceBackingRevision = Revision;
+		// All formats may prove an unchanged complete source while its producer
+		// still owns the immutable bytes. Only RGBA8 participates in CPU retention.
+		if (Value.Format != RenderTextureFormat::Rgba8Unorm) return;
 		if (Pixels->size() > MATERIAL_CHAIN_LIMIT)
 			return;
-		if (Pixels->size() <= MaterialSourceBudget - TerrainPaletteSourceBytes - MaterialSourceBytes) {
+		if (Pixels->size() <= MaterialSourceBudget - GetMaterialSourceBytes()) {
 			Value.Source = Pixels;
 			MaterialSourceBytes += Pixels->size();
 		} else if (Value.LastDemandEpoch != 0 && EvictRetainedSources(Pixels->size(), Value)) {
@@ -195,7 +220,7 @@ namespace gargantuan {
 				View.AttemptedRevision = Value.Revision;
 				++MaterialViewFallbacks;
 			};
-			if (!Value.GetSource() && (Value.SourceBackingRevision != Value.Revision ||
+			if (!Value.GetSource() && Value.PreparedBacking.expired() && (Value.SourceBackingRevision != Value.Revision ||
 				Value.SourceBacking.expired())) {
 				Fallback();
 				continue;
@@ -209,6 +234,46 @@ namespace gargantuan {
 				}
 			}
 			Value.PendingViews |= Flag;
+		}
+	}
+
+	void SDLTextureCache::QueueMaskedDemands() {
+		for (auto &[Identity, Value] : Textures) {
+			(void)Identity;
+			for (unsigned Index = 2; Index < Value.Views.size(); ++Index) {
+				auto &View = Value.Views[Index];
+				if (MaskDrawEpoch <= 1 || View.LastMaskDrawEpoch >= MaskDrawEpoch - 1) continue;
+				CancelPreparation(View);
+				const auto Flag = static_cast<std::uint8_t>(1u << Index);
+				Value.RequestedViews &= ~Flag; Value.DeferredViews &= ~Flag;
+			}
+			for (auto &Demand : Value.MaskDemands) {
+				if (!Demand.Key) continue;
+				if (MaskDrawEpoch > 1 && Demand.DrawEpoch < MaskDrawEpoch - 1) { Demand = {}; continue; }
+				unsigned Selected = static_cast<unsigned>(Value.Views.size());
+				for (unsigned Index = 2; Index < Value.Views.size(); ++Index)
+					if (Value.Views[Index].Coverage == Demand.Key) { Selected = Index; break; }
+				if (Selected == Value.Views.size()) {
+					for (unsigned Index = 2; Index < Value.Views.size(); ++Index) {
+						const auto &View = Value.Views[Index];
+						if (!View.Coverage) { Selected = Index; break; }
+						if (!View.Preparing && !(Value.PendingViews & (1u << Index)) &&
+							(MaskDrawEpoch <= 1 || View.LastMaskDrawEpoch < MaskDrawEpoch - 1) &&
+							(Selected == Value.Views.size() || View.LastMaskDrawEpoch < Value.Views[Selected].LastMaskDrawEpoch))
+							Selected = Index;
+					}
+					if (Selected == Value.Views.size()) continue;
+					DestroyView(Value.Views[Selected]);
+					const auto Flag = static_cast<std::uint8_t>(1u << Selected);
+					Value.RequestedViews &= ~Flag; Value.DeferredViews &= ~Flag;
+					Value.Views[Selected].Coverage = Demand.Key;
+				}
+				Value.Views[Selected].LastUsedEpoch = MaterialEpoch;
+				Value.Views[Selected].LastMaskDrawEpoch = Demand.DrawEpoch;
+				Value.LastDemandEpoch = MaterialEpoch;
+				QueueMaterialViews(Value, static_cast<std::uint8_t>(1u << Selected));
+				Demand = {};
+			}
 		}
 	}
 
@@ -244,9 +309,11 @@ namespace gargantuan {
 		};
 		std::vector<Demand> Ordered;
 		try {
-			Ordered.reserve(Textures.size());
 			for (auto &[Identity, Value] : Textures)
-				if (Value.DeferredViews) Ordered.push_back({Identity, &Value});
+				if (Value.DeferredViews) {
+					if (Ordered.empty()) Ordered.reserve(Textures.size());
+					Ordered.push_back({Identity, &Value});
+				}
 		} catch (const std::bad_alloc &) {
 			++MaterialViewFallbacks;
 			return;
@@ -317,6 +384,9 @@ namespace gargantuan {
 	void SDLTextureCache::UploadMaterialView(Entry &Value, unsigned Index, SDL_GPUCopyPass *CopyPass,
 		bool &UsedReusableTransfer) {
 		auto &View = Value.Views[Index];
+		// The legacy refresh below writes RGBA bytes. A previously published
+		// texture may be compressed, so its native storage cannot be reused.
+		if (View.ReadyPublishedStorage) DestroyView(View);
 		const auto Fallback = [&] {
 			DestroyView(View);
 			View.AttemptedRevision = Value.Revision;
@@ -341,7 +411,7 @@ namespace gargantuan {
 			++MaterialViewFallbacks;
 			return;
 		}
-		const bool Srgb = Index != 0;
+		const bool Srgb = View.Coverage ? View.Coverage->Srgb : Index != 0;
 		const bool Refresh = View.Texture != nullptr;
 		if (!Refresh) {
 			const auto Format = Srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -354,6 +424,7 @@ namespace gargantuan {
 				.width = Value.Width, .height = Value.Height, .layer_count_or_depth = 1, .num_levels = Layout->Count,
 			};
 			View.Texture = SDL_CreateGPUTexture(Gpu, &Info);
+			if (View.Texture) BumpMaterialViewGeneration();
 			if (!View.Texture) {
 				Fallback();
 				return;
@@ -393,6 +464,7 @@ namespace gargantuan {
 			SDL_UploadToGPUTexture(CopyPass, &Source, &Destination, Refresh && Level == 0);
 		}
 		View.AttemptedRevision = Value.Revision;
+		View.ReadyRevision = Value.Revision;
 		if (Metrics) {
 			Metrics->UploadOperations += Layout->Count;
 			Metrics->UploadedBytes += Layout->Bytes;
@@ -403,10 +475,79 @@ namespace gargantuan {
 		}
 	}
 
+	bool SDLTextureCache::PreparePublishedMaterialView(Entry &Value,unsigned Index,SDL_GPUCopyPass *CopyPass,
+		SDLVisualUploadBudget &Budget) {
+		auto &View=Value.Views[Index];
+		if (View.Preparing && !View.Preparing->PublishedBytes) return false;
+		if (!View.Preparing) {
+			const auto Published=Value.PreparedBacking.lock();
+			if (!Published) return false;
+			const auto Meaning=Index?RenderPreparedTextureSemantic::SrgbColor:RenderPreparedTextureSemantic::LinearData;
+			const RenderPreparedTextureView *Selected=nullptr;
+			for (const auto &Candidate:*Published) {
+				if (Candidate.Key.Semantic!=Meaning || Candidate.Key.Alpha!=RenderPreparedTextureAlpha::Unmodified) continue;
+				if (!SDL_GPUTextureSupportsFormat(Gpu,PreparedFormat(Candidate.Storage),SDL_GPU_TEXTURETYPE_2D,SDL_GPU_TEXTUREUSAGE_SAMPLER)) continue;
+				if (!Selected || Candidate.Storage>Selected->Storage) Selected=&Candidate;
+			}
+			if (!Selected) return false; // native capability/semantic fallback preserves the ordinary path
+			const auto Bytes=static_cast<std::uint32_t>(Selected->Bytes->size());
+			if (Bytes>MaterialViewBudget) return false;
+			if (!Budget.Resources || !EvictMaterialViews(Bytes,Value) || !EvictRetainedSources(Bytes,Value)) return true;
+			std::unique_ptr<MaterialPreparation> Work;
+			try { Work=std::make_unique<MaterialPreparation>(); }
+			catch (const std::bad_alloc &) { ++MaterialViewFallbacks;return false; }
+			Work->Revision=Value.Revision;Work->PublishedBytes=Selected->Bytes;Work->PublishedStorage=Selected->Storage;
+			Work->Layout.Count=static_cast<std::uint32_t>(Selected->Mips.size());Work->Layout.Bytes=Bytes;
+			for (std::size_t Level=0;Level<Selected->Mips.size();++Level) {
+				const auto &Mip=Selected->Mips[Level];
+				Work->Layout.Levels[Level]={Mip.Width,Mip.Height,static_cast<std::uint32_t>(Mip.Offset)};
+			}
+			Work->UploadLayout=Work->Layout;
+			if (!Budget.Claim(0,1)) return true;
+			const SDL_GPUTextureCreateInfo Info{.type=SDL_GPU_TEXTURETYPE_2D,.format=PreparedFormat(Selected->Storage),
+				.usage=SDL_GPU_TEXTUREUSAGE_SAMPLER,.width=Value.Width,.height=Value.Height,.layer_count_or_depth=1,.num_levels=Work->Layout.Count};
+			Work->Texture=SDL_CreateGPUTexture(Gpu,&Info);
+			if (!Work->Texture) { ++MaterialViewFallbacks;return false; }
+			MaterialViewBytes+=Bytes;PreparedSourceHoldBytes+=Bytes;
+			if (Metrics) ++Metrics->TextureCreations;
+			View.Preparing=std::move(Work);
+		}
+		auto &Work=*View.Preparing;
+		const bool Compressed=Work.PublishedStorage>RenderPreparedTextureStorage::Rgba8Srgb;
+		const std::uint32_t BlockExtent=Compressed?4:1;
+		const std::uint32_t BlockBytes=Compressed?(Work.PublishedStorage<=RenderPreparedTextureStorage::Bc1RgbaSrgb?8:16):4;
+		while (Work.UploadLevel<Work.UploadLayout.Count && Budget.Resources && Budget.Bytes>=BlockBytes) {
+			const auto &Mip=Work.UploadLayout.Levels[Work.UploadLevel];
+			const auto Columns=(Mip.Width+BlockExtent-1)/BlockExtent,Rows=(Mip.Height+BlockExtent-1)/BlockExtent;
+			const auto X=Work.UploadPixel%Columns,Y=Work.UploadPixel/Columns;
+			const auto Available=static_cast<std::uint32_t>(Budget.Bytes/BlockBytes);
+			const auto CopyColumns=std::min(Columns-X,Available);
+			const auto CopyRows=X==0 && CopyColumns==Columns?std::min(Rows-Y,Available/Columns):1u;
+			const auto Bytes=CopyColumns*CopyRows*BlockBytes;
+			if (!Budget.Claim(Bytes,1)) return true;
+			auto *Transfer=GetMaterialTransfer(Bytes,false);
+			if (!Transfer) { CancelPreparation(View);++MaterialViewFallbacks;return true; }
+			auto *Mapped=SDL_MapGPUTransferBuffer(Gpu,Transfer,false);
+			if (!Mapped) { CancelPreparation(View);++MaterialViewFallbacks;return true; }
+			std::memcpy(Mapped,Work.PublishedBytes->data()+Mip.Offset+Work.UploadPixel*BlockBytes,Bytes);
+			SDL_UnmapGPUTransferBuffer(Gpu,Transfer);
+			const SDL_GPUTextureTransferInfo Source{.transfer_buffer=Transfer,
+				.pixels_per_row=CopyColumns*BlockExtent,.rows_per_layer=CopyRows*BlockExtent};
+			const SDL_GPUTextureRegion Destination{.texture=Work.Texture,.mip_level=Work.UploadLevel,.x=X*BlockExtent,.y=Y*BlockExtent,
+				.w=std::min(CopyColumns*BlockExtent,Mip.Width-X*BlockExtent),.h=std::min(CopyRows*BlockExtent,Mip.Height-Y*BlockExtent),.d=1};
+			SDL_UploadToGPUTexture(CopyPass,&Source,&Destination,false);
+			if (Metrics) { ++Metrics->UploadOperations;Metrics->UploadedBytes+=Bytes; }
+			Work.UploadPixel+=CopyColumns*CopyRows;
+			if (Work.UploadPixel==Columns*Rows) { ++Work.UploadLevel;Work.UploadPixel=0; }
+		}
+		return true;
+	}
+
 	void SDLTextureCache::PrepareMaterialView(Entry &Value, unsigned Index, SDL_GPUCopyPass *CopyPass,
 		SDLVisualUploadBudget &Budget) {
 		auto &View = Value.Views[Index];
 		if (View.Preparing && View.Preparing->Revision != Value.Revision) CancelPreparation(View);
+		if (Index<2 && PreparePublishedMaterialView(Value,Index,CopyPass,Budget)) return;
 		const auto Unsupported = [&] {
 			CancelPreparation(View);
 			View.AttemptedRevision = Value.Revision;
@@ -414,14 +555,15 @@ namespace gargantuan {
 		};
 		if (!View.Preparing) {
 			const auto Layout = GetMaterialMipLayout(Value.Width, Value.Height, MATERIAL_CHAIN_LIMIT);
-			if (!Layout || Layout->Bytes > MaterialViewBudget) { Unsupported(); return; }
+			if (!Layout || (!View.Coverage && Layout->Bytes > MaterialViewBudget)) { Unsupported(); return; }
 			// Candidate CPU chains have a separate, fixed bound; GPU candidates use
 			// the existing derived-view ledger alongside their still-visible predecessors.
 			constexpr std::uint64_t PreparationLimit = 16ull * 1024 * 1024;
 			if (MaterialPreparationBytes > PreparationLimit - Layout->Bytes || !Budget.Resources ||
-				!EvictMaterialViews(Layout->Bytes, Value)) return;
+				(!View.Coverage && !EvictMaterialViews(Layout->Bytes, Value))) return;
 			if (!Value.GetSource() && !TryRetainSource(Value, Value.Revision)) return;
-			const auto Format = Index ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+			const bool Srgb = View.Coverage ? View.Coverage->Srgb : Index != 0;
+			const auto Format = Srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
 			if (!SDL_GPUTextureSupportsFormat(Gpu, Format, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_SAMPLER)) {
 				Unsupported(); return;
 			}
@@ -433,17 +575,20 @@ namespace gargantuan {
 				Work->Pixels.reset(new std::uint8_t[Layout->Bytes]);
 			} catch (const std::bad_alloc &) { ++MaterialViewFallbacks; return; }
 			if (!Budget.Claim(0, 1)) return;
-			const SDL_GPUTextureCreateInfo Info{
-				.type = SDL_GPU_TEXTURETYPE_2D, .format = Format, .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
-				.width = Value.Width, .height = Value.Height, .layer_count_or_depth = 1, .num_levels = Layout->Count,
-			};
-			Work->Texture = SDL_CreateGPUTexture(Gpu, &Info);
-			if (!Work->Texture) { ++MaterialViewFallbacks; return; }
 			Work->Layout = *Layout;
+			Work->UploadLayout = *Layout;
 			Work->Revision = Value.Revision;
-			MaterialViewBytes += Layout->Bytes;
+			if (!View.Coverage) {
+				const SDL_GPUTextureCreateInfo Info{
+					.type = SDL_GPU_TEXTURETYPE_2D, .format = Format, .usage = SDL_GPU_TEXTUREUSAGE_SAMPLER,
+					.width = Value.Width, .height = Value.Height, .layer_count_or_depth = 1, .num_levels = Layout->Count,
+				};
+				Work->Texture = SDL_CreateGPUTexture(Gpu, &Info);
+				if (!Work->Texture) { ++MaterialViewFallbacks; return; }
+				MaterialViewBytes += Layout->Bytes;
+				if (Metrics) ++Metrics->TextureCreations;
+			}
 			MaterialPreparationBytes += Layout->Bytes;
-			if (Metrics) ++Metrics->TextureCreations;
 			View.Preparing = std::move(Work);
 		}
 		auto &Work = *View.Preparing;
@@ -453,30 +598,58 @@ namespace gargantuan {
 			if (!Count || !Budget.Claim(0, 0, Count)) return;
 			if (!Value.GetSource() && !TryRetainSource(Value, Value.Revision)) { CancelPreparation(View); return; }
 			if (!BuildMaterialMipPixels({Work.Pixels.get(), Work.Layout.Bytes}, *Value.GetSource(), Work.Layout,
-				Index != 0, Work.PreparedPixels, Count)) { Unsupported(); return; }
+				View.Coverage ? View.Coverage->Srgb : Index != 0, Work.PreparedPixels, Count)) { Unsupported(); return; }
 			Work.PreparedPixels += Count;
 		}
 		if (Work.PreparedPixels < TotalPixels) return;
-		if (!Work.UploadLevel && !Work.UploadPixel && Work.Layout.Bytes <= Budget.Bytes && Budget.Resources &&
-			Budget.Claim(Work.Layout.Bytes, 1)) {
-			auto *Transfer = GetMaterialTransfer(Work.Layout.Bytes, false);
+		if (View.Coverage) {
+			auto Visits = Budget.MipPixels;
+			const auto Available = Visits;
+			if (!AdvanceAlphaCoverageMips({Work.Pixels.get(), Work.Layout.Bytes}, Work.Layout,
+				*View.Coverage, Work.Coverage, Visits)) { Unsupported(); return; }
+			if (!Budget.Claim(0, 0, Available - Visits)) { Unsupported(); return; }
+			if (Work.Coverage.Stage != SDLAlphaCoveragePreparation::Phase::Complete) return;
+			if (Work.Coverage.ValidLevels <= 1) { Unsupported(); return; }
+			if (!Work.Texture) {
+				Work.UploadLayout.Count = Work.Coverage.ValidLevels;
+				const auto &Last = Work.UploadLayout.Levels[Work.UploadLayout.Count - 1];
+				Work.UploadLayout.Bytes = Last.Offset + Last.Width * Last.Height * 4;
+				if (Work.UploadLayout.Bytes > MaterialViewBudget) { Unsupported(); return; }
+				if (!Budget.Resources || !EvictMaterialViews(Work.UploadLayout.Bytes, Value)) return;
+				if (!Budget.Claim(0, 1)) return;
+				const SDL_GPUTextureCreateInfo Info{
+					.type = SDL_GPU_TEXTURETYPE_2D,
+					.format = View.Coverage->Srgb ? SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM_SRGB : SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
+					.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER, .width = Value.Width, .height = Value.Height,
+					.layer_count_or_depth = 1, .num_levels = Work.UploadLayout.Count,
+				};
+				Work.Texture = SDL_CreateGPUTexture(Gpu, &Info);
+				if (!Work.Texture) { ++MaterialViewFallbacks; return; }
+				MaterialViewBytes += Work.UploadLayout.Bytes;
+				if (Metrics) ++Metrics->TextureCreations;
+			}
+		}
+		const auto &Upload = Work.UploadLayout;
+		if (!Work.UploadLevel && !Work.UploadPixel && Upload.Bytes <= Budget.Bytes && Budget.Resources &&
+			Budget.Claim(Upload.Bytes, 1)) {
+			auto *Transfer = GetMaterialTransfer(Upload.Bytes, false);
 			if (!Transfer) return;
 			auto *Mapped = SDL_MapGPUTransferBuffer(Gpu, Transfer, false);
 			if (!Mapped) return;
-			std::memcpy(Mapped, Work.Pixels.get(), Work.Layout.Bytes);
+			std::memcpy(Mapped, Work.Pixels.get(), Upload.Bytes);
 			SDL_UnmapGPUTransferBuffer(Gpu, Transfer);
-			for (std::uint32_t Level = 0; Level < Work.Layout.Count; ++Level) {
-				const auto &Mip = Work.Layout.Levels[Level];
+			for (std::uint32_t Level = 0; Level < Upload.Count; ++Level) {
+				const auto &Mip = Upload.Levels[Level];
 				const SDL_GPUTextureTransferInfo Source{.transfer_buffer = Transfer, .offset = Mip.Offset,
 					.pixels_per_row = Mip.Width, .rows_per_layer = Mip.Height};
 				const SDL_GPUTextureRegion Destination{.texture = Work.Texture, .mip_level = Level, .w = Mip.Width, .h = Mip.Height, .d = 1};
 				SDL_UploadToGPUTexture(CopyPass, &Source, &Destination, false);
 			}
-			if (Metrics) { Metrics->UploadOperations += Work.Layout.Count; Metrics->UploadedBytes += Work.Layout.Bytes; }
-			Work.UploadLevel = Work.Layout.Count;
+			if (Metrics) { Metrics->UploadOperations += Upload.Count; Metrics->UploadedBytes += Upload.Bytes; }
+			Work.UploadLevel = Upload.Count;
 		}
-		while (Work.UploadLevel < Work.Layout.Count && Budget.Resources && Budget.Bytes >= 4) {
-			const auto &Mip = Work.Layout.Levels[Work.UploadLevel];
+		while (Work.UploadLevel < Upload.Count && Budget.Resources && Budget.Bytes >= 4) {
+			const auto &Mip = Upload.Levels[Work.UploadLevel];
 			const auto X = Work.UploadPixel % Mip.Width;
 			const auto Y = Work.UploadPixel / Mip.Width;
 			const auto AvailablePixels = static_cast<std::uint32_t>(Budget.Bytes / 4);
@@ -551,6 +724,48 @@ namespace gargantuan {
 		}
 		Textures.clear();
 		++ResidencyGeneration;
+	}
+
+	bool SDLTextureCache::CanReuseFullResyncTextures(const RenderPublication &Publication) const {
+		if (!Publication.FullResync || !Publication.TextureUpdates.empty() || !Publication.TextureRemoves.empty() ||
+			Publication.TextureCreates.size() != Textures.size()) return false;
+		constexpr std::uint64_t MaximumComparedBytes = 64ull * 1024 * 1024;
+		std::uint64_t Bytes = 0;
+		// Bound the entire proof before scanning any pixel bytes or allocating its
+		// duplicate-identity set. No retention/eviction or GPU state changes here.
+		for (const auto &Create : Publication.TextureCreates) {
+			const auto Found = Textures.find(Create.Texture);
+			if (Found == Textures.end() || !Create.Pixels) return false;
+			const auto &Value = Found->second;
+			// Prepared recipe/storage changes require their own complete upload.
+			// The canonical byte-equality witness alone cannot prove derived reuse.
+			if (Value.PreparedBacking.lock()!=Create.PreparedViews) return false;
+			const auto PixelBytes = GetRenderTexturePixelBytes(Create.Format);
+			const auto Pixels = static_cast<std::uint64_t>(Create.Width) * Create.Height;
+			if (!Value.Texture || !Create.Width || !Create.Height || !PixelBytes ||
+				Pixels > (MaximumComparedBytes - Bytes) / PixelBytes || Value.Revision != Create.Revision ||
+				Value.Width != Create.Width || Value.Height != Create.Height || Value.Format != Create.Format) return false;
+			const auto Required = Pixels * PixelBytes;
+			if (Create.Pixels->size() != Required) return false;
+			Bytes += Required;
+		}
+		try {
+			std::unordered_set<RenderTextureIdentity, RenderTextureIdentityHash> Seen;
+			Seen.reserve(Publication.TextureCreates.size());
+			for (const auto &Create : Publication.TextureCreates) {
+				if (!Seen.insert(Create.Texture).second) return false;
+				const auto &Value = Textures.at(Create.Texture);
+				std::shared_ptr<const std::vector<std::uint8_t>> Backing;
+				const auto *Source = Value.GetSource();
+				if (!Source) {
+					if (Value.SourceBackingRevision != Value.Revision) return false;
+					Backing = Value.SourceBacking.lock(); Source = Backing.get();
+				}
+				if (!Source || Source->size() != Create.Pixels->size() ||
+					!std::ranges::equal(*Source, *Create.Pixels)) return false;
+			}
+		} catch (const std::bad_alloc &) { return false; }
+		return true;
 	}
 
 	SDL_GPUTexture *SDLTextureCache::GetWhiteTexture() {
@@ -640,10 +855,25 @@ namespace gargantuan {
 	}
 
 	void SDLTextureCache::ApplyPublication(const RenderPublication &Publication, SDLVisualUploadBudget *Budget) {
+		terrain::trace::Scope Trace("TextureCacheApply", Publication.Id, 0,
+			Publication.FullResync, Publication.TextureCreates.size(), Publication.TextureUpdates.size());
 		if (!Gpu) throw std::logic_error("Cannot apply textures without an SDL GPU device");
+		// The cache can be exercised directly by native controls as well as behind
+		// RenderProjection. Reject malformed optional data before native mutation.
+		for (const auto &Create:Publication.TextureCreates) if (Create.PreparedViews &&
+			(Create.Format!=RenderTextureFormat::Rgba8Unorm || !ValidateRenderPreparedTextureViews(*Create.PreparedViews,Create.Width,Create.Height)))
+			throw std::invalid_argument("[Render:Texture] Invalid prepared creation");
+		for (const auto &Update:Publication.TextureUpdates) if (Update.PreparedViews) {
+			const auto At=Textures.find(Update.Texture);
+			if (At==Textures.end() || At->second.Format!=RenderTextureFormat::Rgba8Unorm || Update.X || Update.Y ||
+				At->second.Width!=Update.Width || At->second.Height!=Update.Height ||
+				!ValidateRenderPreparedTextureViews(*Update.PreparedViews,Update.Width,Update.Height))
+				throw std::invalid_argument("[Render:Texture] Invalid prepared update");
+		}
 		BoundedPreparation = Budget && Budget->Enabled;
 		++MaterialEpoch;
-		if (Publication.FullResync) DestroyResident();
+		const bool ReuseTextures = CanReuseFullResyncTextures(Publication);
+		if (Publication.FullResync && !ReuseTextures) DestroyResident();
 		for (const auto &Remove : Publication.TextureRemoves) {
 			std::erase_if(TerrainPalettes, [&](auto &Palette) {
 				const bool UsesTexture = std::ranges::any_of(Palette.Palette->Layers, [&](const auto &Layer) {
@@ -660,7 +890,7 @@ namespace gargantuan {
 			DestroyEntry(Found->second);
 			Textures.erase(Found);
 		}
-		const bool BaseUpload = !Publication.TextureCreates.empty() || !Publication.TextureUpdates.empty();
+		const bool BaseUpload = (!ReuseTextures && !Publication.TextureCreates.empty()) || !Publication.TextureUpdates.empty();
 		SDL_GPUCommandBuffer *Commands = nullptr;
 		SDL_GPUCopyPass *CopyPass = nullptr;
 		const auto BeginCopy = [&] {
@@ -679,34 +909,38 @@ namespace gargantuan {
 		};
 		const auto FinishPending = [&](bool Failed) {
 			for (auto *Value : PendingMaterialEntries) {
-				if (BoundedPreparation) {
-					for (unsigned Index = 0; Index < Value->Views.size(); ++Index) {
-						auto &View = Value->Views[Index];
-						if (!(Value->PendingViews & (1u << Index)) || !View.Preparing) continue;
+				for (unsigned Index = 0; Index < Value->Views.size(); ++Index) {
+					auto &View = Value->Views[Index];
+					if (!(Value->PendingViews & (1u << Index))) continue;
+					if (BoundedPreparation || View.Coverage || View.Preparing) {
+						if (!View.Preparing) continue;
 						if (Failed) {
 							CancelPreparation(View);
 							Value->DeferredViews |= static_cast<std::uint8_t>(1u << Index);
 							++MaterialViewFallbacks;
-						} else if (View.Preparing->UploadLevel == View.Preparing->Layout.Count) {
+						} else if (View.Preparing->Texture && View.Preparing->UploadLevel == View.Preparing->UploadLayout.Count) {
 							auto Ready = std::move(View.Preparing);
+							const auto LastMaskDrawEpoch = View.LastMaskDrawEpoch;
 							// Keep the complete old backing until the replacement submission succeeds.
 							DestroyView(View);
+							View.LastMaskDrawEpoch = LastMaskDrawEpoch;
 							View.Texture = std::exchange(Ready->Texture, nullptr);
-							View.Bytes = Ready->Layout.Bytes;
-							View.Levels = Ready->Layout.Count;
+							BumpMaterialViewGeneration();
+							View.Bytes = Ready->UploadLayout.Bytes;
+							View.Levels = Ready->UploadLayout.Count;
 							View.AttemptedRevision = Ready->Revision;
-							MaterialPreparationBytes -= Ready->Layout.Bytes;
+							View.ReadyRevision = Ready->Revision;
+							View.ReadyPublishedStorage=Ready->PublishedBytes?std::optional(Ready->PublishedStorage):std::nullopt;
+							View.ReadyPreparedBytes=Ready->PublishedBytes?Ready->PublishedBytes->size():0;
+							if (View.Coverage) ++MaskViewGeneration;
+							if (Ready->PublishedBytes) PreparedSourceHoldBytes-=Ready->PublishedBytes->size();
+							else MaterialPreparationBytes -= Ready->Layout.Bytes;
 						}
+					} else if (Failed) {
+						if (View.Texture || View.AttemptedRevision != Value->Revision) ++MaterialViewFallbacks;
+						DestroyView(View);
+						View.AttemptedRevision = Value->Revision;
 					}
-					Value->PendingViews = 0;
-					continue;
-				}
-				if (Failed) for (unsigned Index = 0; Index < Value->Views.size(); ++Index) {
-					if (!(Value->PendingViews & (1u << Index))) continue;
-					auto &View = Value->Views[Index];
-					if (View.Texture || View.AttemptedRevision != Value->Revision) ++MaterialViewFallbacks;
-					DestroyView(View);
-					View.AttemptedRevision = Value->Revision;
 				}
 				Value->PendingViews = 0;
 			}
@@ -716,12 +950,19 @@ namespace gargantuan {
 			if (BaseUpload && !BeginCopy())
 				throw std::runtime_error(std::format("Failed to begin texture upload: {}", SDL_GetError()));
 			for (const auto &Create : Publication.TextureCreates) {
+				if (ReuseTextures) {
+					auto &Value = Textures.at(Create.Texture);
+					Value.SourceBacking = Create.Pixels;
+					Value.SourceBackingRevision = Create.Revision;
+					continue;
+				}
 				auto Value = CreateEntry(Create.Width, Create.Height, Create.Revision, Create.Format);
 				try {
 					Upload(Value, CopyPass, 0, 0, Create.Width, Create.Height, *Create.Pixels, true);
 					const auto [Position, Inserted] = Textures.try_emplace(Create.Texture, std::move(Value));
 					if (!Inserted) throw std::logic_error("Texture publication attempted duplicate SDL residency");
 					RetainSource(Position->second, Create.Pixels, Create.Revision);
+					Position->second.PreparedBacking=Create.PreparedViews;
 				} catch (...) {
 					DestroyEntry(Value);
 					throw;
@@ -734,7 +975,10 @@ namespace gargantuan {
 				Upload(Value, CopyPass, Update.X, Update.Y, Update.Width, Update.Height, *Update.Pixels, false);
 				UpdateSource(Value, Update);
 				Value.Revision = Update.Revision;
-				QueueMaterialViews(Value, Value.RequestedViews);
+				Value.PreparedBacking=Update.PreparedViews; // raw partial patches retire every old prepared witness
+				// Mask requests are renewed by actual draw demand. Do not prepare
+				// obsolete threshold variants solely because this source updates.
+				QueueMaterialViews(Value, static_cast<std::uint8_t>(Value.RequestedViews & (LINEAR_VIEW | SRGB_VIEW)));
 			}
 			const auto QueueObject = [&](const auto &Object) {
 				if (!Object.Visible) return;
@@ -743,6 +987,7 @@ namespace gargantuan {
 				} else QueueMaterial(Object.Material);
 			};
 			// Previously visible demand is admitted before newly published objects.
+			QueueMaskedDemands();
 			QueueDeferredMaterialViews();
 			if (!Textures.empty()) {
 				for (const auto &Object : Publication.Creates) QueueObject(Object);
@@ -753,6 +998,10 @@ namespace gargantuan {
 					for (const auto &Object : *Publication.BlockGridDraws) QueueObject(Object);
 			}
 			if (!PendingMaterialEntries.empty() && BeginCopy()) {
+				// New mask derivatives always retain a bounded incremental path,
+				// including otherwise-unbounded legacy compatibility publications.
+				SDLVisualUploadBudget MaskBudget;
+				MaskBudget.Reset(true);
 				bool UsedReusableTransfer = false;
 				std::uint32_t Uploads = 0;
 				std::uint64_t UploadBytes = 0;
@@ -760,8 +1009,8 @@ namespace gargantuan {
 					for (unsigned Index = 0; Index < Value->Views.size(); ++Index) {
 						const auto Flag = static_cast<std::uint8_t>(1u << Index);
 						if (!(Value->PendingViews & Flag)) continue;
-						if (BoundedPreparation) {
-							PrepareMaterialView(*Value, Index, CopyPass, *Budget);
+						if (BoundedPreparation || Value->Views[Index].Coverage || !Value->PreparedBacking.expired()) {
+							PrepareMaterialView(*Value, Index, CopyPass, BoundedPreparation ? *Budget : MaskBudget);
 							if (Value->Views[Index].Preparing || Value->Views[Index].AttemptedRevision != Value->Revision) {
 								Value->DeferredViews |= Flag;
 								++DeferredMaterialViewUploads;
@@ -827,17 +1076,60 @@ namespace gargantuan {
 		auto &View = Value.Views[Srgb ? 1 : 0];
 		if (!View.Texture || View.AttemptedRevision != Value.Revision) {
 			if (View.AttemptedRevision != Value.Revision &&
-				(Value.GetSource() || (Value.SourceBackingRevision == Value.Revision &&
+				(!Value.PreparedBacking.expired() || Value.GetSource() || (Value.SourceBackingRevision == Value.Revision &&
 				 !Value.SourceBacking.expired()))) {
 				Value.DeferredViews |= Srgb ? SRGB_VIEW : LINEAR_VIEW;
 			}
 			if (BoundedPreparation && View.Texture) {
 				View.LastUsedEpoch = MaterialEpoch;
-				return {View.Texture, Srgb, View.Levels > 1};
+				return {View.Texture, Srgb, View.Levels > 1,View.ReadyPublishedStorage,View.ReadyPreparedBytes};
 			}
 			return {Value.Texture, false, false};
 		}
 		View.LastUsedEpoch = MaterialEpoch;
-		return {View.Texture, Srgb, View.Levels > 1};
+		return {View.Texture, Srgb, View.Levels > 1,View.ReadyPublishedStorage,View.ReadyPreparedBytes};
+	}
+
+	SDLMaterialTextureBinding SDLTextureCache::FindMaskedMaterialTexture(RenderTextureIdentity Texture, bool Srgb,
+		float AlphaCutoff, float FinalConstantAlpha, const RenderSamplerState &Sampler, bool ConstantVertexAlphaSupported) {
+		// Preserve baseline ordinary demand, but every mask fallback must use
+		// current source alpha. Ordinary-view completion has no mask epoch.
+		(void)FindMaterialTexture(Texture, Srgb);
+		const auto Found = Textures.find(Texture);
+		if (Found == Textures.end()) return {};
+		const auto &Source = Found->second;
+		// Float sources already contain scene-linear RGB; preserve their existing
+		// bypass of sRGB decoding even though they have no native sRGB format.
+		const SDLMaterialTextureBinding Fallback{Source.Texture,
+			Srgb && Source.Format == RenderTextureFormat::Rgba32Float, false};
+		using Min = RenderTextureMinFilter;
+		if (!ConstantVertexAlphaSupported || Sampler.MinFilter == Min::Nearest || Sampler.MinFilter == Min::Linear)
+			return Fallback;
+		const auto Key = SDLAlphaCoverageKey::Make(AlphaCutoff, FinalConstantAlpha, Srgb,
+			static_cast<std::uint8_t>(Sampler.WrapU), static_cast<std::uint8_t>(Sampler.WrapV));
+		if (!Key) return Fallback;
+		if (Source.Format != RenderTextureFormat::Rgba8Unorm) return Fallback;
+		auto &Value = Found->second;
+		Value.LastDemandEpoch = MaterialEpoch;
+		for (unsigned Index = 2; Index < Value.Views.size(); ++Index) {
+			auto &View = Value.Views[Index];
+			if (View.Coverage != Key) continue;
+			View.LastUsedEpoch = MaterialEpoch;
+			View.LastMaskDrawEpoch = MaskDrawEpoch;
+			if (View.Texture && View.ReadyRevision == Value.Revision)
+				return {View.Texture, Srgb, View.Levels > 1};
+			if (View.AttemptedRevision != Value.Revision) Value.DeferredViews |= static_cast<std::uint8_t>(1u << Index);
+			return Fallback;
+		}
+		for (auto &Demand : Value.MaskDemands) if (Demand.Key == Key) {
+			Demand.DrawEpoch = MaskDrawEpoch;
+			return Fallback;
+		}
+		for (auto &Demand : Value.MaskDemands) if (!Demand.Key) {
+			Demand.Key = Key; Demand.DrawEpoch = MaskDrawEpoch;
+			return Fallback;
+		}
+		++MaterialViewFallbacks;
+		return Fallback;
 	}
 }

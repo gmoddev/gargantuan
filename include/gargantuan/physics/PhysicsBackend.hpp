@@ -38,6 +38,11 @@ namespace gargantuan {
 			return {Constraint, Constraint.IsValid() ? PhysicsOperationResult{} :
 				PhysicsOperationResult{PhysicsOperationStatus::BackendFailure, "Constraint creation failed"}};
 		}
+		// Updates live tuning without changing identity. Unsupported structural changes fail
+		// without mutation so the coordinator can attempt candidate-first replacement.
+		virtual PhysicsOperationResult UpdateConstraint(PhysicsConstraintId, const PhysicsConstraintDesc &) {
+			return {PhysicsOperationStatus::BackendFailure, "In-place constraint updates are unsupported"};
+		}
 		virtual PhysicsOperationResult DestroyConstraint(PhysicsConstraintId Constraint) = 0;
 		virtual PhysicsOperationResult ApplyLinearImpulse(PhysicsBodyId Body, glm::vec3 Impulse) = 0;
 		virtual PhysicsOperationResult ApplyAngularImpulse(PhysicsBodyId, glm::vec3) { return {PhysicsOperationStatus::BackendFailure, "Angular impulse is unsupported"}; }
@@ -85,6 +90,7 @@ namespace gargantuan {
 		PhysicsOperationResult PrepareAssemblyReplacement(std::span<const PhysicsBodyId> Existing,std::size_t Staged);
 		[[nodiscard]] PhysicsConstraintId CreateConstraint(const PhysicsConstraintDesc &Description);
 		[[nodiscard]] PhysicsConstraintCreateResult TryCreateConstraint(const PhysicsConstraintDesc &Description);
+		PhysicsOperationResult UpdateConstraint(PhysicsConstraintId Constraint, const PhysicsConstraintDesc &Description);
 		PhysicsOperationResult DestroyConstraint(PhysicsConstraintId Constraint);
 		PhysicsOperationResult ApplyLinearImpulse(PhysicsBodyId Body, glm::vec3 Impulse);
 		PhysicsOperationResult ApplyAngularImpulse(PhysicsBodyId Body, glm::vec3 Impulse);

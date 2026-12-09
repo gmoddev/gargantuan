@@ -18,6 +18,7 @@
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/InputService.hpp"
 #include "runtime/RuntimeWorkDiagnostics.hpp"
+#include "terrain/ThroughputTrace.hpp"
 
 #include <chrono>
 #include <sstream>
@@ -158,6 +159,7 @@ namespace gargantuan {
 					auto &Child = *App.Child;
 					const bool Held = Command == SessionCommand::Pause;
 					if (Held) (void)Child.ProcessEvent(FocusEvent{false});
+					if (Held) Child.RuntimeEngine->SuspendSourceGeneration();
 					Child.DebugClock->SetHeld(SimulationTimeline::Hold::Gameplay, Held);
 					Child.RuntimeEngine->Audio->SetPlaybackHeld(Held);
 					break;
@@ -200,7 +202,12 @@ namespace gargantuan {
 			for (auto &Diagnostic : Child.DrainDiagnostics())
 				AddDiagnostic(std::move(Diagnostic.Severity), std::move(Diagnostic.Category),
 					std::move(Diagnostic.Message), std::move(Diagnostic.Source));
-			if (Child.GetState() != PlaySessionState::Running) { Stop(); return; }
+			if (Child.GetState() != PlaySessionState::Running) {
+				const bool Failed = Child.GetState() == PlaySessionState::Failed;
+				Stop();
+				if (Failed) State = PlaySessionState::Failed;
+				return;
+			}
 			for (auto &Frame : Child.TakeRenderPublications()) {
 				if (!Menu) QueuePublication(std::move(Frame));
 				else {
@@ -416,18 +423,31 @@ namespace gargantuan {
 	PlaySession::~PlaySession() { Stop(); }
 
 	void PlaySession::Step() {
-		if (Application && State == PlaySessionState::Running) { StepApplication(); return; }
-		if (State != PlaySessionState::Running || !RuntimeEngine || IsRootDebugPaused()) return;
-		if (Profile) Profile->Step(*RuntimeEngine);
-		else RuntimeEngine->Step();
-		if (DebugClock && RuntimeEngine->Script && RuntimeEngine->Script->GetPausedRootLine()) {
-			DebugClock->SetHeld(SimulationTimeline::Hold::Debugger, true);
-			++DebugPauseSerial;
-		}
-		QueuePublication(RuntimeRenderer->TakeLastPublication());
-		if (!RuntimeEngine->ProcessService->Alive) {
-			AddDiagnostic("Information", "Runtime", "Runtime requested exit");
-			Stop();
+		if (State != PlaySessionState::Running) return;
+		try {
+			if (Application) { StepApplication(); return; }
+			if (!RuntimeEngine || IsRootDebugPaused()) return;
+			if (Profile) Profile->Step(*RuntimeEngine);
+			else RuntimeEngine->Step();
+			if (DebugClock && RuntimeEngine->Script && RuntimeEngine->Script->GetPausedRootLine()) {
+				DebugClock->SetHeld(SimulationTimeline::Hold::Debugger, true);
+				++DebugPauseSerial;
+			}
+			QueuePublication(RuntimeRenderer->TakeLastPublication());
+			if (!RuntimeEngine->ProcessService->Alive) {
+				AddDiagnostic("Information", "Runtime", "Runtime requested exit");
+				Stop();
+			}
+		} catch (const std::exception &Error) {
+			// Keep the owned runtime for normal Stop/durable draining. A failed
+			// step must not unwind through the blocking EditorHost input reader.
+			State = PlaySessionState::Failed;
+			std::string Message = "[Editor:PlaySession] Runtime step failed: ";
+			Message += std::string_view(Error.what()).substr(0, MaximumDiagnosticBytes - Message.size());
+			AddDiagnostic("Error", "Runtime", std::move(Message));
+		} catch (...) {
+			State = PlaySessionState::Failed;
+			AddDiagnostic("Error", "Runtime", "[Editor:PlaySession] Runtime step failed with an unknown native exception");
 		}
 	}
 
@@ -547,6 +567,7 @@ namespace gargantuan {
 	}
 
 	void PlaySession::Resize(std::uint32_t Width, std::uint32_t Height) {
+		terrain::trace::Scope Trace("PlayResize", 0, 0, Width, Height);
 		if (Application) {
 			Application->Width = Width;
 			Application->Height = Height;
@@ -620,7 +641,7 @@ namespace gargantuan {
 			const std::shared_ptr<WorldRoot> View = Selected ? *Selected : RuntimeEngine->WorldRoot;
 			auto &Publisher = RuntimeEngine->RenderPublishing;
 			PublishPausedGui(*RuntimeEngine, Width, Height);
-			Publisher.SetTerrainRenderState(View->GetTerrainRenderState());
+			Publisher.SetTerrainRenderState(View->GetTerrainRenderState(),View->GetPhysicalTerrainRenderState());
 			Publisher.RequestFullResync();
 			auto Publication = Publisher.Publish(*View, MakeRenderCameraInput(*Camera), Width, Height);
 			RuntimeRenderer->Draw(Publication);

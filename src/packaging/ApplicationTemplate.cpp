@@ -255,12 +255,16 @@ namespace gargantuan::application_template {
 		while (!Nodes.empty()) {
 			const auto &Node = *Nodes.back();
 			Nodes.pop_back();
-			for (const auto *Field : {"Properties", "Attributes"}) {
-				for (const auto &[Name, Value] : Node.at(Field).items()) {
-					if (Name == "Source" || !Value.contains("String")) continue;
-					const auto &Reference = Value.at("String").get_ref<const std::string &>();
-					if (Reference.starts_with("asset://")) Pending.push_back(Reference.substr(8));
-				}
+			for (const auto &[Name, Value] : Node.at("Properties").items()) {
+				if (Name == "Source" || !Value.contains("String")) continue;
+				const auto &Reference = Value.at("String").get_ref<const std::string &>();
+				if (Reference.starts_with("asset://")) Pending.push_back(Reference.substr(8));
+			}
+			for (const auto &[Name, Encoded] : Node.at("Attributes").items()) {
+				const auto Value = JsonCodec::DecodeWireValue(Encoded);
+				if (!Value) Invalid("Invalid encoded application attribute");
+				const auto *Reference = std::get_if<std::string>(&*Value);
+				if (Reference && Reference->starts_with("asset://")) Pending.push_back(Reference->substr(8));
 			}
 			for (const auto &Child : Node.at("Children")) Nodes.push_back(&Child);
 		}
@@ -273,6 +277,8 @@ namespace gargantuan::application_template {
 			if (Found == ById.end()) Invalid("An application asset is missing from the package");
 			const auto &Record = *Found->second;
 			Files.insert("assets/artifacts/" + Record.at("ContentId").get<std::string>() + ".gasset");
+			if (Record.contains("PreparedContentId") && Record["PreparedContentId"].is_string())
+				Files.insert("assets/artifacts/" + Record["PreparedContentId"].get<std::string>() + ".gasset");
 			for (const auto &Dependency : Record.at("Dependencies")) Pending.push_back(Dependency.get<std::string>());
 		}
 		Json Kept = Json::array();

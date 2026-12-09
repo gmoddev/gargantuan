@@ -22,6 +22,7 @@
 
 namespace gargantuan {
 	namespace blockgrid::binding { struct HandleSet; }
+	namespace population { struct BindingState; }
 	class IPersistenceProvider;
 	class PersistenceRuntime;
 	class Script;
@@ -83,6 +84,7 @@ namespace gargantuan {
 		std::vector<std::weak_ptr<SignalConnection>> SignalConnections;
 		std::vector<std::weak_ptr<RemoteFunction>> RemoteFunctions;
 		std::unique_ptr<blockgrid::binding::HandleSet> BlockGridHandles;
+		std::shared_ptr<population::BindingState> Populations;
 		RuntimeMode Mode = RuntimeMode::Offline;
 		[[nodiscard]] bool IsStopping() const { return Stopping; }
 		[[nodiscard]] ApplicationPresentation *GetApplicationPresentation() const { return Application; }

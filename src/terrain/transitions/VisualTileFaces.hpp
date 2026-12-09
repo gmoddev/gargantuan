@@ -6,6 +6,16 @@
 #include <limits>
 namespace gargantuan::terrain {
     inline constexpr std::size_t VisualFaceSide=33,VisualFaceSamples=VisualFaceSide*VisualFaceSide;
+    // Exact existing transition rejection: the fine 3x3 component disappears
+    // at the four coarse corners. This is a refinement proof, never an air or
+    // topology-compatibility proof. The full transition builder remains oracle.
+    template<class Phase>
+    [[nodiscard]] bool HasDisappearingVisualTransitionComponent(Phase IsSolid){
+        const bool Corner=IsSolid(0);
+        if(IsSolid(2)!=Corner||IsSolid(6)!=Corner||IsSolid(8)!=Corner)return false;
+        for(unsigned I=0;I<9;++I)if(IsSolid(I)!=Corner)return true;
+        return false;
+    }
     struct VisualTileFace {
         std::array<Sample,VisualFaceSamples> Samples;
         std::array<SurfacePoint,VisualFaceSamples> Normals;

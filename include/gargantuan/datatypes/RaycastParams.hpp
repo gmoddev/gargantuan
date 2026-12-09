@@ -33,5 +33,8 @@ namespace gargantuan {
 		int CollisionMask = 65535;
 		bool IncludeTerrain = false;
 		bool IncludeBlockGrids = false;
+		// Native-only admission controls; deliberately absent from Luau Properties.
+		bool CharacterMotion = false;
+		std::weak_ptr<Instance> ExactExcludedPart;
 	)
 }

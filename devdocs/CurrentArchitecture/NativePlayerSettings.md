@@ -13,6 +13,32 @@ related_adrs: []
 
 # Native player settings candidate
 
+Integration 1 retains the existing typed settings, revision/CAS and private
+profile contract. Visual distance demand uses a weak scoped
+`PlayerVisualDistanceObservation`: explicit `GetObservedSettings` refreshes that
+demand, while ordinary pacing/audio/preferences keep cheap `GetSettings`. The
+observation owns neither saved preferences nor renderer resources. Revalidate
+creation, expiry, replacement and retirement if either observation or visual
+policy changes; this source reconciliation is not a native Studio pairing pass.
+
+The Visual Maturity candidate adds independent local `SurfaceVariation = Off | High`
+and `FoliageFiltering = Authored | Off` settings. Defaults are Off and Authored.
+Surface High enables bounded two-phase sampling only under High, Ultra or Custom
+RenderQuality; lower presets cap it off. Eligibility currently requires opaque
+world-projected PBR materials, repeat/mip samplers for every referenced role and
+native-sRGB color resources. Terrain uses the same mapping per eligible layer.
+This does not introduce an ordinary UV-mesh authoring attribute. No color gains,
+new images, render targets or temporal history are involved. The two phases double
+eligible map samples; triplanar four-role rock grows from 12 to 24 samples per
+active layer. Transition blending can soften contrast and requires scene review.
+
+FoliageFiltering Off independently suppresses optional alpha-coverage mip
+preparation and sampling in opaque and shadow paths. Authored retains authored
+filter opt-outs and does not override nearest/linear sampler policy. These local
+controls never mutate saved material or Lighting state. Their independent
+RenderEffectsQuality flags default to false and true, respectively; selecting
+RenderQuality Off alone retains authored foliage filtering.
+
 November30 stabilization adds closed `Fog = Authored | Light | Off` to the existing
 ApplicationService player settings. The native copied-frame overlay disables
 both geometry/sky fog for Off, doubles authored start/end for Light, and leaves

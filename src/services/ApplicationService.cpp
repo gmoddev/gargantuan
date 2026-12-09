@@ -39,6 +39,14 @@ namespace gargantuan {
 			StringField(L, "RenderQuality", Value.RenderQuality); StringField(L, "ShadowQuality", Value.ShadowQuality);
 			StringField(L, "Antialiasing", Value.Antialiasing); StringField(L, "EffectiveAntialiasing", Value.EffectiveAntialiasing);
 			StringField(L,"Fog",Value.Fog);
+			StringField(L, "BloomQuality", Value.BloomQuality);
+			StringField(L, "AmbientOcclusionQuality", Value.AmbientOcclusionQuality);
+			StringField(L, "AtmosphereQuality", Value.AtmosphereQuality);
+			StringField(L, "ContactShadowQuality", Value.ContactShadowQuality);
+			StringField(L, "ReflectionQuality", Value.ReflectionQuality);
+			StringField(L, "SurfaceVariation", Value.SurfaceVariation);
+			StringField(L, "FoliageFiltering", Value.FoliageFiltering);
+			StringField(L, "AutoExposure", Value.AutoExposure);
 			StringField(L, "EffectiveShadowQuality", GetEffectivePlayerShadowQuality(Value)); NumberField(L, "RenderDistance", Value.RenderDistance);
 			NumberField(L,"EffectiveRenderDistance",Value.EffectiveRenderDistance); NumberField(L,"RenderDistanceMaximum",Value.RenderDistanceMaximum);
 			BoolField(L,"VisualDistanceAvailable",Value.VisualDistanceAvailable);
@@ -58,7 +66,7 @@ namespace gargantuan {
 		int SettingsFailure(lua_State *L, const std::string &Code, PlayerSettingsRuntime *Runtime = nullptr) {
 			lua_createtable(L, 0, 4); BoolField(L, "Ok", false); StringField(L, "Code", Code);
 			StringField(L, "Message", "The native player settings request was not applied: " + Code);
-			if (Runtime) { PushSettings(L, Runtime->GetSettings()); lua_setfield(L, -2, "Effective"); }
+			if (Runtime) { PushSettings(L, Runtime->GetObservedSettings()); lua_setfield(L, -2, "Effective"); }
 			lua_setreadonly(L, -1, true);
 			return 1;
 		}
@@ -77,6 +85,7 @@ namespace gargantuan {
 		BoolField(L, "RenderQuality", Value.RenderQuality);
 		BoolField(L, "Antialiasing", Value.Antialiasing);
 		BoolField(L,"Fog",Value.Fog);
+		BoolField(L, "RenderingEffects", Value.RenderingEffects);
 		lua_createtable(L, static_cast<int>(Value.Displays.size()), 0);
 		int Index = 0;
 		for (const auto &Display : Value.Displays) {
@@ -94,7 +103,7 @@ namespace gargantuan {
 		auto *Runtime = GetSettingsRuntime(L, Receiver);
 		if (!Runtime) return SettingsFailure(L, "Unavailable");
 		lua_createtable(L, 0, 3); BoolField(L, "Ok", true);
-		PushSettings(L, Runtime->GetSettings()); lua_setfield(L, -2, "Value");
+		PushSettings(L, Runtime->GetObservedSettings()); lua_setfield(L, -2, "Value");
 		const auto &Timing = Runtime->Timing;
 		lua_createtable(L, 0, 7);
 		NumberField(L, "FrameIntervalNanoseconds", static_cast<double>(Timing.FrameIntervalNanoseconds));
@@ -115,7 +124,7 @@ namespace gargantuan {
 		if (lua_type(L, 2) != LUA_TTABLE) return SettingsFailure(L, "InvalidOptions", Runtime);
 		if (LuauTableStorageSlots(lua_topointer(L, 2)) > 64) return SettingsFailure(L, "InvalidOptions", Runtime);
 		auto Value = Runtime->GetSettings();
-		constexpr std::array<std::string_view, 15> Names{"WindowMode", "Width", "Height", "DisplayId", "PresentationMode", "FrameRateLimit", "MasterVolume", "MenuMusicVolume", "GameplayMusicVolume", "EffectsVolume", "ShadowQuality", "RenderQuality", "RenderDistance", "Antialiasing", "Fog"};
+		constexpr std::array<std::string_view, 23> Names{"WindowMode", "Width", "Height", "DisplayId", "PresentationMode", "FrameRateLimit", "MasterVolume", "MenuMusicVolume", "GameplayMusicVolume", "EffectsVolume", "ShadowQuality", "RenderQuality", "RenderDistance", "Antialiasing", "Fog", "BloomQuality", "AmbientOcclusionQuality", "AtmosphereQuality", "ContactShadowQuality", "ReflectionQuality", "AutoExposure", "SurfaceVariation", "FoliageFiltering"};
 		lua_pushnil(L);
 		while (lua_next(L, 2)) {
 			if (lua_type(L, -2) != LUA_TSTRING) { lua_pop(L, 2); return SettingsFailure(L, "UnknownOption", Runtime); }
@@ -123,11 +132,16 @@ namespace gargantuan {
 			const auto *KeyBytes = lua_tolstring(L, -2, &KeyLength);
 			const std::string_view Key(KeyBytes, KeyLength);
 			if (std::ranges::find(Names, Key) == Names.end()) { lua_pop(L, 2); return SettingsFailure(L, "UnknownOption", Runtime); }
-			if (Key == "WindowMode" || Key == "PresentationMode" || Key == "ShadowQuality" || Key == "RenderQuality" || Key == "Antialiasing" || Key == "Fog") {
+			if (Key == "WindowMode" || Key == "PresentationMode" || Key == "ShadowQuality" || Key == "RenderQuality" || Key == "Antialiasing" || Key == "Fog" || Key == "BloomQuality" || Key == "AmbientOcclusionQuality" || Key == "AtmosphereQuality" || Key == "ContactShadowQuality" || Key == "ReflectionQuality" || Key == "AutoExposure" || Key == "SurfaceVariation" || Key == "FoliageFiltering") {
 				if (lua_type(L, -1) != LUA_TSTRING || lua_objlen(L, -1) > 16) { lua_pop(L, 2); return SettingsFailure(L, "InvalidOptions", Runtime); }
 				std::size_t Length = 0;
 				const auto *Bytes = lua_tolstring(L, -1, &Length);
-				auto &Target = Key == "WindowMode" ? Value.WindowMode : Key == "PresentationMode" ? Value.PresentationMode : Key == "ShadowQuality" ? Value.ShadowQuality : Key == "Antialiasing" ? Value.Antialiasing : Key == "Fog" ? Value.Fog : Value.RenderQuality;
+				auto &Target = Key == "WindowMode" ? Value.WindowMode : Key == "PresentationMode" ? Value.PresentationMode :
+					Key == "ShadowQuality" ? Value.ShadowQuality : Key == "Antialiasing" ? Value.Antialiasing : Key == "Fog" ? Value.Fog :
+					Key == "BloomQuality" ? Value.BloomQuality : Key == "AmbientOcclusionQuality" ? Value.AmbientOcclusionQuality :
+					Key == "AtmosphereQuality" ? Value.AtmosphereQuality : Key == "ContactShadowQuality" ? Value.ContactShadowQuality :
+					Key == "ReflectionQuality" ? Value.ReflectionQuality : Key == "AutoExposure" ? Value.AutoExposure :
+					Key == "SurfaceVariation" ? Value.SurfaceVariation : Key == "FoliageFiltering" ? Value.FoliageFiltering : Value.RenderQuality;
 				Target.assign(Bytes, Length);
 			} else {
 				if (lua_type(L, -1) != LUA_TNUMBER) { lua_pop(L, 2); return SettingsFailure(L, "InvalidOptions", Runtime); }
@@ -151,7 +165,7 @@ namespace gargantuan {
 		}
 		const auto Failure = Runtime->Apply(Value);
 		if (!Failure.empty()) return SettingsFailure(L, Failure, Runtime);
-		lua_createtable(L, 0, 2); BoolField(L, "Ok", true); PushSettings(L, Runtime->GetSettings()); lua_setfield(L, -2, "Value");
+		lua_createtable(L, 0, 2); BoolField(L, "Ok", true); PushSettings(L, Runtime->GetObservedSettings()); lua_setfield(L, -2, "Value");
 		lua_setreadonly(L, -1, true);
 		return 1;
 	}

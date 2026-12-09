@@ -1,0 +1,101 @@
+---
+title: Lighting effects and graphics quality
+description: Foundation 6 candidate authoring controls, local quality policy and practical recipes.
+---
+
+These APIs belong to the isolated **Rendering Foundation 6 implementation
+candidate** based on Terrain integration source `9139dec79`. They are not a
+claim of mainline release or universal hardware qualification. Existing projects
+retain disabled effects and identity grading by default.
+
+## Authoring Lighting
+
+Use `game:GetService("Lighting")`. These ordinary reflected properties support
+validated runtime writes, project serialization and the existing supported
+Lighting replication path. Studio discovers them through the running host schema;
+no GPU handles or implementation objects enter the creator API.
+
+| Properties | Meaning and accepted values |
+| --- | --- |
+| `BloomEnabled`, `BloomIntensity`, `BloomThreshold`, `BloomSpread` | Disabled by default. Intensity 0–8, scene-linear threshold 0–64, spread 0–1. HDR highlights feed a reduced-resolution pyramid before exposure. |
+| `ColorSaturation`, `ColorContrast`, `ColorBalance` | Saturation/contrast 0–2, identity 1; ColorBalance is a Vector3 of RGB gains 0–2, identity (1,1,1). RGB balance precedes tone mapping; saturation/contrast operate in display-linear space. GUI is unaffected. |
+| `AutoExposureEnabled`, `AutoExposureKey` | Disabled by default. GPU geometric-mean metering, key 0.01–1. Sky contributes to the meter; bloom/GUI do not. No ordinary CPU readback. |
+| `AutoExposureMinimum`, `AutoExposureMaximum`, `AutoExposureAdaptation` | Multiplier bounds 1/256–1 and 1–256, respectively; adaptation rate 0–20 per second. Zero rate freezes initialized history. Manual `ExposureCompensation` still applies in stops. |
+| `AtmosphereEnabled`, `AtmosphereDensity`, `AtmosphereRayleigh`, `AtmosphereMie`, `AtmosphereAnisotropy` | Disabled by default. Density/coefficient multipliers 0–8; Mie anisotropy 0–0.95. Cached single-scattering sky and analytic aerial perspective share the existing sun direction/color. An authored Sky keeps precedence. |
+| `HeightFogDensity`, `HeightFogFalloff`, `HeightFogBase` | Independent analytic height fog. Density 0–1 and falloff 0–10 in inverse world units, base −100000–100000. Density defaults zero; existing FogColor sets the approached color. This is not shadowed volumetric lighting. |
+| `AmbientOcclusionEnabled`, `AmbientOcclusionRadius`, `AmbientOcclusionStrength`, `AmbientOcclusionBias` | Disabled by default. Radius 0.01–32 world units, strength 0–4, self-occlusion bias 0–1 world units. Screen geometry affects indirect ambient/IBL, preserving direct light and emission. |
+| `ContactShadowsEnabled`, `ContactShadowDistance`, `ContactShadowStrength` | Disabled by default. Directional-sun screen trace length 0.01–16 world units, strength 0–1. Offscreen/thin geometry can be missed; this complements existing shadow maps. |
+
+Start outdoors with warm SunColor, cool modest Ambient, manual exposure and
+atmosphere density/Rayleigh/Mie at one. Add a small height-fog density near the
+valley floor. Keep an authored Sky if its artistic background is intentional;
+remove it only when you want the atmospheric sky. Atmospheric rendering does not
+generate IBL or replace authored ambient/probes.
+
+For interiors, begin with existing local lights and reflection probes, then add
+AO with a radius near the scale of wall/furniture contacts. Prefer a small bloom
+intensity for emissive fixtures. Tune manual exposure before enabling adaptation.
+Screen AO/contact shadows have no temporal history, so low-resolution edges,
+foliage and moving cameras need application-specific motion review.
+
+## Local graphics settings
+
+Call `ApplicationService:GetPlayerSettingsCapabilities()` from an Application
+entry/menu. `RenderingEffects` means the host accepts local effect policy; each
+GPU implementation still checks its formats/resources and degrades gracefully.
+`SetPlayerSettings` returns a structured result. Gameplay/world scripts do not
+gain application settings authority.
+
+`RenderQuality` accepts Off, Low, Medium, High, Ultra or Custom. Existing High
+remains the default. `BloomQuality`, `AmbientOcclusionQuality`,
+`AtmosphereQuality` and `ContactShadowQuality` accept Authored, Off, Low,
+Medium, High or Ultra. Authored follows the preset ceiling; Custom permits
+independent overrides. `ReflectionQuality` and `AutoExposure` accept Authored
+or Off. Existing ShadowQuality, Fog, FXAA and render-distance settings remain.
+Local Fog Off also suppresses analytic height fog.
+
+The Visual Maturity candidate also accepts independent `SurfaceVariation = Off | High`
+(default Off) and `FoliageFiltering = Authored | Off` (default Authored).
+Surface High is capped off below High RenderQuality. It blends two translated
+samplings of eligible opaque world-projected PBR maps, including Terrain; it
+currently provides no opt-in for ordinary UV meshes. Every referenced sampler
+must permit repeat and mip filtering. It doubles eligible texture reads, adds no
+texture assets or targets, and may soften contrast in transitions. FoliageFiltering
+Off disables optional alpha-coverage mip preparation in color and shadow paths;
+Authored preserves authored sampler opt-outs. It remains independent of the
+overall RenderQuality preset. Both controls are local presentation preferences.
+
+| Preset | Bloom levels | AO/contact evaluation | Atmospheric view samples |
+| --- | --- | --- | --- |
+| Off | No pass/targets | No pass/targets | No LUT/scattering |
+| Low | 3 | Disabled | 8 |
+| Medium | 4 | 4 samples, half dimensions | 12 |
+| High | 5 | 8 samples, half dimensions | 16 |
+| Ultra | 6 | 16 samples, full dimensions | 24 |
+
+Disabled authored effects stay disabled at every preset. AO/contact share the
+sample/resolution budget of the higher enabled setting. Fused authored grading
+remains visual intent under Off. Reflection Off bypasses expensive sky/probe
+preparation independently from the visible sky. Existing small fallback bindings
+and cached shader objects may remain. Unsupported effects do not become available
+by selecting Ultra.
+
+The [graphics-settings module](../../../../../samples/RenderingFoundation6/GraphicsSettings.luau)
+demonstrates applying presets/custom overrides and saving/restoring accepted
+values through existing local scalar preferences with revision checking. These
+choices never mutate saved Lighting or require a network/account.
+
+## Studio preview and scope
+
+Hosts advertising `ViewportEffectsQualityV1` accept a closed optional
+`EffectsQuality` object in ConfigureViewport. It contains RenderQuality and the
+six effect overrides plus SurfaceVariation and FoliageFiltering. Omission preserves current preview policy; unknown or
+invalid options reject before mutation. It remains protected by ViewportControl
+and does not dirty the project. Runtime and EditorViewport own independent
+targets/exposure history. GUI ViewportFrame retains its existing opaque SDR path.
+
+The [composition contract](../../../../../devdocs/CurrentArchitecture/RenderingFoundation6.md)
+records ownership, bounds and qualification scope. Genuine volumetric lighting,
+temporal AA, dynamic GI, point cube shadows and LUT asset grading remain outside
+this implementation. Native CPU clocks and full-frame fence waits are never
+reported as isolated GPU pass timing.

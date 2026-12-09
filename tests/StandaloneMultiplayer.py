@@ -280,12 +280,24 @@ end)
     assert(Hosted.Ok and Hosted.Value.Mode == "MultiplayerHost" and Hosted.Value.WorldId == Created.Value.WorldId, Hosted.Code)
     assert(Run:PauseGameplay():Await().Code == "NotAuthorized" and not Run:IsGameplayPaused())
     local Done = false
-    while not Done do
+    local CatalogBusy = false
+    local CatalogDeadline = os.clock() + 24
+    for _ = 1, 600 do
+        if os.clock() >= CatalogDeadline then break end
         local Page = Saves:List():Await()
-        assert(Page.Ok, Page.Code)
-        for _, Item in Page.Value.Items do if Item.Name == "Guests finished" then Done = true end end
-        task.wait(0.05)
+        if Page.Ok then
+            for _, Item in Page.Value.Items do if Item.Name == "Guests finished" then Done = true end end
+        else
+            assert(Page.Code == "Busy", "host catalog read failed: " .. tostring(Page.Code))
+            if not CatalogBusy then
+                CatalogBusy = true
+                print("[Lifecycle:Hosting] Catalog busy; bounded read retry")
+            end
+        end
+        if Done then break end
+        task.wait(0.04)
     end
+    assert(Done, "guest did not complete bounded acceptance")
     assert(Sessions:Leave():Await().Ok)
     print("[Lifecycle:Hosting] Owner retired shared world")
     assert(game:GetService("ApplicationService"):Quit().Ok)

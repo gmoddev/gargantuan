@@ -1,5 +1,9 @@
 # Current architecture
 
+- [Baked exterior-height archives](ExteriorHeightArchives.md) defines the optional
+  token-free derived map closure, current request reframing and versioned source
+  sidecar; source checkpoint validation is explicitly separate from gameplay.
+
 - [Source-backed preparation throughput](ProceduralThroughput.md) describes the
   isolated November 30 bounded cohort, exact preparation reuse, host publication
   safe point and opt-in diagnostics candidate; its validation scope is separate

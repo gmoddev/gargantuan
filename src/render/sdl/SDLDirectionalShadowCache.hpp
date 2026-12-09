@@ -16,6 +16,8 @@
 #include <unordered_set>
 
 namespace gargantuan {
+	[[nodiscard]] bool SDLShadowObjectChanged(const RenderProjectedObject *Previous, const RenderObjectUpdate &Next);
+
 	class SDLDirectionalShadowCache final {
 	  public:
 		void ApplyPublication(const RenderProjection &Before, const RenderPublication &Publication);

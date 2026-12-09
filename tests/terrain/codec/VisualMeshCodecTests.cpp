@@ -10,7 +10,7 @@ namespace {
     void Require(bool Value,const char*Message){if(!Value)throw std::runtime_error(Message);}
     template<class T> T Take(std::expected<T,SurfaceStatus> Value){Require(bool(Value),"codec operation unexpectedly rejected");return std::move(*Value);}
     void Same(const SurfaceMesh&A,const SurfaceMesh&B){
-        Require(std::bit_cast<std::uint64_t>(A.Spacing)==std::bit_cast<std::uint64_t>(B.Spacing)&&A.MaterialExtent==B.MaterialExtent&&
+        Require(A.MaterialMode==B.MaterialMode&&std::bit_cast<std::uint64_t>(A.Spacing)==std::bit_cast<std::uint64_t>(B.Spacing)&&A.MaterialExtent==B.MaterialExtent&&
             A.Indices==B.Indices&&A.MaterialField==B.MaterialField&&bool(A.SharedMaterialField)==bool(B.SharedMaterialField)&&A.Vertices.size()==B.Vertices.size(),"mesh envelope changed");
         for(std::size_t I=0;I<A.Vertices.size();++I){const auto&X=A.Vertices[I];const auto&Y=B.Vertices[I];
             const auto Bits=[](SurfacePoint P){return std::array{std::bit_cast<std::uint32_t>(P.X),std::bit_cast<std::uint32_t>(P.Y),std::bit_cast<std::uint32_t>(P.Z)};};
@@ -55,7 +55,7 @@ namespace {
         auto F=std::make_shared<SurfaceMaterialField>();F->Direct.resize(MaximumPackedVisualMeshMaterials);for(auto&I:F->Direct)I=Random();M.SharedMaterialField=F;
         const auto P=Take(PackVisualMesh(M,MaximumPackedVisualMeshBytes+256));Require(P->Bytes.size()<=MaximumPackedVisualMeshBytes,"raw per-stream fallback exceeded maximum bytes");Same(M,*Take(UnpackVisualMesh(*P)));
         Require(M.Vertices.size()>8192&&M.Indices.size()>24576,"dense canonical regression must exceed the historical display limits");
-        Require(MaximumVisualMeshCodecPackWorkBytes<3*1024*1024&&GetPackedVisualMeshDecodeWorkBytes(*P)<2*1024*1024,"dense codec scratch lost its bounded envelope");
+        Require(MaximumVisualMeshCodecPackWorkBytes<3*1024*1024&&MaximumTransitionVisualMeshCodecPackWorkBytes<6*1024*1024&&GetPackedVisualMeshDecodeWorkBytes(*P)<2*1024*1024,"dense legacy/transition codec scratch lost its bounded envelope");
         std::cout<<"[Terrain:VisualMeshCodec] DenseVertices="<<M.Vertices.size()<<" DenseIndices="<<M.Indices.size()<<" ColdBytes="<<GetPackedVisualMeshBytes(*P)<<" DecodeCeiling="<<GetPackedVisualMeshDecodeWorkBytes(*P)<<'\n';
         auto Invalid=M;Invalid.Vertices.push_back({});Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes+256),"vertex count overflow accepted");
         Invalid=M;Invalid.Indices.push_back(0);Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes+256),"index count overflow accepted");
@@ -64,6 +64,22 @@ namespace {
         Invalid=M;Invalid.MaterialExtent={36,35,35};Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes+256),"unbounded material extent accepted");
         Invalid=M;Invalid.MaterialField.pop_back();Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes+256),"mismatched legacy halo accepted");
         auto BadField=std::make_shared<SurfaceMaterialField>();BadField->Palette={1};BadField->Indices.resize(MaximumPackedVisualMeshMaterials,1);Invalid=M;Invalid.SharedMaterialField=BadField;Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes+256),"bad categorical halo reference accepted");
+    }
+    void SurfaceLayers(){
+        using gargantuan::TerrainMaterialFieldMode;
+        auto M=Fixture();M.SharedMaterialField.reset();M.MaterialExtent={35,1,35};M.MaterialMode=TerrainMaterialFieldMode::SurfaceLayersV1;
+        M.MaterialField.resize(1225);for(std::size_t I=0;I<1225;++I)M.MaterialField[I]=I%3;
+        const auto P=Take(PackVisualMesh(M,MaximumPackedVisualMeshBytes));Same(M,*Take(UnpackVisualMesh(*P)));
+        Require(P->Bytes[3]=='2'&&P->Bytes[4]==2,"surface layers mode must have a distinct versioned cold envelope");
+        auto Bad=*P;Bad.Bytes[4]=1;Seal(Bad);Require(!UnpackVisualMesh(Bad),"resealed surface-mode mismatch accepted");
+        Bad=*P;Bad.Bytes[4]=255;Seal(Bad);Require(!UnpackVisualMesh(Bad),"resealed unknown surface mode accepted");
+        Bad=*P;Rewrite(Bad,25,35,4);Seal(Bad);Require(!UnpackVisualMesh(Bad),"resealed bad surface extent accepted");
+        auto Invalid=M;Invalid.MaterialExtent={35,35,1};Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes),"transposed surface shape accepted");
+        Invalid=M;Invalid.MaterialMode=static_cast<TerrainMaterialFieldMode>(255);Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes),"unknown field mode accepted");
+        Invalid=M;Invalid.MaterialField.clear();Require(!PackVisualMesh(Invalid,MaximumPackedVisualMeshBytes),"surface layers without a complete field accepted");
+        Require(CompactSurfaceMaterialField(M)==SurfaceStatus::Success,"surface categorical compaction admitted");
+        Same(M,*Take(UnpackVisualMesh(*Take(PackVisualMesh(M,MaximumPackedVisualMeshBytes)))));
+        const auto V=Take(PackVisualMesh(Fixture(),MaximumPackedVisualMeshBytes));Require(V->Bytes[3]=='1',"ordinary volume cold format changed");
     }
     void MalformedAndCancellation(){
         const auto M=Fixture();const auto P=Take(PackVisualMesh(M,MaximumPackedVisualMeshBytes+256));
@@ -86,6 +102,33 @@ namespace {
         Require(!PackedCanceled&&PackedCanceled.error()==SurfaceStatus::Canceled&&!DecodeCanceled&&DecodeCanceled.error()==SurfaceStatus::Canceled,"cancellation did not fail atomically");
         Same(M,*Take(UnpackVisualMesh(*P)));
     }
+    void SurfaceTransitions(){
+        using gargantuan::TerrainMaterialFieldMode;
+        auto M=Fixture();M.SharedMaterialField.reset();M.MaterialField.assign(1225,7);M.MaterialExtent={35,1,35};M.MaterialMode=TerrainMaterialFieldMode::SurfaceLayersTransitionV1;
+        auto T=std::make_shared<SurfaceMaterialTransitions>();T->Layout.Widths={.25,0,0,0};
+        auto F=std::make_shared<SurfaceMaterialField>();F->Direct.resize(35*35*35);for(std::size_t I=0;I<F->Size();++I)F->Direct[I]=I%2?7:2;
+        T->Views.push_back({{TerrainMaterialFieldMode::VolumeV1,{35,35,35},{-32,0,0},1},F});M.MaterialTransitions=T;
+        const auto P=Take(PackVisualMesh(M,MaximumPackedTransitionVisualMeshBytes));const auto Warm=Take(UnpackVisualMesh(*P));
+        Require(P->Bytes[3]=='5'&&AreSurfaceMaterialFieldsEqual(M,*Warm)&&GetSurfaceMaterialFieldBytes(*Warm)>4*35*35*35,
+            "transition cold envelope lost exact mixed-ID view or owner accounting");
+        Require(GetPackedVisualMeshDecodeWorkBytes(*P)>GetSurfaceMaterialFieldBytes(*Warm)&&GetPackedVisualMeshDecodeWorkBytes(*P)<4*1024*1024,"transition decode allocation ceiling incomplete");
+        const auto Exact=GetPackedVisualMeshBytes(*P);Require(PackVisualMesh(M,Exact)&&!PackVisualMesh(M,Exact-1),"transition actual-byte envelope boundary");
+        // Historical GVM4 has four width lanes. Remove only the new zero tail
+        // and reseal its original framing; the decoder must not consume base
+        // bytes as extra widths or silently reinterpret that version.
+        auto Historical=*P;Historical.Bytes.erase(Historical.Bytes.begin()+41,Historical.Bytes.begin()+73);Historical.Bytes[3]='4';Seal(Historical);
+        Require(AreSurfaceMaterialFieldsEqual(M,*Take(UnpackVisualMesh(Historical))),"historical four-width GVM4 lost compatibility");
+        auto Bad=Historical;Bad.Bytes[8]=5;Seal(Bad);Require(!UnpackVisualMesh(Bad),"historical GVM4 accepted a fifth view");
+        Bad=*P;Bad.Bytes[8]=9;Seal(Bad);Require(!UnpackVisualMesh(Bad),"too many transition views accepted");
+        Bad=*P;Bad.Bytes[3]='4';Seal(Bad);Require(!UnpackVisualMesh(Bad),"eight-width bytes silently reinterpreted as historical GVM4");
+        Bad=Historical;Bad.Bytes[3]='5';Seal(Bad);Require(!UnpackVisualMesh(Bad),"four-width bytes silently reinterpreted as GVM5");
+        Bad=*P;Bad.Bytes[3]='3';Seal(Bad);Require(!UnpackVisualMesh(Bad),"obsolete unpublished side-layout envelope accepted");
+        Bad=*P;Rewrite(Bad,9,0,8);Seal(Bad);Require(!UnpackVisualMesh(Bad),"zero region width accepted");
+        Bad=*P;Bad.Bytes.insert(Bad.Bytes.end()-8,0);Seal(Bad);Require(!UnpackVisualMesh(Bad),"trailing transition bytes accepted");
+        auto Changed=std::make_shared<SurfaceMaterialTransitions>(*T);Changed->Views[0].Chart.Origin[0]-=1;auto Different=M;Different.MaterialTransitions=Changed;
+        Require(!AreSurfaceMaterialFieldsEqual(M,Different),"transition chart identity omitted from equality");
+        std::stop_source Stop;Stop.request_stop();Require(!PackVisualMesh(M,MaximumPackedTransitionVisualMeshBytes,Stop.get_token())&&!UnpackVisualMesh(*P,Stop.get_token()),"transition cancellation ignored");
+    }
 }
-int main()try{RoundTrips();HighEntropyAndBounds();MalformedAndCancellation();std::cout<<"[Terrain:VisualMeshCodec] exact fields/material representations, bounded fallback and malformed/cancel controls passed\n";return 0;}
+int main()try{RoundTrips();HighEntropyAndBounds();MalformedAndCancellation();SurfaceLayers();SurfaceTransitions();std::cout<<"[Terrain:VisualMeshCodec] exact fields/material representations, bounded fallback and malformed/cancel controls passed\n";return 0;}
 catch(const std::exception&E){std::cerr<<"[Terrain:VisualMeshCodec] "<<E.what()<<'\n';return 1;}

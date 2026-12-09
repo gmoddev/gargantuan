@@ -55,7 +55,8 @@ explicit bounded capacity denial; limits and authority remain unchanged.
 
 Planning bounds follow the selected Terrain resident reservation: below24MiB
 retains192 payload leaves/256 live records/512 certificates;24–39MiB permits
-256/384/768;40–79MiB permits320/512/1024;80MiB and above permits768/1024/2048.
+256/384/768;40–79MiB permits320/512/1024;80–127MiB permits768/1024/2048;
+at least128MiB permits1024/1536/2048.
 The legacy16MiB share retains
 its previous numerical behavior. Bounds include ancestors and old retained cover,
 not just nonempty visible tiles. They do not guarantee geometry admission.
@@ -65,15 +66,49 @@ Partitions below4MiB are unsupported. A policy replacement or canceled mode
 switch retains the original job allowance until the actual worker drains.
 Retained source meshes and renderer resources share the configured Terrain budget. Source
 metadata, face snapshots and owned work use a separate retained-payload budget:
-`min(128MiB, max(64MiB, TerrainResident + TerrainPrepared))`. Defined legacy,
+`min(256MiB, max(64MiB, TerrainResident + TerrainPrepared))`. Defined legacy,
 Compact and Balanced reservations retain64MiB; historical High80+16 selects96MiB,
-while the current High160+16 calibration clamps at128MiB. Every
+while the current High160+16 calibration selects176MiB. Every
 reservation subtraction is overflow-safe, and lowering policy never releases
 queued/canceled ownership before actual drain. This changes no captured4/8MiB
 worker allowance, geometry quota or source data. Physical and visual publication
-share the512-chunk count ceiling. Fine Terrain retains its independent32MiB
+originally shared a conservative512 retained-inventory count; the approved
+verified-presentation amendment initially bounded each primary stage to512
+and actual composed draws to512. The measured Journey20 calibration now keeps
+physical512 and raises optional/composed display to1024 (up to1536 CURRENT
+primary entries, with every byte and historical/prepared owner still charged).
+Hierarchical optional reserve and commit count verified fine presentation,
+while critical raw physical admission retains its previous eviction priority.
+Legacy sparse maps keep512 entries with conservative joint display counting. See the current
+[memory policy](../../devdocs/CurrentArchitecture/VisualMemoryPolicy.md) and
+[focused controls](../../devdocs/Validation/VerifiedTerrainDrawCount.md).
+Fine Terrain retains its independent32MiB
 admission; explicit hierarchy profiles use the separately bounded combined
 conversion ceiling described in VisualMemoryPolicy.md (maximum128MiB).
+Planner rebuilds reuse only per-call immutable facts: a bounded stable-index
+fine-to-coarse contact graph updates for each admitted child cohort. Mandatory
+closure, eligibility, scores, key ties and capacity termination preserve the
+original planner output; unchanged leaf pairs are not rescanned after every
+split. Every existing source/face/physical/policy/plan epoch remains a rebuild
+dependency. The explicit sub1MiB scratch envelope is admitted against the
+selected retained payload allowance, including active/pending ownership; it is
+released when `Build` returns. Caller predicates describe stable facts during
+that call. This adds no long-lived cache, scheduler, source authority or quality
+approximation. Frozen-original differential controls accompany the optimization;
+matched actual Main timings remain a separate acceptance fact.
+Forced-refinement requiredness now includes its necessary coarser balancing
+closure, separately scored below the canonical collar. Those whole cohorts do
+not consume optional refinement allowance. This corrects an algorithmic stall:
+a coarser neighbor may block a fine containing tile without touching the forced
+target inside it, so the previous target-only predicate could leave refinement
+incomplete even below every numerical limit. Required children receive the
+existing transition request tier; no capacity or geometry contract is relaxed.
+One external procedural generation token may overlap that sole native worker or
+publication, excluding all of its captured wanted/neighbor input keys. The token
+retains the original issuer, generation and30s deadline; completion stays `Busy`
+until native ownership drains. Canceled owners block new requests, and physical
+preemption invalidates the speculative token. No second extraction/preparation,
+larger queue, resource allowance or authority path is introduced by this overlap.
 The renderer uses a separate level-keyed visual map and explicit tile origin,
 without forged canonical chunk keys. Resources enter normal immutable publication,
 GPU ownership and retirement paths. Failed publication retains the prior cover.
@@ -249,7 +284,7 @@ pack temporaries and live raw outputs remain within the captured4/8MiB worker
 reservation; denied packing keeps the ordinary exact raw representation. Tile,
 active-work and neighbor cold pins are uniquely charged by actual allocation
 capacity against the selected optional Terrain geometry reservation (legacy16MiB)
-and the separate profile-derived64–128MiB source payload limit.
+and the separate profile-derived64–256MiB source payload limit.
 Source key/generation and regional override identity fences are unchanged; cache
 rehydration never invokes a creator callback or rewrites canonical content.
 
@@ -530,6 +565,26 @@ and specialized aggregation remain distinct from Terrain's density extraction.
 Neither representation can grant authoritative cells or gameplay collision.
 
 ## Historical failures and acceptance boundary
+
+The retained `CompletionViews1024-03` trace demonstrates a later numerical
+planning limit:273 forced-plan denials,43 distinct forced targets, and a
+repeated768 nonempty leaves plus491 empty certificates. That state needs944
+live records including ancestors, so this evidence identifies the leaf ceiling,
+not the prior1024-record validator, as the immediate limit. No worker, payload,
+geometry or converted-publication denial occurred in that trace. The additional
+at-least128MiB reservation tier therefore allows1024 leaves/1536 records/2048
+certificates. The lower tiers and independent renderer512, geometry, payload
+and captured worker limits remain unchanged.
+
+This is not cost-free metadata admission:256 additional retained face snapshots
+alone could consume33,454,080bytes (31.9MiB), before mesh/material/other metadata.
+The graph's maximum transient scratch stays below1MiB and its bounded node IDs
+remain valid. Source/geometry/count guards can still deny the additional demand.
+The native capacity regression replays the observed43-target union with unknown
+contacts conservatively balanced against the original scan oracle, verifies
+complete root volume and finite bounds, and deliberately does not infer full
+live coverage from greater admission. The failed actual receipt remains retained;
+corrected native and actual-game acceptance require their own recorded runs.
 
 Earlier raw2:1 failures remain retained; lookup tables alone are not proof of
 integrated compatibility. The actual Groundwork256m attempt on the pre-fix

@@ -911,6 +911,39 @@ namespace {
 		Domain->Destroy();
 		Require(Call("GetTerrainEditStatus", {{"Scope", LocalScope}, {"Ticket", DomainTicket}}).at("Ok") == false,
 			"a retired domain receipt cannot resolve to another terrain");
+		Json Samples{{"Shape", "Samples"}, {"Min", {20, 0, 20}}, {"MaxExclusive", {28, 8, 28}}, {"Values", Json::array()}};
+		for (int Z = 20; Z < 28; ++Z) for (int Y = 0; Y < 8; ++Y) for (int X = 20; X < 28; ++X)
+			Samples["Values"].push_back({Y < 4 ? -1024 - (X - 20) * 16 - (Z - 20) : 1024 + Y, Y < 4 ? 7 : 0});
+		const auto BeforeSamples = ReadState();
+		const auto DeniedSample = [&](Json Brush) {
+			Require(Call("SubmitTerrainBrush", {{"Scope", Scope}, {"ExpectedTerrainRevision", "4"},
+				{"Brush", std::move(Brush)}}).at("Error").at("Code") == "InvalidTerrainBrush" &&
+				ReadState() == BeforeSamples && Space->GetTerrain()->GetField().Read({20, 0, 20}).value() == terrain::AirSample &&
+				Space->GetTerrain()->GetField().Read({27, 7, 27}).value() == terrain::AirSample,
+				"invalid sample authoring leaves field, project and history unchanged without a committed prefix");
+		};
+		auto InvalidSamples = Samples;
+		InvalidSamples["Values"][0] = {-32768, 7}; DeniedSample(InvalidSamples);
+		InvalidSamples["Values"][0] = {-1, 0}; DeniedSample(InvalidSamples);
+		InvalidSamples["Values"][0] = {1, 7}; DeniedSample(InvalidSamples);
+		InvalidSamples["Values"][0] = {0.5, 0}; DeniedSample(InvalidSamples);
+		InvalidSamples = Samples; InvalidSamples["Values"].back() = {1024, 7}; DeniedSample(InvalidSamples);
+		InvalidSamples = Samples; InvalidSamples["Values"].erase(0); DeniedSample(InvalidSamples);
+		InvalidSamples = Samples; InvalidSamples["MaxExclusive"] = {28, 80, 28}; DeniedSample(InvalidSamples);
+		InvalidSamples = Samples; InvalidSamples["Unexpected"] = true; DeniedSample(InvalidSamples);
+		Require(Await(Submit("SubmitTerrainBrush", {{"Brush", Samples}})).at("Status") == "Committed" &&
+			Space->GetTerrain()->GetField().Read({20, 0, 20})->Material == 7 &&
+			Space->GetTerrain()->GetField().Read({20, 7, 20})->Density == 1031 &&
+			Space->GetTerrain()->GetField().Read({21, 2, 23})->Density == -1043 &&
+			Space->GetTerrain()->GetField().Read({23, 2, 21})->Density == -1073 &&
+			Call("SaveProject", Json::object()).at("Ok") == true, "sample authoring commits exact ordered native values");
+		const auto SamplesDigest = ProjectValue.GetPersistedTerrainManifest();
+		Require(Await(Submit("UndoTerrainEdit", Json::object())).at("Status") == "Committed" &&
+			Call("SaveProject", Json::object()).at("Ok") == true && ProjectValue.GetPersistedTerrainManifest() == PaintedDigest,
+			"sample replacement undo restores exact native closure");
+		Require(Await(Submit("RedoTerrainEdit", Json::object())).at("Status") == "Committed" &&
+			Call("SaveProject", Json::object()).at("Ok") == true && ProjectValue.GetPersistedTerrainManifest() == SamplesDigest,
+			"sample replacement redo restores exact native closure");
 		Require(Call("OpenProject", {{"Root", Directory.Root.generic_string()}}).at("Ok") == true &&
 			ReadState().at("CanUndo") == false &&
 			Call("GetTerrainEditStatus", {{"Scope", Scope}, {"Ticket", Pending}}).at("Error").at("Code") == "StaleTerrainScope",

@@ -1,6 +1,7 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #include "scene-color.glsl"
+#include "atmosphere.glsl"
 
 layout(location = 0) in vec3 ViewRay;
 layout(location = 0) out vec4 OutputColor;
@@ -15,6 +16,9 @@ layout(set = 3, binding = 0) uniform SkyUniforms {
     vec4 LinearFaceFlags1;
     vec4 FogColorEnabled;
     vec4 FogHorizon;
+    vec4 AtmosphereSunDirection;
+    vec4 AtmosphereSunRadiance;
+    vec4 AtmosphereParameters;
 } sky;
 
 layout(set = 2, binding = 0) uniform sampler2D PositiveX;
@@ -79,6 +83,22 @@ vec3 sampleSky(vec3 direction) {
 void main() {
     vec3 color = sky.EnvironmentColorHasSky.w > 0.5
         ? sampleSky(EnvironmentSampleDirection(normalize(ViewRay), sky.SceneFlags.yz)) : sky.EnvironmentColorHasSky.rgb;
+    if (sky.AtmosphereSunDirection.w > 0.5) {
+        vec3 Direction = normalize(ViewRay);
+        float Azimuth = atan(Direction.z, Direction.x);
+        vec2 UV = vec2(Azimuth / 6.283185307179586 + 0.5,
+            0.5 + 0.5 * sign(Direction.y) * sqrt(abs(Direction.y)));
+        color = texture(PositiveX, UV).rgb;
+        float Separation = acos(clamp(dot(Direction, sky.AtmosphereSunDirection.xyz), -1.0, 1.0));
+        float Edge = max(fwidth(Separation), 0.0001);
+        float Disc = 1.0 - smoothstep(0.00465 - Edge, 0.00465 + Edge, Separation);
+        float Elevation = max(sky.AtmosphereSunDirection.y, 0.0);
+        float AirMass = 1.0 / max(Elevation + 0.025 * exp(-11.0 * Elevation), 0.025);
+        vec3 SunTransmission = exp(-sky.AtmosphereParameters.x * AirMass
+            * (AtmosphereRayleighCoefficient * sky.AtmosphereParameters.y * 8.0
+                + vec3(AtmosphereMieExtinction * sky.AtmosphereParameters.z * 1.2)));
+        color += sky.AtmosphereSunRadiance.rgb * SunTransmission * (20.0 * Disc);
+    }
     if (sky.FogColorEnabled.w > 0.5) {
         float haze = 1.0 - smoothstep(0.0, sky.FogHorizon.x, normalize(ViewRay).y);
         color = mix(color, sky.FogColorEnabled.rgb, haze);
