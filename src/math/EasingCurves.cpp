@@ -1,169 +1,126 @@
-#include "gargantuan/math/EasingCurves.hpp"
+#include <gargantuan/math/EasingCurves.hpp>
 
 #include <cmath>
-#include <glm/exponential.hpp>
-#include <glm/ext/scalar_constants.hpp>
-#include <glm/trigonometric.hpp>
 
-#define CURVE_ENTRY_MANUAL(style, inImpl, outImpl, inOutImpl)                                                          \
-	{                                                                                                                  \
-		Enums::EasingStyle::style,                                                                                     \
-		{                                                                                                              \
-			{Enums::EasingDirection::In, inImpl},                                                                      \
-			{Enums::EasingDirection::Out, outImpl},                                                                    \
-			{Enums::EasingDirection::InOut, inOutImpl},                                                                \
-		},                                                                                                             \
-	}
-
-#define CURVE_ENTRY(style) CURVE_ENTRY_MANUAL(style, EaseIn##style, EaseOut##style, EaseInOut##style)
-
-#define GENERIC_IN_OUT_IMPL(style)                                                                                     \
-	float EaseInOut##style(float x) {                                                                                  \
-		return x < 0.5f ? EaseIn##style(2 * x) / 2 : EaseOut##style(2 * x - 1) / 2 + 0.5f;                             \
-	}
-
-// Bounce and Elastic implementations are from BoatTween
-//   https://github.com/boatbeaker/BoatTween/
-// Implementations for other easing curves are from easings.net
-//   https://easings.net/
 namespace gargantuan::EasingCurves {
-	static const float PI = glm::pi<float>();
+namespace {
+using Style = Enums::EasingStyle;
+using Direction = Enums::EasingDirection;
+using Curve = std::function<float(float)>;
 
-	// Linear
-	float EaseLinear(float x) {
-		return x;
-	}
+constexpr float Pi = 3.14159265358979323846f;
+constexpr float BackShape = 1.70158f;
 
-	// Sine
-	float EaseInSine(float x) {
-		return 1 - glm::cos((x * PI) / 2);
-	}
-
-	float EaseOutSine(float x) {
-		return glm::sin((x * PI / 2));
-	}
-
-	float EaseInOutSine(float x) {
-		return -(glm::cos(PI * x) - 1) / 2;
-	}
-
-	// Back
-	static const float BACK_C1 = 1.70158;
-	static const float BACK_C2 = BACK_C1 * 1.525;
-	static const float BACK_C3 = BACK_C1 + 1;
-
-	float EaseInBack(float x) {
-		return BACK_C3 * x * x * x - BACK_C1 * x * x;
-	}
-
-	float EaseOutBack(float x) {
-		return 1 + BACK_C3 * glm::pow(x - 1, 3) + BACK_C1 * glm::pow(x - 1, 2);
-	}
-
-	float EaseInOutBack(float x) {
-		return x < 0.5 ? (glm::pow(2 * x, 2) * ((BACK_C2 + 1) * 2 * x - BACK_C2)) / 2
-					   : (glm::pow(2 * x - 2, 2) * ((BACK_C2 + 1) * (x * 2 - 2) + BACK_C2) + 2) / 2;
-	}
-
-	// Quad
-	float EaseInQuad(float x) {
-		return x * x;
-	}
-
-	float EaseOutQuad(float x) {
-		return 1 - (1 - x) * (1 - x);
-	}
-
-	float EaseInOutQuad(float x) {
-		return x < 0.5f ? 2 * x * x : 1 - glm::pow(-2 * x + 2, 2) / 2;
-	}
-
-	// Quart
-	float EaseInQuart(float x) {
-		return x * x * x * x;
-	}
-
-	float EaseOutQuart(float x) {
-		return 1 - glm::pow(1 - x, 4);
-	}
-
-	float EaseInOutQuart(float x) {
-		return x < 0.5 ? 8 * x * x * x * x : 1 - glm::pow(-2 * x + 2, 4) / 2;
-	}
-
-	// Quint
-	float EaseInQuint(float x) {
-		return x * x * x * x * x;
-	}
-
-	float EaseOutQuint(float x) {
-		return 1 - glm::pow(1 - x, 5);
-	}
-
-	float EaseInOutQuint(float x) {
-		return x < 0.5 ? 16 * x * x * x * x * x : 1 - glm::pow(-2 * x + 2, 5) / 2;
-	}
-
-	// Bounce
-	float EaseOutBounce(float x) {
-		constexpr float Factor = 7.5625f;
-		constexpr float Width = 2.75f;
-		if (x < 1.0f / Width) return Factor * x * x;
-		if (x < 2.0f / Width) {
-			x -= 1.5f / Width;
-			return Factor * x * x + 0.75f;
-		}
-		if (x < 2.5f / Width) {
-			x -= 2.25f / Width;
-			return Factor * x * x + 0.9375f;
-		}
-		x -= 2.625f / Width;
-		return Factor * x * x + 0.984375f;
-	}
-
-	float EaseInBounce(float x) { return 1.0f - EaseOutBounce(1.0f - x); }
-
-	GENERIC_IN_OUT_IMPL(Bounce);
-
-	// Elastic
-	float EaseOutElastic(float x) {
-		const float Phase = (10 * x - 0.75f) * (2 * PI / 3);
-		return std::exp2(-10 * x) * std::sin(Phase) + 1;
-	}
-	float EaseInElastic(float x) { return 1 - EaseOutElastic(1 - x); }
-	GENERIC_IN_OUT_IMPL(Elastic);
-
-	// Exponential
-	float EaseInExponential(float x) { return std::exp2(10 * x - 10); }
-	float EaseOutExponential(float x) { return 1 - EaseInExponential(1 - x); }
-	GENERIC_IN_OUT_IMPL(Exponential);
-
-	// Circular
-	float EaseInCircular(float x) { return 1 - std::sqrt(1 - x * x); }
-	float EaseOutCircular(float x) { return std::sqrt(1 - (1 - x) * (1 - x)); }
-	GENERIC_IN_OUT_IMPL(Circular);
-
-	// Cubic
-	float EaseInCubic(float x) { return x * x * x; }
-	float EaseOutCubic(float x) { return 1 - EaseInCubic(1 - x); }
-	GENERIC_IN_OUT_IMPL(Cubic);
-
-	const CurveMap CURVES = {
-		CURVE_ENTRY_MANUAL(Linear, EaseLinear, EaseLinear, EaseLinear),
-		CURVE_ENTRY(Sine),
-		CURVE_ENTRY(Back),
-		CURVE_ENTRY(Quad),
-		CURVE_ENTRY(Quart),
-		CURVE_ENTRY(Quint),
-		CURVE_ENTRY(Bounce),
-		CURVE_ENTRY(Elastic),
-		CURVE_ENTRY(Exponential),
-		CURVE_ENTRY(Circular),
-		CURVE_ENTRY(Cubic),
-	};
-
-	float CalculateAlpha(float x, Enums::EasingStyle style, Enums::EasingDirection direction) {
-		if (x == 0.0f || x == 1.0f) return x;
-		return CURVES.at(style).at(direction)(x);
-	}
+float Power(float X, unsigned Degree) {
+    float Result = 1.0f;
+    for (unsigned Index = 0; Index < Degree; ++Index) {
+        Result *= X;
+    }
+    return Result;
 }
+
+float BackIn(float X, float Shape) {
+    return X * X * ((Shape + 1.0f) * X - Shape);
+}
+
+float BounceOut(float X) {
+    // Flight acceleration fixes all four arcs once first impact is 4/11.
+    constexpr float Curvature = 121.0f / 16.0f;
+    float Center;
+    float ReboundHeight;
+    if (X < 4.0f / 11.0f) {
+        Center = 0.0f;
+        ReboundHeight = 1.0f;
+    } else if (X < 8.0f / 11.0f) {
+        Center = 6.0f / 11.0f;
+        ReboundHeight = 1.0f / 4.0f;
+    } else if (X < 10.0f / 11.0f) {
+        Center = 9.0f / 11.0f;
+        ReboundHeight = 1.0f / 16.0f;
+    } else {
+        Center = 21.0f / 22.0f;
+        ReboundHeight = 1.0f / 64.0f;
+    }
+    const float Offset = X - Center;
+    return 1.0f - ReboundHeight + Curvature * Offset * Offset;
+}
+
+float ElasticOut(float X) {
+    return 1.0f - std::pow(2.0f, -10.0f * X)
+        * std::cos((20.0f * Pi / 3.0f) * X);
+}
+
+Curve Reflect(const Curve& Out) {
+    return [Out](float X) { return 1.0f - Out(1.0f - X); };
+}
+
+Curve Join(const Curve& In, const Curve& Out) {
+    return [In, Out](float X) {
+        return X < 0.5f ? 0.5f * In(2.0f * X)
+            : 0.5f * (1.0f + Out(2.0f * X - 1.0f));
+    };
+}
+
+void AddOut(CurveMap& Map, Style Which, const Curve& Out) {
+    const Curve In = Reflect(Out);
+    Map.emplace(Which, CurveMap::mapped_type{
+        {Direction::In, In}, {Direction::Out, Out},
+        {Direction::InOut, Join(In, Out)}});
+}
+
+void AddPower(CurveMap& Map, Style Which, unsigned Degree) {
+    const Curve In = [Degree](float X) { return Power(X, Degree); };
+    const Curve Out = [In](float X) { return 1.0f - In(1.0f - X); };
+    Map.emplace(Which, CurveMap::mapped_type{
+        {Direction::In, In}, {Direction::Out, Out},
+        {Direction::InOut, Join(In, Out)}});
+}
+
+CurveMap BuildCurves() {
+    CurveMap Map;
+    AddPower(Map, Style::Linear, 1);
+    AddPower(Map, Style::Quad, 2);
+    AddPower(Map, Style::Cubic, 3);
+    AddPower(Map, Style::Quart, 4);
+    AddPower(Map, Style::Quint, 5);
+    AddOut(Map, Style::Sine, [](float X) { return std::sin(Pi * X / 2.0f); });
+    AddOut(Map, Style::Circular, [](float X) {
+        const float Offset = X - 1.0f;
+        return std::sqrt(1.0f - Offset * Offset);
+    });
+    AddOut(Map, Style::Bounce, BounceOut);
+    AddOut(Map, Style::Elastic, ElasticOut);
+
+    // Preserve the raw exponential endpoints, including 2^-10 at In(0).
+    const Curve ExponentialIn = [](float X) {
+        return std::pow(2.0f, 10.0f * (X - 1.0f));
+    };
+    const Curve ExponentialOut = [](float X) {
+        return 1.0f - std::pow(2.0f, -10.0f * X);
+    };
+    Map.emplace(Style::Exponential, CurveMap::mapped_type{
+        {Direction::In, ExponentialIn}, {Direction::Out, ExponentialOut},
+        {Direction::InOut, Join(ExponentialIn, ExponentialOut)}});
+
+    const Curve Back = [](float X) { return BackIn(X, BackShape); };
+    const Curve BackOut = [Back](float X) { return 1.0f - Back(1.0f - X); };
+    const Curve BackHalf = [](float X) { return BackIn(X, BackShape * 1.525f); };
+    const Curve BackHalfOut = [BackHalf](float X) {
+        return 1.0f - BackHalf(1.0f - X);
+    };
+    Map.emplace(Style::Back, CurveMap::mapped_type{
+        {Direction::In, Back}, {Direction::Out, BackOut},
+        {Direction::InOut, Join(BackHalf, BackHalfOut)}});
+    return Map;
+}
+} // namespace
+
+const CurveMap CURVES = BuildCurves();
+
+float CalculateAlpha(float X, Enums::EasingStyle Style, Enums::EasingDirection Direction) {
+    if (X == 0.0f || X == 1.0f) {
+        return X;
+    }
+    return CURVES.at(Style).at(Direction)(X);
+}
+} // namespace gargantuan::EasingCurves

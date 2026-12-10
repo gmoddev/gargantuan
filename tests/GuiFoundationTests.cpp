@@ -30,6 +30,7 @@
 #include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "gargantuan/services/TweenService.hpp"
+#include "gargantuan/math/EasingCurves.hpp"
 #include "BenchmarkAllocationProbe.hpp"
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 
@@ -38,6 +39,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -62,6 +64,8 @@ namespace {
 	}
 
 	void RunTest(const char *Name, void (*Test)()) {
+		if (const char *Prefix = std::getenv("GARGANTUAN_GUI_TEST_PREFIX");
+			Prefix && !std::string_view(Name).starts_with(Prefix)) return;
 		std::cerr << "[Gui:FoundationTest] BEGIN " << Name << std::endl;
 		Test();
 		std::cerr << "[Gui:FoundationTest] PASS " << Name << std::endl;
@@ -1708,6 +1712,46 @@ Button.Activated:Connect(function() end)
 		return ScriptValue;
 	}
 
+	void TestTweenAllEasingFamilies() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800.0f, 600.0f));
+		Engine Runtime(Game, &Renderer);
+		auto Source = RunTweenScript(Runtime, R"(
+local Service = game:GetService("TweenService")
+local Index = 0
+for _, Style in {Enum.EasingStyle.Linear, Enum.EasingStyle.Sine, Enum.EasingStyle.Back,
+    Enum.EasingStyle.Quad, Enum.EasingStyle.Quart, Enum.EasingStyle.Quint,
+    Enum.EasingStyle.Bounce, Enum.EasingStyle.Elastic, Enum.EasingStyle.Exponential,
+    Enum.EasingStyle.Circular, Enum.EasingStyle.Cubic} do
+    for _, Direction in {Enum.EasingDirection.In, Enum.EasingDirection.Out, Enum.EasingDirection.InOut} do
+        local Target = Instance.new("Frame")
+        Target.Name = "Ease" .. Index
+        Target.Parent = game
+        Service:Create(Target, TweenInfo.new(1, Style, Direction), {Rotation = 100}):Play()
+        Index += 1
+    end
+end
+)");
+		Runtime.Script->StepTweens(0.3f);
+		for (int Style = 0; Style < 11; ++Style) {
+			for (int Direction = 0; Direction < 3; ++Direction) {
+				auto Target = Game->FindFirstChild("Ease" + std::to_string(Style * 3 + Direction), false);
+				Check(Target != nullptr, "easing consumer fixture exists");
+				const float Expected = 100 * EasingCurves::CalculateAlpha(0.3f,
+					static_cast<Enums::EasingStyle>(Style), static_cast<Enums::EasingDirection>(Direction));
+				Check(Near(static_cast<Frame &>(*Target).GetRotation(), Expected, 0.003f),
+					"all easing families and directions reach the reflected tween consumer");
+			}
+		}
+		Runtime.Script->StepTweens(0.7f);
+		for (int Index = 0; Index < 33; ++Index) {
+			auto Target = Game->FindFirstChild("Ease" + std::to_string(Index), false);
+			Check(Near(static_cast<Frame &>(*Target).GetRotation(), 100, 0.0001f),
+				"terminal tween applies the exact goal despite raw unsnapped curves");
+		}
+	}
+
 	void TestTweenInterpolationAndLifecycle() {
 		using namespace gargantuan;
 		auto Game = std::make_shared<DataModel>();
@@ -1971,6 +2015,7 @@ int main() {
 		RunTest("DataModelBeforeEngineTeardown", TestDataModelBeforeEngineTeardown);
 		RunTest("GuiEventDestroysEngine", TestGuiEventDestroysEngine);
 		RunTest("FocusClearDestroysEngine", TestFocusClearDestroysEngine);
+		RunTest("TweenAllEasingFamilies", TestTweenAllEasingFamilies);
 		RunTest("TweenInterpolationAndLifecycle", TestTweenInterpolationAndLifecycle);
 		RunTest("TweenConflictAndAuthority", TestTweenConflictAndAuthority);
 		RunTest("TweenPopulationAndShutdown", TestTweenPopulationAndShutdown);

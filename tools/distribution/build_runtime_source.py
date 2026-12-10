@@ -17,7 +17,7 @@ Roots = ("src/", "include/", "cmake/", "assets/classes/", "assets/services/", "a
          "tools/batteries/", "tools/libs/", "tools/distribution/")
 Singles = {".gitmodules", ".justfile", ".luaurc", ".clang-format", "CMakeLists.txt", "rokit.toml", "tools/.config.luau",
            "tools/classgen.luau", "tools/PackagerMain.cpp", "tools/ProbeBakerMain.cpp", "tools/setup.luau",
-           "docs/src/content/docs/meta/license.mdx"}
+           "docs/src/content/docs/meta/license.mdx", "devdocs/CurrentArchitecture/IndependentEasingProvenance.md"}
 
 
 def SourceFiles(Repository, Revision):
@@ -73,7 +73,9 @@ def WriteSource(Repository, Revision, Output, BuildRoot=None):
         "src and include contain editable Engine code. assets contains runtime scripts, shaders and generation inputs. "
         "cmake, tools and CMakeLists.txt contain build settings and local integration patches. "
         "third_party/meshoptimizer contains the pinned simplifier sources, license and SourcePin.json. Read LICENSE.txt and "
-        "DependencyRevisions.tsv for the MPL terms and exact separately obtained upstream inputs.\n\n"
+        "DependencyRevisions.tsv for the MPL terms and exact separately obtained upstream inputs. "
+        "Preserve cmake/notices/Lute.txt, BoatTween.txt and JQueryPenner.txt with source and tooling copies; "
+        "the latter two also document historical source obligations.\n\n"
         "This is a runtime source kit. Repository tests, benchmarks, sample projects and CI captures are omitted. "
         "Use BUILD_TESTING=OFF; the repository's default test-enabled configure requires files outside this kit.\n"
         "Obtain each DependencyRevisions.tsv upstream at its exact Git revision in the named path, then initialize "

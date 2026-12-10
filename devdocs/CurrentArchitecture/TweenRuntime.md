@@ -10,6 +10,14 @@ related_code:
 
 # Property tween runtime
 
+Easing evaluation uses the independently derived implementation described in
+`IndependentEasingProvenance.md`. It preserves the public style/direction map,
+checked invalid-enum behavior, normalized-time curves and Back/Elastic overshoot.
+The raw exponential and elastic functions retain their historical unsnapped
+endpoint values; exact terminal goal application remains the scheduler's job.
+No new library dependency or mutation path is introduced. Historical imported
+implementations retain their separate notices in `cmake/notices/Provenance.md`.
+
 The protected DataModel service is a reflected entry point. Each ScriptEngine
 allocates a scheduler on first use. Tween handles are VM-local shared userdata.
 They carry immutable goal values, the target generation-safe ObjectId, and a

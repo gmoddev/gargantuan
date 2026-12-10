@@ -162,6 +162,10 @@ class ReleaseComplianceTests(unittest.TestCase):
                    + "\nScalar bc7enc - Richard Geldreich, Jr.; MIT alternative selected\n"
                    + (Root / "src/assets/third_party/bc7enc/LICENSE").read_text(encoding="utf-8"))
         Composed = Notice + Trailer
+        for Component in ("BoatTween", "JQueryPenner", "Lute"):
+            Terms = (Root / "cmake/notices" / (Component + ".txt")).read_text(encoding="utf-8")
+            Composed += "\n\n" + Component + "\n" + Terms
+            self.assertIn(Terms, Composed)
         self.assertEqual(ReadArchive(Composed, Revision), Data)
         Start, End = "\n" + Marker + "\n", "\n" + EndMarker + "\n"
         WrongOrder = Notice.replace(Start, "\nSWAP_SOURCE_MARKER\n", 1).replace(End, Start, 1).replace(

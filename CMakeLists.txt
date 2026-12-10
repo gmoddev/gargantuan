@@ -1696,6 +1696,8 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_entitlement_provider_benchmark PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_gui_foundation_tests "tests/GuiFoundationTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
 	target_link_libraries(gargantuan_gui_foundation_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_easing_curves_tests "tests/EasingCurvesTests.cpp")
+	target_link_libraries(gargantuan_easing_curves_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_viewport_frame_tests "tests/ViewportFrameTests.cpp")
 	target_link_libraries(gargantuan_viewport_frame_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_first_complete_game_tests "tests/FirstCompleteGameTests.cpp")
@@ -2457,6 +2459,7 @@ if(BUILD_TESTING)
 			gargantuan_local_persistence_provider_tests
 			gargantuan_entitlement_provider_benchmark
 			gargantuan_gui_foundation_tests
+			gargantuan_easing_curves_tests
 			gargantuan_viewport_frame_tests
 			gargantuan_first_complete_game_tests
 			gargantuan_packaging_tests
@@ -2639,6 +2642,7 @@ if(BUILD_TESTING)
 	add_test(NAME gargantuan_entitlement_provider_benchmark_smoke
 		COMMAND gargantuan_entitlement_provider_benchmark --quick)
 	add_test(NAME gargantuan_gui_foundation COMMAND gargantuan_gui_foundation_tests)
+	add_test(NAME gargantuan_easing_curves COMMAND gargantuan_easing_curves_tests)
 	add_test(NAME gargantuan_viewport_frame COMMAND gargantuan_viewport_frame_tests)
 	add_test(NAME gargantuan_first_complete_game COMMAND gargantuan_first_complete_game_tests)
 	add_test(NAME gargantuan_packaging COMMAND gargantuan_packaging_tests)
