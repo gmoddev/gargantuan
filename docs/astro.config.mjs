@@ -7,13 +7,13 @@ import Api from "./src/data/ReferenceIndex.json" with { type: "json" };
 import Native from "./src/data/NativeApi.json" with { type: "json" };
 
 export default defineConfig({
-  site: "https://gantria.github.io",
+  site: "https://gmoddev.github.io",
   base: "/gargantuan",
   markdown: { processor: unified({ remarkPlugins: [RepositoryLinks] }) },
   integrations: [
     starlight({
       title: "Gargantuan",
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/Gantria/gargantuan" }],
+      social: [{ icon: "github", label: "GitHub", href: "https://github.com/gmoddev/gargantuan" }],
       sidebar: [
         { label: "Creator reference", items: [
           { label: "Alphabetical index", slug: "reference" },

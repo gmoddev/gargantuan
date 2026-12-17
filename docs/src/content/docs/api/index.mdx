@@ -16,7 +16,7 @@ This reference describes the **implemented runtime Luau surface** at integrated 
 
 ## Runtime setup
 
-Place a `Script` in the project through Studio authoring, set its `RunContext` to the appropriate `Server` or `Client` value, and run a Play or packaged session. `game` is that session's `DataModel`; `game:GetService("Workspace")` and direct canonical service access use the same lazy singleton. `Instance.new("Part")` returns a detached object. Set `Parent` to adopt it into the session's graph. See [the Instance example](https://github.com/Gantria/gargantuan/blob/main/docs/examples/part-and-tags.luau) for a server-side pattern.
+Place a `Script` in the project through Studio authoring, set its `RunContext` to the appropriate `Server` or `Client` value, and run a Play or packaged session. `game` is that session's `DataModel`; `game:GetService("Workspace")` and direct canonical service access use the same lazy singleton. `Instance.new("Part")` returns a detached object. Set `Parent` to adopt it into the session's graph. See [the Instance example](https://github.com/gmoddev/gargantuan/blob/main/docs/examples/part-and-tags.luau) for a server-side pattern.
 
 Runtime scripts have DataModel read/mutation and bounded network capabilities. They do not receive filesystem, process, Studio editor, schema-definition, or viewport privileges. Native property and method dispatch enforce the context. The live graph is owned by Main; worker jobs and the renderer do not grant scripts another mutation path. `task.spawn`, `task.defer`, `task.delay`, `task.wait`, and signal callbacks retain the registering script's context.
 

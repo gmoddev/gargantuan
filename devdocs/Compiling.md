@@ -33,7 +33,7 @@ x64 Visual Studio developer environment. CI's optional GNS configuration
 additionally restores Protobuf through its pinned vcpkg manifest.
 
 ```sh
-git clone --recursive https://github.com/Gantria/gargantuan.git
+git clone --recursive https://github.com/gmoddev/gargantuan.git
 cd gargantuan
 rokit install
 lute tools/classgen

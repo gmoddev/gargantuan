@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 const Root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const Content = path.join(Root, "docs/src/content/docs");
-const Repository = "https://github.com/Gantria/gargantuan";
+const Repository = "https://github.com/gmoddev/gargantuan";
 
 // Markdown is readable in the checkout and on GitHub. Publish content links as
 // site routes and source/engineering references as repository URLs.

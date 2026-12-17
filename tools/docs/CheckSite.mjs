@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 const Root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const Dist = path.join(Root, "docs/dist");
 const Content = path.join(Root, "docs/src/content/docs");
-const Origin = "https://gantria.github.io";
+const Origin = "https://gmoddev.github.io";
 const Errors = [];
 function Files(Directory) {
   return fs.readdirSync(Directory, { withFileTypes: true }).flatMap(Entry =>
@@ -43,7 +43,7 @@ for (const Page of Pages) {
     const Href = Decode(Match[1]);
     const Url = new URL(Href, Base);
     Links += 1;
-    const Repo = Url.href.match(/^https:\/\/github\.com\/Gantria\/gargantuan\/(?:blob|tree)\/main\/([^?#]+)/i);
+    const Repo = Url.href.match(/^https:\/\/github\.com\/gmoddev\/gargantuan\/(?:blob|tree)\/main\/([^?#]+)/i);
     if (Repo && !fs.existsSync(path.join(Root, decodeURIComponent(Repo[1])))) {
       Errors.push(`${Relative}: missing repository target ${Href}`);
     }

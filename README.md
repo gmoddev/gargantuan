@@ -6,7 +6,7 @@
 
 **An experimental standalone game engine built around Luau, Instances, a DataModel, and server-authoritative runtime semantics.**
 
-<a href="./LICENSE.md"><img src="https://img.shields.io/github/license/Gantria/gargantuan?style=flat-square&label=License" alt="MPL-2.0 License" /></a>
+<a href="./LICENSE.md"><img src="https://img.shields.io/github/license/gmoddev/gargantuan?style=flat-square&label=License" alt="MPL-2.0 License" /></a>
 <a href="https://github.com/teamfireworks/gargantuan"><img src="https://img.shields.io/badge/Derived%20from-Team%20Fireworks%20Gargantuan-informational?style=flat-square" alt="Derived from Team Fireworks Gargantuan" /></a>
 
 </div>
@@ -129,7 +129,7 @@ The wider Gargantuan project is split across several repositories:
 
 | Repository | Purpose |
 | --- | --- |
-| [`gargantuan`](https://github.com/Gantria/gargantuan) | Core engine, runtime, EditorHost, networking, packaging, rendering and physics boundaries |
+| [`gargantuan`](https://github.com/gmoddev/gargantuan) | Core engine, runtime, EditorHost, networking, packaging, rendering and physics boundaries |
 | [`gargantuan-studio`](https://github.com/GantriaEngine/gargantuan-studio) | LUI authoring environment, Native Host and Studio-side tooling boundary |
 | [`gargantuan-node`](https://github.com/gmoddev/gargantuan-node) | Go backend-service foundation for Core discovery, DataStore, player authentication, entitlements and diagnostics |
 | [`gargantuan-mcp`](https://github.com/gmoddev/gargantuan-mcp) | Conservative MCP server for bounded Studio-backed inspection and opt-in authoring operations |
@@ -142,7 +142,7 @@ These repositories are intentionally separated by explicit process and protocol 
 Clone recursively because the engine uses Git submodules:
 
 ```bash
-git clone --recursive https://github.com/Gantria/gargantuan.git
+git clone --recursive https://github.com/gmoddev/gargantuan.git
 cd gargantuan
 ```
 

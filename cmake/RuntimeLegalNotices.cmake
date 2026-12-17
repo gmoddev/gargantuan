@@ -39,7 +39,7 @@ function(GargantuanWriteRuntimeNotices Directory)
 			OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE StatusResult)
 		if(RepositoryRoot STREQUAL SourceRoot AND GitResult STREQUAL "0" AND StatusResult STREQUAL "0" AND NOT Changes)
 			string(CONCAT Directions
-				"Obtain the Engine source under MPL 2.0 from https://github.com/Gantria/gargantuan\n"
+				"Obtain the Engine source under MPL 2.0 from https://github.com/gmoddev/gargantuan\n"
 				"Clone that repository, check out ${Revision}, then run git submodule update --init --recursive.\n"
 				"Revision: ${Revision}")
 		else()

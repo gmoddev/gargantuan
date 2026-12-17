@@ -7,7 +7,7 @@ Gargantuan spans separate owners. This page pins merged Engine main at `b5df1e7b
 
 | Owner | Current responsibility | Boundary |
 | --- | --- | --- |
-| [Engine](https://github.com/Gantria/gargantuan) | Authoritative `DataModel`, schema, mutation/history, project persistence, assets, runtime, game networking, and versioned EditorHost | Studio receives DTOs, stable IDs, and pixels, never engine pointers or DataModel authority. |
+| [Engine](https://github.com/gmoddev/gargantuan) | Authoritative `DataModel`, schema, mutation/history, project persistence, assets, runtime, game networking, and versioned EditorHost | Studio receives DTOs, stable IDs, and pixels, never engine pointers or DataModel authority. |
 | [Studio](https://github.com/GantriaEngine/gargantuan-studio) | Editor application, document and source buffers, selection, commands, docking, and presentation | LUI is the primary UI framework; Luau owns workflows, the Host owns windows/processes/IPC/frame lifetimes. Commits return through EditorHost. |
 | [Node](https://github.com/gmoddev/gargantuan-node) | Private hosted discovery/authentication/platform services and optional immutable package content delivery | Node is server infrastructure. It cannot mutate the per-frame game world or grant client content authority. |
 

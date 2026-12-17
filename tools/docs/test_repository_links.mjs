@@ -16,7 +16,7 @@ test("checkout and route relative sibling links share a canonical route", () => 
 });
 test("source and engineering targets are linked to their owning repository", () => {
   assert.equal(ResolveLink(path.join(Content, "developing/physics.mdx"), "../../../../../src/Engine.cpp"),
-    "https://github.com/Gantria/gargantuan/blob/main/src/Engine.cpp");
+    "https://github.com/gmoddev/gargantuan/blob/main/src/Engine.cpp");
 });
 test("external URLs and local anchors preserve identity", () => {
   for (const Url of ["#limits", "https://example.com/a", "mailto:owner@example.com"]) {

@@ -1,7 +1,7 @@
 ---
 import Api from "../data/PublicApi.json";
 const Total = Api.Classes.reduce((Count, Definition) => Count + Definition.Properties.length + Definition.Methods.length + Definition.Signals.length, 0);
-const Link = (Source) => `https://github.com/Gantria/gargantuan/blob/main/${Source}`;
+const Link = (Source) => `https://github.com/gmoddev/gargantuan/blob/main/${Source}`;
 ---
 <p>{Api.Classes.length} class/service declarations and {Total} declared members.
   Inherited members remain on their declaring class. Expand a class to inspect
