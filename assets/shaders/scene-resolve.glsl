@@ -40,7 +40,7 @@ vec3 ResolvePixel(ivec2 Pixel) {
 
 // Bounded FXAA-style local-contrast/orientation/end-of-edge reconstruction.
 // Input remains HDR, so convert individual texels BEFORE display-space filtering.
-// No history, motion vectors or UI samples participate. At most 27 HDR reads.
+// No history, motion vectors or UI samples participate. At most 25 HDR reads.
 vec3 EncodedPixel(ivec2 Pixel) {
 #ifdef GARGANTUAN_SCENE_POST_PROCESSING
     return LinearToSrgb(ResolvePixel(Pixel));
@@ -71,7 +71,8 @@ vec3 EdgeAntialiasing(ivec2 Pixel) {
     float Low = min(LC, min(min(LN, LS), min(LW, LE)));
     float High = max(LC, max(max(LN, LS), max(LW, LE)));
     float Range = High - Low;
-    if (Range < max(1.0 / 16.0, High / 8.0)) return C;
+    // Keep low-contrast slopes eligible on dark textile and alpha-tested edges.
+    if (Range < max(0.038, High * 0.095)) return C;
     vec3 NW = EncodedPixel(Pixel + ivec2(-1, -1));
     vec3 NE = EncodedPixel(Pixel + ivec2(1, -1));
     vec3 SW = EncodedPixel(Pixel + ivec2(-1, 1));
@@ -115,7 +116,14 @@ vec3 EdgeAntialiasing(ivec2 Pixel) {
     Subpixel = Subpixel * Subpixel * (3.0 - 2.0 * Subpixel);
     Subpixel = 0.75 * Subpixel * Subpixel;
     float Offset = max(EdgeOffset, Subpixel);
-    return Offset > 0.0 ? EncodedAxisSample(Pixel, Normal, Offset) : C;
+    // Reuse the chosen neighbour. A single bright hair sample or dark hole has
+    // no stable preferred direction. Only there, blend symmetrically to
+    // avoid a one-sided shift as the strongest neighbour alternates.
+    vec3 Across = AlongX ? (TowardNegative ? N : S) : (TowardNegative ? W : E);
+    vec3 Edge = mix(C, Across, Offset);
+    float Isolation = min(min(abs(LN - LC), abs(LS - LC)), min(abs(LE - LC), abs(LW - LC))) / Range;
+    float Peak = smoothstep(0.38, 0.85, Isolation) * smoothstep(0.30, 0.70, Subpixel);
+    return mix(Edge, mix(C, 0.25 * (N + S + E + W), 0.58), Peak);
 }
 
 void main() {

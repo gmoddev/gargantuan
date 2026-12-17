@@ -659,7 +659,10 @@ namespace {
 				}
 				Bright |= Y == 33 && X >= 21 && X <= 35;
 				Bright |= X == 108 && Y >= 25 && Y <= 35;
-				const float L = Bright ? 4.f : Y >= 56 ? .18f : 0.f;
+				// Isolate two one-pixel highlights against black. The dimmer one
+				// resolves to about 12 display codes, below the old contrast cutoff.
+				Bright |= X == 48 && Y == 33;
+				const float L = X == 72 && Y == 33 ? .01f : Bright ? 4.f : Y >= 56 ? .18f : 0.f;
 				const std::array<float, 4> Texel{L, L, L, 1};
 				std::memcpy(Bytes->data() + (Y * Width + X) * sizeof(Texel), Texel.data(), sizeof(Texel));
 			}
@@ -671,6 +674,13 @@ namespace {
 		const auto Baseline = Renderer.Capture(Pattern());
 		SetAa(true);
 		const auto Filtered = Renderer.Capture(Pattern());
+		for (unsigned X : {48u, 72u}) {
+			const auto Before = Pixel(Baseline, X, 33)[0], After = Pixel(Filtered, X, 33)[0];
+			Require(X == 48 ? Before > 240 : Before >= 10 && Before <= 15,
+				"FXAA isolated samples must exercise bright and low-contrast detail");
+			Require(After * 100 >= Before * 35 && After * 100 <= Before * 55,
+				"FXAA must soften isolated highlights without erasing them");
+		}
 		std::size_t Intermediate = 0, Flat = 0, Ridge = 0, Endpoints = 0;
 		std::uint64_t EndpointBefore = 0, EndpointAfter = 0;
 		for (unsigned Y = 1; Y + 1 < Height; ++Y) for (unsigned X = 1; X + 1 < Width; ++X) {
