@@ -103,6 +103,8 @@ namespace gargantuan {
 		if (RootPartValue && !RootPartValue->GetCFrame().FuzzyEq(Value)) if (const auto Realm=GetDataModel())
 			if (const auto Guard=Realm->GetSpatialTransferProtection(); Guard && !Guard->AllowsSimulationPose(*RootPartValue,Value)) return;
 		Transform = Value;
+		NotifyNativePropertyCommitted("CFrame");
+		NotifyNativePropertyCommitted("Position");
 		if (auto Found = PropertyChangedSignals.find("CFrame");
 			Found != PropertyChangedSignals.end() && Found->second)
 			Found->second->Fire({});
@@ -153,6 +155,8 @@ namespace gargantuan {
 				Controller->GetFloorNormal() == FloorNormal && Controller->GetGrounded() == Grounded;
 		};
 		if (Changed) {
+			NotifyNativePropertyCommitted("CFrame");
+			NotifyNativePropertyCommitted("Position");
 			for (const char *Property : {"CFrame", "Position"}) {
 				if (!Current()) return false;
 				const auto It = PropertyChangedSignals.find(Property);

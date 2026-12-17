@@ -21,6 +21,7 @@ return c({
 			editorHint = "AssetReference:Image",
 		},
 		ImageColor3 = {
+			tweenable = true,
 			description = "Image tint color",
 			type = t.Color3,
 			unmodified = "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -28,6 +29,7 @@ return c({
 			replicated = true,
 		},
 		ImageTransparency = {
+			tweenable = true,
 			description = "Image transparency from zero opaque to one transparent",
 			type = t.Float,
 			unmodified = "0.0f",

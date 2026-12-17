@@ -16,8 +16,9 @@ namespace gargantuan {
 	class SDLMeshCache final {
 	  public:
 		explicit SDLMeshCache(SDL_GPUDevice *GpuDevice, SDLRendererMetrics *MetricsValue = nullptr,
-			const SDLMeshCache *SharedResources = nullptr)
-			: Gpu(GpuDevice), Metrics(MetricsValue), Shared(SharedResources) {}
+			const SDLMeshCache *SharedResources = nullptr, bool ReleaseUploadStagingValue = false)
+			: Gpu(GpuDevice), Metrics(MetricsValue), Shared(SharedResources),
+			  ReleaseUploadStaging(ReleaseUploadStagingValue || (SharedResources && SharedResources->ReleaseUploadStaging)) {}
 
 		SDLMeshCache(const SDLMeshCache &) = delete;
 		SDLMeshCache &operator=(const SDLMeshCache &) = delete;
@@ -52,6 +53,7 @@ namespace gargantuan {
 		SDLRendererMetrics *Metrics = nullptr;
 		const SDLMeshCache *Shared = nullptr;
 		bool Uploaded = false;
+		bool ReleaseUploadStaging = false;
 		std::unordered_map<RenderGeometry, std::unique_ptr<SDLGpuMesh>> Meshes;
 		std::unordered_map<RenderMeshIdentity, std::unique_ptr<SDLGpuMesh>, RenderMeshIdentityHash> DynamicMeshes;
 		void DestroyDynamic();

@@ -92,6 +92,9 @@ const function assembleProperties(state: GenerationState)
 			state.definitionProperties:line(`.SetDataType(InstanceProperty::DataType::{property.type.editorDataType}, {string.format("%q", property.type.wireType or "")})`)
 		end
 		state.definitionProperties:line(`.SetCategory({string.format("%q", property.category or "Data")})`)
+		if property.tweenable then
+			state.definitionProperties:line(`.SetTweenable({string.format("%q", property.tweenGroup or "")})`)
+		end
 		if property.editorHint then
 			state.definitionProperties:line(`.SetEditorHint({string.format("%q", property.editorHint)})`)
 		end

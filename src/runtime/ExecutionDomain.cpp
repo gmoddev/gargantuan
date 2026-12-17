@@ -1,4 +1,5 @@
 #include "gargantuan/runtime/ExecutionDomain.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -32,6 +33,8 @@ namespace gargantuan {
 	}
 
 	void AssertAuthoritativeMutation(std::string_view operation) {
+		if (IsReactiveComputation())
+			throw std::logic_error("[Reactive:Purity] " + std::string(operation) + " is unavailable during computation");
 		if (CurrentDomain != ExecutionDomain::Main) {
 			throw std::logic_error(
 				std::string(operation) + " requires the Main authoritative execution domain; current domain is " +

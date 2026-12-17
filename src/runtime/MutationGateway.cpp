@@ -6,6 +6,9 @@
 #include "gargantuan/assets/GasDependencies.hpp"
 #include "gargantuan/assets/GasInstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/DeformableBody.hpp"
+#include "gargantuan/classes/SoftBodyAttachment.hpp"
+#include "gargantuan/classes/WeldConstraint.hpp"
 #include "gargantuan/classes/Folder.hpp"
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/classes/LuaSourceContainer.hpp"
@@ -32,6 +35,7 @@
 #include <limits>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 namespace gargantuan {
@@ -85,6 +89,43 @@ namespace gargantuan {
 			if (!DataModelValue || DataModelValue->IsProtectedService(InstanceValue)) return true;
 			auto *Definition = InstanceClassRegistry::GetDefinition(InstanceValue.get());
 			return !Definition || !Definition->EditorVisible || !InstanceClassRegistry::IsConstructible(*Definition);
+		}
+
+		// Subtree history only carries document-local identities. An outside
+		// owner is absent from the snapshot, and an outside target encodes as
+		// null. Reject either cut before recording a lossy Studio operation.
+		bool CutsPhysicsReference(DataModel &World, const std::vector<std::shared_ptr<Instance>> &Nodes) {
+			std::unordered_set<const Instance *> Inside;
+			bool HasTarget = false;
+			for (const auto &Node : Nodes) {
+				Inside.insert(Node.get());
+				if (dynamic_cast<Attachment *>(Node.get()) || dynamic_cast<BasePart *>(Node.get()) ||
+					dynamic_cast<SoftBodyMaterial *>(Node.get())) HasTarget = true;
+			}
+			auto Crosses = [&](const auto &Owner) {
+				const bool Internal = Inside.contains(Owner.get());
+				auto Check = [&](const auto &Target) {
+					return Target && *Target && Internal != Inside.contains(Target->get());
+				};
+				if (auto *Joint = dynamic_cast<Constraint *>(Owner.get())) {
+					if (Check(Joint->GetAttachment0()) || Check(Joint->GetAttachment1())) return true;
+					if (auto *Weld = dynamic_cast<WeldConstraint *>(Joint))
+						return Check(Weld->GetPart0()) || Check(Weld->GetPart1());
+				}
+				if (auto *Pin = dynamic_cast<SoftBodyAttachment *>(Owner.get())) return Check(Pin->GetTarget());
+				if (auto *Body = dynamic_cast<DeformableBody *>(Owner.get())) return Check(Body->GetMaterial());
+				return false;
+			};
+			if (std::any_of(Nodes.begin(), Nodes.end(), Crosses)) return true;
+			if (!HasTarget) return false;
+			std::vector<std::shared_ptr<Instance>> Scene;
+			World.CollectDescendants(Scene);
+			return std::any_of(Scene.begin(), Scene.end(), Crosses);
+		}
+
+		MutationResult PhysicsReferenceConflict() {
+			return {MutationStatus::ValidationFailed, {},
+				"Clear physics references crossing the subtree before deletion so Undo can restore them"};
 		}
 
 		bool WouldCreateCycle(const std::shared_ptr<Instance> &Child, const std::shared_ptr<Instance> &Parent) {
@@ -1228,6 +1269,9 @@ namespace gargantuan {
 								};
 							std::vector<std::shared_ptr<Instance>> DestroyedNodes{InstanceValue};
 							InstanceValue->CollectDescendants(DestroyedNodes);
+							if (Authority.GetOrigin() == MutationCommandOrigin::Studio &&
+								CutsPhysicsReference(*DataModelValue, DestroyedNodes))
+								return PhysicsReferenceConflict();
 							std::size_t DestroyRecords = 0;
 							for (const auto &Node : DestroyedNodes)
 								DestroyRecords += 2 + DataModelValue->Tags
@@ -1524,7 +1568,13 @@ namespace gargantuan {
 								History.RemapIdentity(Typed.Objects[Index], Nodes[Index]->GetObjectId());
 							return Result;
 						}
-						return Gateway.Apply(DestroyObjectCommand{History.ResolveIdentity(Typed.Root)},
+						const auto Id = History.ResolveIdentity(Typed.Root);
+						if (const auto Root = ObjectRegistry::Get().Lookup(Id)) {
+							std::vector<std::shared_ptr<Instance>> Nodes{Root};
+							Root->CollectDescendants(Nodes);
+							if (CutsPhysicsReference(World, Nodes)) return PhysicsReferenceConflict();
+						}
+						return Gateway.Apply(DestroyObjectCommand{Id},
 							MutationAuthorityContext::Local(SecurityContext));
 					}
 				}, Change);

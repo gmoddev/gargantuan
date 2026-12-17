@@ -11,6 +11,7 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 	local WalkableFloorY = 0.55
 	local StepHeight = 1.25
 	local GroundProbeDistance = 0.2
+	local MaximumTranslation = 16 -- Character::MaximumMotionTranslation
 
 	local ActionConnection = ActionMap.ActionBegan:Connect(function(ActionName)
 		if ActionName == "Jump" then
@@ -85,6 +86,17 @@ return function(LocalPlayer, ActionMap, Workspace, RunService)
 				-- physical velocity while advancing through bounded covered steps.
 				local Limit = math.min(8, (MotionWorld.Terrain:GetGridInfo().SampleSpacing or 1) * 2)
 				if Translation.Magnitude > Limit then Translation = Translation.Unit * Limit end
+			elseif Translation.Magnitude > MaximumTranslation then
+				-- An unsupported character keeps accelerating even in a UI-only world.
+				-- Reserve lateral travel first. Leave room for float rounding at admission.
+				local Limit = MaximumTranslation - 0.001
+				local Horizontal = Vector3.new(Translation.X, 0, Translation.Z)
+				if Horizontal.Magnitude >= Limit then
+					Translation = Horizontal.Unit * Limit
+				else
+					local Vertical = math.sqrt(Limit * Limit - Horizontal:Dot(Horizontal))
+					Translation = Vector3.new(Translation.X, math.sign(Translation.Y) * Vertical, Translation.Z)
+				end
 			end
 			local Position = Character.Position
 			local Extents = Vector3.new(Character.CapsuleRadius, Character.CapsuleHeight * .5 + StepHeight, Character.CapsuleRadius)

@@ -1,10 +1,34 @@
 #include "gargantuan/classes/Constraint.hpp"
+#include "PhysicsReference.hpp"
 #include "gargantuan/classes/BasePart.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include <memory>
 
 namespace gargantuan {
+	Constraint::Constraint() {
+		OnceRetiring([this](std::monostate) { DisconnectReferences(); });
+	}
+
+	Constraint::~Constraint() { DisconnectReferences(); }
+
+	void Constraint::DisconnectReferences() {
+		DisconnectPhysicsReference(Attachment0, Attachment0Connection);
+		DisconnectPhysicsReference(Attachment1, Attachment1Connection);
+	}
+
+	std::optional<std::shared_ptr<Attachment>> Constraint::GetAttachment0() const { return Attachment0; }
+
+	void Constraint::SetAttachment0(std::optional<std::shared_ptr<Attachment>> Value) {
+		SetPhysicsReference(*this, "Attachment0", Attachment0, Attachment0Connection, std::move(Value));
+	}
+
+	std::optional<std::shared_ptr<Attachment>> Constraint::GetAttachment1() const { return Attachment1; }
+
+	void Constraint::SetAttachment1(std::optional<std::shared_ptr<Attachment>> Value) {
+		SetPhysicsReference(*this, "Attachment1", Attachment1, Attachment1Connection, std::move(Value));
+	}
+
 	std::tuple<std::shared_ptr<BasePart>, std::shared_ptr<BasePart>> Constraint::GetActiveParts() const {
 		if (!Attachment0 || !*Attachment0 || !Attachment1 || !*Attachment1) return {nullptr, nullptr};
 		auto maybePart0 = (*Attachment0)->GetParent();

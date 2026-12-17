@@ -85,7 +85,8 @@ namespace gargantuan::terrain {
                     return static_cast<std::uint8_t>(std::lround(std::clamp(Factor, 0.f, 1.f) * 255.f));
                 };
                 Palette->Entries.push_back({Binding.Id, Value, {
-                    Channel(Value.BaseColorFactor.r), Channel(Value.BaseColorFactor.g), Channel(Value.BaseColorFactor.b), 255}});
+                    Channel(Value.BaseColorFactor.r), Channel(Value.BaseColorFactor.g), Channel(Value.BaseColorFactor.b), 255},
+                    Value.BaseColorTexture ? Source->BaseColorTexture : std::nullopt});
             }
             if (ContractAvailable) Palette->Contract = AssetContentId::Hash(ContractBytes);
             return Palette;

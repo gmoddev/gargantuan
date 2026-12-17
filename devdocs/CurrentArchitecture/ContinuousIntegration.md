@@ -19,10 +19,13 @@ MSVC maps the exact source/build roots with `/pathmap`, and Clang/GCC use
 `-ffile-prefix-map`. Source-relative file names and line numbers remain available;
 private checkout and build paths must not enter packaged runtime files. The
 whole-package privacy scanner remains mandatory, including traced builds.
-The Linux Clang sanitizer source launcher also requires SDL precompiled headers
-to be disabled: their generated absolute includes bypass relative input mapping
-in sanitizer metadata. This exception retains actual address/undefined
-instrumentation and the whole-package scan.
+SDL precompiled headers are disabled on the actual SDL3-shared target for MSVC
+and the Linux Clang sanitizer source launcher. Fresh MSVC19.44 qualification
+exposed absolute PCH filenames redirected into the source tree by path mapping;
+generated absolute includes also bypass relative input mapping in Clang
+sanitizer metadata. Pinned SDL unconditionally adds PCH and does not consume
+SDL_DISABLE_PCH. The target property preserves source-path privacy and actual
+address/undefined instrumentation; the whole-package scan remains required.
 
 The traced Terrain source-status CTest is registered only with
 `GARGANTUAN_WORK_TRACE=ON`. Its dedicated CMake process owns a fresh retained

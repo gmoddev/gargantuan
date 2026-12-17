@@ -301,6 +301,21 @@ capsule query to every moving tick. See the scoped evidence and remaining
 qualification gaps in `devdocs/Validation/WorldScalability/LocomotionLowStep.md`
 and the preserved prior evidence in `LocomotionReview.md`.
 
+## Unsupported falls in the offline controller
+
+An empty Workspace still gets a character when CharacterAutoLoads is enabled.
+Without support, gravity can eventually request more than the 16 units
+accepted by `Character::MaximumMotionTranslation` in one simulation step.
+For a world without a terrain source, DefaultLocomotion limits only oversized
+translations. Lateral input takes priority, with the remaining vector length
+available for vertical travel. A 0.001 unit margin covers float rounding.
+This limits distance per tick and retains velocity for the native collision
+solve. Fall distance at high speed can therefore depend on frame rate.
+
+Source-backed terrain keeps its smaller coverage budget and readiness check.
+Character owns admission and transform commits. Direct requests beyond the
+limit still fail. DefaultNetworkLocomotion has its own policy.
+
 ## Engine-shipped Luau defaults
 
 CMake copies five bounded source resources to the runtime payload next to the

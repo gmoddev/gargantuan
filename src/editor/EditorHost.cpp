@@ -103,6 +103,51 @@ namespace gargantuan {
 			return std::move(*Palette);
 		}
 
+		// A small albedo preview, independent of the current scene lighting. Only
+		// read images referenced by the active resolved terrain palette.
+		Json TerrainCards(const std::shared_ptr<DataModel> &World, const Json &Ids) {
+			const auto Palette = GetEditorTerrainPalette(World);
+			const auto Service = World->FindService("AssetService");
+			const auto Assets = Service ? std::dynamic_pointer_cast<AssetService>(*Service) : nullptr;
+			Json Result = Json::array();
+			for (const auto &Number : Ids) {
+				const auto Id = *JsonCodec::DecodeUnsigned32(Number);
+				const auto Slot = Palette ? Palette->Find(Id) : std::uint8_t{};
+				const auto &Tint = Slot ? Palette->GetTint(Slot) :
+					terrain::TerrainSwatches[Id < terrain::TerrainSwatches.size() ? Id : 0];
+				Json Card{{"Id", Id}, {"Bound", Slot != 0}, {"Tint", {Tint[0], Tint[1], Tint[2]}}};
+				const auto Image = Slot ? Palette->GetBaseColorImage(Slot) : std::nullopt;
+				if (Image && Assets) {
+					const auto Record = Assets->GetAsset(AssetReference::FromAssetId(*Image).Value);
+					const auto Source = Record && Record->Asset ? std::get_if<ImportedImage>(Record->Asset.get()) : nullptr;
+					if (Source && Source->Pixels && Source->Width && Source->Height &&
+						Source->Width <= 65536 && Source->Height <= 65536 &&
+						Source->Pixels->size() == std::size_t{4} * Source->Width * Source->Height) {
+						const auto Factor = Palette->GetMaterial(Slot).BaseColorFactor;
+						constexpr auto Hex = "0123456789abcdef";
+						std::string Rgb;
+						Rgb.reserve(48 * 32 * 6);
+						for (unsigned Y = 0; Y < 32; ++Y) for (unsigned X = 0; X < 48; ++X) {
+							const auto U = (2 * X + 1) * Source->Width / 96;
+							const auto V = (2 * Y + 1) * Source->Height / 64;
+							const auto Offset = 4 * (std::size_t{V} * Source->Width + U);
+							for (int C = 0; C < 3; ++C) {
+								const auto Encoded = (*Source->Pixels)[Offset + C] / 255.f;
+								const auto Linear = Encoded <= .04045f ? Encoded / 12.92f : std::pow((Encoded + .055f) / 1.055f, 2.4f);
+								const auto Value = std::clamp(Linear * Factor[C], 0.f, 1.f);
+								const auto Srgb = Value <= .0031308f ? Value * 12.92f : 1.055f * std::pow(Value, 1.f / 2.4f) - .055f;
+								const auto Byte = static_cast<unsigned>(std::lround(Srgb * 255.f));
+								Rgb += Hex[Byte >> 4]; Rgb += Hex[Byte & 15];
+							}
+						}
+						Card["Rgb48x32"] = std::move(Rgb);
+					}
+				}
+				Result.push_back(std::move(Card));
+			}
+			return Result;
+		}
+
 		bool GetEditorTerrainMaterialBlending(const WorldRoot &Owner) {
 			if (const auto Policy = Owner.GetVisualPolicy()) return Policy->Enabled && Policy->MaterialBlending;
 			if (const auto Setting = Owner.GetAttributeValue("TerrainMaterialBlending"))
@@ -381,6 +426,8 @@ namespace gargantuan {
 				{"Writable", Writable},
 				{"Editable", Supported && Property.Editable && Readable && Writable},
 				{"AtomicBatchWritable", AtomicBatchWritable(Property, Security)},
+				{"Tweenable", Property.Tweenable && Readable && Writable},
+				{"TweenGroup", Property.TweenGroup.empty() ? Property.Name : Property.TweenGroup},
 				{"Category", Property.Category},
 				{"NumericRange", nullptr},
 				{"EditorHint", Property.EditorHint ? Json(*Property.EditorHint) : Json(nullptr)},
@@ -2132,8 +2179,8 @@ namespace gargantuan {
 					"AddTag", "RemoveTag", "SaveProject", "SaveProjectAs", "AuthoritativeRevision",
 					"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance",
 					"ExportGasModel", "ImportGasModel", "ExportGasPlace", "OpenGasPlace",
-					"TerrainGasPlaceV2", "TerrainMaterialBindingsV1", "TerrainProjectGridV1",
-					"GetSpatialDomainState", "SetEditorSpatialView", "TerrainAuthoringV1", "TerrainSampleBrushV1", "GetTerrainAuthoringState", "SubmitTerrainBrush",
+					"TerrainGasPlaceV2", "TerrainMaterialBindingsV1", "TerrainProjectGridV1", "TerrainMaterialPreviewsV1",
+					"GetSpatialDomainState", "SetEditorSpatialView", "TerrainAuthoringV1", "TerrainSampleBrushV1", "TerrainRegionReadV1", "GetTerrainAuthoringState", "SubmitTerrainBrush",
 					"GetTerrainEditStatus", "CancelTerrainEdit", "UndoTerrainEdit", "RedoTerrainEdit", "RaycastTerrainSurface",
 					"ReadBlockGridCell", "EditBlockGridRegion", "ReadBlockGridPalette", "DefineBlockGridBlock",
 					"CopyBlockGridRegion", "PreviewBlockGridPaste", "PasteBlockGridRegion", "BlockGridDefinitionAssets",
@@ -4060,6 +4107,8 @@ namespace gargantuan {
 							{"Writable", static_cast<bool>(property->Write)},
 							{"Editable", property->Editable},
 							{"AtomicBatchWritable", AtomicBatchWritable(*property, StudioSecurity)},
+							{"Tweenable", property->Tweenable && property->CanRead(StudioSecurity) && property->CanWrite(StudioSecurity)},
+							{"TweenGroup", property->TweenGroup.empty() ? property->Name : property->TweenGroup},
 							{"Persistence", property->PersistencePolicy == InstanceProperty::Persistence::Saved ? "Saved" : "Transient"},
 							{"Replication", property->ReplicationPolicy == InstanceProperty::Replication::FutureReplicated ? "Replicated" : "None"},
 							{"Authority", property->WriteAuthority == InstanceProperty::Authority::Main ? "Main" : "Any"},
@@ -4496,7 +4545,17 @@ namespace gargantuan {
 				std::shared_ptr<WorldRoot> Space = Domain ? std::static_pointer_cast<WorldRoot>(*Domain) : Default;
 				const auto Realm = World->GetObjectId();
 				auto Scope = Domain ? Space->GetObjectId() : Realm;
-				if (!GetState) {
+				if (GetState && parameters.contains("PreviewMaterials")) {
+					const auto &Ids = parameters["PreviewMaterials"];
+					if (parameters.size() != 1 || !Ids.is_array() || Ids.empty() || Ids.size() > 5)
+						return Fail("MalformedRequest", "Choose one to five terrain material IDs");
+					for (const auto &Number : Ids) {
+						const auto Id = JsonCodec::DecodeUnsigned32(Number);
+						if (!Id || !*Id) return Fail("MalformedRequest", "Invalid terrain material ID");
+					}
+					return Reply({{"Materials", TerrainCards(World, Ids)}});
+				}
+				if (!GetState || !parameters.empty()) {
 					const auto Requested = parameters.contains("Scope") ?
 						JsonCodec::DecodeObjectId(parameters["Scope"]) : std::nullopt;
 					if (!Requested) return Fail("MalformedRequest", "Terrain requests need a valid Scope");
@@ -4535,10 +4594,7 @@ namespace gargantuan {
 						{"ProjectState", EncodeProjectState(World, PersistedRevision, CurrentProject)},
 					};
 				};
-				if (GetState) {
-					if (!parameters.empty()) return Fail("MalformedRequest", "GetTerrainAuthoringState takes no parameters");
-					return Reply(State());
-				}
+				if (GetState && parameters.empty()) return Reply(State());
 				if (GetStatus || Cancel) {
 					const auto Ticket = parameters.contains("Ticket") ? DecodeCanonicalJobId(parameters["Ticket"]) : std::nullopt;
 					if (!Ticket || !HasOnlyFields(parameters, {"Scope", "Ticket"}))
@@ -4565,6 +4621,31 @@ namespace gargantuan {
 				if (!RequestedRevision) return Fail("MalformedRequest", "A canonical expected terrain revision is required");
 				if (*RequestedRevision != Revision || HasRevisionConflict())
 					return Fail("Conflict", "The project or terrain revision changed");
+				// Optional bounded sample projection for editor brushes. Same scope,
+				// revision pair, order and half-open bounds as a Samples submission.
+				if (GetState) {
+					if (!ExpectedRevision || !parameters.contains("Min") || !parameters.contains("MaxExclusive") ||
+						!HasOnlyFields(parameters, {"Scope", "ExpectedRevision", "ExpectedTerrainRevision", "Min", "MaxExclusive"}))
+						return Fail("MalformedRequest", "Terrain region requires revisions and lattice bounds");
+					if (!Cursor || ActivePlaySession || ActiveAnimationPreview || GuiPreview || IsBusy() ||
+						RequestTransaction || World->Transactions.GetOpenCount() != 0)
+						return Fail("TerrainUnavailable", "Read terrain from an idle edit view");
+					const auto Min = DecodeTerrainSamplePoint(parameters["Min"]);
+					const auto Max = DecodeTerrainSamplePoint(parameters["MaxExclusive"]);
+					if (!Min || !Max || !CountTerrainBrushSamples({*Min, *Max}) || !terrain::GetRegionChunks({*Min, *Max}, 0))
+						return Fail("TerrainBrushLimit", "Choose a valid region of up to 4096 samples");
+					auto Result = State();
+					Json Values = Json::array();
+					for (auto Z = Min->Z; Z < Max->Z; ++Z)
+						for (auto Y = Min->Y; Y < Max->Y; ++Y)
+							for (auto X = Min->X; X < Max->X; ++X) {
+								const auto Value = Field.Read({X, Y, Z});
+								if (!Value) return Fail("TerrainUnavailable", "Region is unavailable");
+								Values.push_back(Json::array({Value->Density, Value->Material}));
+							}
+					Result["Values"] = std::move(Values);
+					return Reply(std::move(Result));
+				}
 				const auto Initialize = [&]() -> std::optional<std::string> {
 					try {
 						if (!Space->HasTerrainRuntime())

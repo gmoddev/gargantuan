@@ -38,6 +38,7 @@ Spacing between adjacent siblings along the main axis
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.UDim",
   "Unmodified": "gargantuan::UDim(0.0f, 0)",
   "Serializable": true,

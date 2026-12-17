@@ -36,6 +36,7 @@ World transform of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.CFrame",
   "Unmodified": "gargantuan::CFrame()",
   "Serializable": true,
@@ -69,6 +70,8 @@ Horizontal field of view in degrees
 
 ```json
 {
+  "Tweenable": true,
+  "TweenGroup": "FieldOfView",
   "Type": "t.Float",
   "Unmodified": "70.0f",
   "OverrideRead": "GetDiagonalFieldOfView",
@@ -86,6 +89,8 @@ Vertical field of view in degrees
 
 ```json
 {
+  "Tweenable": true,
+  "TweenGroup": "FieldOfView",
   "Type": "t.Float",
   "Unmodified": "70.0f",
   "Serializable": true,
@@ -103,6 +108,8 @@ Horizontal field of view in degrees
 
 ```json
 {
+  "Tweenable": true,
+  "TweenGroup": "FieldOfView",
   "Type": "t.Float",
   "Unmodified": "70.0f",
   "OverrideRead": "GetHorizontalFieldOfView",

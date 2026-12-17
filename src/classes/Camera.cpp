@@ -86,10 +86,13 @@ namespace gargantuan {
 		}
 
 		if (AccumulatedDeltaX != 0.0f || AccumulatedDeltaY != 0.0f) {
+			const auto OldYaw = Yaw, OldPitch = Pitch;
 			Yaw -= AccumulatedDeltaX * FreecamSensitivity;
 
 			Pitch -= AccumulatedDeltaY * FreecamSensitivity;
 			Pitch = glm::clamp(Pitch, -89.0f, 89.0f);
+			if (Yaw != OldYaw) NotifyNativePropertyCommitted("Yaw");
+			if (Pitch != OldPitch) NotifyNativePropertyCommitted("Pitch");
 
 			AccumulatedDeltaX = 0.0f;
 			AccumulatedDeltaY = 0.0f;

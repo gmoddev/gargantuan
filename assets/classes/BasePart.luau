@@ -147,6 +147,8 @@ return c({
 			category = "Collision",
 		},
 		CFrame = {
+			tweenable = true,
+			tweenGroup = "Transform",
 			description = "The world transform of this instance",
 			type = t.CFrame,
 			unmodified = "gargantuan::CFrame()",
@@ -156,6 +158,7 @@ return c({
 			editorHint = "CFrameComponents",
 		},
 		Color = {
+			tweenable = true,
 			description = "The visual color of this instance",
 			type = t.Color3,
 			unmodified = "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -166,6 +169,7 @@ return c({
 			range = { minimum = 0, maximum = 1 },
 		},
 		Size = {
+			tweenable = true,
 			description = "The world size of this instance",
 			type = t.Vector3,
 			unmodified = "glm::vec3(1.0f, 1.0f, 1.0f)",
@@ -174,6 +178,8 @@ return c({
 			category = "Transform",
 		},
 		Position = {
+			tweenable = true,
+			tweenGroup = "Transform",
 			description = "The world position of this instance",
 			type = t.Vector3,
 			unmodified = "glm::vec3(0.0f, 0.0f, 0.0f)",
@@ -183,6 +189,8 @@ return c({
 			editable = false,
 		},
 		Rotation = {
+			tweenable = true,
+			tweenGroup = "Transform",
 			description = "The world rotation of this instance",
 			type = t.Vector3,
 			unmodified = "glm::vec3(0.0f, 0.0f, 0.0f)",
@@ -192,6 +200,7 @@ return c({
 			editable = false,
 		},
 		Transparency = {
+			tweenable = true,
 			description = "The visual transparency of this instance",
 			type = t.Float,
 			unmodified = "0.0f",

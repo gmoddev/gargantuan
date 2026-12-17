@@ -11,11 +11,16 @@
 namespace gargantuan {
 	namespace {
 		thread_local ScriptSecurityContext CurrentContext = ScriptSecurityContext::CoreTrusted();
+		thread_local unsigned ReactiveComputationDepth = 0;
 
 		constexpr std::uint64_t CapabilityBit(ScriptCapability capability) {
 			return static_cast<std::uint64_t>(capability);
 		}
 	}
+
+	bool IsReactiveComputation() noexcept { return ReactiveComputationDepth != 0; }
+	ReactiveComputationScope::ReactiveComputationScope() { ++ReactiveComputationDepth; }
+	ReactiveComputationScope::~ReactiveComputationScope() { --ReactiveComputationDepth; }
 
 	ScriptDomainSet::ScriptDomainSet(std::initializer_list<ScriptExecutionDomain> domains) {
 		for (const auto domain : domains) Mask |= static_cast<std::uint8_t>(1u << static_cast<unsigned>(domain));

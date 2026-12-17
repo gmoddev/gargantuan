@@ -126,6 +126,7 @@ namespace gargantuan {
 			NotifyPropertyCommitted("SourceVersion");
 			if (auto DataModelValue = GetDataModel()) DataModelValue->AdvanceAuthoritativeRevision();
 		}
+		NotifyNativePropertyCommitted("Source");
 		GetPropertyChangedSignal("Source")->Fire({});
 	}
 

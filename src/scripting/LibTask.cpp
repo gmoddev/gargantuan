@@ -35,6 +35,7 @@ namespace gargantuan {
 	}
 
 	int LibTask_cancel(lua_State *L) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] task.cancel is unavailable during computation");
 		luaL_checktype(L, 1, LUA_TTHREAD);
 		auto *Thread = lua_tothread(L, 1);
 		lua_pushboolean(L, ScriptEngine::Get(L)->Threads.CancelPendingTasks(L, Thread));
@@ -42,6 +43,7 @@ namespace gargantuan {
 	}
 
 	int LibTask_spawn(lua_State *L) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] task.spawn is unavailable during computation");
 		int argumentsToPass;
 		lua_State *thread = GetThreadFromArgument(L, 1, argumentsToPass);
 		if (argumentsToPass > 0) {
@@ -58,6 +60,7 @@ namespace gargantuan {
 	}
 
 	int LibTask_defer(lua_State *L) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] task.defer is unavailable during computation");
 		int argumentsToPass;
 		lua_State *thread = GetThreadFromArgument(L, 1, argumentsToPass);
 
@@ -71,6 +74,7 @@ namespace gargantuan {
 	}
 
 	int LibTask_delay(lua_State *L) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] task.delay is unavailable during computation");
 		double delaySeconds = luaL_checknumber(L, 1);
 		if (std::isnan(delaySeconds)) luaL_error(L, "task.delay duration cannot be NaN");
 

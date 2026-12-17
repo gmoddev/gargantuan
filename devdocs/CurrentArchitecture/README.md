@@ -343,7 +343,7 @@ during explicit transport polling.
 | `Players` | Owns one local runtime Player, character relation, and replaceable engine-shipped Luau defaults. | Final server/client membership, transport association, and replication are deferred. |
 | `ProcessService` | Controls process lifetime and stdout/stderr. | Process operations require explicit `ProcessControl`; ordinary player runtime scripts are not granted it. |
 | `ReplicatedStorage` | Class/source scaffold only. | Not registered in `DataModel`; the name promises replication that does not exist. |
-| `TweenService` | Headers and commented implementation. | Dead/scaffold only; not registered in `DataModel`. |
+| `TweenService` | Native property playback on the existing Engine phase. | Registered service; see [TweenRuntime.md](TweenRuntime.md) for eligibility, ownership, conflicts and qualification. |
 
 ## Architectural characteristics
 

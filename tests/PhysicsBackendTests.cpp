@@ -1342,6 +1342,50 @@ namespace {
 		Check(WorldRootTestAccess::ConstraintCount(*Workspace) == 0, "body removal clears attached constraint identity");
 	}
 
+	void TestEndpointRetirement() {
+		const auto World = MakeWorkspace();
+		auto A = std::make_shared<Part>();
+		auto B = std::make_shared<Part>();
+		auto C = std::make_shared<Part>();
+		for (auto &Node : {A, B, C}) {
+			Node->SetAnchored(true);
+			Node->SetParent(World);
+		}
+		auto Pivot = std::make_shared<Attachment>();
+		auto Hook = std::make_shared<Attachment>();
+		Pivot->SetParent(A);
+		Hook->SetParent(B);
+		auto Joint = std::make_shared<JointConstraint>();
+		Joint->SetAttachment0(Pivot);
+		Joint->SetAttachment1(Hook);
+		Joint->SetParent(World);
+		auto Step = [&](std::size_t Count) {
+			World->StepPhysics(0.0, std::nullopt);
+			Check(WorldRootTestAccess::ConstraintCount(*World) == Count &&
+				WorldRootTestAccess::DirtyConstraintCount(*World) == 0, "endpoint reconciles at the physics safe point");
+		};
+		Step(1);
+		Hook->SetParent(nullptr);
+		Check(!Joint->GetActive() && Joint->GetAttachment1() == Hook, "detach retains a live endpoint");
+		Step(0);
+		Hook->SetParent(C);
+		Check(Joint->GetActive(), "reattaching under a new body restores participation");
+		Step(1);
+		const auto Previous = WorldRootTestAccess::Constraint(*World, *Joint);
+		Hook->Destroy();
+		Check(!Joint->GetAttachment1() && Joint->GetAttachment0() == Pivot && Joint->GetEnabled() &&
+			!Joint->GetActive(), "retirement clears only the missing endpoint before stepping");
+		Step(0);
+		Check(!WorldRootTestAccess::IsConstraintValid(*World, Previous), "obsolete solver handle is retired");
+		auto Replacement = std::make_shared<Attachment>();
+		Replacement->SetParent(B);
+		Joint->SetAttachment1(Replacement);
+		Step(1);
+		B->Destroy();
+		Check(!Joint->GetAttachment1(), "retiring an ancestor clears the surviving joint");
+		Step(0);
+	}
+
 	void TestAuthoredConstraintCapacityRecovery() {
 		auto World = MakeWorkspace();
 		WorldRootTestAccess::SetInitialConstraintLimit(*World, 2);
@@ -1689,6 +1733,20 @@ namespace {
 				Joint.CollideConnected = false
 				return Joint
 			end
+			local Temporary = MakePart("Temporary", Vector3.new(30, 0, 0), true)
+			local Link = Instance.new("JointConstraint")
+			Link.Parent = Workspace
+			Link.Enabled = false
+			for Index = 1, 64 do
+				local Hook = Instance.new("Attachment")
+				Hook.Parent = Temporary
+				Link.Attachment1 = Hook
+				Hook:Destroy()
+				assert(Link.Attachment1 == nil)
+				assert(not pcall(function() Link.Attachment1 = Hook end))
+			end
+			Link:Destroy()
+			Temporary:Destroy()
 			local Frame = MakePart("DoorFrame", Vector3.new(0, 0, 0), true)
 			local Door = MakePart("DoorBody", Vector3.new(2, 0, 0), false)
 			local Hinge = MakeJoint("DoorHinge", "Hinge", Frame, Door,
@@ -3501,6 +3559,7 @@ int main() {
 	TestMeshPartCollisionFallback();
 	TestConstraintAndPendingDestroy();
 	TestAuthoredJointLifecycle();
+	TestEndpointRetirement();
 	TestAuthoredConstraintCapacityRecovery();
 	TestSaturatedLegacyWeldReconciliation();
 	TestNativeAndAuthoredConstraintBreakage();

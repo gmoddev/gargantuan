@@ -81,6 +81,7 @@ if(GARGANTUAN_MISSING_GENERATED_FILES)
 endif()
 
 set(GARGANTUAN_RUNTIME_LUAU_MODULES
+    "ReactiveCollections.luau"
 	"DefaultActionMap.luau"
 	"DefaultInteractionRuntime.luau"
 	"DefaultCharacterRuntime.luau"
@@ -192,7 +193,6 @@ endif()
 set(GLM_ENABLE_CXX_20 ON CACHE BOOL "" FORCE)
 set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
 set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-set(SDL_DISABLE_PCH ON CACHE BOOL "" FORCE)
 set(SDL_RENDER ON CACHE BOOL "" FORCE)
 set(SDL_SHARED ON CACHE BOOL "" FORCE)
 set(SDL_TEST OFF CACHE BOOL "" FORCE)
@@ -250,10 +250,11 @@ function(GargantuanMapRuntimeSourcePaths Target)
 	endforeach()
 endfunction()
 GargantuanMapRuntimeSourcePaths(SDL3-shared)
-if(GargantuanSanitizerAliasDirectory)
-	# SDL's generated PCH embeds absolute header includes. Sanitizer metadata
-	# bypasses prefix mapping for these includes; use the existing relative
-	# source launcher directly for this traced dependency instead.
+if(MSVC OR GargantuanSanitizerAliasDirectory)
+	# Pinned SDL adds PCH unconditionally; SDL_DISABLE_PCH is not its option.
+	# MSVC path mapping can redirect absolute PCH filenames into the source
+	# tree. Clang sanitizer metadata also bypasses relative input mapping for
+	# generated absolute includes. Keep the actual target's headers ordinary.
 	set_property(TARGET SDL3-shared PROPERTY DISABLE_PRECOMPILE_HEADERS ON)
 endif()
 
@@ -995,6 +996,18 @@ if(BUILD_TESTING)
 		add_test(NAME "${TerrainTarget}" COMMAND "${TerrainTarget}")
 		set_tests_properties("${TerrainTarget}" PROPERTIES LABELS "terrain;headless" TIMEOUT 60)
 	endforeach()
+	if(MSVC)
+		# The large source-residency qualifier exceeds ordinary COFF section
+		# limits under address instrumentation. Qualified with this exact flag.
+		target_compile_options(gargantuan_sourceresidencytests PRIVATE /bigobj)
+	endif()
+	if(NOT GARGANTUAN_HEADLESS_GEOMETRY_QUALIFICATION)
+		add_dependencies(gargantuan_sourceresidencytests gargantuan_shaders)
+		add_test(NAME gargantuan_renderer_source_terrain_economics COMMAND gargantuan_sourceresidencytests
+			--render-resource-economics "${CMAKE_CURRENT_BINARY_DIR}/Testing/SourceTerrainResourceEconomics")
+		set_tests_properties(gargantuan_renderer_source_terrain_economics
+			PROPERTIES LABELS "terrain;gpu;resource-lifecycle" RUN_SERIAL TRUE TIMEOUT 120)
+	endif()
 	add_test(NAME gargantuan_terrain_legacy_startup_controls COMMAND gargantuan_sourceresidencytests --legacy-startup-controls)
 	set_tests_properties(gargantuan_terrain_legacy_startup_controls PROPERTIES LABELS "terrain;headless;authority;lifecycle" TIMEOUT 60)
 	if(GARGANTUAN_WORK_TRACE)
@@ -1696,8 +1709,58 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_entitlement_provider_benchmark PRIVATE gargantuan_core nlohmann_json)
 	add_executable(gargantuan_gui_foundation_tests "tests/GuiFoundationTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
 	target_link_libraries(gargantuan_gui_foundation_tests PRIVATE gargantuan_core)
+	target_compile_definitions(gargantuan_gui_foundation_tests PRIVATE
+		GARGANTUAN_TWEEN_EXAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples"
+	)
 	add_executable(gargantuan_easing_curves_tests "tests/EasingCurvesTests.cpp")
 	target_link_libraries(gargantuan_easing_curves_tests PRIVATE gargantuan_core)
+	add_executable(gargantuan_reactive_graph_tests "tests/ReactiveGraphTests.cpp" "src/reactive/Graph.cpp")
+	target_include_directories(gargantuan_reactive_graph_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_compile_features(gargantuan_reactive_graph_tests PRIVATE cxx_std_20)
+	add_executable(gargantuan_reactive_memory_probe "tests/ReactiveMemoryProbe.cpp" "tests/BenchmarkAllocationProbe.cpp" "src/reactive/Graph.cpp")
+	target_include_directories(gargantuan_reactive_memory_probe PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_compile_features(gargantuan_reactive_memory_probe PRIVATE cxx_std_20)
+	add_executable(gargantuan_reactive_foundation_tests "tests/ReactiveFoundationTests.cpp")
+	add_executable(gargantuan_reactive_instance_tests "tests/ReactiveInstanceTests.cpp")
+    add_executable(gargantuan_reactive_collection_tests "tests/ReactiveCollectionTests.cpp")
+    add_executable(gargantuan_reactive_animation_tests "tests/ReactiveAnimationTests.cpp")
+    target_link_libraries(gargantuan_reactive_animation_tests PRIVATE gargantuan_core)
+    target_compile_definitions(gargantuan_reactive_animation_tests PRIVATE
+        GARGANTUAN_REACTIVE_EXAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
+    target_link_libraries(gargantuan_reactive_collection_tests PRIVATE gargantuan_core)
+    target_compile_definitions(gargantuan_reactive_collection_tests PRIVATE
+        GARGANTUAN_REACTIVE_EXAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples")
+	target_link_libraries(gargantuan_reactive_instance_tests PRIVATE gargantuan_core)
+	target_compile_definitions(gargantuan_reactive_instance_tests PRIVATE
+		GARGANTUAN_REACTIVE_EXAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples"
+	)
+	target_link_libraries(gargantuan_reactive_foundation_tests PRIVATE gargantuan_core)
+	target_compile_definitions(gargantuan_reactive_foundation_tests PRIVATE
+		GARGANTUAN_REACTIVE_EXAMPLE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/docs/examples"
+		GARGANTUAN_REACTIVE_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reactive"
+	)
+	add_executable(gargantuan_reactive_benchmarks "tests/ReactiveBenchmark.cpp" "tests/BenchmarkAllocationProbe.cpp")
+	add_executable(gargantuan_reactive_interface_benchmarks "tests/ReactiveInterfaceBenchmark.cpp" "tests/BenchmarkAllocationProbe.cpp")
+	add_test(NAME gargantuan_reactive_creator_lifecycle
+		COMMAND gargantuan_reactive_interface_benchmarks --creator-lifecycle)
+	set_tests_properties(gargantuan_reactive_creator_lifecycle PROPERTIES
+		LABELS "reactive;gui;input;gameplay;lifecycle;headless" TIMEOUT 90)
+    add_executable(gargantuan_reactive_collection_benchmarks "tests/ReactiveCollectionBenchmark.cpp" "tests/BenchmarkAllocationProbe.cpp")
+    add_executable(gargantuan_reactive_animation_benchmarks "tests/ReactiveAnimationBenchmark.cpp" "tests/BenchmarkAllocationProbe.cpp")
+    target_link_libraries(gargantuan_reactive_animation_benchmarks PRIVATE gargantuan_core nlohmann_json)
+    target_compile_definitions(gargantuan_reactive_animation_benchmarks PRIVATE
+        GARGANTUAN_REACTIVE_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reactive")
+    target_link_libraries(gargantuan_reactive_collection_benchmarks PRIVATE gargantuan_core nlohmann_json)
+    target_compile_definitions(gargantuan_reactive_collection_benchmarks PRIVATE
+        GARGANTUAN_REACTIVE_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reactive")
+	target_link_libraries(gargantuan_reactive_interface_benchmarks PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_reactive_interface_benchmarks PRIVATE
+		GARGANTUAN_REACTIVE_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reactive"
+	)
+	target_link_libraries(gargantuan_reactive_benchmarks PRIVATE gargantuan_core nlohmann_json)
+	target_compile_definitions(gargantuan_reactive_benchmarks PRIVATE
+		GARGANTUAN_REACTIVE_FIXTURE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/reactive"
+	)
 	add_executable(gargantuan_viewport_frame_tests "tests/ViewportFrameTests.cpp")
 	target_link_libraries(gargantuan_viewport_frame_tests PRIVATE gargantuan_core)
 	add_executable(gargantuan_first_complete_game_tests "tests/FirstCompleteGameTests.cpp")
@@ -2339,6 +2402,10 @@ if(BUILD_TESTING)
 		endforeach()
 		target_link_libraries(gargantuan_renderer_depth_tests PRIVATE gargantuan_core)
 		add_dependencies(gargantuan_renderer_depth_tests gargantuan_shaders)
+		add_test(NAME gargantuan_renderer_mesh_staging_gpu COMMAND gargantuan_renderer_depth_tests --mesh-backing)
+		add_test(NAME gargantuan_renderer_instance_upload_gpu COMMAND gargantuan_renderer_depth_tests --instance-uploads)
+		set_tests_properties(gargantuan_renderer_mesh_staging_gpu gargantuan_renderer_instance_upload_gpu
+			PROPERTIES LABELS "renderer;gpu;resources" TIMEOUT 120)
 		target_link_libraries(gargantuan_editor_viewport_smoke PRIVATE gargantuan_core)
 		target_include_directories(gargantuan_editor_viewport_smoke PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 		add_dependencies(gargantuan_editor_viewport_smoke gargantuan_shaders)
@@ -2459,6 +2526,14 @@ if(BUILD_TESTING)
 			gargantuan_local_persistence_provider_tests
 			gargantuan_entitlement_provider_benchmark
 			gargantuan_gui_foundation_tests
+			gargantuan_reactive_foundation_tests
+			gargantuan_reactive_instance_tests
+            gargantuan_reactive_collection_tests
+            gargantuan_reactive_animation_tests
+            gargantuan_reactive_animation_benchmarks
+            gargantuan_reactive_collection_benchmarks
+			gargantuan_reactive_interface_benchmarks
+			gargantuan_reactive_benchmarks
 			gargantuan_easing_curves_tests
 			gargantuan_viewport_frame_tests
 			gargantuan_first_complete_game_tests
@@ -2643,6 +2718,15 @@ if(BUILD_TESTING)
 		COMMAND gargantuan_entitlement_provider_benchmark --quick)
 	add_test(NAME gargantuan_gui_foundation COMMAND gargantuan_gui_foundation_tests)
 	add_test(NAME gargantuan_easing_curves COMMAND gargantuan_easing_curves_tests)
+	add_test(NAME gargantuan_reactive_graph COMMAND gargantuan_reactive_graph_tests)
+	add_test(NAME gargantuan_reactive_foundation COMMAND gargantuan_reactive_foundation_tests)
+	add_test(NAME gargantuan_reactive_instances COMMAND gargantuan_reactive_instance_tests)
+    add_test(NAME gargantuan_reactive_collections COMMAND gargantuan_reactive_collection_tests)
+    add_test(NAME gargantuan_reactive_animation COMMAND gargantuan_reactive_animation_tests)
+    set_tests_properties(gargantuan_reactive_animation PROPERTIES LABELS "reactive;animation;runtime;lifecycle;headless" TIMEOUT 120)
+    set_tests_properties(gargantuan_reactive_collections PROPERTIES LABELS "reactive;runtime;lifecycle;headless" TIMEOUT 120)
+	set_tests_properties(gargantuan_reactive_graph gargantuan_reactive_foundation
+		PROPERTIES LABELS "reactive;runtime;lifecycle;headless" TIMEOUT 120)
 	add_test(NAME gargantuan_viewport_frame COMMAND gargantuan_viewport_frame_tests)
 	add_test(NAME gargantuan_first_complete_game COMMAND gargantuan_first_complete_game_tests)
 	add_test(NAME gargantuan_packaging COMMAND gargantuan_packaging_tests)

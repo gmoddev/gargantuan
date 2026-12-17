@@ -30,11 +30,12 @@ namespace gargantuan {
 			const double DelayTime = luaL_optnumber(L, 6, 0.0);
 			if (!std::isfinite(Time) || Time < 0.0 || Time > 86'400.0 ||
 				!std::isfinite(DelayTime) || DelayTime < 0.0 || DelayTime > 86'400.0 ||
-				!std::isfinite(RepeatCount) || RepeatCount < 0.0 || RepeatCount > 1'000.0 ||
+				!std::isfinite(RepeatCount) || RepeatCount < -1.0 || RepeatCount > 1'000.0 ||
 				std::trunc(RepeatCount) != RepeatCount)
-				throw std::invalid_argument("[Tween:Info] Time and delay must be in [0, 86400], repeat count an integer in [0, 1000]");
+				throw std::invalid_argument("[Tween:Info] Time/delay must be in [0, 86400], repeat count an integer in [-1, 1000]");
 			const TweenInfo Info(static_cast<float>(Time), Style, Direction, static_cast<int32_t>(RepeatCount),
 				Reverses, static_cast<float>(DelayTime));
+			Info.Validate();
 			return StackValue<TweenInfo>::Push(L, Info);
 		});
 	}

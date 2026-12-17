@@ -59,6 +59,7 @@ namespace gargantuan {
 	}
 
 	void Attachment::FireWorldCFrameChanged() {
+		NotifyNativePropertyCommitted("WorldCFrame");
 		if (auto Signal = PropertyChangedSignals.find("WorldCFrame"); Signal != PropertyChangedSignals.end())
 			Signal->second->Fire({});
 	}

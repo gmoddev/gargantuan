@@ -30,6 +30,7 @@ namespace gargantuan {
 	class RemoteFunction;
 	class SignalConnection;
 	class TweenRuntime;
+	class ReactiveRuntime;
 	class ApplicationPresentation;
 	class ComputeRuntime;
 
@@ -105,6 +106,9 @@ namespace gargantuan {
 		std::shared_ptr<ComputeRuntime> GetComputeRuntime();
 		std::shared_ptr<PersistenceRuntime> GetPersistenceRuntime() const { return Persistence; }
 		TweenRuntime &GetTweenRuntime();
+		[[nodiscard]] TweenRuntime *GetExistingTweenRuntime() const { return Tweens.get(); }
+		std::shared_ptr<ReactiveRuntime> GetReactiveRuntime();
+		[[nodiscard]] std::shared_ptr<ReactiveRuntime> GetExistingReactiveRuntime() const { return Reactivity; }
 		void StepTweens(float DeltaTime);
 		[[nodiscard]] std::weak_ptr<Script> FindManagedScriptThread(lua_State *Thread) const;
 		void RunBootstrapScript(const std::shared_ptr<Script> &ScriptValue);
@@ -124,6 +128,7 @@ namespace gargantuan {
 			DetachedManagedScripts;
 		std::unordered_map<lua_State *, std::weak_ptr<Script>> ManagedScriptThreads;
 		std::shared_ptr<TweenRuntime> Tweens;
+		std::shared_ptr<ReactiveRuntime> Reactivity;
 		std::shared_ptr<PersistenceRuntime> Persistence;
 		std::shared_ptr<ComputeRuntime> Compute;
 		std::function<void(const Script &, int, std::string)> ObserveScriptFailure;

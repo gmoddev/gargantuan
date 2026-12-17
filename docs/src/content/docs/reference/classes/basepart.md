@@ -48,12 +48,30 @@ Nonnegative angular damping applied by the rigid solver.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### BasePart.BuoyancyEnabled
+
+Opts this body into native eight-cell box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### BasePart.CFrame
 
 The world transform of this instance
 
 ```json
 {
+  "Tweenable": true,
+  "TweenGroup": "Transform",
   "Type": "t.CFrame",
   "Unmodified": "gargantuan::CFrame()",
   "Serializable": true,
@@ -153,6 +171,7 @@ The visual color of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Color3",
   "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
   "Serializable": true,
@@ -160,6 +179,23 @@ The visual color of this instance
   "Category": "Appearance",
   "EditorHint": "ColorComponents",
   "Range": "{ minimum = 0, maximum = 1 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BasePart.FluidDrag
+
+Fluid-relative linear resistance rate per displaced fluid mass. Distributed forces also resist rotation.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid",
+  "Range": "{ minimum = 0, maximum = 100 }"
 }
 ```
 
@@ -254,6 +290,8 @@ The world position of this instance
 
 ```json
 {
+  "Tweenable": true,
+  "TweenGroup": "Transform",
   "Type": "t.Vector3",
   "Unmodified": "glm::vec3(0.0f, 0.0f, 0.0f)",
   "OverrideRead": "GetPosition",
@@ -288,6 +326,8 @@ The world rotation of this instance
 
 ```json
 {
+  "Tweenable": true,
+  "TweenGroup": "Transform",
   "Type": "t.Vector3",
   "Unmodified": "glm::vec3(0.0f, 0.0f, 0.0f)",
   "OverrideRead": "GetRotation",
@@ -305,6 +345,7 @@ The world size of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Vector3",
   "Unmodified": "glm::vec3(1.0f, 1.0f, 1.0f)",
   "Serializable": true,
@@ -356,6 +397,7 @@ The visual transparency of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "0.0f",
   "Serializable": true,

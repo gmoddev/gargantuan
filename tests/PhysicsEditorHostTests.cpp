@@ -191,9 +191,51 @@ namespace {
 			FindObject(CheckSuccess("GetSnapshot", Json::object()), "AuthoredPhysicsJoint").at("EditorProperties") == AppliedJoint,
 			"[Physics:EditorHost] Out-of-range collision group rejects without a partial joint edit");
 
+		const auto &Attachment = FindDefinition(Schema, "Engine.Attachment");
+		const auto &Constraint = FindDefinition(Schema, "Engine.Constraint");
+		const auto Hook = CheckSuccess("CreateInstance", {
+			{"ClassSchemaId", Attachment.at("SchemaId")}, {"DefinitionVersion", Attachment.at("DefinitionVersion")},
+			{"Parent", PartId}, {"Name", "LeftHook"},
+		}).at("Result").at("Object");
+		auto SetHook = [&](Json Value) {
+			auto Params = Write(JointId, Constraint, "Attachment1", std::move(Value));
+			Params["ClassSchemaId"] = JointSchema.at("SchemaId");
+			Params["ClassDefinitionVersion"] = JointSchema.at("DefinitionVersion");
+			CheckSuccess("SetProperty", Params);
+		};
+		SetHook({{"Type", "ObjectReference"}, {"Value", Hook}});
+		CheckSuccess("PollChanges", Json::object());
+		const auto Connected = CheckSuccess("GetProjectState", Json::object()).at("Result");
+		for (const auto &Id : {Hook, PartId, JointId}) {
+			const auto Denied = Call("DestroyInstance", {{"Object", Id}});
+			Require(!Denied.at("Ok").get<bool>() && Denied.at("Error").at("Code") == "ValidationFailed" &&
+				CheckSuccess("GetProjectState", Json::object()).at("Result") == Connected &&
+				CheckSuccess("PollChanges", Json::object()).at("Result").at("Records").empty() &&
+				FindObject(CheckSuccess("GetSnapshot", Json::object()), "AuthoredPhysicsJoint")
+					.at("EditorProperties").at("Attachment1").at("Value") == Hook,
+				"unsafe reference cut rejected without state, snapshot or journal damage: " + Denied.dump());
+		}
+		SetHook({{"Type", "Null"}});
+		CheckSuccess("DestroyInstance", {{"Object", Hook}});
+		for (int Pass = 0; Pass < 2; ++Pass) {
+			if (Pass) {
+				CheckSuccess("Redo", Json::object());
+				CheckSuccess("Redo", Json::object());
+			}
+			CheckSuccess("Undo", Json::object());
+			CheckSuccess("Undo", Json::object());
+			const auto Restored = CheckSuccess("GetSnapshot", Json::object());
+			const auto Fresh = FindObject(Restored, "LeftHook").at("Id");
+			Require(Fresh != Hook && FindObject(Restored, "AuthoredPhysicsJoint")
+				.at("EditorProperties").at("Attachment1").at("Value") == Fresh,
+				"history remaps the restored reference to a fresh object");
+		}
+
 		CheckSuccess("SaveProject", Json::object());
 		CheckSuccess("OpenProject", {{"Root", ProjectRoot.generic_string()}});
 		const auto ReopenedSnapshot = CheckSuccess("GetSnapshot", Json::object());
+		Require(FindObject(ReopenedSnapshot, "AuthoredPhysicsJoint").at("EditorProperties").at("Attachment1")
+			.at("Value") == FindObject(ReopenedSnapshot, "LeftHook").at("Id"), "saved endpoint resolves on reopen");
 		Require(SameFields(FindObject(ReopenedSnapshot, "AuthoredPhysicsPart").at("EditorProperties"),
 			AppliedPart, {"CollisionGroup", "CollisionMask", "MovingBodyCCD", "LinearDamping", "AngularDamping", "GravityScale", "SleepEnabled"}) &&
 			SameFields(FindObject(ReopenedSnapshot, "AuthoredPhysicsJoint").at("EditorProperties"),

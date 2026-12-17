@@ -167,6 +167,7 @@ endif()
 
 foreach(GARGANTUAN_RUNTIME_MODULE
 	DefaultActionMap.luau
+    ReactiveCollections.luau
 	DefaultInteractionRuntime.luau
 	DefaultCamera.luau
 	DefaultCharacterRuntime.luau

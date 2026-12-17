@@ -1,0 +1,2 @@
+# Preserve pinned upstream formatting; adaptations are recorded in Manifest.json.
+*.luau -whitespace

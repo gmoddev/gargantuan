@@ -264,6 +264,22 @@ authoring fields, units and failure behavior.
 constraint and both endpoints belong to the same world, and asks `PhysicsWorld`
 to create the joint.
 
+A live constraint keeps both Attachment references across detach and
+reparent. Activity depends on the current world and parents. Destroying an
+endpoint directly or through an ancestor clears each matching saved property
+synchronously, including on disabled or detached owners. The other endpoint
+and Enabled are preserved. WeldConstraint part references and optional
+DeformableBody material follow the same rule. A soft pin retains its separate
+disable-and-clear contract. Explicitly clearing a joint does not destroy
+its target.
+
+Native ownership cleanup uses one-shot Destroying connections before public
+notifications, including during deferred replica work. Replacement and owner
+teardown disconnect the old subscription. A saved change uses the normal
+property journal and notifications. WorldRoot remains the sole solver owner.
+See [Studio deletion and replay](AuthoritativeTransactions.md) for the
+editor boundary.
+
 Changes to enabled state, endpoints, attachment frames and authored joint
 parameters are queued for the pre-step safe point. Native admission is capped
 at 4,096 live joints per world by default; `PhysicsWorldConfig::ConstraintLimit`

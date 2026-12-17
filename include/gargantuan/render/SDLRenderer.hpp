@@ -35,6 +35,9 @@ namespace gargantuan {
 		// Private isolation control; instancing itself remains opt-in.
 		bool ReuseInstancePreparation = true;
 		bool EnableShadowVisibilityIndex = false;
+		// Campaign isolation controls. Existing production defaults remain selected.
+		bool ReleaseMeshUploadStaging = false;
+		bool BoundedInstanceUploads = false;
 		// Qualification callback for the pixel at (24,24) of the image submitted
 		// to a real swapchain. Enabling it adds a transfer and GPU fence.
 		std::function<void(std::array<std::uint8_t, 3>)> PresentedPixel;

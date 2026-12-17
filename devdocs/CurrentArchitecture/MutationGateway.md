@@ -2,6 +2,14 @@
 
 ## Implemented contract
 
+Native Tween playback may reuse an immutable descriptor resolved for its exact
+target/schema generation. Its private `ApplyResolvedPropertyMutation` entry
+shares the ordinary `ApplyPropertyMutation` validation/authority/setter body;
+it is not a raw writer or prepared-property batch. Lifecycle, client authority,
+property access, domain, values, journals and notifications still apply to each
+sample. [TweenRuntime.md](TweenRuntime.md) documents cache invalidation and
+accepted-prefix semantics during reentrant multiple-property playback.
+
 The bounded prepared-property coordinator is qualified separately
 from the ordinary paths described below. EditorHost's optional `SetPropertyBatch`
 version 1 delegates to that coordinator once after bounded protocol admission;

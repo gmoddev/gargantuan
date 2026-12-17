@@ -12,6 +12,7 @@
 #include "render/sdl/SDLPipelineBuilder.hpp"
 #include "gargantuan/services/Workspace.hpp"
 #include "RendererMeshBackingChecks.hpp"
+#include "RendererInstanceUploadChecks.hpp"
 
 #include <glm/ext/matrix_clip_space.hpp>
 #include <glm/ext/matrix_transform.hpp>
@@ -1201,7 +1202,7 @@ int main(int Argc, char **Argv) {
 	SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
 #endif
 	try {
-		bool LogicalInstances=false;
+		bool LogicalInstances=false, InstanceUploads=false;
 		bool Observe = false, Extended = false, OpaqueOrdering = false, InstancingOrdering = false,
 			SceneEnvelopePixels = false, ContiguousInstancing = false, PrimitiveInstancing = false, TransparentContribution = false,
 			FogHorizon = false, BlockGridLod = false, DynamicInstancing = false, MeshBacking = false;
@@ -1218,6 +1219,7 @@ int main(int Argc, char **Argv) {
 			else if (Argument == "--contiguous-instancing") ContiguousInstancing = true;
 			else if (Argument == "--dynamic-instancing") DynamicInstancing = true;
 			else if (Argument == "--mesh-backing") MeshBacking = true;
+			else if (Argument == "--instance-uploads") InstanceUploads = true;
 			else if (Argument == "--logical-instances") LogicalInstances=true;
 			else if (Argument == "--primitive-instancing") PrimitiveInstancing = true;
 			else if (Argument == "--transparent-contribution") TransparentContribution = true;
@@ -1231,6 +1233,7 @@ int main(int Argc, char **Argv) {
 		}
 		if (!Output.empty()) std::filesystem::create_directories(Output);
 		CheckPrimitivePositionBounds();
+		if (InstanceUploads) { instance_upload_test::Gpu(); return 0; }
 		if (MeshBacking) {
 			mesh_backing_test::Cpu();
 			mesh_backing_test::Gpu();

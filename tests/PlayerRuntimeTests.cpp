@@ -467,6 +467,56 @@ namespace {
 		return Value;
 	}
 
+	void TestDefaultFastFall() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		std::dynamic_pointer_cast<Players>(Game->GetService("Players"))->SetDefaultCameraEnabled(false);
+		HeadlessRenderer Renderer(Vector2(640, 480));
+		Engine Runtime(Game, &Renderer);
+		Runtime.Script->Step();
+		Runtime.Script->Step();
+		auto Player = *Runtime.Players->GetLocalPlayer();
+		auto Body = std::dynamic_pointer_cast<KinematicCharacter>(Player->GetCharacter().value_or(nullptr));
+		Check(Body != nullptr, "fast fall uses the shipped kinematic character");
+		if (!Body) {
+			Runtime.Destroy();
+			return;
+		}
+
+		constexpr float Limit = Character::MaximumMotionTranslation;
+		const auto Start = Body->GetPosition();
+		const auto Denied = Body->AdmitMotion(*World, {.Translation = {0, -Limit - 1, 0}});
+		Check(Denied.Status == PhysicsOperationStatus::InvalidDescription && Body->GetPosition() == Start,
+			"direct oversized requests still fail without committing a transform");
+		Check(Body->AdmitMotion(*World, {.Translation = {0, -Limit, 0}}).Succeeded(),
+			"the native boundary is inclusive");
+
+		(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Pressed));
+		for (const int Rate : {30, 60, 120}) {
+			Body->SetVelocity({0, -3000, 0});
+			const float Dt = 1.0f / Rate;
+			bool Advanced = true;
+			for (int Tick = 0; Tick < 8; ++Tick) {
+				const auto Before = Body->GetPosition();
+				const auto Speed = Body->GetVelocity().y;
+				Runtime.RunService->PreSimulation->Fire(Dt);
+				const auto Delta = Body->GetPosition() - Before;
+				Advanced = Advanced && Delta.y < -15 && glm::length(Delta) <= Limit + .001f &&
+					Near(Delta.x, 16 * Dt, .001f) && Body->GetVelocity().y < Speed && !Body->GetGrounded();
+			}
+			Check(Advanced, "fast fall advances on every tick with gravity and full lateral control at 30/60/120 Hz");
+		}
+		(void)Runtime.ProcessEvent(Key(LogicalKey::D, ButtonState::Released));
+		MakePart(World, "Landing", {0, -1, 0}, {64, 2, 64});
+		Body->SetPosition({0, 40, 0});
+		for (int Tick = 0; Tick < 5; ++Tick) Runtime.RunService->PreSimulation->Fire(.1f);
+		Check(Body->GetGrounded() && Body->GetPosition().y > 0 && Body->GetPosition().y < 5 &&
+				std::abs(Body->GetVelocity().y) < .01f,
+			"bounded fast fall lands through the native capsule solve");
+		Runtime.Destroy();
+	}
+
 	void TestDefaultSlopeBudget() {
 		using namespace gargantuan;
 		for (const int Rate : {30, 60, 120}) {
@@ -1444,6 +1494,7 @@ int main() {
 	TestPlayerGuiScriptWaitRetirement();
 	TestCharacterSchema();
 	TestDefaultPlayerRuntime();
+	TestDefaultFastFall();
 	TestDefaultSlopeBudget();
 	TestDefaultIdleSupportVariants();
 	TestDefaultStepSupportBoundaries();

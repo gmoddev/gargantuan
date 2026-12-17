@@ -52,6 +52,7 @@ Current logical scroll offset; persisted as intentional game state
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Vector2",
   "Unmodified": "gargantuan::Vector2(0.0f, 0.0f)",
   "Serializable": true,
@@ -67,6 +68,7 @@ Authored canvas extent resolved relative to the viewport size
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.UDim2",
   "Unmodified": "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
   "Serializable": true,
@@ -96,6 +98,7 @@ Logical thickness of the renderer-neutral scrollbar indicator
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "6.0f",
   "Serializable": true,

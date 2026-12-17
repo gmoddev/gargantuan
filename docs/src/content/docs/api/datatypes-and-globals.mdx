@@ -37,6 +37,29 @@ description: Native Luau constructors, returned value types, task, require, and 
 
 `Animator:LoadAnimation` returns an `AnimationTrack` value with playback controls and `Ended`; it cannot be constructed by naming a class with `Instance.new`. Destroying its owner invalidates retained tracks. [Input, GUI, and media](../input-gui-and-media/) covers the asset and owner requirements.
 
+### Choosing a listener lifetime
+
+A Script can finish running its top-level code and still receive events.
+If the publisher stays alive, disabling or destroying the Script that called
+`Connect` leaves that connection active. Starting another execution can add
+a second listener. A pending `Once` or `Wait` can also run after the original
+Script is gone. Stopping Play closes the runtime and retires its listeners.
+
+* Keep the handle from `Connect` or `Once` when another controller needs
+  to call `Disconnect()`. Disconnecting twice is safe. A disconnected listener
+  receives no further events. It cannot cancel code that already started.
+* For a non-yielding handler tied to one Script execution, use
+  `Scope:Apply` with `Reactive.OnEvent`. Keep the scope reachable. Disabling
+  or destroying its owner retires the binding even if the button survives.
+  Destroying the button itself retires both kinds of listener.
+* For a cancellable one-shot operation, keep a `Once` handle. A suspended
+  `Wait` gives you no connection handle to disconnect.
+
+The Signal Lab sample connects the same live button both ways. After
+**Send pulse → Destroy owner → Send pulse**, Plain reads 2 and Scoped
+reads 1. The peer Script still receives both events. Choose **Disconnect
+plain**, then send another pulse. Only Peer advances.
+
 ## Globals, scheduling, and failure
 
 `game` is this VM's `DataModel`. `print(...)` and `warn(...)` produce one bounded diagnostic record per call: at most 64 arguments, 512 UTF-8 bytes per formatted argument, and 2,048 bytes per record with truncation. Formatting does not call your userdata's `__tostring`; messages may be dropped from bounded Play/Studio output queues under pressure.

@@ -1,9 +1,26 @@
 #include "gargantuan/classes/DeformableBody.hpp"
+#include "PhysicsReference.hpp"
 
 #include <cmath>
 #include <stdexcept>
 
 namespace gargantuan {
+	DeformableBody::DeformableBody() {
+		OnceRetiring([this](std::monostate) { DisconnectReferences(); });
+	}
+
+	DeformableBody::~DeformableBody() { DisconnectReferences(); }
+
+	void DeformableBody::DisconnectReferences() {
+		DisconnectPhysicsReference(Material, MaterialConnection);
+	}
+
+	std::optional<std::shared_ptr<SoftBodyMaterial>> DeformableBody::GetMaterial() const { return Material; }
+
+	void DeformableBody::SetMaterial(std::optional<std::shared_ptr<SoftBodyMaterial>> Value) {
+		SetPhysicsReference(*this, "Material", Material, MaterialConnection, std::move(Value));
+	}
+
 	namespace {
 		[[nodiscard]] bool IsFinite(const glm::vec3 &Value) {
 			return std::isfinite(Value.x) && std::isfinite(Value.y) && std::isfinite(Value.z);

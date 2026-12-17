@@ -38,5 +38,9 @@ namespace gargantuan {
 		ComputePool,
 		ComputeJob,
 		Population,
+		ReactiveScope,
+		ReactiveState,
+		ReactiveObserver,
+		ReactiveEventKey,
 	};
 }

@@ -21,6 +21,7 @@ Relative transform of this attachment.
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.CFrame",
   "Unmodified": "gargantuan::CFrame()",
   "Serializable": true,

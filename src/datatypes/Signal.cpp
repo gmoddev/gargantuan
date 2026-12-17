@@ -86,7 +86,11 @@ namespace gargantuan {
 		.Type = "SignalConnection",
 		.Properties = {{"Connected", Property::fromReadonlyMember<&SignalConnection::Connected>()}},
 		.Methods = {
-			{"Disconnect", Method::fromMember<&SignalConnection::Disconnect>()},
+			{"Disconnect", Method{+[](lua_State *L, SignalConnection *Connection) -> int {
+				if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] Disconnect is unavailable during computation");
+				Connection->Disconnect();
+				return 0;
+			}}},
 			{"__gc", {&SignalConnection::LGarbageCollect}}
 		}
 	);
@@ -242,6 +246,7 @@ namespace gargantuan {
 	}
 
 	int BaseSignal::LConnect(lua_State *L, BaseSignal *signal) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] Connect is unavailable during computation");
 		int callbackReference = LReferenceCallback(L, 2);
 		lua_State *mainState = lua_mainthread(L);
 
@@ -260,6 +265,7 @@ namespace gargantuan {
 	}
 
 	int BaseSignal::LOnce(lua_State *L, BaseSignal *signal) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] Once is unavailable during computation");
 		int callbackReference = LReferenceCallback(L, 2);
 		lua_State *mainState = lua_mainthread(L);
 
@@ -278,6 +284,7 @@ namespace gargantuan {
 	}
 
 	int BaseSignal::LWait(lua_State *L, BaseSignal *signal) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] Wait is unavailable during computation");
 		lua_State *mainState = lua_mainthread(L);
 		if (L == mainState) {
 			luaL_error(L, "Cannot Wait outside of a thread");
@@ -315,6 +322,7 @@ namespace gargantuan {
 	}
 
 	int BaseSignal::LFire(lua_State *L, BaseSignal *signal) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] Fire is unavailable during computation");
 		// TODO: This should be on a per-signal basis, ie. you might wanna fire
 		// RunService.PreRender on the server or smshit
 		if (signal->GetSignalType() != Enums::SignalType::User) {

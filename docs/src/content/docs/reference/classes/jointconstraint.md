@@ -5,7 +5,7 @@ description: Public creator reference for JointConstraint.
 
 Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
-Connects two attachment frames as a ball socket, hinge, slider, or distance joint.
+Connects two attachment frames as a weld, ball socket, hinge, slider, or distance joint.
 
 Kind `Class`. Abstract `False`. Service policy `Default`.
 
@@ -16,6 +16,40 @@ Inherited members from [Constraint](./constraint.md).
 Inherited members from [Instance](./instance.md).
 
 ## Properties
+
+### JointConstraint.BreakForce
+
+Native reported reaction-force threshold in mass*world-units/second^2; zero disables. The pinned backend excludes a slider's axial servo spring force. An awake joint reaching the reported threshold becomes disabled.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Constraint",
+  "Range": "{ minimum = 0 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### JointConstraint.BreakTorque
+
+Native reported reaction-torque threshold in mass*world-units^2/second^2; zero disables. The pinned backend excludes a hinge's axial servo spring torque. An awake joint reaching the reported threshold becomes disabled.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Constraint",
+  "Range": "{ minimum = 0 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
 ### JointConstraint.CollideConnected
 
@@ -65,9 +99,25 @@ Enable the hinge or slider motor.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### JointConstraint.EnableServo
+
+Enable native hinge/slider position spring control. Requires positive SpringFrequency and EnableMotor=false; MaximumMotorForce does not cap the spring.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Constraint"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### JointConstraint.JointType
 
-BallSocket, Hinge, Slider, or Distance.
+Weld, BallSocket, Hinge, Slider, or Distance.
 
 ```json
 {
@@ -151,7 +201,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### JointConstraint.SpringDamping
 
-Distance spring damping ratio.
+Distance spring or hinge/slider servo damping ratio.
 
 ```json
 {
@@ -168,7 +218,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### JointConstraint.SpringFrequency
 
-Distance spring frequency in hertz; zero means a rigid distance joint.
+Distance spring or enabled hinge/slider servo frequency in hertz; zero means a rigid distance joint.
 
 ```json
 {
@@ -178,6 +228,22 @@ Distance spring frequency in hertz; zero means a rigid distance joint.
   "Replicated": true,
   "Category": "Constraint",
   "Range": "{ minimum = 0, maximum = 15 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### JointConstraint.TargetPosition
+
+Servo hinge angle in radians or slider translation in world units, relative to the attachment frames.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Constraint"
 }
 ```
 

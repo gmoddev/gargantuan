@@ -20,6 +20,7 @@ namespace gargantuan {
 		std::uint64_t ReferencedIndexBytes = 0, ReferencedIndexCapacityBytes = 0;
 		std::uint64_t LogicalVertexBufferBytes = 0, LogicalIndexBufferBytes = 0;
 		std::uint64_t LogicalUploadStagingBytes = 0;
+		std::uint64_t LogicalMaterialFieldStagingBytes = 0;
 	};
 
 	// A weak proof of the exact immutable input currently uploaded. It owns no
@@ -85,13 +86,15 @@ namespace gargantuan {
 		SDL_GPUBuffer *CreateVertexBuffer(SDL_GPUDevice *Gpu);
 		SDL_GPUBuffer *CreateIndexBuffer(SDL_GPUDevice *Gpu);
 		SDL_GPUTransferBuffer *CreateTransferBuffer(SDL_GPUDevice *Gpu);
+		SDL_GPUTransferBuffer *CreateVertexTransferBuffer(SDL_GPUDevice *Gpu);
 		void DestroyTransferBuffer(SDL_GPUDevice *Gpu);
 		void Upload(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass);
 		void UploadVertices(
 			SDL_GPUDevice *Gpu,
 			SDL_GPUCopyPass *CopyPass,
 			std::uint32_t FirstVertex,
-			const std::vector<RenderVertex> &UpdatedVertices
+			const std::vector<RenderVertex> &UpdatedVertices,
+			bool VertexOnlyStaging = false
 		);
 		void Destroy(SDL_GPUDevice *Gpu);
 		[[nodiscard]] SDLMeshBackingAccounting GetBackingAccounting() const;

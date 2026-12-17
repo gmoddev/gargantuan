@@ -15,6 +15,73 @@ Inherited members from [Instance](./instance.md).
 
 ## Properties
 
+### WorldRoot.FluidDensity
+
+Flat-provider mass per world volume. The ordinary Part density is 0.7.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid",
+  "Range": "{ minimum = 0.000001, maximum = 1000 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.FluidEnabled
+
+Enables native buoyancy for opted-in dynamic box bodies in this physical world.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.FluidSurfaceHeight
+
+Surface Y of the authored flat fluid provider; independent of water rendering.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid",
+  "Range": "{ minimum = -100000, maximum = 100000 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.FluidVelocity
+
+World-space flow velocity of the authored flat fluid provider.
+
+```json
+{
+  "Type": "t.Vector3",
+  "Unmodified": "glm::vec3(0.0f)",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid",
+  "Range": "{ minimum = -10000, maximum = 10000 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### WorldRoot.Gravity
 
 Determines the acceleration due to gravity applied to falling BaseParts.
@@ -22,7 +89,45 @@ Determines the acceleration due to gravity applied to falling BaseParts.
 ```json
 {
   "Type": "t.Float",
-  "Unmodified": "196.2f"
+  "Unmodified": "196.2f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Simulation"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.RigidSubsteps
+
+Authoritative rigid solver subdivisions per fixed 60 Hz step, from 1 to 16. Higher counts increase contact and joint work; this is independent of client rendering quality.
+
+```json
+{
+  "Type": "t.Integer",
+  "Unmodified": "4",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Simulation",
+  "Range": "{ minimum = 1, maximum = 16 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.WindVelocity
+
+Authoritative uniform air velocity in this world's coordinate space, independent of rendering quality. Each component is finite and bounded to 1000 units per second.
+
+```json
+{
+  "Type": "t.Vector3",
+  "Unmodified": "glm::vec3(0.0f)",
+  "OverrideRead": "GetWindVelocity",
+  "OverrideWrite": "SetWindVelocity",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Environment"
 }
 ```
 
@@ -64,10 +169,10 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### WorldRoot.ConfigureVisuals
 
-Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-256MiB and prepared1-32MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.
+Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-1024MiB and prepared1-192MiB; optional Terrain preparation is at most128MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.
 
 ```text
-(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()
+(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, TerrainSurfaceView: string?, TerrainSurfaceErrorPixels: number?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()
 ```
 
 ```json
@@ -100,6 +205,22 @@ Returns one zero-based world-space vertex position from the latest accepted stat
 
 ```text
 (self: WorldRoot, Body: DeformableBody, VertexIndex: number) -> Vector3?
+```
+
+```json
+{
+  "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.GetFluidStepInfo
+
+Returns bounded read-only native fluid work and failure counters for the last fixed step.
+
+```text
+(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?
 ```
 
 ```json

@@ -126,6 +126,7 @@ namespace gargantuan {
 	void BasePart::SetSimulationCFrame(const gargantuan::CFrame &Value, bool Exact) {
 		if (Exact ? (CFrame.Position == Value.Position && CFrame.Rotation == Value.Rotation) : CFrame.FuzzyEq(Value)) return;
 		CFrame = Value;
+		NotifyNativePropertyCommitted("CFrame");
 		RenderDirtyAccumulator::Get().Mark(
 			GetReplicationScopeId(), GetObjectId(), RenderUpdateDomain::Transform);
 		if (auto Found = PropertyChangedSignals.find("CFrame"); Found != PropertyChangedSignals.end() && Found->second) {

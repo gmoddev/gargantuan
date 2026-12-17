@@ -7,7 +7,7 @@
 
 namespace gargantuan {
 	SoftBodyAttachment::SoftBodyAttachment() {
-		Destroying->Once([this](std::monostate) {
+		OnceRetiring([this](std::monostate) {
 			DisconnectTarget();
 			Target.reset();
 		});
@@ -36,7 +36,7 @@ namespace gargantuan {
 		if (Value) {
 			const auto WeakSelf = std::weak_ptr(std::static_pointer_cast<SoftBodyAttachment>(shared_from_this()));
 			const auto WeakTarget = std::weak_ptr(*Value);
-			Replacement = (*Value)->Destroying->Once([WeakSelf, WeakTarget](std::monostate) {
+			Replacement = (*Value)->OnceRetiring([WeakSelf, WeakTarget](std::monostate) {
 				const auto Self = WeakSelf.lock();
 				const auto RetiringTarget = WeakTarget.lock();
 				if (!Self || !RetiringTarget || Self->GetDestroyed() || Self->IsDestroying() ||

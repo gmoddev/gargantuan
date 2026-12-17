@@ -96,6 +96,7 @@ Color used for placeholder text
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Color3",
   "Unmodified": "gargantuan::Color3(0.55f, 0.55f, 0.55f)",
   "Serializable": true,

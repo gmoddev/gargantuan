@@ -11,8 +11,12 @@ namespace gargantuan {
 		};
 		if (GetDestroyed() || IsDestroying() || !Finite(NewVelocity) || !Finite(NewFloorNormal))
 			throw std::invalid_argument("[Character:Authority] runtime controller facts are invalid");
+		const bool VelocityChanged = Velocity != NewVelocity, NormalChanged = FloorNormal != NewFloorNormal, GroundChanged = Grounded != NewGrounded;
 		Velocity = NewVelocity;
 		FloorNormal = NewFloorNormal;
 		Grounded = NewGrounded;
+		if (VelocityChanged) NotifyNativePropertyCommitted("Velocity");
+		if (NormalChanged) NotifyNativePropertyCommitted("FloorNormal");
+		if (GroundChanged) NotifyNativePropertyCommitted("Grounded");
 	}
 }

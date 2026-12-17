@@ -5,7 +5,7 @@ description: Public creator reference for SoftBodyAttachment.
 
 Declaration source `WORKTREE`. Declaration coverage establishes structure. Runtime authority and behavioral qualification remain specific to each API and its recorded test receipts.
 
-Pins one stable deformable vertex to a world-space position when parented beneath a DeformableBody.
+Pins one stable deformable vertex to a world position or a live rigid Attachment target when parented beneath a DeformableBody.
 
 Kind `Class`. Abstract `False`. Service policy `Default`.
 
@@ -33,12 +33,30 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### SoftBodyAttachment.Position
 
-World-space target position for the pinned vertex.
+World-space pin position used when Target is absent.
 
 ```json
 {
   "Type": "t.Vector3",
   "Unmodified": "glm::vec3(0.0f, 0.0f, 0.0f)",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Attachment"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### SoftBodyAttachment.Target
+
+Optional live rigid Attachment target. Unavailable targets release the pin; target destruction disables the pin and clears this reference.
+
+```json
+{
+  "Type": "t.Optional(t.Instance(\"Attachment\"))",
+  "Unmodified": "std::nullopt",
+  "OverrideRead": "GetTarget",
+  "OverrideWrite": "SetTarget",
   "Serializable": true,
   "Replicated": true,
   "Category": "Attachment"

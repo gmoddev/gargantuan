@@ -27,6 +27,15 @@ collector control. Native calls and atomic GC phases remain soft timing bounds.
 
 ## Implemented now
 
+Tween handles capture the creating execution's identity and generation, including
+creation through inherited task/signal contexts. Script retirement disconnects
+their completion callbacks and retires native playback; ordinary successful
+coroutine return keeps that execution live. Play/Resume captures the invoking
+context's existing capabilities for deferred checked writes, while handle
+lifetime remains with the creator. No tween grants authority from its native
+implementation or from an ambient Core frame callback. See
+[TweenRuntime.md](TweenRuntime.md).
+
 Gargantuan represents five script execution contexts: `Core`, `PreRun`,
 `Studio`, `Server`, and `Client`. A domain identifies where code is executing; it is not
 a numeric trust level. Authorization is an explicit capability-set test, so a
@@ -92,6 +101,17 @@ lifetimes. `ProcessService`
 checks `ProcessControl` for exit and stdout operations; ordinary player/runtime
 profiles do not receive it.
 
+Activation and enablement are independent. Engine binds existing and newly
+added DataModel descendants into the Script queue. A disabled turn consumes
+the queue entry. Returning from the top level also removes it. Setting
+Enabled true changes a disabled Script to Idle without inserting a queue
+entry. A still-queued Script that disables and enables itself during its
+initial resume returns Idle and remains eligible on the following Step.
+This differs from toggling after completion. Re-entry as a descendant can
+admit an idle Script again. Removal drops pending admission, and destruction
+prevents a new run. See `ScriptActivationBoundary` in ReactiveInstanceTests.
+These are ordinary queued turns. Direct native bootstrap is a separate path.
+
 The Script activation queue snapshots its members at the start of each
 `ScriptEngine::Step`. A newly queued Script starts no earlier than the next
 step. A Script removed before its turn is skipped unless it has been requeued
@@ -142,6 +162,30 @@ it requires both the hidden `PreRunRegistration` lifecycle phase and the native
 `DefineSchema` capability. The resulting class grants no construction or
 mutation authority. Runtime construction and custom property writes continue
 to require the ordinary DataModel mutation path after the registry is frozen.
+
+### Ordinary signal lifetime
+
+Ordinary gameplay `Connect`, `Once` and `Wait` registrations belong to the
+signal and its VM. The captured Script context identifies the caller and
+preserves its capabilities. It does not cancel these registrations when the
+issuing execution finishes, is disabled, restarts or is destroyed. In
+particular, a pending Wait can resume from its independent root after the
+Script root has been released. Replacing authored source between Play
+sessions starts a fresh runtime. Editing source alone does not transfer
+registrations to a new execution.
+
+Explicit disconnect releases the ordinary Lua reference. Once marks its
+connection spent before invoking the callback. Destroying a publishing GUI
+object disconnects its listeners, and VM shutdown disconnects the tracked
+registrations before closing Luau. The application presentation host can
+also retire its own tracked connections. None of these operations rewinds
+an already running callback.
+
+For non-yielding callbacks that must retire with their Script, use the
+[reactive event binding](ReactiveRuntime.md) on a retained scope. This
+consumes the existing owner and execution generation. It leaves unrelated
+registrations on the same publisher intact. See `SignalExecutionLifetime`
+and `SignalWaitAndShutdown` in `tests/ReactiveInstanceTests.cpp`.
 
 ## Ordinary gameplay execution budget
 

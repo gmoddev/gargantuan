@@ -134,6 +134,14 @@ and declaring-class schema identity/version for these native edits. EditorHost
 validates through `MutationGateway`, and Studio reconciles only from journal
 state. Object-reference metadata carries effective access and class constraints.
 
+Native continuous animation is an explicit `tweenable` declaration opt-in.
+`tweenGroup` groups aliases which mutate the same semantic value. Classgen
+emits this policy into the existing frozen descriptor; registration rejects
+unsupported/inaccessible opt-ins. EditorHost includes additive `Tweenable` and
+`TweenGroup` fields for creator completion and discovery. Neither field grants
+permission or changes persistence/replication policy. See the
+[TweenService contract](../../../../../devdocs/CurrentArchitecture/TweenRuntime.md).
+
 The additive property-batch capability version 1 exposes `AtomicBatchWritable`
 on property metadata. Engine derives it from generated prepared-store eligibility
 and effective Studio access, and revalidates every request. Datatype alone does

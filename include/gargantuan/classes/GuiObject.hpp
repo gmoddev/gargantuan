@@ -16,9 +16,6 @@ namespace gargantuan {
 		friend class GuiRuntime;
 
 	  public:
-		void CommitRuntimeInteraction(bool ActiveValue, Enums::GuiState StateValue) {
-			Active = ActiveValue;
-			GuiState = StateValue;
-		}
+		void CommitRuntimeInteraction(bool ActiveValue, Enums::GuiState StateValue);
 	};
 }

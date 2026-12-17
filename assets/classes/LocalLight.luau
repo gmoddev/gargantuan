@@ -32,6 +32,7 @@ return c({
 			category = "Lighting",
 		},
 		LightColor = {
+			tweenable = true,
 			description = "Linear RGB color of the emitted light.",
 			type = t.Color3,
 			unmodified = "Color3(1.0f, 1.0f, 1.0f)",
@@ -42,6 +43,7 @@ return c({
 			category = "Lighting",
 		},
 		LightIntensity = {
+			tweenable = true,
 			description = "Candela-like scale for inverse-square falloff, from 0 to 4096.",
 			type = t.Float,
 			unmodified = "16.0f",
@@ -52,6 +54,7 @@ return c({
 			category = "Lighting",
 		},
 		LightRange = {
+			tweenable = true,
 			description = "World-unit radius at which attenuation reaches zero, from 0.01 to 1024.",
 			type = t.Float,
 			unmodified = "16.0f",
@@ -62,6 +65,7 @@ return c({
 			category = "Lighting",
 		},
 		LightCFrame = {
+			tweenable = true,
 			description = "Rigid emitter pose relative to the nearest BasePart, or in WorldRoot coordinates without a BasePart.",
 			type = t.CFrame,
 			unmodified = "gargantuan::CFrame()",

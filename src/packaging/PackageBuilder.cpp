@@ -88,6 +88,7 @@ namespace gargantuan {
 		constexpr std::size_t MaximumDiagnostics = 128;
 		constexpr std::array RequiredRuntimeFiles{
 			"runtime/DefaultActionMap.luau",
+            "runtime/ReactiveCollections.luau",
 			"runtime/DefaultInteractionRuntime.luau",
 			"runtime/DefaultCharacterRuntime.luau",
 			"runtime/DefaultLocomotion.luau",
@@ -144,6 +145,7 @@ namespace gargantuan {
 
 		bool IsDistributedEngineFile(std::string_view Path, std::string_view Category) {
 			constexpr std::array RuntimeResources{
+                "runtime/ReactiveCollections.luau",
 				"runtime/DefaultActionMap.luau", "runtime/DefaultInteractionRuntime.luau",
 				"runtime/DefaultCamera.luau", "runtime/DefaultCharacterRuntime.luau",
 				"runtime/DefaultCharacterAssembly.luau", "runtime/DefaultCharacterAnimation.luau",

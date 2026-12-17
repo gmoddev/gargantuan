@@ -249,6 +249,15 @@ namespace gargantuan {
 				InvalidDefinition(definition, "replicated property is not readable and writable");
 			if (property.Editable && (!property.Write || property.WritePermission == Enums::Permission::Never))
 				InvalidDefinition(definition, "editable property has no write path");
+			if (property.Tweenable && (!property.Read || !property.Write || !property.IsStack || !property.FromStack ||
+				property.ReadPermission != Enums::Permission::None || property.WritePermission != Enums::Permission::None ||
+				property.SemanticType < InstanceProperty::DataType::Integer ||
+				property.SemanticType > InstanceProperty::DataType::CFrame ||
+				property.SemanticType == InstanceProperty::DataType::String))
+				InvalidDefinition(definition, "tweenable property lacks supported continuous read/write access");
+			if ((!property.Tweenable && !property.TweenGroup.empty()) || property.TweenGroup.size() > 100 ||
+				property.TweenGroup.find('\0') != std::string::npos || !IsValidUtf8(property.TweenGroup))
+				InvalidDefinition(definition, "property tween group is invalid");
 			if (property.SemanticType != InstanceProperty::DataType::Unsupported && property.WireType.empty())
 				InvalidDefinition(definition, "semantic property has no wire type");
 			if (property.Range &&

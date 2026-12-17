@@ -56,8 +56,13 @@ namespace gargantuan {
 	  public:
 		static constexpr std::size_t MaximumRecords = 131'072;
 		static constexpr std::size_t MaximumSparseRanges = 256;
+		static constexpr std::size_t MaximumBoundedSparseRanges = 2048;
+		// Conservative campaign crossover, not a device bandwidth claim. Extra
+		// copies must avoid enough whole-record packing/transfer to justify them.
+		static constexpr std::size_t MinimumFragmentedSavingsPerExtraRange = 8 * 1024;
 
-		explicit SDLInstanceRecordCache(float OutputModeValue) : OutputMode(OutputModeValue) {}
+		explicit SDLInstanceRecordCache(float OutputModeValue, bool BoundedUploadsValue = false)
+			: OutputMode(OutputModeValue), BoundedUploads(BoundedUploadsValue) {}
 
 		void Clear() {
 			Slots.clear();
@@ -163,6 +168,7 @@ namespace gargantuan {
 				Plan.Bytes = Slots.size() * sizeof(SDLInstanceRecord);
 				return Plan;
 			}
+			if (DirtySlots.empty()) return Plan;
 			auto Dirty = DirtySlots;
 			std::ranges::sort(Dirty);
 			Dirty.erase(std::unique(Dirty.begin(), Dirty.end()), Dirty.end());
@@ -171,7 +177,11 @@ namespace gargantuan {
 					++Plan.Ranges.back().Count;
 				else Plan.Ranges.push_back({Slot, 1});
 			}
-			if (Plan.Ranges.size() > MaximumSparseRanges || Dirty.size() > Slots.size() / 4) {
+			const auto RangeLimit = BoundedUploads ? MaximumBoundedSparseRanges : MaximumSparseRanges;
+			const bool InsufficientSavings = BoundedUploads && Plan.Ranges.size() > MaximumSparseRanges &&
+				(Slots.size() - Dirty.size()) * sizeof(SDLInstanceRecord) <
+					(Plan.Ranges.size() - 1) * MinimumFragmentedSavingsPerExtraRange;
+			if (Plan.Ranges.size() > RangeLimit || Dirty.size() > Slots.size() / 4 || InsufficientSavings) {
 				Plan.Full = true;
 				Plan.Ranges = {{0, static_cast<std::uint32_t>(Slots.size())}};
 				Plan.Bytes = Slots.size() * sizeof(SDLInstanceRecord);
@@ -185,6 +195,7 @@ namespace gargantuan {
 	  private:
 		struct SlotState { SDLInstanceRecord Record; bool Active = false; };
 		float OutputMode = 1.0f;
+		bool BoundedUploads = false;
 		std::vector<SlotState> Slots;
 		std::vector<std::uint32_t> FreeSlots;
 		std::unordered_map<ObjectId, std::uint32_t> ObjectSlots;

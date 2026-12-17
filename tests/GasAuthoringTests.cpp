@@ -518,6 +518,9 @@ namespace {
 				return Object.at("ClassName") == "Workspace";
 			});
 			Require(Target != Objects.end(), "Resolve the canonical Workspace by the project snapshot");
+			const auto BoundCards = Call("GetTerrainAuthoringState", {{"PreviewMaterials", Json::array({5})}}).at("Result").at("Materials");
+			Require(BoundCards[0]["Bound"] == true && BoundCards[0]["Tint"] == Json::array({64,128,191}) &&
+				!BoundCards[0].contains("Rgb48x32"), "Terrain card follows the resolved project tint");
 			const auto Revision = Opened.at("Result").at("ProjectState").at("AuthoritativeRevision");
 			Json Change{{"Object", Target->at("Id")}, {"Attribute", "TerrainMaterialBindings"},
 				{"Value", {{"Type", "String"}, {"Value", "[]"}}},
@@ -766,6 +769,12 @@ namespace {
 			Call("GetSnapshot", Json::object()).at("Ok") == true, "Open terrain brush project");
 		const auto Initial = ReadState();
 		const auto Scope = Initial.at("Scope");
+		const auto Cards = Call("GetTerrainAuthoringState", {{"PreviewMaterials", {1, 3, 5, 400}}}).at("Result").at("Materials");
+		Require(Cards.size() == 4 && Cards[0]["Tint"] == Json::array({61,94,41}) &&
+			Cards[2]["Tint"] == Json::array({199,209,217}) && Cards[3]["Tint"] == Json::array({107,99,82}) &&
+			Cards[0]["Bound"] == false && !Cards[0].contains("Rgb48x32"), "Cards reflect actual renderer defaults");
+		for (const auto &Ids : {Json::array({0}), Json::array({1,2,3,4,5,6}), Json::array({"1"})})
+			Require(Call("GetTerrainAuthoringState", {{"PreviewMaterials", Ids}}).at("Ok") == false, "Reject invalid preview IDs");
 		Require(Initial.at("TerrainRevision") == "0" && Initial.at("EditingAvailable") == true,
 			"Empty project exposes canonical terrain authoring state");
 		std::uint32_t TerrainFrames = 0;
@@ -825,6 +834,26 @@ namespace {
 			Host.PumpViewportPresentationForTesting();
 			Require(TerrainFrames == 1, "Brush refreshes the committed edit viewport");
 		}
+		Json Region{{"Scope", Scope}, {"ExpectedTerrainRevision", "1"},
+			{"ExpectedRevision", Filled.at("ProjectState").at("AuthoritativeRevision")},
+			{"Min", {-1, 9, 10}}, {"MaxExclusive", {6, 10, 11}}};
+		const auto Projected = Call("GetTerrainAuthoringState", Region).at("Result").at("Values");
+		Require(Projected.size() == 7 && Projected[0][0] < 0 && Projected[0][1] == 1 && Projected[6][1] == 0 &&
+			ReadState().at("TerrainRevision") == "1", "Region read preserves state and returns ordered samples");
+		auto Wrong = Region;
+		Wrong["ExpectedRevision"] = Filled.at("ProjectState").at("AuthoritativeRevision").get<std::uint64_t>() + 1;
+		Require(Call("GetTerrainAuthoringState", Wrong).at("Error").at("Code") == "Conflict",
+			"Project revision drift rejects region read");
+		Wrong = Region;
+		Wrong.erase("ExpectedRevision");
+		Require(Call("GetTerrainAuthoringState", Wrong).at("Error").at("Code") == "MalformedRequest",
+			"Region read requires the project revision");
+		Region["MaxExclusive"] = {4096, 10, 11};
+		Require(Call("GetTerrainAuthoringState", Region).at("Error").at("Code") == "TerrainBrushLimit",
+			"Oversized region rejected before projection");
+		Region["ExpectedTerrainRevision"] = "0";
+		Require(Call("GetTerrainAuthoringState", Region).at("Error").at("Code") == "Conflict",
+			"Stale region rejected before projection");
 		const Json Ray{{"Scope", Scope}, {"ExpectedTerrainRevision", "1"},
 			{"Origin", {-0.2, 18.0, 10.1}}, {"Direction", {0.0, -18.0, 0.0}}};
 		const auto Hit = Call("RaycastTerrainSurface", Ray);

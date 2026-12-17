@@ -22,6 +22,9 @@ owners when changing these limits, source profiles or simultaneous eligible work
 | Navigation | Two shared workers per ScriptEngine binding, four admitted jobs, 128 retained request slots | Resident flat tier only. Workers receive immutable values; Main validates currentness before adoption. No scan of dormant records is added. |
 | Physics fluid | 128 eligible dynamic Boxes, eight samples each, at most 1024 samples per fixed step | Hard bounded workload envelope; extra bodies are explicitly deferred. Provider batches validate before forces. Not a whole-physics work cap. |
 | Rigid simulation | Fixed 60 Hz; at most four catch-up steps; authored 1–16 rigid subdivisions, default four | Simulation work, independent of graphical quality. XPBD retains its separate existing policy. |
+| Persistent SDL instance records | 131072 slots, 224 bytes/record; maximum 29360128 logical destination bytes | Power-of-two destination capacity and upload transfer are separate allocations; visible-slot indirection adds up to524288 payload bytes plus staging. No sparse residency or physical VRAM claim. |
+| Instance sparse publication | Current256 ranges/25%-dirty fallback; optional bounded2048 ranges | Above256 ranges the experimental policy requires at least8192 avoided record bytes per extra copy relative to one full copy. Density, capacity, generation/reuse and full-recovery rules remain. The crossover depends on workload and hardware. |
+| Initial mesh staging | Optional retirement after successful copy submission | SDL retains in-flight uses; later vertex edits lazily retain vertex-only capacity. Default retains existing initialization transfers. Logical released staging is separate from allocator backing and physical residency. |
 
 Main owns mutation and adoption. Terrain, Compute, navigation and XPBD use their
 existing bounded execution mechanisms; this composition creates no universal

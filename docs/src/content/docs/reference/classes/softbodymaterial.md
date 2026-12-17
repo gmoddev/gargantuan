@@ -15,6 +15,23 @@ Inherited members from [Instance](./instance.md).
 
 ## Properties
 
+### SoftBodyMaterial.AirDrag
+
+Two-sided surface-normal quadratic air resistance, including air density, in engine mass/volume units. Zero disables aerodynamic response.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Material",
+  "Range": "{ minimum = 0, maximum = 10 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### SoftBodyMaterial.BendCompliance
 
 XPBD bend compliance used by cloth.

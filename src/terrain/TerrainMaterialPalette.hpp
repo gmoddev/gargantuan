@@ -15,6 +15,16 @@ namespace gargantuan {
         inline constexpr std::string_view TerrainMaterialBindingsAttribute = "TerrainMaterialBindings";
         [[nodiscard]] AssetContentId GetDefaultTerrainMaterialContract();
 
+        // Linear swatches. Field material identities remain independent.
+        inline constexpr std::array<std::array<std::uint8_t, 4>, 6> TerrainSwatches{{
+            {107, 99, 82, 255},
+            {61, 94, 41, 255},
+            {97, 94, 84, 255},
+            {89, 59, 36, 255},
+            {161, 135, 79, 255},
+            {199, 209, 217, 255},
+        }};
+
         struct TerrainMaterialBinding {
             MaterialId Id{};
             AssetId Asset;
@@ -54,6 +64,10 @@ namespace gargantuan {
                 return Found != Entries.end() && Found->Id == Id ? static_cast<std::uint8_t>(Found - Entries.begin() + 1) : 0;
             }
 
+            [[nodiscard]] std::optional<AssetId> GetBaseColorImage(std::uint8_t Slot) const noexcept {
+                return Entries[Slot - 1].BaseColorImage;
+            }
+
             // Pass a nonzero slot from Find on this snapshot.
             [[nodiscard]] const RenderMaterialState &GetMaterial(std::uint8_t Slot) const noexcept {
                 return Entries[Slot - 1].Material;
@@ -67,6 +81,7 @@ namespace gargantuan {
                 MaterialId Id;
                 RenderMaterialState Material;
                 std::array<std::uint8_t, 4> Tint;
+                std::optional<AssetId> BaseColorImage;
             };
 
             std::vector<Entry> Entries;

@@ -274,7 +274,7 @@
       "Name": "Attachment",
       "Kind": "Class",
       "Source": "assets/classes/Attachment.luau",
-      "SourceSha256": "107dbd6e0f5ef66512d8872ff7ee654f544ed6f41c2d1a852d22d76daded894e",
+      "SourceSha256": "52c31a1c760f575a182b7ac79b8ce01296dd06458a529e8016eb795c387b0753",
       "Description": "Defines a point and orientation relative to an ancestor BasePart, optional canonical skeleton joint, or another Attachment.",
       "Extends": "Instance",
       "Abstract": false,
@@ -285,6 +285,7 @@
       "Properties": [
         {
           "Name": "CFrame",
+          "Tweenable": true,
           "Description": "Relative transform of this attachment.",
           "Type": "t.CFrame",
           "Unmodified": "gargantuan::CFrame()",
@@ -485,7 +486,7 @@
       "Name": "BasePart",
       "Kind": "Class",
       "Source": "assets/classes/BasePart.luau",
-      "SourceSha256": "30e80961ae8e17a6f6948a50e89e52c9f147bfc50105da87760e890c9dab0db4",
+      "SourceSha256": "d53b4970deea28b7321a73f60c9ed0ce24a87ab115e8d682786758d83278d04b",
       "Description": "Abstract class for workspace objects that physically interact.",
       "Extends": "Instance",
       "Abstract": true,
@@ -524,6 +525,8 @@
         },
         {
           "Name": "CFrame",
+          "Tweenable": true,
+          "TweenGroup": "Transform",
           "Description": "The world transform of this instance",
           "Type": "t.CFrame",
           "Unmodified": "gargantuan::CFrame()",
@@ -581,6 +584,7 @@
         },
         {
           "Name": "Color",
+          "Tweenable": true,
           "Description": "The visual color of this instance",
           "Type": "t.Color3",
           "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -650,6 +654,8 @@
         },
         {
           "Name": "Position",
+          "Tweenable": true,
+          "TweenGroup": "Transform",
           "Description": "The world position of this instance",
           "Type": "t.Vector3",
           "Unmodified": "glm::vec3(0.0f, 0.0f, 0.0f)",
@@ -670,6 +676,8 @@
         },
         {
           "Name": "Rotation",
+          "Tweenable": true,
+          "TweenGroup": "Transform",
           "Description": "The world rotation of this instance",
           "Type": "t.Vector3",
           "Unmodified": "glm::vec3(0.0f, 0.0f, 0.0f)",
@@ -680,6 +688,7 @@
         },
         {
           "Name": "Size",
+          "Tweenable": true,
           "Description": "The world size of this instance",
           "Type": "t.Vector3",
           "Unmodified": "glm::vec3(1.0f, 1.0f, 1.0f)",
@@ -710,6 +719,7 @@
         },
         {
           "Name": "Transparency",
+          "Tweenable": true,
           "Description": "The visual transparency of this instance",
           "Type": "t.Float",
           "Unmodified": "0.0f",
@@ -1161,7 +1171,7 @@
       "Name": "Camera",
       "Kind": "Class",
       "Source": "assets/classes/Camera.luau",
-      "SourceSha256": "aa2856a2c5d8ce51be6dc7b9703f0a34a506632aa455523f16c4793cb9ed6c1b",
+      "SourceSha256": "72e3c4ab3cc717f0df0bb9b576e4daaedff4de392730c89bfc2be173a033b56f",
       "Description": "Class that defines the 3D view of a world.",
       "Extends": "Instance",
       "Abstract": false,
@@ -1180,6 +1190,7 @@
         },
         {
           "Name": "CFrame",
+          "Tweenable": true,
           "Description": "World transform of this instance",
           "Type": "t.CFrame",
           "Unmodified": "gargantuan::CFrame()",
@@ -1199,6 +1210,8 @@
         },
         {
           "Name": "DiagonalFieldOfView",
+          "Tweenable": true,
+          "TweenGroup": "FieldOfView",
           "Description": "Horizontal field of view in degrees",
           "Type": "t.Float",
           "Unmodified": "70.0f",
@@ -1209,6 +1222,8 @@
         },
         {
           "Name": "FieldOfView",
+          "Tweenable": true,
+          "TweenGroup": "FieldOfView",
           "Description": "Vertical field of view in degrees",
           "Type": "t.Float",
           "Unmodified": "70.0f",
@@ -1219,6 +1234,8 @@
         },
         {
           "Name": "HorizontalFieldOfView",
+          "Tweenable": true,
+          "TweenGroup": "FieldOfView",
           "Description": "Horizontal field of view in degrees",
           "Type": "t.Float",
           "Unmodified": "70.0f",
@@ -1891,7 +1908,7 @@
       "Name": "GuiBase2d",
       "Kind": "Class",
       "Source": "assets/classes/GuiBase2d.luau",
-      "SourceSha256": "b71cd8ef988446635f7ddff087fe09e67ada4d093124d8c9749ca00507be0c2b",
+      "SourceSha256": "8468c26365f2c0427f587215299492705f2f9917955fddd06986f06167649a8b",
       "Description": "Intermediate abstract class for instances that compose 2D graphical user interface",
       "Extends": "GuiBase",
       "Abstract": true,
@@ -1947,6 +1964,7 @@
         },
         {
           "Name": "Opacity",
+          "Tweenable": true,
           "Description": "Local opacity multiplied through descendants",
           "Type": "t.Float",
           "Unmodified": "1.0f",
@@ -2081,7 +2099,7 @@
       "Name": "GuiObject",
       "Kind": "Class",
       "Source": "assets/classes/GuiObject.luau",
-      "SourceSha256": "4a8fa90fce88d95b0f147a1e1a8e950275f87b7b05ff0267c87fbbc16492990f",
+      "SourceSha256": "0968698894b1d32c127b74f5b492eb17e888593d1cbc77df2a8da27b05ab8455",
       "Description": "Abstract class for instances that compose 2D graphical user interface",
       "Extends": "GuiBase2d",
       "Abstract": true,
@@ -2099,6 +2117,7 @@
         },
         {
           "Name": "AnchorPoint",
+          "Tweenable": true,
           "Description": "Origin point of this instance relative to it's absolute size",
           "Type": "t.Vector2",
           "Unmodified": "gargantuan::Vector2(0.0f, 0.0f)",
@@ -2115,6 +2134,7 @@
         },
         {
           "Name": "BackgroundColor3",
+          "Tweenable": true,
           "Description": "Background color of this instance",
           "Type": "t.Color3",
           "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -2123,6 +2143,7 @@
         },
         {
           "Name": "BackgroundTransparency",
+          "Tweenable": true,
           "Description": "Background transparency of this instance",
           "Type": "t.Float",
           "Unmodified": "0.0f",
@@ -2170,6 +2191,7 @@
         },
         {
           "Name": "Position",
+          "Tweenable": true,
           "Description": "Relative position of this instance",
           "Type": "t.UDim2",
           "Unmodified": "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
@@ -2178,6 +2200,7 @@
         },
         {
           "Name": "Rotation",
+          "Tweenable": true,
           "Description": "Relative rotation of this instance",
           "Type": "t.Float",
           "Unmodified": "0.0f",
@@ -2194,6 +2217,7 @@
         },
         {
           "Name": "Size",
+          "Tweenable": true,
           "Description": "Relative size of this instance",
           "Type": "t.UDim2",
           "Unmodified": "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
@@ -2210,6 +2234,7 @@
         },
         {
           "Name": "ZIndex",
+          "Tweenable": true,
           "Description": "The order in which this instance renders relative to others",
           "Type": "t.Integer",
           "Unmodified": "0",
@@ -2259,7 +2284,7 @@
       "Name": "ImageLabel",
       "Kind": "Class",
       "Source": "assets/classes/ImageLabel.luau",
-      "SourceSha256": "c63a56a3976912d80568117926d8f6ae49efae008d074a7605d3e74bcca7bb09",
+      "SourceSha256": "df32fe3499f01fdbb120d7314bc0364f3a751308d075bd46c012660824acc4dc",
       "Description": "A retained GUI object that presents a logical image resource",
       "Extends": "GuiObject",
       "Abstract": false,
@@ -2281,6 +2306,7 @@
         },
         {
           "Name": "ImageColor3",
+          "Tweenable": true,
           "Description": "Image tint color",
           "Type": "t.Color3",
           "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -2289,6 +2315,7 @@
         },
         {
           "Name": "ImageTransparency",
+          "Tweenable": true,
           "Description": "Image transparency from zero opaque to one transparent",
           "Type": "t.Float",
           "Unmodified": "0.0f",
@@ -3750,7 +3777,7 @@
       "Name": "LocalLight",
       "Kind": "Class",
       "Source": "assets/classes/LocalLight.luau",
-      "SourceSha256": "f0820a3352d5519b4b00ca5f3ace056eef5e71ece98b5daa955dd387f029b4f6",
+      "SourceSha256": "d884fd992c4d3bf624cae45e220c9567bdda2d94d90180321b082cb4434d7d59",
       "Description": "Abstract emitter with a rigid pose relative to its nearest BasePart or WorldRoot.",
       "Extends": "Instance",
       "Abstract": true,
@@ -3761,6 +3788,7 @@
       "Properties": [
         {
           "Name": "LightCFrame",
+          "Tweenable": true,
           "Description": "Rigid emitter pose relative to the nearest BasePart, or in WorldRoot coordinates without a BasePart.",
           "Type": "t.CFrame",
           "Unmodified": "gargantuan::CFrame()",
@@ -3772,6 +3800,7 @@
         },
         {
           "Name": "LightColor",
+          "Tweenable": true,
           "Description": "Linear RGB color of the emitted light.",
           "Type": "t.Color3",
           "Unmodified": "Color3(1.0f, 1.0f, 1.0f)",
@@ -3792,6 +3821,7 @@
         },
         {
           "Name": "LightIntensity",
+          "Tweenable": true,
           "Description": "Candela-like scale for inverse-square falloff, from 0 to 4096.",
           "Type": "t.Float",
           "Unmodified": "16.0f",
@@ -3803,6 +3833,7 @@
         },
         {
           "Name": "LightRange",
+          "Tweenable": true,
           "Description": "World-unit radius at which attenuation reaches zero, from 0.01 to 1024.",
           "Type": "t.Float",
           "Unmodified": "16.0f",
@@ -4885,7 +4916,7 @@
       "Name": "ScrollingFrame",
       "Kind": "Class",
       "Source": "assets/classes/ScrollingFrame.luau",
-      "SourceSha256": "ce3f66ebf0d22456da2291d4b17008ad5b722ff84859e0b35eaa2dc207ffeae0",
+      "SourceSha256": "f799108dac203f9ad2609520c4f3a6f057894041710fa246b919eb03bf908776",
       "Description": "A retained clipped viewport whose children are translated by a semantic canvas position",
       "Extends": "Frame",
       "Abstract": false,
@@ -4904,6 +4935,7 @@
         },
         {
           "Name": "CanvasPosition",
+          "Tweenable": true,
           "Description": "Current logical scroll offset; persisted as intentional game state",
           "Type": "t.Vector2",
           "Unmodified": "gargantuan::Vector2(0.0f, 0.0f)",
@@ -4912,6 +4944,7 @@
         },
         {
           "Name": "CanvasSize",
+          "Tweenable": true,
           "Description": "Authored canvas extent resolved relative to the viewport size",
           "Type": "t.UDim2",
           "Unmodified": "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
@@ -4927,6 +4960,7 @@
         },
         {
           "Name": "ScrollBarThickness",
+          "Tweenable": true,
           "Description": "Logical thickness of the renderer-neutral scrollbar indicator",
           "Type": "t.Float",
           "Unmodified": "6.0f",
@@ -5740,7 +5774,7 @@
       "Name": "TextBox",
       "Kind": "Class",
       "Source": "assets/classes/TextBox.luau",
-      "SourceSha256": "2171ac8bc1fda6f1bf9b0797dd3dae2d419390de710fb6c8104b4a16220f3360",
+      "SourceSha256": "d7cb26cf72c61167a5c16a59e5cecfedbf0c4a9a6554c3e7a37a36f2a2b1c88c",
       "Description": "A bounded UTF-8 editable text control with code-point-safe caret and selection state",
       "Extends": "TextLabel",
       "Abstract": false,
@@ -5782,6 +5816,7 @@
         },
         {
           "Name": "PlaceholderColor3",
+          "Tweenable": true,
           "Description": "Color used for placeholder text",
           "Type": "t.Color3",
           "Unmodified": "gargantuan::Color3(0.55f, 0.55f, 0.55f)",
@@ -5856,7 +5891,7 @@
       "Name": "TextLabel",
       "Kind": "Class",
       "Source": "assets/classes/TextLabel.luau",
-      "SourceSha256": "5c931f565d1771aa4f5e35137f3229f1766ff08c7616aea380989590c0a6ea9c",
+      "SourceSha256": "887089464e6b42311ab266968c5bc2456affe5c2437ce29af57316687a2680e2",
       "Description": "A retained GUI object that presents shaped UTF-8 text",
       "Extends": "GuiObject",
       "Abstract": false,
@@ -5885,6 +5920,7 @@
         },
         {
           "Name": "TextColor3",
+          "Tweenable": true,
           "Description": "Text color",
           "Type": "t.Color3",
           "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -5893,6 +5929,7 @@
         },
         {
           "Name": "TextSize",
+          "Tweenable": true,
           "Description": "Logical text size before DPI scaling",
           "Type": "t.Float",
           "Unmodified": "16.0f",
@@ -5902,6 +5939,7 @@
         },
         {
           "Name": "TextTransparency",
+          "Tweenable": true,
           "Description": "Text transparency from zero opaque to one transparent",
           "Type": "t.Float",
           "Unmodified": "0.0f",
@@ -5941,7 +5979,7 @@
       "Name": "TweenService",
       "Kind": "Service",
       "Source": "assets/services/TweenService.luau",
-      "SourceSha256": "e782ce4cddbbd0135d5401b38eff9f43b554d799391edea335fea5aab23f039e",
+      "SourceSha256": "f7f38e69ab96b86daa802a8f002cf4b2149541a17d374c348cd4fb73b3d24f7e",
       "Description": "Creates runtime tweens of writable properties on live Instances.",
       "Extends": "Instance",
       "Abstract": false,
@@ -5957,6 +5995,13 @@
           "AsLuau": true,
           "RequiredCapability": "MutateDataModel",
           "LuauSignature": "(self: TweenService, target: Instance, info: TweenInfo, goals: { [string]: any }) -> Tween"
+        },
+        {
+          "Name": "GetValue",
+          "Description": "Evaluates an easing curve with alpha clamped to [0, 1]; curve overshoot is preserved.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: TweenService, alpha: number, style: Enum.EasingStyle, direction: Enum.EasingDirection) -> number"
         }
       ],
       "Signals": []
@@ -5965,7 +6010,7 @@
       "Name": "UIListLayout",
       "Kind": "Class",
       "Source": "assets/classes/UIListLayout.luau",
-      "SourceSha256": "cb93775996e7d3e2980b9cc507414f55d1d97da76af01e06d55751d967b7f1a4",
+      "SourceSha256": "08309763e8ccec69121df6d8de0ce750649ea1f59f0de9e417dc0fa9981c313c",
       "Description": "A deterministic one-axis layout for direct GuiObject siblings",
       "Extends": "GuiBase",
       "Abstract": false,
@@ -5984,6 +6029,7 @@
         },
         {
           "Name": "Padding",
+          "Tweenable": true,
           "Description": "Spacing between adjacent siblings along the main axis",
           "Type": "t.UDim",
           "Unmodified": "gargantuan::UDim(0.0f, 0)",
@@ -7318,6 +7364,7 @@
       "Path": "include/gargantuan/classes/Script.hpp",
       "Types": [
         "GameplayResumeBudget",
+        "OwnedTweenSignal",
         "Script",
         "ScriptSecurityContext",
         "ScriptStatus"
@@ -7913,6 +7960,10 @@
     },
     {
       "Path": "include/gargantuan/math/EasingCurves.hpp",
+      "Types": []
+    },
+    {
+      "Path": "include/gargantuan/math/Interpolation.hpp",
       "Types": []
     },
     {
@@ -9702,6 +9753,7 @@
         "Completion",
         "DataModel",
         "ScriptEngine",
+        "TargetRecord",
         "TweenRuntime",
         "TweenService"
       ]

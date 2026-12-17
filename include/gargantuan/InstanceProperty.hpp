@@ -143,6 +143,9 @@ namespace gargantuan {
 		MaterializationDependency MaterializationDependencyPolicy = MaterializationDependency::Soft;
 		Authority WriteAuthority = Authority::Main;
 		bool Editable = true;
+		// Explicit opt-in for continuous animation. Aliases share one claim key.
+		bool Tweenable = false;
+		std::string TweenGroup{};
 		ScriptDomainSet ReadDomains = ScriptDomainSet::All();
 		ScriptDomainSet WriteDomains = ScriptDomainSet::All();
 		ScriptCapability RequiredReadCapability = ScriptCapability::ReadDataModel;
@@ -170,6 +173,12 @@ namespace gargantuan {
 		std::function<std::any(lua_State *L, int idx)> FromStack;
 
 		explicit InstanceProperty(std::string name) : Name(std::move(name)) {};
+
+		InstanceProperty &SetTweenable(std::string Group = {}) {
+			Tweenable = true;
+			TweenGroup = std::move(Group);
+			return *this;
+		}
 
 		InstanceProperty &SetReflectedTypedef(std::string type) {
 			ReflectedTypedef = type;

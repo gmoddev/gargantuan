@@ -116,6 +116,12 @@ them in scope rather than silently selecting one source.
 
 ## Current architecture routing
 
+- [Native reactive state](../../devdocs/CurrentArchitecture/ReactiveRuntime.md)
+  defines VM-local graph ownership, tracking, native property sources/bindings,
+  declarative Instances, deferred effects and scope retirement.
+  [Creator API](../src/content/docs/developing/reactive-state.mdx) and
+  [subsystem assumptions](reactive/Assumptions.md) retain the RX1/RX2/RX3/RX4 boundaries.
+
 - [Rendering Foundation 12 composed renderer and static quality recipes](../../devdocs/CurrentArchitecture/RenderingFoundation12.md)
   records isolated consolidation, settings authority, opt-in dispositions and
   exact gameplay/resource/viewport qualification boundaries.

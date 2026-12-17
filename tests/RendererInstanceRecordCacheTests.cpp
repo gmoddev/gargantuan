@@ -7,7 +7,9 @@
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
 
 #include <cmath>
+#include <chrono>
 #include <iostream>
+#include <string_view>
 
 namespace {
 	int Failures = 0;
@@ -36,8 +38,51 @@ namespace {
 	}
 }
 
-int main() {
+int main(int Argc, char **Argv) {
 	using namespace gargantuan;
+	if (Argc == 2 && std::string_view(Argv[1]) == "--sweep") {
+		std::cout << "Policy,Records,DirtyPercent,DirtyRecords,Distribution,Full,Ranges,Bytes,PlanMeanNs,PackMeanNs,Checksum\n";
+		for (const std::uint32_t Count : {1000u,10000u,50000u,131072u}) for (const auto Percent : {0u,1u,10u,100u})
+		for (const bool Fragmented : {false,true}) for (unsigned Policy=0;Policy<3;++Policy) {
+			SDLInstanceRecordCache Values(1.f, Policy==1);
+			RenderPublication Initial{.Id=1,.FullResync=true,.Frame=Frame()};
+			for (std::uint32_t Slot=1;Slot<=Count;++Slot) Initial.Creates.push_back(Create(Slot));
+			if (!Values.Apply(Initial)) return 1;
+			Values.MarkUploaded();
+			RenderPublication Delta{.Id=2,.BaseId=1,.Frame=Frame()};
+			const auto Dirty=Count*Percent/100;
+			for (std::uint32_t Index=0;Index<Dirty;++Index)
+				Delta.Updates.push_back(Update(1+static_cast<std::uint32_t>(Fragmented?std::uint64_t(Index)*Count/Dirty:Index),1.f));
+			if (!Values.Apply(Delta)) return 1;
+			std::uint32_t ActualDirty=0;
+			for (std::uint32_t Slot=0;Slot<Count;++Slot) ActualDirty+=Values.Get(Slot)->ModelMatrix[3].x==1.f;
+			if (ActualDirty!=Dirty) {
+				std::cerr<<"[Renderer:Sweep] Workload dirty-record count differs from requested count\n";
+				return 1;
+			}
+			if (Policy==2 && Dirty) Values.MarkFullUpload();
+			const auto Plan=Values.PlanUpload();
+			std::vector<std::byte> Staging(std::size_t(Count)*sizeof(SDLInstanceRecord));
+			std::uint64_t PlanNs=0,PackNs=0,Checksum=0;
+			constexpr unsigned Repeats=20;
+			for (unsigned Repeat=0;Repeat<Repeats;++Repeat) {
+				const auto Begin=std::chrono::steady_clock::now();
+				const auto Current=Values.PlanUpload();
+				const auto Packed=std::chrono::steady_clock::now();
+				for (const auto &Range:Current.Ranges) for (std::uint32_t Slot=Range.First;Slot<Range.First+Range.Count;++Slot)
+					std::memcpy(Staging.data()+std::size_t(Slot)*sizeof(SDLInstanceRecord),Values.Get(Slot),sizeof(SDLInstanceRecord));
+				const auto End=std::chrono::steady_clock::now();
+				PlanNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(Packed-Begin).count();
+				PackNs+=std::chrono::duration_cast<std::chrono::nanoseconds>(End-Packed).count();
+				Checksum+=Current.Bytes+Current.Ranges.size();
+				if (!Current.Ranges.empty()) Checksum+=std::to_integer<unsigned>(Staging[Current.Ranges.front().First*sizeof(SDLInstanceRecord)]);
+			}
+			std::cout<<(Policy==0?"Current":Policy==1?"Bounded":"Full")<<','<<Count<<','<<Percent<<','<<ActualDirty<<','
+				<<(Fragmented?"Fragmented":"Contiguous")<<','<<Plan.Full<<','<<Plan.Ranges.size()<<','<<Plan.Bytes<<','
+				<<PlanNs/Repeats<<','<<PackNs/Repeats<<','<<Checksum<<'\n';
+		}
+		return 0;
+	}
 	SDLInstanceRecordCache Cache(2.0f);
 	RenderPublication Full{.Id = 1, .FullResync = true, .Frame = Frame()};
 	for (std::uint32_t Slot = 1; Slot <= 100; ++Slot) Full.Creates.push_back(Create(Slot));
@@ -190,6 +235,75 @@ int main() {
 			<<" PublicationLimit="<<RenderDirtyLimits{}.MaximumPublicationBytes
 			<<" DrawValuesAtLimit="<<131072*sizeof(RenderObjectCreate)
 			<<" OneRangeBindingsAtLimit="<<131072*(sizeof(RenderObjectCreate)+sizeof(RenderPrimitiveMaterialState))<<'\n';
+	}
+	if (Failures) return 1;
+	{
+		SDLInstanceRecordCache Control(1.f), Bounded(1.f, true), Independent(1.f, true);
+		RenderPublication Initial{.Id=300,.FullResync=true,.Frame=Frame()};
+		for (std::uint32_t Slot=1;Slot<=50'000;++Slot) Initial.Creates.push_back(Create(Slot));
+		Check(Control.Apply(Initial) && Bounded.Apply(Initial) && Independent.Apply(Initial), "independent consumers seed complete records");
+		Control.MarkUploaded(); Bounded.MarkUploaded(); Independent.MarkUploaded();
+		RenderPublication Fragmented{.Id=301,.BaseId=300,.Frame=Frame()};
+		for (std::uint32_t Slot=1;Slot<=50'000;Slot+=100) Fragmented.Updates.push_back(Update(Slot,4.f));
+		Check(Control.Apply(Fragmented) && Bounded.Apply(Fragmented), "fragmented delta admitted by both planners");
+		const auto Plan=Bounded.PlanUpload();
+		Check(Control.PlanUpload().Full && Control.PlanUpload().Bytes==11'200'000 && !Plan.Full &&
+			Plan.Ranges.size()==500 && Plan.Bytes==112'000, "bounded direct plan avoids fragmented one-percent full fallback");
+		for (const auto &Range:Plan.Ranges) for (std::uint32_t Slot=Range.First;Slot<Range.First+Range.Count;++Slot)
+			Check(Control.Get(Slot) && Bounded.Get(Slot) && std::memcmp(Control.Get(Slot),Bounded.Get(Slot),sizeof(SDLInstanceRecord))==0,
+				"direct planning changed packed bytes");
+		Check(Independent.PlanUpload().Bytes==0, "one consumer cannot acknowledge or dirty another consumer");
+		Check(Independent.Apply(Fragmented), "second consumer applies the same pending delta");
+		Bounded.MarkUploaded();
+		Check(Independent.PlanUpload().Bytes==112'000, "first acknowledgement cannot clear a second consumer's work");
+		Independent.MarkUploaded();
+		Check(Bounded.Apply(Fragmented) && Bounded.PlanUpload().Bytes==0, "bounded static/equal delta preserves zero uploads");
+		Bounded.MarkFullUpload();
+		Check(Bounded.PlanUpload().Full && Bounded.PlanUpload().Bytes==11'200'000, "bounded abort/recreation still requests complete recovery");
+		Bounded.MarkUploaded();
+		Fragmented.Updates.clear();
+		for (std::uint32_t Slot=1;Slot<=50'000;Slot+=10) Fragmented.Updates.push_back(Update(Slot,8.f));
+		Check(Bounded.Apply(Fragmented) && Bounded.PlanUpload().Full, "saturated direct command bound retains complete fallback");
+		Bounded.MarkUploaded();
+		RenderPublication Reuse{.Id=302,.BaseId=301,.Frame=Frame()};
+		Reuse.Removes.push_back({{101,1}}); Reuse.Creates.push_back(Create(101,2));
+		Check(Bounded.Apply(Reuse) && !Bounded.Find({101,1}) && Bounded.Find({101,2}) &&
+			!Bounded.PlanUpload().Full && Bounded.PlanUpload().Bytes==sizeof(SDLInstanceRecord),
+			"bounded dirty slots preserve sparse generation-safe reuse");
+		Check(Bounded.Apply(Initial) && Bounded.PlanUpload().Full, "bounded full resync is complete after reuse");
+	}
+	for (const auto Dirty : {2048u,2049u,2500u,2501u}) {
+		SDLInstanceRecordCache Boundary(1.f,true);
+		const auto Count=Dirty<2500?131072u:10000u;
+		RenderPublication Initial{.Id=400,.FullResync=true,.Frame=Frame()};
+		for (std::uint32_t Slot=1;Slot<=Count;++Slot) Initial.Creates.push_back(Create(Slot));
+		Check(Boundary.Apply(Initial), "boundary initialization failed"); Boundary.MarkUploaded();
+		RenderPublication Delta{.Id=401,.BaseId=400,.Frame=Frame()};
+		for (std::uint32_t Index=0;Index<Dirty;++Index) Delta.Updates.push_back(Update(1+(Dirty<2500?Index*63:Index),2.f));
+		Check(Boundary.Apply(Delta), "boundary updates failed");
+		const auto Plan=Boundary.PlanUpload();
+		Check(Plan.Full==(Dirty==2049 || Dirty==2501), "range/quarter-density boundary selected the wrong fallback");
+	}
+	{
+		SDLInstanceRecordCache Economic(1.f,true);
+		RenderPublication Initial{.Id=500,.FullResync=true,.Frame=Frame()};
+		for (std::uint32_t Slot=1;Slot<=10000;++Slot) Initial.Creates.push_back(Create(Slot));
+		Check(Economic.Apply(Initial), "economic crossover initialization failed"); Economic.MarkUploaded();
+		RenderPublication Delta{.Id=501,.BaseId=500,.Frame=Frame()};
+		for (std::uint32_t Slot=1;Slot<=10000;Slot+=10) Delta.Updates.push_back(Update(Slot,2.f));
+		Check(Economic.Apply(Delta) && Economic.PlanUpload().Full && Economic.PlanUpload().Bytes==2'240'000,
+			"1000 fragmented copies with low aggregate savings must retain the measured full-copy control");
+	}
+	for (const auto Count : {9731u,9732u}) {
+		SDLInstanceRecordCache EconomicBoundary(1.f,true);
+		RenderPublication Initial{.Id=600,.FullResync=true,.Frame=Frame()};
+		for (std::uint32_t Slot=1;Slot<=Count;++Slot) Initial.Creates.push_back(Create(Slot));
+		Check(EconomicBoundary.Apply(Initial), "economic boundary initialization failed"); EconomicBoundary.MarkUploaded();
+		RenderPublication Delta{.Id=601,.BaseId=600,.Frame=Frame()};
+		for (std::uint32_t Index=0;Index<260;++Index) Delta.Updates.push_back(Update(1+Index*2,2.f));
+		Check(EconomicBoundary.Apply(Delta), "economic boundary update failed");
+		Check(EconomicBoundary.PlanUpload().Full==(Count==9731),
+			"fragmented savings must admit equality and reject one record below the bounded threshold");
 	}
 	if (Failures) return 1;
 	std::cout << "[Renderer:InstanceRecordTest] PASS\n";

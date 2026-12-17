@@ -70,11 +70,12 @@ and retained content. Studio GUI Preview shows the authored layout and camera.
 with one through 16 reflected property names and matching typed end values.
 Use a small literal for the goals. Oversized preallocated tables above 256
 backing slots are rejected before scanning.
-Supported properties are numbers, integers, `Vector2`, `Vector3`, `Color3`,
-`UDim`, `UDim2`, and `CFrame`. Integer values and pixel offsets round to the
-nearest integer. CFrame blends position and quaternion rotation. The property
-must be readable and writable under the caller's ordinary permissions and
-accept each interpolated value.
+Properties explicitly marked `Tweenable` in native metadata support numbers,
+rounded integers, `Vector2`, `Vector3`, `Color3`, `UDim`, `UDim2`, and rigid
+`CFrame`. Pixel offsets round to the nearest integer. CFrame blends position
+and shortest-arc quaternion rotation. Ordinary permissions and property
+validation apply to every sample. Writable collision groups, layout ordering,
+enums, booleans and other unmarked state cannot be tweened.
 
 ```luau
 local TweenService = game:GetService("TweenService")
@@ -83,10 +84,11 @@ local Fade = TweenService:Create(Panel, TweenInfo.new(0.25), {
 	BackgroundTransparency = 0.2,
 })
 
-Fade.Completed:Connect(function(State)
+Fade.Completed:Once(function(State)
 	if State == Enum.PlaybackState.Completed then
 		Panel.Interactable = true
 	end
+	Fade:Destroy()
 end)
 Fade:Play()
 
@@ -100,7 +102,8 @@ Open:Play()
 `TweenInfo.new(Time, EasingStyle, EasingDirection, RepeatCount, Reverses, DelayTime)`
 defaults to `1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, false, 0`.
 Time and delay are finite seconds in `[0, 86400]`. An integer repeat count
-in `[0, 1000]` adds that many cycles. Delay runs once at the start.
+in `[0, 1000]` adds that many cycles; `-1` repeats indefinitely with a positive
+duration. Delay runs once at the start.
 Reverse adds a return leg to each cycle. Zero duration reaches the terminal
 value on the first tween step after the delay.
 
@@ -111,6 +114,15 @@ committed values in place. A new playback takes over overlapping properties
 and cancels the whole previous playback. The read-only `PlaybackState` is
 `Begin`, `Delayed`, `Playing`, `Paused`, `Completed`, or `Cancelled`. The
 read-only `TweenInfo` describes the configured playback.
+`Instance` resolves the weak target, or returns nil after target/runtime
+retirement. `Destroy()` cancels silently, disconnects completion handlers and
+permanently retires the handle. Use it when an owned component closes or a
+callback captures a reusable Tween. Ordinary completed/cancelled handles can
+be played again and recapture initial values.
+
+Transform aliases share a claim: a Part's `Position`, `Rotation` and `CFrame`
+replace one another. A goal table containing two such aliases is rejected.
+External writes remain valid; the next tween sample reasserts its trajectory.
 
 The step dispatches `Completed(State)` for natural finish, explicit
 cancellation, replacement, target retirement, or a rejected live write.
@@ -120,9 +132,34 @@ its active work without callbacks. Invalid inputs and full playback capacity
 raise a catchable script error. Each VM reserves at most 1,024 slots for
 active and pending completion work.
 
+`GetValue(Alpha, Style, Direction)` evaluates the same independent easing
+curves. Finite Alpha is clamped to `[0, 1]`, exact endpoints are preserved, and
+Back/Elastic output may overshoot. An overshooting property sample still has
+to pass that property's validator; rejection cancels the tween.
+
+See the [property register](../../../../../devdocs/CurrentArchitecture/TweenRuntime.md)
+and the [small runnable examples](../../../../examples/README.md).
+
 Client tweens use normal local presentation writes, including permitted owner
 `PlayerGui` properties. Server tweens use the usual property replication and
 physics behavior. Use anchored Parts for intentional transform animation.
+
+For intentional camera motion in a Client Script, give the camera one owner:
+
+```luau
+local Camera = workspace.CurrentCamera
+Camera.CameraType = Enum.CameraType.Scriptable
+local Pan = TweenService:Create(Camera, TweenInfo.new(1, Enum.EasingStyle.Sine), {
+	CFrame = CFrame.new(8, 6, 12) * CFrame.Angles(-0.2, 0.4, 0),
+	FieldOfView = 55,
+})
+Pan.Completed:Once(function() Pan:Destroy() end)
+Pan:Play()
+```
+
+Default or game-owned camera controllers can otherwise overwrite the same
+camera on their own frame phase. Restore the desired CameraType/controller
+through your ordinary gameplay policy when the shot ends.
 See the [runtime details](../../../../../devdocs/CurrentArchitecture/TweenRuntime.md).
 
 ## Assets, animation, and sound

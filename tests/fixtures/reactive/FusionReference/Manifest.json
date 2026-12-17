@@ -1,0 +1,102 @@
+{
+  "Commit": "2790f7b6272bdf7cd0bbfee259a2f9d79ea20810",
+  "Repository": "https://github.com/dphfox/Fusion",
+  "Files": {
+    "External.luau": {
+      "UpstreamSHA256": "b45281853b9b3a4a2d2e3b6d81203a9965a0b2d3f11daf522f21ea73aff26950",
+      "AdaptedSHA256": "48dc38f2185297416c3d737d0c421d13cc78b263dafe32eb839ef7ba648f091f"
+    },
+    "Types.luau": {
+      "UpstreamSHA256": "688f139a7f00c8aeaa2ff511475cba104014f7bf3ae9a3e6134ad723e45dc386",
+      "AdaptedSHA256": "688f139a7f00c8aeaa2ff511475cba104014f7bf3ae9a3e6134ad723e45dc386"
+    },
+    "Logging/formatError.luau": {
+      "UpstreamSHA256": "65b4e6bc916e2e17852b5e6c0b8c7fe20ddf4f5e33bc2ab7802fe32b1ec7bfbf",
+      "AdaptedSHA256": "fe9c667ecb04d2d9fd304e812be1cc657cc4b3628252cfe9d2a6835e6a4525cb"
+    },
+    "Logging/messages.luau": {
+      "UpstreamSHA256": "2cd11fe9dac60686411df6e1d470a2d8917e33276b6f8d9a3e12b8a99ccd3f41",
+      "AdaptedSHA256": "301925ab1ae26a2cc96b48537ef53451edff9d786661582cd53304a35ce00cfd"
+    },
+    "Memory/doCleanup.luau": {
+      "UpstreamSHA256": "745eec1df74e7d3b8db012ef7a5d8b85bdfaaa5b1772769bfdf22d48d2d75443",
+      "AdaptedSHA256": "decac3b22dd85e84495b86d2c866daf87895bc3f78080d7ede546b5146662a1c"
+    },
+    "ExternalDebug.luau": {
+      "UpstreamSHA256": "70287ad5c527ea27ff3c454cb7f04cc7a0d1335625cc4d21bd210853c01321d3",
+      "AdaptedSHA256": "4dc0dc275f8117b4d7c579690bae3c7d2ed05595f5010443d857b966cfc9b047"
+    },
+    "Memory/scoped.luau": {
+      "UpstreamSHA256": "b6797d39b3514a8355e0e46e7eba724fb881b44dfe289f2ab95d3f1fce97b478",
+      "AdaptedSHA256": "8cf17f325fb923f6363a89ad05a3658efec7c1e450a884118d335cd6929e7c25"
+    },
+    "Utility/merge.luau": {
+      "UpstreamSHA256": "df7750ad1f45c8fa80aae0af1aa8b26969f0a13a475f8a0327d1b806cbc32ae7",
+      "AdaptedSHA256": "8a824a3c88218439bf418e3c24e411a720b8de1e1ab1fecc6a3530f63ad548c2"
+    },
+    "Graph/Observer.luau": {
+      "UpstreamSHA256": "d7f0ebd3c11e643e93490ec61bfaee0c42eaf29cfbb02bcc1a19d42971ce7a6e",
+      "AdaptedSHA256": "a8ae16ab8c1e51c14ec53da6b48b30a6d0d810644247dcc1ba3e3f3a49f866d0"
+    },
+    "Utility/nicknames.luau": {
+      "UpstreamSHA256": "f4848201495bf57dde8b142c7e31a00ea471b6ae5f920808a16f137c8d239649",
+      "AdaptedSHA256": "bf26b88d3fef0016485bc5ec0089f341bd6625070f7bd6a0c872c279d3ea0c8e"
+    },
+    "Graph/evaluate.luau": {
+      "UpstreamSHA256": "0ee0f1613b83ae824289be215c067cf31f7f463790f851cea200d0f6f4811cf5",
+      "AdaptedSHA256": "ec2edc37b27b3a139224d713d74ff77df5b563d6926aa4333ff90d16b4164d40"
+    },
+    "Graph/depend.luau": {
+      "UpstreamSHA256": "bb33f0ea0026995a57064760a6694b0f3cdd0ae47b32935167bbd4ac8e0629b5",
+      "AdaptedSHA256": "3ddc5d4348936b03bd9c02bebb63ea0124c1e9c7420571dc1216f144f4bb287e"
+    },
+    "Utility/nameOf.luau": {
+      "UpstreamSHA256": "3095a8c67e3befd5624d0b62a4f1e34a4a12af7a8e327e56e5d97aa29d143cc1",
+      "AdaptedSHA256": "97f1b29b1875671ffcb59c4c602b6684d8e1129a135feaf8f31bd1e4cca95580"
+    },
+    "Graph/castToGraph.luau": {
+      "UpstreamSHA256": "b9d2934d69126dd40090f9b57c098592a61720813bb92c1b03f8a1ffe70a9b36",
+      "AdaptedSHA256": "f17be0b148d5f6eb4df4c1fe5d25a114db203ecfb35a987eebf0fb1db3f52b31"
+    },
+    "Memory/checkLifetime.luau": {
+      "UpstreamSHA256": "13d259886e1d723803a7ed4ca722fe6c724488bcbc81c6831e6f332f7bf0f3a9",
+      "AdaptedSHA256": "07e903f0334e8623a081a5771a86a8eade24dd16b4cebe7356e46af30bd77ecd"
+    },
+    "State/peek.luau": {
+      "UpstreamSHA256": "864a1b7273d2a5246211a657fa28d40ca2ffcb58aa6b9c5a06fc0109e5e4856e",
+      "AdaptedSHA256": "29ccb4374e5ee488bc4a4688024397d065130cd2c01b9488b321dbbb089409b4"
+    },
+    "State/castToState.luau": {
+      "UpstreamSHA256": "e9cd85741ff5f3bb001a791c9f40ad68fd5a0ed9804b08ad5a840e5dd1a07817",
+      "AdaptedSHA256": "ab60d8d5e595510586235cc05e3a133691522023750ee6d190bce96e2ef73ad4"
+    },
+    "State/Computed.luau": {
+      "UpstreamSHA256": "f91e37e632d81e5f0ae2ea49b3efd6bd597c0cbad87e9e36a35be5009989377d",
+      "AdaptedSHA256": "834a11769d698636fced596b26980ea4e815de49444a6f10012b7778d98faef5"
+    },
+    "Memory/deriveScope.luau": {
+      "UpstreamSHA256": "df38c66b923d70fc623712165295f14aef7557085f0fbce5728fbc276f3385a7",
+      "AdaptedSHA256": "75c3f81db7542985e2f02ae90c8df36c0766ff9be74f3874c8c6b521f9df6962"
+    },
+    "Memory/deriveScopeImpl.luau": {
+      "UpstreamSHA256": "2dace2c7479561cae1f473e4c761ada9ea3cd42f09c960323c97e06f43e83bce",
+      "AdaptedSHA256": "6c6489b03654c61598290ec842133e1a3cde277dc3aa2b94a2467a586d3256a8"
+    },
+    "Utility/isSimilar.luau": {
+      "UpstreamSHA256": "432bdcf1a9a4fa69e2fe65ffb3aba638eb3943e7a544f24e108419b2810e1bcc",
+      "AdaptedSHA256": "432bdcf1a9a4fa69e2fe65ffb3aba638eb3943e7a544f24e108419b2810e1bcc"
+    },
+    "Logging/parseError.luau": {
+      "UpstreamSHA256": "be2ff62c7680bde011985e1289792697c3c8004f70eca5893f7963ed7c289ffe",
+      "AdaptedSHA256": "ae2c34a9f0aa2cebc881e2b264f179dd1d968fb1e4014d353cc9b1e299adaea4"
+    },
+    "State/Value.luau": {
+      "UpstreamSHA256": "c1ca50b2a996e03a192770be484bf01fc7ee3d0b20d43cdc92bb5131f62d95cc",
+      "AdaptedSHA256": "3c42f6ac56deaa65b2224f1ac8e8956e4d8bcd8ae6a8bd12c3d64a6847514e9f"
+    },
+    "Graph/change.luau": {
+      "UpstreamSHA256": "07309ed4b0132c35da9ae8b69823eee1949a592047d0a2c755328502ca364569",
+      "AdaptedSHA256": "9601a533b5726dadbdef71193ab034fb557e8fd37f5f74aa82efd24c4b0c91f5"
+    }
+  }
+}

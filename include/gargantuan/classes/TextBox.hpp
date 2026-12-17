@@ -15,11 +15,6 @@ namespace gargantuan {
 	  public:
 		TextBox();
 
-		void CommitRuntimeEditing(int Caret, int Selection, int Length, std::string Composition) {
-			CaretPosition = Caret;
-			SelectionStart = Selection;
-			SelectionLength = Length;
-			CompositionText = std::move(Composition);
-		}
+		void CommitRuntimeEditing(int Caret, int Selection, int Length, std::string Composition);
 	};
 }

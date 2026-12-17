@@ -60,3 +60,11 @@ Schema-defined extension properties use `GetExtensionProperty(Extension, Propert
 ## Script lifetime
 
 `Script.Enabled` and `Script.RunContext` are declared properties. Source is authored through Studio; regular runtime code has no generic Source read/write permission. `ModuleScript` can be loaded with `require` through the instance-backed resolver. A runtime clone can preserve source as semantic data while resetting execution state; it does not copy an active coroutine. A newly queued Script starts no earlier than the next `ScriptEngine::Step` snapshot. A Script removed before its turn is skipped unless requeued; destruction prevents requeueing. Its `script` global remains bound to that Script across yields even when another Script starts. Completing the initial Script does not cancel separately rooted tasks, signal callbacks, or Remote work; engine shutdown stops new callback admission and cleans tracked Scripts. `ObjectId` is native and scope-bound, not a Luau property. Do not store hierarchy paths or instance wrappers as durable identity outside the current DataModel.
+
+### Checking whether a Script started
+
+An enabled Script can still be idle. If you enable a disabled Script before its first queued turn, it can start on that turn. Once that turn has passed or the initial run has finished, switching Enabled off and on does not queue another start. Avoid toggling it inside the initial run. Returning to idle during that turn can cause another start on the next step.
+
+In Studio, use **Debug open Script** to confirm the selected Script reached a line. After Stop, use **Open start line** in Play messages to revisit that source version. An Enabled watch alone cannot confirm execution. For an ordinary Play session, put a counter inside the Script as in Activation Lab.
+
+Disabling a Script retires its scoped connections. An ordinary connection can still receive events. Activation Lab disconnects the old ordinary listener explicitly before replacing the receiver. Compare Starts and both callback counts after each Pulse.

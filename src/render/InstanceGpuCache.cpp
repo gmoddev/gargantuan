@@ -12,8 +12,8 @@
 #include <stdexcept>
 
 namespace gargantuan {
-	SDLInstanceGpuCache::SDLInstanceGpuCache(SDL_GPUDevice *GpuValue, float OutputMode)
-		: Gpu(GpuValue), Records(OutputMode) {}
+	SDLInstanceGpuCache::SDLInstanceGpuCache(SDL_GPUDevice *GpuValue, float OutputMode, bool BoundedUploads)
+		: Gpu(GpuValue), Records(OutputMode, BoundedUploads) {}
 
 	SDLInstanceGpuCache::~SDLInstanceGpuCache() { Destroy(); }
 

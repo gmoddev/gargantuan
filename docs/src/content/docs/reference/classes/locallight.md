@@ -21,6 +21,7 @@ Rigid emitter pose relative to the nearest BasePart, or in WorldRoot coordinates
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.CFrame",
   "Unmodified": "gargantuan::CFrame()",
   "OverrideRead": "GetLightCFrame",
@@ -39,6 +40,7 @@ Linear RGB color of the emitted light.
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Color3",
   "Unmodified": "Color3(1.0f, 1.0f, 1.0f)",
   "OverrideRead": "GetLightColor",
@@ -73,6 +75,7 @@ Candela-like scale for inverse-square falloff, from 0 to 4096.
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "16.0f",
   "OverrideRead": "GetLightIntensity",
@@ -91,6 +94,7 @@ World-unit radius at which attenuation reaches zero, from 0.01 to 1024.
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "16.0f",
   "OverrideRead": "GetLightRange",

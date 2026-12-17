@@ -29,6 +29,7 @@
 #include "gargantuan/gui/PlayerGuiScope.hpp"
 #include "gargantuan/persistence/PersistenceRuntime.hpp"
 #include "gargantuan/population/PopulationBindings.hpp"
+#include "gargantuan/reactive/ReactiveRuntime.hpp"
 #include "gargantuan/scripting/ThreadEngine.hpp"
 #include "gargantuan/scripting/UserdataTag.hpp"
 #include "gargantuan/services/DataStoreService.hpp"
@@ -95,6 +96,7 @@ namespace gargantuan {
 		{"Task", OpenLibTask},
 		{"Compute", OpenLibCompute},
 		{"Population", OpenLibPopulation},
+		{"Reactive", OpenLibReactive},
 	};
 
 	ScriptEngine::ScriptEngine(
@@ -199,6 +201,7 @@ namespace gargantuan {
 	void ScriptEngine::ShutdownRuntime() {
 		if (Stopping) return;
 		Stopping = true;
+		if (Reactivity) Reactivity->Shutdown();
 		StopPopulationBindings(*this);
 		if(Compute)Compute->Shutdown();
 		Compute.reset();
@@ -248,6 +251,12 @@ namespace gargantuan {
 	TweenRuntime &ScriptEngine::GetTweenRuntime() {
 		if (!Tweens) Tweens = std::make_shared<TweenRuntime>(*this);
 		return *Tweens;
+	}
+
+	std::shared_ptr<ReactiveRuntime> ScriptEngine::GetReactiveRuntime() {
+		if (Stopping) throw std::runtime_error("[Reactive:Runtime] VM is stopping");
+		if (!Reactivity) Reactivity = std::make_shared<ReactiveRuntime>(*this);
+		return Reactivity;
 	}
 
 	void ScriptEngine::StepTweens(float DeltaTime) {
@@ -543,6 +552,9 @@ namespace gargantuan {
 				break;
 			}
 		}
+		// Coalesce writes from this scheduler turn before delivering effects. An
+		// unused VM pays only this pointer test and allocates no reactive runtime.
+		if (Reactivity && !Stopping && !GetPausedRootLine()) Reactivity->Flush();
 	}
 
 	bool ScriptEngine::CanRunScript(const Script &ScriptValue) const {

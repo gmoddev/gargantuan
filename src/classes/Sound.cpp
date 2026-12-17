@@ -90,6 +90,7 @@ namespace gargantuan {
 	void Sound::SetRuntimePlaybackState(Enums::SoundPlaybackState State) {
 		if (PlaybackState == State) return;
 		PlaybackState = State;
+		NotifyNativePropertyCommitted("PlaybackState");
 		GetPropertyChangedSignal("PlaybackState")->Fire({});
 	}
 
@@ -97,6 +98,7 @@ namespace gargantuan {
 		Seconds = std::clamp(Seconds, 0.0f, MaximumTimePosition);
 		if (TimePosition == Seconds) return;
 		TimePosition = Seconds;
+		NotifyNativePropertyCommitted("TimePosition");
 		if (Notify) GetPropertyChangedSignal("TimePosition")->Fire({});
 	}
 

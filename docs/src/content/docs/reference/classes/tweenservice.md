@@ -34,6 +34,23 @@ Validates and captures a bounded table of end values. Playback snapshots initial
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### TweenService.GetValue
+
+Evaluates an easing curve with alpha clamped to [0, 1]; curve overshoot is preserved.
+
+```text
+(self: TweenService, alpha: number, style: Enum.EasingStyle, direction: Enum.EasingDirection) -> number
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ## Signals
 
 ## Behavioral guides

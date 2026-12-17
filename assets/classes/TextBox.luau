@@ -23,6 +23,7 @@ return c({
 			replicated = true,
 		},
 		PlaceholderColor3 = {
+			tweenable = true,
 			description = "Color used for placeholder text",
 			type = t.Color3,
 			unmodified = "gargantuan::Color3(0.55f, 0.55f, 0.55f)",

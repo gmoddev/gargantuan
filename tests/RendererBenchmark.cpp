@@ -91,6 +91,9 @@ namespace {
 		bool CameraAway = false;
 		std::optional<std::size_t> Lights;
 		bool StaticLights = false;
+		bool FragmentedUpdates = false;
+		bool ReleaseMeshUploadStaging = false;
+		bool BoundedInstanceUploads = false;
 	};
 	constexpr std::array<std::string_view, 18> DetailedPhaseNames{
 		"ShadowClassification", "ProjectionValidation", "ProjectionMutation", "MeshApplication",
@@ -178,7 +181,8 @@ namespace {
 					"[--sdl-compact-traversal=on|off] [--sdl-instancing=on|off] "
 					"[--sdl-instancing-order=proof|contiguous] "
 					"[--sdl-instance-reuse=on|off] "
-					"[--sdl-visibility=linear|automatic|indexed] [--changed-percent=0|1|100] "
+					"[--sdl-visibility=linear|automatic|indexed] [--changed-percent=0|1|10|100] "
+					"[--fragmented-updates] [--release-mesh-upload-staging] [--bounded-instance-uploads] "
 					"[--sdl-scene-envelope=on|off] [--scenario=culled --culled-percent=0|50|90|99|100 [--camera-away]] "
 					"[--scenario=local-lights --lights=N [--static-lights]]\n";
 				std::exit(0);
@@ -192,6 +196,9 @@ namespace {
 			else if (auto ParsedValue = Value("--lights=")) ParsedOptions.Lights = ParseSize(*ParsedValue, "lights");
 			else if (Argument == "--static-lights") ParsedOptions.StaticLights = true;
 			else if (Argument == "--incremental") ParsedOptions.Incremental = true;
+			else if (Argument == "--fragmented-updates") ParsedOptions.FragmentedUpdates = true;
+			else if (Argument == "--release-mesh-upload-staging") ParsedOptions.ReleaseMeshUploadStaging = true;
+			else if (Argument == "--bounded-instance-uploads") ParsedOptions.BoundedInstanceUploads = true;
 			else if (Argument == "--sdl-opaque-grouping=off") ParsedOptions.SdlOpaqueGrouping = false;
 			else if (Argument == "--sdl-profile=on") ParsedOptions.SdlProfileDetailed = true;
 			else if (Argument == "--sdl-profile=off") ParsedOptions.SdlProfileDetailed = false;
@@ -206,8 +213,9 @@ namespace {
 			else if (auto ParsedValue = Value("--changed-percent=")) {
 				if (*ParsedValue=="0") ParsedOptions.ChangedPercent=0;
 				else if (*ParsedValue=="1") ParsedOptions.ChangedPercent=1;
+				else if (*ParsedValue=="10") ParsedOptions.ChangedPercent=10;
 				else if (*ParsedValue=="100") ParsedOptions.ChangedPercent=100;
-				else throw std::invalid_argument("changed percent must be 0, 1 or 100");
+				else throw std::invalid_argument("changed percent must be 0, 1, 10 or 100");
 			}
 			else if (Argument == "--sdl-instancing=on") ParsedOptions.SdlInstancing = true;
 			else if (Argument == "--sdl-instancing=off") ParsedOptions.SdlInstancing = false;
@@ -270,6 +278,11 @@ namespace {
 			throw std::invalid_argument("visibility/changed controls require an incremental SDL timing workload");
 		if (ParsedOptions.SdlInstancing && (!ParsedOptions.Incremental || ParsedOptions.Backend != "sdl"))
 			throw std::invalid_argument("--sdl-instancing requires an incremental SDL timing workload");
+		if ((ParsedOptions.FragmentedUpdates || ParsedOptions.ReleaseMeshUploadStaging || ParsedOptions.BoundedInstanceUploads) &&
+			(!ParsedOptions.Incremental || ParsedOptions.Backend != "sdl"))
+			throw std::invalid_argument("resource economics controls require an incremental SDL timing workload");
+		if (ParsedOptions.BoundedInstanceUploads && !ParsedOptions.SdlInstancing)
+			throw std::invalid_argument("bounded instance uploads require instancing");
 		if (ParsedOptions.SdlInstancingOrderSpecified && !ParsedOptions.SdlInstancing)
 			throw std::invalid_argument("--sdl-instancing-order requires --sdl-instancing=on");
 		if (ParsedOptions.SdlSceneEnvelope && (!ParsedOptions.Incremental || ParsedOptions.Backend != "sdl"))
@@ -305,7 +318,11 @@ namespace {
 		if (ParsedOptions.Synchronization == FrameSynchronization::BoundedPair && (MaterialCapture ||
 			(ParsedOptions.Backend != "sdl" && ParsedOptions.Backend != "filament-headless")))
 			throw std::invalid_argument("bounded-2 synchronization requires an offscreen graphical timing workload");
-		if (ParsedOptions.Incremental && (ParsedOptions.Count.value_or(1) > 50'000 || ParsedOptions.Frames > 1'800 ||
+		// Explicit qualification of the existing record-cache ceiling. Preserve
+		// the ordinary50K bound for every other workload/backend selection.
+		const bool CapacityControl = ParsedOptions.Backend == "sdl" && ParsedOptions.SdlInstancing &&
+			ParsedOptions.Count == 131'072 && ParsedOptions.Scenario == "static";
+		if (ParsedOptions.Incremental && ((ParsedOptions.Count.value_or(1) > 50'000 && !CapacityControl) || ParsedOptions.Frames > 1'800 ||
 			ParsedOptions.WarmupFrames > 1'800 || ParsedOptions.Width < 64 || ParsedOptions.Height < 64 ||
 			ParsedOptions.Width > 4'096 || ParsedOptions.Height > 4'096))
 			throw std::invalid_argument("incremental benchmark dimensions or workload exceed bounds");
@@ -689,7 +706,8 @@ namespace {
 			Scenario.Name == "dynamic" ? Scenario.Count : MostlyStatic ? std::max<std::size_t>(1, Scenario.Count / 100) : 0;
 		Delta.Updates.reserve(Count);
 		for (std::size_t Index = 0; Index < Count; ++Index) {
-			const auto &InitialObject = Initial.Creates[(Index + (MostlyStatic ? Frame * Count : 0)) % Scenario.Count];
+			const auto Ordinal = Settings.FragmentedUpdates && Count ? Index * Scenario.Count / Count : Index;
+			const auto &InitialObject = Initial.Creates[(Ordinal + (MostlyStatic ? Frame * Count : 0)) % Scenario.Count];
 			auto Item = InitialObject.Item;
 			Item.ModelMatrix[3].z = InitialObject.Item.ModelMatrix[3].z + 0.05f * static_cast<float>(Frame % 7 + 1);
 			Item.InverseModelMatrix[3].z = -Item.ModelMatrix[3].z;
@@ -794,6 +812,8 @@ namespace {
 				.EnableSceneEnvelope = Settings.SdlSceneEnvelope,
 				.UseContiguousInstancing = Settings.SdlContiguousInstancing,
 				.ReuseInstancePreparation = Settings.SdlReuseInstancePreparation,
+				.ReleaseMeshUploadStaging = Settings.ReleaseMeshUploadStaging,
+				.BoundedInstanceUploads = Settings.BoundedInstanceUploads,
 			});
 			Sdl = Renderer.get();
 			const auto Device = Sdl->GetDeviceInfo();

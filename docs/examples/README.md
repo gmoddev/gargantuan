@@ -6,6 +6,8 @@ Author these sources through Studio, or place recognized `.luau`, `.client.luau`
 
 | File | Setup |
 | --- | --- |
+| `TweenTransitions.client.luau` | Client Script after LocalPlayer/PlayerGui provisioning; GUI transitions, hover feedback and a state-driven danger indicator. |
+| `TweenWorld.server.luau` | Server Script; one anchored Part demonstrates simultaneous movement, rotation, color, transparency, delay, repeats and reverse. |
 | `part-and-tags.luau` | Server Script in a running DataModel. |
 | `math-filter-signal.luau` | Server Script with `Workspace`; demonstrates VM-local `RaycastParams`, `Vector3`, and `Signal`. |
 | `local-light.luau` | Server Script with `Workspace`; creates a point light on an anchored Part. |
@@ -16,6 +18,11 @@ Author these sources through Studio, or place recognized `.luau`, `.client.luau`
 | `CharacterActionServer.server.luau` and `CharacterActionClient.client.luau` | A real client/server session with the same ready Animation reference on both sides and one server-owned action admission policy. See the action setup below. |
 
 The [API reference](../src/content/docs/api/index.mdx) explains authority, failure, and lifecycle limits. Copies of an `Instance` or `Remote` in a local variable remain valid only during the owning DataModel/session lifetime.
+
+The two Tween examples additionally run as authored Client/Server sources in the
+native GUI foundation tests. Their controls verify GUI creation, simultaneous
+Part changes, delay, repeating reverse endpoints and handle cleanup; see
+[Tween playback and property support](../../devdocs/CurrentArchitecture/TweenRuntime.md).
 
 ## Play as an authored skinned Character
 

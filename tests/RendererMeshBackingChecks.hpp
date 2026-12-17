@@ -98,7 +98,7 @@ inline void Gpu() {
 		SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB,
 			false, nullptr), SDL_DestroyGPUDevice);
 	Require(bool(Device), "native GPU device unavailable");
-	const auto CheckBuffers = [&](SDLGpuMesh &Mesh) {
+	const auto CheckBuffers = [&](const SDLGpuMesh &Mesh) {
 		const std::uint32_t Size = Mesh.VertexBufferSize + Mesh.IndexBufferSize;
 		const SDL_GPUTransferBufferCreateInfo Info{.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = Size};
 		auto ReleaseTransfer = [&](SDL_GPUTransferBuffer *Buffer) { SDL_ReleaseGPUTransferBuffer(Device.get(), Buffer); };
@@ -199,5 +199,75 @@ inline void Gpu() {
 	Child.VisitOwnedMeshes([&](const SDLGpuMesh &) { ++ChildEntries; });
 	Require(ParentEntries == 1 && ChildEntries == 0 && Child.Find(Publication.MeshCreates[0].Mesh),
 		"shared view counted the parent's local ownership again");
+	for (const bool Compact : {false, true}) {
+		SDLRendererMetrics Metrics;
+		SDLMeshCache Releasing(Device.get(), &Metrics, nullptr, true);
+		CacheOwner ReleasingOwner{Releasing};
+		RenderPublication Full;
+		Full.FullResync = true; Full.MeshCreates.push_back(Source(Compact));
+		auto Blend = std::make_shared<RenderTerrainBlend>();
+		Blend->MaterialExtent = {1,1,1};
+		Blend->MaterialField = std::make_shared<const std::vector<std::uint8_t>>(std::initializer_list<std::uint8_t>{0});
+		Full.MeshCreates.front().TerrainBlend = Blend;
+		Releasing.ApplyPublication(Full);
+		const auto *Mesh = Releasing.Find(Full.MeshCreates.front().Mesh);
+		Require(Mesh && Mesh->TransferBuffer == nullptr && Mesh->TransferBufferSize == 0,
+			"submitted initialization retains dead staging");
+		Require(Mesh->GetBackingAccounting().LogicalMaterialFieldStagingBytes==0,
+			"released initial material staging remains charged");
+		CheckBuffers(*Mesh); // The release request must not invalidate in-flight copies.
+		const auto BeforeStatic = Metrics;
+		Releasing.ApplyPublication(Full);
+		Require(Metrics.UploadedBytes == BeforeStatic.UploadedBytes &&
+			Metrics.TransferBufferCreations == BeforeStatic.TransferBufferCreations,
+			"exact full recovery repeated static preparation/upload");
+		RenderPublication Patch;
+		auto Vertex = Full.MeshCreates.front().Vertices->at(1); Vertex.Position.x = .5f;
+		Patch.MeshVertexUpdates.push_back({Full.MeshCreates.front().Mesh,2,1,
+			std::make_shared<const std::vector<RenderVertex>>(std::initializer_list{Vertex}),Full.MeshCreates.front().Bounds});
+		Releasing.ApplyPublication(Patch);
+		Require(Mesh->TransferBuffer && Mesh->TransferBufferSize == Mesh->VertexBufferSize,
+			"first mutable update repacked dead index/material initialization bytes");
+		Require(Mesh->GetBackingAccounting().LogicalMaterialFieldStagingBytes==0,
+			"vertex-only update incorrectly charges material-field staging");
+		CheckBuffers(*Mesh);
+		const auto Creations = Metrics.TransferBufferCreations;
+		Vertex.Position.x = .25f;
+		Patch.MeshVertexUpdates.front().Vertices = std::make_shared<const std::vector<RenderVertex>>(std::initializer_list{Vertex});
+		Releasing.ApplyPublication(Patch);
+		Require(Metrics.TransferBufferCreations == Creations, "steady mutable update recreated vertex staging");
+		CheckBuffers(*Mesh);
+		// Later complete vertex replacement must preserve the index buffer too.
+		Patch.MeshVertexUpdates.front().FirstVertex = 0;
+		Patch.MeshVertexUpdates.front().Vertices = Full.MeshCreates.front().Vertices;
+		Releasing.ApplyPublication(Patch);
+		CheckBuffers(*Mesh);
+		RenderPublication Removed;
+		Removed.MeshRemoves.push_back({Full.MeshCreates.front().Mesh});
+		Releasing.ApplyPublication(Removed);
+		Require(!Releasing.Find(Full.MeshCreates.front().Mesh), "retired staging/mesh remained discoverable");
+		Releasing.ApplyPublication(Full);
+		Mesh = Releasing.Find(Full.MeshCreates.front().Mesh);
+		Require(Mesh && !Mesh->TransferBuffer, "recreated mesh retained initialization staging");
+		CheckBuffers(*Mesh);
+		Releasing.ApplyPublication(Removed);
+		auto Combined=Full;
+		Combined.MeshVertexUpdates=Patch.MeshVertexUpdates;
+		Combined.MeshVertexUpdates.front().FirstVertex=1;
+		Combined.MeshVertexUpdates.front().Vertices=std::make_shared<const std::vector<RenderVertex>>(std::initializer_list{Vertex});
+		Releasing.ApplyPublication(Combined);
+		Mesh=Releasing.Find(Full.MeshCreates.front().Mesh);
+		Require(Mesh && !Mesh->TransferBuffer && !Mesh->ImmutableCreate && Mesh->Vertices[1].Position.x==.25f,
+			"create+patch did not retire initial staging after its combined submission");
+		CheckBuffers(*Mesh);
+		SDLMeshCache Nested(Device.get(),&Metrics,&Releasing);
+		CacheOwner NestedOwner{Nested};
+		auto NestedFull=Full; NestedFull.MeshCreates.front().Mesh.Slot=902;
+		Nested.ApplyPublication(NestedFull);
+		const auto *NestedMesh=Nested.Find(NestedFull.MeshCreates.front().Mesh);
+		Require(NestedMesh && !NestedMesh->TransferBuffer && Nested.Find(Full.MeshCreates.front().Mesh)==Mesh,
+			"nested owner failed to inherit staging policy or shared parent resolution");
+		CheckBuffers(*NestedMesh);
+	}
 }
 } // namespace gargantuan::mesh_backing_test

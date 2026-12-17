@@ -4,3 +4,5 @@ third_party/meshoptimizer/** text eol=lf
 tests/fixtures/Foundation3LQualifiedScale/*.json -text
 devdocs/Validation/AdvancedPhysics20261202/** -text whitespace=cr-at-eol
 devdocs/Validation/EngineIntegration1/Groundwork/** -text whitespace=cr-at-eol,-blank-at-eof
+/docs/types/Reactive.d.luau text eol=lf
+/samples/BeaconOutpost/Game/Outpost.server.luau text eol=lf

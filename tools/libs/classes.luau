@@ -23,6 +23,8 @@ export type ClassProperty = {
 	read readLevel: Permission?,
 	read writeLevel: Permission?,
 	read authoringOnly: boolean?,
+	read tweenable: boolean?,
+	read tweenGroup: string?,
 }
 
 export type ClassSignal = {

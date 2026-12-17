@@ -60,6 +60,8 @@ namespace gargantuan {
 		lua_State * L;
 		int CallbackReference;
 		bool Connected = true;
+		// Only for native one-shot ownership cleanup on Instance::Destroying.
+		bool RetirementCleanup = false;
 
 		void Disconnect();
 

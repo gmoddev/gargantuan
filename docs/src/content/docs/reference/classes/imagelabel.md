@@ -53,6 +53,7 @@ Image tint color
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Color3",
   "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
   "Serializable": true,
@@ -68,6 +69,7 @@ Image transparency from zero opaque to one transparent
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "0.0f",
   "Serializable": true,

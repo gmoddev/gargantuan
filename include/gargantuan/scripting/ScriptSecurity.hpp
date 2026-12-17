@@ -82,6 +82,16 @@ namespace gargantuan {
 	};
 
 	[[nodiscard]] const ScriptSecurityContext &GetCurrentScriptSecurityContext();
+	// Computed/equality callbacks may read, but cannot create effects or mutate
+	// authoritative state even when entered under a trusted native caller.
+	[[nodiscard]] bool IsReactiveComputation() noexcept;
+	class ReactiveComputationScope {
+	  public:
+		ReactiveComputationScope();
+		~ReactiveComputationScope();
+		ReactiveComputationScope(const ReactiveComputationScope &) = delete;
+		ReactiveComputationScope &operator=(const ReactiveComputationScope &) = delete;
+	};
 	[[nodiscard]] std::string_view GetScriptExecutionDomainName(ScriptExecutionDomain domain);
 	[[nodiscard]] std::string_view GetScriptCapabilityName(ScriptCapability capability);
 }

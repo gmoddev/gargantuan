@@ -101,11 +101,17 @@ remains stale to every normal API. Repeated restore/destroy cycles update the
 alias and never resurrect a generation.
 
 Closed scalar `WireObjectReference` values are resolved through this alias table
-before validation/application. Project-v4 subtree JSON does not currently encode
-an arbitrary object-reference graph, so restoration makes no claim to rebuild
-external inbound references or unsupported internal reference edges. Existing
-generation-safe reference behavior is preserved; no missing reference is
-silently substituted with another object.
+before validation/application. Version 5 subtree JSON encodes document-local
+reference edges. It cannot restore inbound edges from other owners or retain
+nullable references to targets outside the subtree.
+
+Studio delete and history replay reject a subtree cut across saved constraint
+endpoints, weld parts, soft pin targets or deformable materials before mutation.
+Clear each crossing property in a separate edit or delete the whole assembly.
+Undo the deletion first, then undo the clear to restore the remapped reference.
+The check reads current scene owners only when a target can be removed. It
+does not keep an editor reference index. Runtime destruction outside Studio
+history follows [ordinary property retirement](PhysicsBackend.md).
 
 ## Revision and journal relationship
 

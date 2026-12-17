@@ -551,6 +551,13 @@ bounded value data; it exposes no provider credentials or raw engine pointer.
 
 ## Prepared native property batches, capability version 1
 
+Property discovery also includes additive `Tweenable` and `TweenGroup` fields
+in canonical Definitions and the inherited Classes adapter. Eligibility derives
+from the frozen native declaration plus effective read/write access; the group
+identifies mutually exclusive property aliases for script completion/hover.
+These fields do not authorize writes or imply a visual tween editor. Existing
+protocol/schema versions remain unchanged, and older clients may ignore them.
+
 `Handshake.Result.Capabilities` includes `SetPropertyBatch`, and
 `Handshake.Result.PropertyBatchVersion` is `1`. This version jointly covers the
 method and the additive `AtomicBatchWritable` property metadata in both

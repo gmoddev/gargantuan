@@ -51,6 +51,7 @@
 #include "GroundworkConvergenceCodec.hpp"
 #include "GroundworkConvergenceProgram.hpp"
 #include "GroundworkConvergenceProducer.hpp"
+#include "TerrainMaterialProbe.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -5421,8 +5422,12 @@ namespace {
         }
         Runtime->Shutdown();
     }
+#include "RendererSourceTerrainEconomics.hpp"
 }
 int main(int Argc,char **Argv) try {
+    if(Argc==3 && std::string_view(Argv[1])=="--render-resource-economics") {
+        SourceTerrainResourceEconomics(std::filesystem::path(Argv[2]));return 0;
+    }
     // Separate pacing diagnostic only. The default process and all fixture
     // predicates/deadlines remain untouched. Real gameplay can initialize
     // these shipped SDL ticks through Random's ordinary default constructor.

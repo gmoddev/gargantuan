@@ -18,6 +18,7 @@ return c({
 			replicated = true,
 		},
 		TextColor3 = {
+			tweenable = true,
 			description = "Text color",
 			type = t.Color3,
 			unmodified = "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -25,6 +26,7 @@ return c({
 			replicated = true,
 		},
 		TextTransparency = {
+			tweenable = true,
 			description = "Text transparency from zero opaque to one transparent",
 			type = t.Float,
 			unmodified = "0.0f",
@@ -33,6 +35,7 @@ return c({
 			range = { minimum = 0, maximum = 1 },
 		},
 		TextSize = {
+			tweenable = true,
 			description = "Logical text size before DPI scaling",
 			type = t.Float,
 			unmodified = "16.0f",

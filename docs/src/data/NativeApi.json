@@ -320,6 +320,27 @@
       "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"
     },
     {
+      "Name": "Population",
+      "Kind": "NativeBinding",
+      "EntryPoint": "OpenLibPopulation",
+      "Source": "src/scripting/LibPopulation.cpp",
+      "BindingLabels": [
+        "CellSize",
+        "Depth",
+        "Group",
+        "Height",
+        "Margin",
+        "Radius",
+        "Template",
+        "Width",
+        "X",
+        "Y",
+        "Z",
+        "new"
+      ],
+      "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"
+    },
+    {
       "Name": "EnumItem",
       "Source": "src/datatypes/Enum.cpp",
       "BindingLabels": [
@@ -380,6 +401,22 @@
         "Min",
         "Size",
         "Width"
+      ],
+      "Construction": "Returned native object; no standalone constructor established"
+    },
+    {
+      "Name": "Tween",
+      "Source": "src/classes/Tween.cpp",
+      "BindingLabels": [
+        "Cancel",
+        "Completed",
+        "Destroy",
+        "Instance",
+        "Pause",
+        "Play",
+        "PlaybackState",
+        "Resume",
+        "TweenInfo"
       ],
       "Construction": "Returned native object; no standalone constructor established"
     }
@@ -1988,12 +2025,13 @@
     "src/scripting/LibCompute.cpp": "7401714f40895032624ea19528c2fa15db079b54426031bacd8e841968b0bbf0",
     "src/scripting/LibEnum.cpp": "63037cf4ed1cd2ffc237d6dfa29941c5ac157441e0979def10dd007a80fe91a1",
     "src/scripting/LibInstance.cpp": "70d939fc07921a6acf203dc4f01f10eaa72025be9838f0ffa9f2fbec6cff7ceb",
+    "src/scripting/LibPopulation.cpp": "20dca5cd0f931c37ef84964308b6cbb44d8978838dbcc6ca14a25bacaeda9e21",
     "src/scripting/LibRandom.cpp": "827c6f00490d40872dae96e2d33f38ea472119d2068677ee2d809f264d3cbf45",
     "src/scripting/LibRaycastParams.cpp": "5d9e5c8a54933dda883e1339bbbb394542d40a3376ad1492bd5705f1a8021fa1",
     "src/scripting/LibRequire.cpp": "ed6178c5b9985d4e56ef4f2b4b1d93b0d64ebf797fb398349e26ee70f33187e7",
     "src/scripting/LibSignal.cpp": "4fdbba860e4fb0e8a28159357d9bce00eb21798a8df7eb7c583b0b4dadc90b2f",
     "src/scripting/LibTask.cpp": "92a33143be591c4f086b1b619fd277058c32fb038ee02f2d997574fa4e73660b",
-    "src/scripting/LibTweenInfo.cpp": "a9ce08dc8a2130c9fd29b6efbcd372583a75a33c2bbccb683c1cdf5e020df3a0",
+    "src/scripting/LibTweenInfo.cpp": "17aa9176a8341a63cc3e668e30d10e909cd4e770b13dc5b1f7dc9be09afe460e",
     "src/scripting/LibUDim.cpp": "c1ab312c95a6ef370411fc9daf2abda2eb1ecd3c1237e665305ecb5c9fd60efc",
     "src/scripting/LibUDim2.cpp": "068a334666f776fa234b9624a5693997805ff56b81cfa47d6694230cf5929cb2",
     "src/scripting/LibVector2.cpp": "76e0d48389cf74a2cd6b76bae5110a1f77510bacd7846ed02bca60bbe85a9124",

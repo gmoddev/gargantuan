@@ -81,6 +81,7 @@ namespace gargantuan {
 		}
 		bool CopyPassOpen = true;
 		bool SubmitAttempted = false;
+		std::vector<SDLGpuMesh *> InitialUploads;
 		try {
 			for (const auto &Create : Publication.MeshCreates) {
 				if (Publication.FullResync && DynamicMeshes.contains(Create.Mesh)) continue;
@@ -93,10 +94,11 @@ namespace gargantuan {
 				if (!Inserted) throw std::logic_error("Mesh publication attempted duplicate SDL residency");
 				Position->second = std::move(Mesh);
 				Position->second->Upload(Gpu, CopyPass);
+				if (ReleaseUploadStaging) InitialUploads.push_back(Position->second.get());
 				if (Metrics && CpuSkinned) ++Metrics->CpuSkinnedVertexUploads;
 			}
 			for (const auto &Update : Publication.MeshVertexUpdates) {
-				DynamicMeshes.at(Update.Mesh)->UploadVertices(Gpu, CopyPass, Update.FirstVertex, *Update.Vertices);
+				DynamicMeshes.at(Update.Mesh)->UploadVertices(Gpu, CopyPass, Update.FirstVertex, *Update.Vertices, ReleaseUploadStaging);
 				if (Metrics && std::ranges::any_of(Publication.AnimationPoseUpdates, [&](const auto &Pose) {
 					return Pose.Mode == RenderAnimationSkinningMode::CpuFallback && Pose.PosedMesh == Update.Mesh;
 				})) ++Metrics->CpuSkinnedVertexUploads;
@@ -106,6 +108,10 @@ namespace gargantuan {
 			SubmitAttempted = true;
 			if (!SDL_SubmitGPUCommandBuffer(Commands))
 				throw std::runtime_error(std::format("Failed to submit dynamic mesh upload: {}", SDL_GetError()));
+			// SDL retains submitted uses until completion. Full recovery can retain
+			// unchanged mutable meshes; retire only transfers actually initialized
+			// here, including create+patch in the same publication.
+			for (auto *Mesh : InitialUploads) Mesh->DestroyTransferBuffer(Gpu);
 			for (const auto &Update : Publication.MeshVertexUpdates)
 				DynamicMeshes.at(Update.Mesh)->VertexRevision = Update.VertexRevision;
 		} catch (...) {
@@ -141,6 +147,10 @@ namespace gargantuan {
 			SubmitAttempted = true;
 			if (!SDL_SubmitGPUCommandBuffer(cmd))
 				throw std::runtime_error(std::format("Failed to submit mesh upload: {}", SDL_GetError()));
+			if (ReleaseUploadStaging) for (auto &[Geometry, Mesh] : Meshes) {
+				(void)Geometry;
+				Mesh->DestroyTransferBuffer(Gpu);
+			}
 		} catch (...) {
 			if (copyPass) SDL_EndGPUCopyPass(copyPass);
 			if (!SubmitAttempted) SDL_CancelGPUCommandBuffer(cmd);

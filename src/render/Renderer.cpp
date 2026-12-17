@@ -8,6 +8,7 @@
 #include "render/sdl/SDLInstanceGpuCache.hpp"
 #include "render/sdl/SDLMaterialSamplers.hpp"
 #include "render/sdl/SDLMeshCache.hpp"
+#include "render/sdl/SDLResourceEconomics.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
 #include "render/sdl/SDLSceneColor.hpp"
 #include "render/sdl/SDLSceneDepth.hpp"
@@ -143,6 +144,7 @@ namespace gargantuan {
 		static constexpr auto ShaderFormats = SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_METALLIB |
 			SDL_GPU_SHADERFORMAT_MSL;
 
+		ApplySDLResourceEconomicsControls(Options.ReleaseMeshUploadStaging, Options.BoundedInstanceUploads);
 		State->Options = Options;
 		State->VisibilityGeneration = NextVisibilityGeneration();
 		State->VisibleAnimationObjects.reserve(4'096);
@@ -173,9 +175,9 @@ namespace gargantuan {
 				const auto SceneFormat = State->HdrSceneEnabled ? SDLHdrSceneFormat : State->SwapchainFormat;
 				const float OutputMode = SceneFormat == SDLHdrSceneFormat ? 2.0f :
 					SDLTargetEncodesSrgb(SceneFormat) ? 0.0f : 1.0f;
-				State->InstanceResources = std::make_unique<SDLInstanceGpuCache>(State->Gpu, OutputMode);
+				State->InstanceResources = std::make_unique<SDLInstanceGpuCache>(State->Gpu, OutputMode, Options.BoundedInstanceUploads);
 			}
-			State->MeshResources = std::make_unique<SDLMeshCache>(State->Gpu, &State->Metrics);
+			State->MeshResources = std::make_unique<SDLMeshCache>(State->Gpu, &State->Metrics, nullptr, Options.ReleaseMeshUploadStaging);
 			State->TextureResources = std::make_unique<SDLTextureCache>(State->Gpu, &State->Metrics);
 			State->SkinPalettes = std::make_unique<SDLSkinPaletteCache>(
 				State->Gpu, &State->Metrics, &State->RemainingPaletteUploadFailures);
@@ -907,7 +909,7 @@ namespace gargantuan {
 				const auto &Field = *Mesh.TerrainBlend;
 				const auto Bytes = Field.MaterialField ? Field.MaterialField->size() : 1;
 				Result.MaterialFieldBytes += Bytes;
-				if (Mesh.TransferBuffer) Result.MaterialFieldStagingBytes += Bytes;
+				Result.MaterialFieldStagingBytes += Value.LogicalMaterialFieldStagingBytes;
 				// Hash is only a diagnostic bucket; every hit requires exact bytes
 				// and interpretation above. No digest establishes a reuse permit.
 				std::uint64_t Hash = 14695981039346656037ull;

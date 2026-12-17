@@ -15,6 +15,7 @@ return c({
 			writeLevel = "Never",
 		},
 		AnchorPoint = {
+			tweenable = true,
 			description = "Origin point of this instance relative to it's absolute size",
 			type = t.Vector2,
 			unmodified = "gargantuan::Vector2(0.0f, 0.0f)",
@@ -29,6 +30,7 @@ return c({
 			replicated = true,
 		},
 		BackgroundColor3 = {
+			tweenable = true,
 			description = "Background color of this instance",
 			type = t.Color3,
 			unmodified = "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
@@ -36,6 +38,7 @@ return c({
 			replicated = true,
 		},
 		BackgroundTransparency = {
+			tweenable = true,
 			description = "Background transparency of this instance",
 			type = t.Float,
 			unmodified = "0.0f",
@@ -84,6 +87,7 @@ return c({
 			replicated = true,
 		},
 		Position = {
+			tweenable = true,
 			description = "Relative position of this instance",
 			type = t.UDim2,
 			unmodified = "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
@@ -91,6 +95,7 @@ return c({
 			replicated = true,
 		},
 		Rotation = {
+			tweenable = true,
 			description = "Relative rotation of this instance",
 			type = t.Float,
 			unmodified = "0.0f",
@@ -98,6 +103,7 @@ return c({
 			replicated = true,
 		},
 		Size = {
+			tweenable = true,
 			description = "Relative size of this instance",
 			type = t.UDim2,
 			unmodified = "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
@@ -112,6 +118,7 @@ return c({
 			replicated = true,
 		},
 		ZIndex = {
+			tweenable = true,
 			description = "The order in which this instance renders relative to others",
 			type = t.Integer,
 			unmodified = "0",

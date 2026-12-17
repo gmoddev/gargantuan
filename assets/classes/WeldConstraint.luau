@@ -10,6 +10,8 @@ return c({
 
 	properties = {
 		Part0 = {
+			overrideRead = "GetPart0",
+			overrideWrite = "SetPart0",
 			description = "First part of this constraint.",
 			type = t.Optional(t.Instance("BasePart")),
 			unmodified = "std::nullopt",
@@ -17,6 +19,8 @@ return c({
 			replicated = true,
 		},
 		Part1 = {
+			overrideRead = "GetPart1",
+			overrideWrite = "SetPart1",
 			description = "Second part of this constraint.",
 			type = t.Optional(t.Instance("BasePart")),
 			unmodified = "std::nullopt",

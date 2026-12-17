@@ -17,6 +17,7 @@
 #include "render/sdl/SDLIblDeviceCapture.hpp"
 #include "render/sdl/SDLMaterialSamplers.hpp"
 #include "render/sdl/SDLMeshCache.hpp"
+#include "render/sdl/SDLResourceEconomics.hpp"
 #include "render/sdl/SDLRenderPass.hpp"
 #include "render/sdl/SDLSceneColor.hpp"
 #include "render/sdl/SDLSceneDepth.hpp"
@@ -329,6 +330,8 @@ namespace gargantuan {
 		: State(std::make_unique<Backend>()) {
 		State->Width = Width;
 		State->Height = Height;
+		bool ReleaseStaging = false, BoundedUploads = false;
+		ApplySDLResourceEconomicsControls(ReleaseStaging, BoundedUploads);
 		// Private capture controls do not add a creator or protocol surface.
 		const auto Experiment = [](const char *Name) {
 			const auto *Value = SDL_getenv(Name);
@@ -378,9 +381,9 @@ namespace gargantuan {
 			const auto SceneFormat = State->HdrSceneEnabled ? SDLHdrSceneFormat : State->ColorFormat;
 			const float OutputMode = SceneFormat == SDLHdrSceneFormat ? 2.0f :
 				SDLTargetEncodesSrgb(SceneFormat) ? 0.0f : 1.0f;
-			State->InstanceResources = std::make_unique<SDLInstanceGpuCache>(State->Gpu, OutputMode);
+			State->InstanceResources = std::make_unique<SDLInstanceGpuCache>(State->Gpu, OutputMode, BoundedUploads);
 		}
-		State->MeshResources = std::make_unique<SDLMeshCache>(State->Gpu, &State->Metrics);
+		State->MeshResources = std::make_unique<SDLMeshCache>(State->Gpu, &State->Metrics, nullptr, ReleaseStaging);
 		State->TextureResources = std::make_unique<SDLTextureCache>(State->Gpu, &State->Metrics);
 		State->SkinPalettes = std::make_unique<SDLSkinPaletteCache>(State->Gpu, &State->Metrics, &State->RemainingPaletteUploadFailures);
 

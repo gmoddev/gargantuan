@@ -13,6 +13,7 @@ return c({
 	},
 	properties = {
 		CanvasPosition = {
+			tweenable = true,
 			description = "Current logical scroll offset; persisted as intentional game state",
 			type = t.Vector2,
 			unmodified = "gargantuan::Vector2(0.0f, 0.0f)",
@@ -20,6 +21,7 @@ return c({
 			replicated = true,
 		},
 		CanvasSize = {
+			tweenable = true,
 			description = "Authored canvas extent resolved relative to the viewport size",
 			type = t.UDim2,
 			unmodified = "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
@@ -41,6 +43,7 @@ return c({
 			replicated = true,
 		},
 		ScrollBarThickness = {
+			tweenable = true,
 			description = "Logical thickness of the renderer-neutral scrollbar indicator",
 			type = t.Float,
 			unmodified = "6.0f",

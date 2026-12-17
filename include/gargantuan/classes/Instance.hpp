@@ -40,6 +40,10 @@ namespace gargantuan {
 
 	  private:
 		friend class MutationGateway;
+		friend class TweenRuntime;
+		MutationStatus ApplyResolvedPropertyMutation(
+			const InstanceProperty &Property, const std::any &Value, Enums::Permission Permission,
+			const ScriptSecurityContext &SecurityContext);
 		friend class SpatialDomainMember;
 		friend class WorldRoot;
 		// A local boundary resolves the route, including a deliberately unavailable
@@ -60,6 +64,14 @@ namespace gargantuan {
 		SchemaId RuntimeSchemaClassId{};
 		std::unordered_map<std::string, std::shared_ptr<Signal<std::monostate>>> AttributeChangedSignals;
 		ObjectId ReplicaSourceObject;
+		friend class ReactiveRuntime;
+		struct PropertyObservationState;
+		std::unique_ptr<PropertyObservationState> PropertyObservers;
+		// Internal native invalidation only: callbacks must never enter Luau.
+		std::function<void()> ObservePropertyCommitted(std::string Name, std::function<void()> Callback);
+
+	  protected:
+		void NotifyNativePropertyCommitted(std::string_view Name);
 
 	  public:
 		std::weak_ptr<Instance> ParentReference;
@@ -83,6 +95,7 @@ namespace gargantuan {
 		void CollectDescendants(std::vector<std::shared_ptr<Instance>> &descendants);
 		void FireAncestryChanged(std::shared_ptr<Instance> child, std::shared_ptr<Instance> parent);
 		void AssertIsAlive() const;
+		SignalConnection::Pointer OnceRetiring(DestroyingSignal::TypedCallback Callback);
 		void NotifyPropertyCommitted(std::string_view propertyName);
 		[[nodiscard]] ObjectId GetReplicationScopeId() const;
 		[[nodiscard]] std::shared_ptr<DataModel> GetDataModel() const;

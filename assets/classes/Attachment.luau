@@ -7,6 +7,7 @@ return c({
 
 	properties = {
 		CFrame = {
+			tweenable = true,
 			description = "Relative transform of this attachment.",
 			type = t.CFrame,
 			unmodified = "gargantuan::CFrame()",

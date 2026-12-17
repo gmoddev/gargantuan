@@ -1,0 +1,241 @@
+---
+title: Reactive state
+description: Values, derived state, observers and scoped cleanup in Luau.
+---
+
+Use `Reactive` for local, transient state shared within one runtime. It works for
+gameplay calculations and presentation without making an Instance or property
+reactive. It does not replicate state or replace authoritative game data.
+
+```luau
+local Scope = Reactive.Scope()
+local Health = Scope:Value(80)
+local Maximum = Scope:Value(100)
+local Fraction = Scope:Computed(function(Use)
+    return math.clamp(Use(Health) / math.max(Use(Maximum), 1), 0, 1)
+end)
+
+local Stop = Scope:Observer(Fraction):OnBind(function()
+    print("[Health:Presentation]", Reactive.Peek(Fraction))
+end)
+
+Reactive.Batch(function()
+    Maximum:Set(150)
+    Health:Set(120)
+end)
+assert(Reactive.Peek(Fraction) == 0.8)
+
+-- When this feature ends:
+Stop()
+Scope:Destroy()
+```
+
+The derived value replaces manual recalculation after each input change.
+Computed values are lazy and cache their result. `Use` records a dependency;
+`Reactive.Peek` reads without recording one. Conditional branches automatically
+replace their dependencies after successful evaluation. Keep processors pure:
+return a value, without scheduling work, connecting signals or changing Engine
+objects or reactive state. Computations and callbacks cannot yield.
+
+`OnBind` calls once immediately and then after changes. `OnChange` only subscribes
+to changes. Both methods return a disconnect function; callbacks take no arguments.
+Later delivery occurs at the existing script scheduler safe point. Reads following
+Set see current state immediately; observers coalesce related writes. Batch nests
+and does not roll back writes on an error. Reads between separate writes can see
+intermediate values.
+
+Equivalent primitive assignments are suppressed, including NaN to NaN. Reassigning
+a mutable plain table invalidates even if it is the same table. A table field
+change without Set is not observable. Frozen plain tables use identity; userdata
+and metatable equality are protected. A failed computed reports an error rather
+than returning nil or a stale value, and can recover after relevant inputs change.
+
+Scopes own state and subscriptions. Child scopes retire with their parent;
+Destroy is idempotent and runs cleanup in reverse registration order. Register
+additional cleanup with `Scope:OnCleanup(function() ... end)`. Explicit cleanup
+callbacks run under their original authority. Script retirement and VM shutdown
+release resources without running user cleanup. Retaining a state handle after
+its scope retires does not keep it usable.
+
+User `OnCleanup` callbacks run on explicit destruction, and are suppressed during
+implicit Script/VM retirement. Use `Scope:New` for owned Instances and scoped
+`Apply`/`OnEvent` for subscriptions that must retire in either case. For keyboard
+actions, scope-owned InputContext/InputAction/InputBinding Instances avoid an
+opaque ActionMap binding whose Unbind depends on user cleanup. Raw connections
+and other external resources do not acquire scope ownership merely because a
+disconnect function appears inside OnCleanup.
+
+Create scopes and register resources in the owning Script execution. Peers in the
+same runtime/domain can read and write shared live state, but cannot attach work
+to another Script's scope. A detached bootstrap task/signal callback whose Script
+identity cannot be recovered cannot create scopes; create them at the managed
+Script root instead. Native reactive Tween/Spring states are described below;
+CFrame Spring remains unsupported.
+
+## Native Instances and property bindings
+
+```lua
+local Scope = Reactive.Scope()
+local Count = Scope:Value(0)
+local PlayerGui = game:GetService("Players").LocalPlayer.PlayerGui
+local Gui = Scope:New("ScreenGui", {Parent = PlayerGui})
+local Button = Scope:New("TextButton", {
+    Parent = Gui,
+    Size = UDim2.fromOffset(200, 50),
+    Text = Scope:Computed(function(Use)
+        return "Count: " .. tostring(Use(Count))
+    end),
+    [Reactive.OnEvent("Activated")] = function()
+        Count:Set(Reactive.Peek(Count) + 1)
+    end,
+})
+```
+
+`New(Class, Properties)` owns the new Instance. `Apply(Target, Properties)`
+borrows an existing Instance and returns it. Literal properties are applied
+once; state properties stay bound. Scope cleanup disconnects events/bindings,
+destroys New targets and preserves Apply targets. Event callbacks receive the
+event's ordinary arguments and cannot yield.
+
+Use `Scope:FromProperty(Target, "Name")` to consume a native property as read-only
+state. `Scope:Bind(Target, "Name", State)` returns a disconnect handle; call
+`Binding:Disconnect()` before replacing it. Initial outputs apply immediately;
+later outputs arrive at the script safe point, with GUI layout on the following
+frame when needed. Demand reads see committed native source changes immediately.
+
+Bindings and running/paused Tweens cannot own the same property or alias group.
+Imperative writes remain legal, and the next changed bound output reasserts.
+Invalid later outputs diagnose and suspend the binding while preserving the
+last valid target value. Disconnect and bind again to recover.
+
+`[Reactive.Children] = {Child, {OtherChild}}` composes static children. The entire
+slot may be a readable state. Nested state objects within a list are unsupported.
+Removed children detach; their creating scopes determine destruction. Existing
+children can be hydrated onto an existing target in the same DataModel. Preflight
+rejects malformed plans, but an unexpected native setter failure can leave a
+prefix of ordinary writes on a borrowed target.
+
+For complete examples, see `docs/examples/ReactiveState.server.luau` and
+`docs/examples/ReactivePresentation.client.luau`, plus the native counter in
+`docs/examples/ReactiveBindings.client.luau`. The native ownership, error and
+propagation contract is in `devdocs/CurrentArchitecture/ReactiveRuntime.md`.
+
+## Collections and reusable components
+
+Components are ordinary Luau functions. Supply each collection item with its own
+scope, and return an Instance or a readable output. Explicit IDs let the same
+Instance survive record replacement and reordering:
+
+```lua
+local Items = Scope:Value({table.freeze({Id = 'Potion', Quantity = 1})})
+local Rows = Scope:Keyed(Items,
+    function(Record) return Record.Id end,
+    function(ItemScope, Id, Value, Index)
+        return ItemScope:New('TextButton', {
+            Name = Id,
+            LayoutOrder = Index,
+            Text = ItemScope:Computed(function(Use)
+                return Id .. ': ' .. tostring(Use(Value).Quantity)
+            end),
+        })
+    end)
+Scope:Apply(Gui, {[Reactive.Children] = Rows})
+Items:Set({table.freeze({Id = 'Potion', Quantity = 2})})
+```
+
+Factories run once per admitted item lifetime; removal destroys its item scope.
+Use frozen records and replace changed records for precise invalidation. The
+mapper reconciles snapshots when input changes; editing a table in place without
+Set does not notify it. LayoutOrder supplies display order without reparenting
+retained Instances. Collection output changes are deferred to the safe point;
+Peek does not run effectful reconciliation before that boundary.
+
+`ForValues(Input, Factory)` matches raw value identity, including duplicate
+occurrences; its factory receives `(ItemScope, ValueState, KeyState, IndexState)`.
+`ForKeys` retains input-key identity, calls `(ItemScope, Key, IndexState)`, and
+maps each returned key to the current input value. `ForPairs` calls
+`(ItemScope, Key, ValueState, IndexState)` and accepts a returned key/value pair.
+Returned mapped keys and values can be readable states; nil entries are omitted.
+`When(Condition, function(ItemScope) ... end)` creates zero or one scoped output
+as the condition becomes false/nil or truthy.
+
+Keyed requires a dense array and unique finite-number/string IDs. All inputs
+have at most 4096 live entries and 16384 allocated table slots, no metatable,
+and finite-number/string keys (strings up to 256 bytes). General map iteration
+sorts numeric then string keys for deterministic Index values. A later invalid
+snapshot or failed new-item factory reports a diagnostic and keeps the previous
+valid rows; a valid input can recover. Initial admission failure raises. This
+does not roll back arbitrary factory side effects or recover independently failed
+property bindings.
+
+The `ReactiveInventory.client.luau` example composes a normal row function with
+an explicit computed window: 50 visible rows from 5000 application records.
+Overlapping IDs keep their Instances when the window advances. Automatic
+virtualization and Studio component authoring remain separate work.
+
+## Native reactive animation
+
+Wrap a numeric goal state with `Scope:Tween` or `Scope:Spring`, then use that
+readable output in normal declarative properties:
+
+```lua
+local AngleGoal = Scope:Value(0)
+local Angle = Scope:Tween(AngleGoal, TweenInfo.new(0.25,
+    Enum.EasingStyle.Quad, Enum.EasingDirection.Out))
+local SizeGoal = Scope:Value(UDim2.fromOffset(200, 50))
+local Size = Scope:Spring(SizeGoal, 4, 1) -- frequency in Hz; damping ratio
+local Button = Scope:New('TextButton', {
+    Rotation = Angle,
+    Size = Size,
+    Parent = Gui,
+})
+AngleGoal:Set(10)
+SizeGoal:Set(UDim2.fromOffset(260, 70))
+```
+
+Initial output equals the initial goal. Later changes retarget at the script
+safe point, and simulation time advances motion. Tween starts from the current
+published output and uses TweenService's curves, interpolation, repeat/reverse
+and delay contract. Spring preserves position/velocity while solving continuous
+damped motion. Scope and creating Script retirement remove their work.
+
+Tween accepts numbers, vectors, colors, dimensions and CFrame. Spring accepts
+the component types except CFrame. Frequency is 0.0001–1000 Hz (default 10),
+damping is 0–100 (default 1); zero damping can oscillate indefinitely. Goal and
+configuration arguments may themselves be readable states. Types remain fixed.
+Outputs must be finite; unsupported values reject without a hidden fallback.
+
+Use `Animation:Pause()` and `:Resume()` to preserve timing, or `:Stop()` to
+freeze/reset motion. `:SetPosition(Value)` changes the output directly. Spring
+also supplies `:GetVelocity()`, `:SetVelocity(Value)` and `:AddVelocity(Value)`.
+GetVelocity and `:IsAnimating()` are nontracking queries. Other controls belong
+to the creating execution; animated output states are read-only. Settled/paused
+values have no active scheduler entry. Direct animated properties require the
+same Tweenable marker as TweenService; normal binding authority, aliases, range
+checks and target ownership still apply. A failed sink remains suspended under
+the normal binding contract.
+
+See `docs/examples/ReactiveMotion.client.luau` for an actual Client button using
+a dimension spring and angle tween.
+
+### Editor type discovery
+
+`docs/types/Reactive.d.luau` describes the RX4+ free library and opaque native
+handles for Studio's existing optional language service. A product owner can
+supply its absolute path and SHA-256 through
+`STUDIO_LUI_LSP_DEFINITIONS_PATH` and `STUDIO_LUI_LSP_DEFINITIONS_SHA256`, alongside
+the existing verified LSP executable configuration. Use it only with a matching
+Reactive-capable Engine. It does not register capabilities in an older runtime.
+
+These declarations provide method completion and handle types. They distinguish
+writable Values, readable derived states, bindings, observers and animation
+controls. Native payload/property compatibility, scope lifetime and authority
+remain runtime checks. The current external-type syntax does not support generic
+payload parameters; no fabricated readable payload property is exposed.
+
+`samples/BeaconOutpost` demonstrates ordinary Luau components, keyed inventory,
+conditional settings, native meter/menu motion and an imperative world Tween.
+Edit its Script and view runtime-created reactive UI in Play. Studio's edit-mode
+GUI preview displays authored StarterGui templates; it does not execute the
+Script to construct a reactive interface. Keep the saved embedded source and
+readable source mirror equal when preparing the sample for packaging.

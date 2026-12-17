@@ -23,6 +23,14 @@ namespace gargantuan {
 	class DeformableBody : public Instance {
 		I_DeformableBody;
 
+		DeformableBody();
+		~DeformableBody() override;
+
+	  private:
+		std::optional<std::shared_ptr<SoftBodyMaterial>> Material;
+		SignalConnection::Pointer MaterialConnection;
+		void DisconnectReferences();
+
 		friend class WorldRoot;
 		glm::vec3 AccumulatedForce{0.0f};
 		glm::vec3 AccumulatedImpulse{0.0f};

@@ -2,6 +2,9 @@
 #include "assets/PreparedInstanceSerialization.hpp"
 #include "gargantuan/classes/Attachment.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/Cloth.hpp"
+#include "gargantuan/classes/SoftBodyAttachment.hpp"
+#include "gargantuan/runtime/Snapshot.hpp"
 #include "gargantuan/classes/Folder.hpp"
 #include "gargantuan/classes/JointConstraint.hpp"
 #include "gargantuan/classes/Part.hpp"
@@ -43,6 +46,73 @@ namespace {
 		std::istringstream Input(Document.dump());
 		return Clone ? InstanceSerialization::DeserializeClone(InstanceSerialization::InstanceFormat::Json, Input) :
 			InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json, Input);
+	}
+
+	void TestReferenceRetirement() {
+		auto Game = std::make_shared<DataModel>();
+		auto Body = std::make_shared<Part>();
+		auto Hook = std::make_shared<Attachment>();
+		auto Old = std::make_shared<Attachment>();
+		auto Joint = std::make_shared<JointConstraint>();
+		auto Other = std::make_shared<JointConstraint>();
+		auto Weld = std::make_shared<WeldConstraint>();
+		auto Pin = std::make_shared<SoftBodyAttachment>();
+		auto ClothBody = std::make_shared<Cloth>();
+		auto Material = std::make_shared<SoftBodyMaterial>();
+		Body->SetParent(Game);
+		Hook->SetParent(Body);
+		Joint->SetParent(Game);
+		Other->SetEnabled(false);
+		Joint->SetAttachment0(Old);
+		Joint->SetAttachment0(Hook);
+		Old->Destroy();
+		Check(Joint->GetAttachment0() == Hook, "retiring a replaced endpoint leaves the replacement intact");
+		Other->SetAttachment0(Hook);
+		Other->SetAttachment1(Hook);
+		Weld->SetPart1(Body);
+		Pin->SetTarget(Hook);
+		ClothBody->SetMaterial(Material);
+		int Changes = 0;
+		Joint->GetPropertyChangedSignal("Attachment0")->Connect([&](std::monostate) { ++Changes; });
+		{
+			ScopedSignalDeferral Deferred;
+			Body->Destroy();
+			Material->Destroy();
+			Check(!Joint->GetAttachment0() && !Other->GetAttachment0() && !Other->GetAttachment1() &&
+				!Weld->GetPart1() && !Pin->GetTarget() && !Pin->GetEnabled() && !ClothBody->GetMaterial() &&
+				Changes == 0, "shared inactive references retire synchronously while public signals remain deferred");
+			Check(std::holds_alternative<std::monostate>(CaptureSnapshotObject(Joint).Properties.at("Attachment0")),
+				"snapshot is readable before queued work drains");
+			Deferred.Commit();
+		}
+		Check(Changes == 1, "deferred release publishes one ordinary property change");
+		bool Rejected = false;
+		try { Joint->SetAttachment0(Hook); } catch (const std::invalid_argument &) { Rejected = true; }
+		Check(Rejected && !Joint->GetAttachment0() && Changes == 1, "stale native target rejected without a commit");
+
+		auto Live = std::make_shared<Attachment>();
+		const auto Baseline = Live->Destroying->Connections.size();
+		for (int Index = 0; Index < 128; ++Index) {
+			auto Temporary = std::make_shared<JointConstraint>();
+			Temporary->SetAttachment1(Live);
+			if (Index % 2 == 0) Temporary->Destroy();
+		}
+		Check(Live->Destroying->Connections.size() == Baseline, "owner teardown releases target subscriptions");
+		auto Next = std::make_shared<Attachment>();
+		Joint->SetAttachment0(Live);
+		Other->SetAttachment1(Live);
+		Joint->GetPropertyChangedSignal("Attachment0")->Once([&](std::monostate) {
+			Other->SetAttachment1(Next);
+			throw std::runtime_error("injected teardown observer failure");
+		});
+		Live->Destroy();
+		Check(!Joint->GetAttachment0() && Other->GetAttachment1() == Next && Live->GetDestroyed(),
+			"an observer may retarget another owner without stale cleanup or interrupted retirement");
+		Next->SetParent(Game);
+		Joint->SetAttachment1(Next);
+		Game->Destroy();
+		Check(Joint->GetDestroyed() && !Joint->GetAttachment1() && !Other->GetAttachment1(),
+			"DataModel retirement releases owned and surviving external edges");
 	}
 
 	void TestDocumentLocalReferences() {
@@ -230,6 +300,7 @@ namespace {
 int main() {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
+		TestReferenceRetirement();
 		TestDocumentLocalReferences();
 		TestPreparedSchemaGeneration();
 	} catch (const std::exception &Error) {

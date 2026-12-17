@@ -110,6 +110,7 @@ Local opacity multiplied through descendants
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "1.0f",
   "Serializable": true,

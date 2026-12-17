@@ -15,6 +15,7 @@ return c({
 			replicated = true,
 		},
 		Padding = {
+			tweenable = true,
 			description = "Spacing between adjacent siblings along the main axis",
 			type = t.UDim,
 			unmodified = "gargantuan::UDim(0.0f, 0)",

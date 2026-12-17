@@ -1,4 +1,15 @@
-> Public documentation derivative. Private operational locators and unavailable private-evidence links have been labeled. Original source identities, public provenance links and historical outcomes refer to their original runs; they do not qualify a reconstructed public commit. Original document SHA256: `f508b2b0b392471b5024914581c5826d88b0adc195e6ed1bff270dd2ea9d520f`.
+# Known issues
+
+## CE-043 / unsupported characters in interface-only projects
+
+Older offline controllers can repeatedly exceed the native movement limit
+after falling in an empty Workspace. CE11 bounds each oversized sweep in
+the shipped DefaultLocomotion module. Repackage older Players to pick up
+the change. This does not supply a floor or a respawn policy. With no support
+a character keeps falling, with frame-dependent travel at extreme speeds
+and eventual coordinate precision loss. Add support for playable characters
+or disable Players.CharacterAutoLoads before startup for a UI-only project.
+See [Player runtime](devdocs/CurrentArchitecture/PlayerRuntime.md).
 
 # Known issues
 

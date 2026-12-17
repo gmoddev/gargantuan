@@ -14,6 +14,6 @@ namespace gargantuan {
 	  public:
 		ScrollingFrame();
 
-		void CommitRuntimeContentExtent(Vector2 Value) { ContentExtent = Value; }
+		void CommitRuntimeContentExtent(Vector2 Value);
 	};
 }

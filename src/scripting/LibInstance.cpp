@@ -37,6 +37,7 @@ namespace gargantuan {
 	}
 
 	int LibInstance_new(lua_State *L) {
+		if (IsReactiveComputation()) luaL_error(L, "[Reactive:Purity] Instance.new is unavailable during computation");
 		auto className = luaL_checkstring(L, 1);
 
 		auto classDefinition = InstanceClassRegistry::GetDefinitionByName(className);

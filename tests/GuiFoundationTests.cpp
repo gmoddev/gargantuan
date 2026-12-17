@@ -66,6 +66,10 @@ namespace {
 	void RunTest(const char *Name, void (*Test)()) {
 		if (const char *Prefix = std::getenv("GARGANTUAN_GUI_TEST_PREFIX");
 			Prefix && !std::string_view(Name).starts_with(Prefix)) return;
+		// Scoped sanitizer qualification excludes timed population smokes; their
+		// unchanged gameplay instruction/deadline gates run in ordinary Release.
+		if (std::getenv("GARGANTUAN_GUI_TEST_SKIP_SCALING") &&
+			(std::string_view(Name) == "TweenScaling" || std::string_view(Name) == "TweenPopulationAndShutdown")) return;
 		std::cerr << "[Gui:FoundationTest] BEGIN " << Name << std::endl;
 		Test();
 		std::cerr << "[Gui:FoundationTest] PASS " << Name << std::endl;
@@ -1777,7 +1781,7 @@ assert(TweenInfo.new().Time == 1 and Info.DelayTime == 1)
 assert(not pcall(TweenInfo.new, 1, Enum.EasingDirection.In))
 assert(not pcall(TweenInfo.new, math.huge))
 assert(not pcall(TweenInfo.new, 1, nil, nil, 0.5))
-assert(not pcall(TweenInfo.new, 1, nil, nil, -1))
+assert(not pcall(TweenInfo.new, 1, nil, nil, -2))
 assert(not pcall(function() Service:Create(Panel, Info, {}) end))
 assert(not pcall(function() Service:Create(Panel, Info, {Name = "changed"}) end))
 assert(not pcall(function() Service:Create(Panel, Info, {AbsoluteSize = Vector2.new(1, 1)}) end))
@@ -1940,6 +1944,419 @@ Retiring:Play()
 			"the resumed playback finishes on the next sample");
 	}
 
+	void TestTweenReusableInterpolation() {
+		using namespace gargantuan;
+		using Type = InstanceProperty::DataType;
+		const auto Blend = [](Type TypeValue, const std::any &Start, const std::any &Goal) {
+			const auto Function = Interpolation::Find(TypeValue, Goal);
+			if (!Function) throw std::runtime_error("[Tween:Test] Missing interpolation kernel");
+			return Function(Start, Goal, 0.5f);
+		};
+		Check(std::any_cast<int>(Blend(Type::Integer, 0, 9)) == 5 &&
+			Near(std::any_cast<float>(Blend(Type::Number, 0.0f, 10.0f)), 5.0f) &&
+			std::any_cast<double>(Blend(Type::Number, -4.0, 10.0)) == 3.0,
+			"numeric kernels preserve native scalar representation and rounded integer policy");
+		Check(Near(std::any_cast<Vector2>(Blend(Type::Vector2, Vector2(0, 2), Vector2(8, 6))).GetY(), 4) &&
+			Near(std::any_cast<glm::vec3>(Blend(Type::Vector3, glm::vec3(0), glm::vec3(2, 4, 6))).z, 3) &&
+			Near(std::any_cast<Color3>(Blend(Type::Color3, Color3(0, 0, 0), Color3(0.2f, 0.6f, 1))).G, 0.3f),
+			"vector and color kernels retain independent components");
+		const auto Offset = std::any_cast<UDim>(Blend(Type::UDim,
+			UDim(0, std::numeric_limits<int>::min()), UDim(1, std::numeric_limits<int>::max())));
+		const auto Layout = std::any_cast<UDim2>(Blend(Type::UDim2, UDim2(), UDim2(1, 20, 0.5f, 40)));
+		Check(Near(Offset.Scale, 0.5f) && Offset.Offset == -1 && Layout.X.Offset == 10 && Layout.Y.Offset == 20,
+			"layout kernels round offsets without overflowing opposite integer endpoints");
+		const auto Start = CFrame::Angles(0, glm::radians(170.0f), 0);
+		const auto Goal = CFrame::Angles(0, glm::radians(-170.0f), 0);
+		const auto Rotation = std::any_cast<CFrame>(Blend(Type::CFrame, Start, Goal));
+		Check(Rotation.GetLookVector().z > 0.99f && Near(glm::determinant(Rotation.Rotation), 1),
+			"CFrame takes the short rotation arc through 180 degrees and remains rigid");
+		Check(!Interpolation::Find(Type::Bool, true) && !Interpolation::Find(Type::String, std::string("x")) &&
+			!Interpolation::Find(Type::Number, true), "discrete and mismatched native values have no interpolation kernel");
+	}
+
+	void TestTweenFoundationContracts() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800, 600));
+		Engine Runtime(Game, &Renderer);
+		const auto Tree = BuildTree(Game);
+		auto Block = std::make_shared<Part>();
+		Block->SetName("TweenBlock");
+		Block->SetAnchored(true);
+		Block->SetParent(Runtime.Workspace);
+		const auto Source = RunTweenScript(Runtime, R"(
+local Service = game:GetService("TweenService")
+local Panel = game.FoundationGui.Panel
+local Block = game.Workspace.TweenBlock
+local Info = TweenInfo.new(1, Enum.EasingStyle.Linear)
+for _, Style in Enum.EasingStyle:GetEnumItems() do
+    for _, Direction in Enum.EasingDirection:GetEnumItems() do
+        assert(Service:GetValue(-10, Style, Direction) == 0)
+        assert(Service:GetValue(10, Style, Direction) == 1)
+        assert(Service:GetValue(0.3, Style, Direction) == Service:GetValue(0.3, Style, Direction))
+    end
+end
+assert(not pcall(function() Service:GetValue(0/0, Enum.EasingStyle.Linear, Enum.EasingDirection.In) end))
+assert(not pcall(function() Service:GetValue(0, Enum.EasingDirection.In, Enum.EasingStyle.Linear) end))
+assert(Service:GetValue(0.7, Enum.EasingStyle.Back, Enum.EasingDirection.Out) > 1)
+assert(not pcall(function() Service:Create(Block, Info, {CollisionGroup = 3}) end))
+assert(not pcall(function() Service:Create(Panel, Info, {LayoutOrder = 3}) end))
+assert(not pcall(function() Service:Create(Block, Info, {CFrame = CFrame.new(), Position = Vector3.new(1, 2, 3)}) end))
+assert(not pcall(TweenInfo.new, 0, nil, nil, -1))
+local Old = Service:Create(Block, Info, {Position = Vector3.new(20, 0, 0)})
+Old:Play()
+local Move = Service:Create(Block, Info, {CFrame = CFrame.new(10, 0, 0)})
+Move:Play()
+assert(Old.PlaybackState == Enum.PlaybackState.Cancelled and Move.Instance == Block)
+Panel.Rotation = 0
+local Loop = Service:Create(Panel, TweenInfo.new(1, Enum.EasingStyle.Linear, Enum.EasingDirection.In, -1), {Rotation = 100})
+local Count = 0
+Loop.Completed:Connect(function(State)
+    Count += 1
+    assert(State == Enum.PlaybackState.Cancelled)
+    Panel:SetAttribute("CancelCount", Count)
+end)
+Loop:Play()
+Panel:GetAttributeChangedSignal("Control"):Connect(function()
+    local Control = Panel:GetAttribute("Control")
+    if Control == "Pause" then Loop:Pause()
+    elseif Control == "Resume" then Loop:Play()
+    elseif Control == "Cancel" then Loop:Cancel(); Loop:Cancel() end
+end)
+)");
+		Runtime.Script->StepTweens(1.0f);
+		Check(Near(Tree.Panel->GetRotation(), 100) && Near(Block->GetPosition().x, 10),
+			"exact cycle boundary applies the goal and overlapping transform aliases replace older playback");
+		Runtime.Script->StepTweens(0.25f);
+		Check(Near(Tree.Panel->GetRotation(), 25), "infinite repeat wraps on the following sample");
+		(void)Tree.Panel->ApplyAttributeMutation("Control", std::string("Pause"));
+		Runtime.Script->StepTweens(40.0f);
+		Check(Near(Tree.Panel->GetRotation(), 25), "paused playback consumes no elapsed time");
+		(void)Tree.Panel->ApplyAttributeMutation("Control", std::string("Resume"));
+		Tree.Panel->SetRotation(700);
+		Runtime.Script->StepTweens(0.25f);
+		Check(Near(Tree.Panel->GetRotation(), 50), "Play resumes and the next sample reasserts an externally changed property");
+		Runtime.Script->StepTweens(1.0e20f);
+		Check(std::isfinite(Tree.Panel->GetRotation()) && !Tree.Panel->GetAttributeValue("CancelCount"),
+			"huge elapsed advances remain bounded and never complete an infinite tween");
+		(void)Tree.Panel->ApplyAttributeMutation("Control", std::string("Cancel"));
+		Runtime.Script->StepTweens(0);
+		Check(Tree.Panel->GetAttributeValue("CancelCount") == WireValue(1.0), "repeated Cancel fires Completed once");
+
+		const auto DeferredOwner = RunTweenScript(Runtime, R"(
+task.defer(function()
+    local Panel = game.FoundationGui.Panel
+    game.TweenService:Create(Panel, TweenInfo.new(1), {Rotation = 900}):Play()
+end)
+)");
+		Runtime.Script->Threads.Step();
+		const auto Before = Tree.Panel->GetRotation();
+		DeferredOwner->SetEnabled(false);
+		Runtime.Script->StepTweens(1);
+		Check(Tree.Panel->GetRotation() == Before, "disabling a Script retires tween work created by its deferred continuation");
+	}
+
+	void TestTweenEngineClockAndPlay() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800, 600));
+		Engine Runtime(Game, &Renderer);
+		const auto Tree = BuildTree(Game);
+		const auto Source = RunTweenScript(Runtime, R"(
+game.TweenService:Create(game.FoundationGui.Panel, TweenInfo.new(1, Enum.EasingStyle.Linear), {Rotation = 100}):Play()
+)");
+		auto Now = std::chrono::steady_clock::time_point(std::chrono::seconds(1));
+		Runtime.SetDevelopmentClock([&] { return Now; });
+		Runtime.ProcessService->Alive = true;
+		Runtime.Step();
+		Now += std::chrono::milliseconds(250);
+		Runtime.Step();
+		Check(Near(Tree.Panel->GetRotation(), 25), "ordinary headless Engine advances tweens with its supplied simulation time");
+		Runtime.Step();
+		Check(Near(Tree.Panel->GetRotation(), 25), "parked runtime clock does not advance playback");
+		Now += std::chrono::milliseconds(750);
+		Runtime.Step();
+		Check(Tree.Panel->GetRotation() == 100, "resuming the runtime clock reaches the exact endpoint");
+
+		auto Authoring = std::make_shared<DataModel>();
+		auto ScriptValue = std::make_shared<Script>();
+		ScriptValue->SetRunContext(Enums::RunContext::Server);
+		ScriptValue->SetSource(R"(
+local Panel = Instance.new("Frame")
+Panel.Name = "TweenPlayProof"
+Panel.Parent = game
+local Tween = game.TweenService:Create(Panel, TweenInfo.new(0), {Rotation = 75})
+Tween.Completed:Connect(function(State)
+    assert(State == Enum.PlaybackState.Completed and Panel.Rotation == 75)
+    Panel:SetAttribute("Passed", true)
+end)
+Tween:Play()
+)");
+		ScriptValue->SetParent(Authoring);
+		Authoring->MarkPersistenceSubtreeArchivable();
+		std::shared_ptr<Instance> AuthoringRoot = Authoring;
+		const auto Serialized = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, AuthoringRoot);
+		for (int Cycle = 0; Cycle < 2; ++Cycle) {
+			PlaySession Session({static_cast<std::uint64_t>(8100 + Cycle)}, Serialized,
+				InstanceSerialization::InstanceFormat::Json, {}, 800, 600, 1);
+			Session.Step();
+			const auto Panel = Session.GetWorld()->FindFirstChild("TweenPlayProof", false);
+			if (!Panel || Panel->GetAttributeValue("Passed") != WireValue(true))
+				for (const auto &Diagnostic : Session.DrainDiagnostics())
+					std::cerr << "[Tween:PlayControl] " << Diagnostic.Message << '\n';
+			Check(Panel && Panel->GetAttributeValue("Passed") == WireValue(true) &&
+				!Authoring->FindFirstChild("TweenPlayProof", false), "Studio Play executes native tweening in an isolated runtime graph");
+			Session.Stop();
+			Check(Session.GetState() == PlaySessionState::Stopped, "Studio Stop retires the tween VM before the next Play");
+		}
+	}
+
+	gargantuan::Tween::Pointer MakeNativeTween(gargantuan::Engine &Runtime,
+		const std::shared_ptr<gargantuan::Instance> &Target, gargantuan::TweenInfo Info) {
+		auto *L = Runtime.Script->L;
+		const auto Top = lua_gettop(L);
+		lua_newtable(L);
+		lua_pushnumber(L, 100);
+		lua_setfield(L, -2, "Rotation");
+		try {
+			auto Value = Runtime.Script->GetTweenRuntime().Create(L, Target, Info, lua_gettop(L));
+			lua_settop(L, Top);
+			return Value;
+		} catch (...) {
+			lua_settop(L, Top);
+			throw;
+		}
+	}
+
+	void TestTweenRetirementAndResources() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800, 600));
+		Engine Runtime(Game, &Renderer);
+		auto Target = std::make_shared<Frame>();
+		Target->SetParent(Game);
+		auto Held = MakeNativeTween(Runtime, Target, TweenInfo(1));
+		Held->Play();
+		Held->Pause();
+		const auto RetainedDestroying = Target->Destroying;
+		std::weak_ptr<Frame> WeakTarget = Target;
+		Target->SetParent(std::nullopt);
+		Target.reset();
+		Check(WeakTarget.expired(), "paused playback does not retain an unavailable target");
+		Runtime.Script->StepTweens(0);
+		Check(Held->GetPlaybackState() == Enums::PlaybackState::Cancelled && !Held->GetInstance(),
+			"bounded lifecycle maintenance retires final-owner-release paused targets");
+		Check(RetainedDestroying->Connections.empty(), "target retirement removes scoped storage even when its signal is retained separately");
+
+		Target = std::make_shared<Frame>();
+		Target->SetParent(Game);
+		const auto InitialConnections = Target->Destroying->Connections.size();
+		for (int Cycle = 0; Cycle < 128; ++Cycle) {
+			auto Fresh = MakeNativeTween(Runtime, Target, TweenInfo(0));
+			Fresh->Play();
+			Runtime.Script->StepTweens(0);
+			Fresh->Destroy();
+		}
+		Check(Target->Destroying->Connections.size() == InitialConnections,
+			"completed playback removes its scoped target connection instead of accumulating disconnected storage");
+		auto Owner = RunTweenScript(Runtime, "local Ready = true");
+		auto Consumer = RunTweenScript(Runtime, "local Ready = true");
+		auto Security = ScriptSecurityContext::ServerRuntime();
+		Security.IssuingScript = Owner->GetObjectId();
+		Security.ExecutionGeneration = Owner->GetExecutionGeneration();
+		Tween::Pointer Shared;
+		{
+			ScriptSecurityScope Scope(Security);
+			Shared = MakeNativeTween(Runtime, Target, TweenInfo(1));
+		}
+		Check(Owner->GetOwnedTweenSignalCount() == 1, "creation registers one weak retirement record");
+		Security.IssuingScript = Consumer->GetObjectId();
+		Security.ExecutionGeneration = Consumer->GetExecutionGeneration();
+		{
+			ScriptSecurityScope Scope(Security);
+			Shared->Play();
+			Shared->Pause();
+		}
+		Consumer->SetEnabled(false);
+		Runtime.Script->StepTweens(0);
+		Check(Shared->GetPlaybackState() == Enums::PlaybackState::Paused,
+			"shared handle lifetime belongs to its creator rather than the later Play caller");
+		Owner->SetEnabled(false);
+		Check(Shared->GetPlaybackState() == Enums::PlaybackState::Cancelled && Owner->GetOwnedTweenSignalCount() == 0,
+			"creation-owner retirement immediately releases paused claims and its weak record");
+		Security.IssuingScript = Owner->GetObjectId();
+		Security.ExecutionGeneration = Owner->GetExecutionGeneration();
+		bool RetiredCreateRejected = false;
+		{
+			ScriptSecurityScope Scope(Security);
+			try { (void)MakeNativeTween(Runtime, Target, TweenInfo(1)); }
+			catch (const std::runtime_error &) { RetiredCreateRejected = true; }
+		}
+		Check(RetiredCreateRejected && Owner->GetOwnedTweenSignalCount() == 0,
+			"a late continuation cannot register new tween callbacks against an already retired creation owner");
+
+		auto Collectible = MakeNativeTween(Runtime, Target, TweenInfo(1));
+		StackValue<Tween::Pointer>::Push(Runtime.Script->L, Collectible);
+		lua_setglobal(Runtime.Script->L, "ResourceTween");
+		const auto Bytecode = Luau::compile(R"(
+local Captured = ResourceTween
+local Callback = function() return Captured.PlaybackState end
+WeakTweenCallback = setmetatable({Callback}, {__mode = "v"})
+Captured.Completed:Connect(Callback)
+ResourceTween = nil
+)");
+		if (luau_load(Runtime.Script->L, "TweenResourceControl", Bytecode.data(), Bytecode.size(), 0) != LUA_OK ||
+			lua_pcall(Runtime.Script->L, 0, 0, 0) != LUA_OK)
+			throw std::runtime_error("[Tween:Test] Callback resource control failed");
+		Collectible->Destroy();
+		lua_gc(Runtime.Script->L, LUA_GCCOLLECT, 0);
+		lua_gc(Runtime.Script->L, LUA_GCCOLLECT, 0);
+		lua_getglobal(Runtime.Script->L, "WeakTweenCallback");
+		lua_rawgeti(Runtime.Script->L, -1, 1);
+		Check(lua_isnil(Runtime.Script->L, -1), "Destroy releases completion callback references even when the callback captures its Tween");
+		lua_pop(Runtime.Script->L, 2);
+		Collectible->Destroy();
+	}
+
+	void TestTweenScaling() {
+		using namespace gargantuan;
+		using namespace gargantuan::runtime_detail;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800, 600));
+		Engine Runtime(Game, &Renderer);
+		auto Root = std::make_shared<ScreenGui>();
+		Root->SetParent(Game);
+		for (const std::size_t Population : {32u, 256u, 1024u}) {
+			std::vector<std::shared_ptr<Frame>> Panels;
+			std::vector<Tween::Pointer> Values;
+			BenchmarkAllocationProbe::Counts Creation;
+			{
+				BenchmarkAllocationProbe::Scope Probe(Creation);
+				for (std::size_t Index = 0; Index < Population; ++Index) {
+					auto Panel = std::make_shared<Frame>();
+					Panel->SetSize(UDim2::fromOffset(48, 20));
+					Panel->SetPosition(UDim2::fromOffset(static_cast<int>(Index % 16) * 50, static_cast<int>(Index / 16) * 22));
+					Panel->SetParent(Root);
+					auto *L = Runtime.Script->L;
+					const auto Top = lua_gettop(L);
+					lua_newtable(L);
+					lua_pushnumber(L, 80); lua_setfield(L, -2, "Rotation");
+					lua_pushnumber(L, 0.8); lua_setfield(L, -2, "BackgroundTransparency");
+					StackValue<UDim2>::Push(L, UDim2::fromOffset(90, 36)); lua_setfield(L, -2, "Size");
+					auto TweenValue = Runtime.Script->GetTweenRuntime().Create(L, Panel,
+						TweenInfo(1, Enums::EasingStyle::Quad, Enums::EasingDirection::InOut, -1, true), lua_gettop(L));
+					lua_settop(L, Top);
+					TweenValue->Play();
+					Panels.push_back(std::move(Panel));
+					Values.push_back(std::move(TweenValue));
+				}
+			}
+			(void)Runtime.Gui->Reconcile();
+			WorkSample Sample{};
+			BenchmarkAllocationProbe::Counts Playback;
+			const auto Start = std::chrono::steady_clock::now();
+			{
+				BenchmarkAllocationProbe::Scope Probe(Playback);
+				WorkCapture Capture(&Sample, BenchmarkAllocationProbe::ReadCalls, BenchmarkAllocationProbe::ReadBytes);
+				for (int Frame = 0; Frame < 30; ++Frame) {
+					Runtime.Script->StepTweens(1.0f / 60.0f);
+					(void)Runtime.Gui->Reconcile();
+				}
+			}
+			const auto Total = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - Start).count();
+			const auto &Work = Sample[static_cast<std::size_t>(WorkPhase::TweenStep)];
+			Check(Work.Units == Population * 30 && Work.Rejected == 0, "representative three-property GUI workloads advance every active tween");
+			for (const auto &Value : Values) Value->Pause();
+			WorkSample Paused{};
+			{
+				WorkCapture Capture(&Paused);
+				for (int Frame = 0; Frame < 100; ++Frame) Runtime.Script->StepTweens(1.0f / 60.0f);
+			}
+			Check(Paused[static_cast<std::size_t>(WorkPhase::TweenStep)].Units == 0,
+				"paused populations perform lifecycle maintenance without sampling every held tween");
+			std::cout << "[Tween:Qualification] gui_population=" << Population << " properties=3 frames=30 tween_ns="
+				<< Work.Nanoseconds << " tween_allocations=" << Work.Allocations << " tween_requested_bytes=" << Work.AllocatedBytes
+				<< " gui_and_tween_ns=" << Total << " creation_requested_bytes=" << Creation.Bytes
+				<< " paused_100_steps_ns=" << Paused[static_cast<std::size_t>(WorkPhase::TweenStep)].Nanoseconds << '\n';
+			for (const auto &Value : Values) Value->Destroy();
+			for (const auto &Panel : Panels) Panel->Destroy();
+		}
+		auto Panel = std::make_shared<Frame>();
+		Panel->SetParent(Root);
+		std::vector<Tween::Pointer> Inactive;
+		for (int Index = 0; Index < 10'000; ++Index) Inactive.push_back(MakeNativeTween(Runtime, Panel, TweenInfo(1)));
+		WorkSample Idle{};
+		BenchmarkAllocationProbe::Counts IdleAllocations;
+		const auto Start = std::chrono::steady_clock::now();
+		{
+			BenchmarkAllocationProbe::Scope Probe(IdleAllocations);
+			WorkCapture Capture(&Idle);
+			for (int Frame = 0; Frame < 50'000; ++Frame) Runtime.Script->StepTweens(1.0f / 60.0f);
+		}
+		Check(Idle[static_cast<std::size_t>(WorkPhase::TweenStep)].Calls == 0 && IdleAllocations.Calls == 0,
+			"ten thousand retained inactive handles add no scheduled work or steady-state allocation");
+		std::cout << "[Tween:Qualification] inactive_handles=10000 steps=50000 elapsed_ns="
+			<< std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - Start).count()
+			<< " allocations=" << IdleAllocations.Calls << " handle_bytes=" << sizeof(Tween) << '\n';
+	}
+
+	void TestTweenSchemaAndRetainedShutdown() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800, 600));
+		Engine Runtime(Game, &Renderer);
+		auto Target = std::make_shared<Frame>();
+		Target->SetParent(Game);
+		auto Value = MakeNativeTween(Runtime, Target, TweenInfo(1));
+		int Completions = 0;
+		const auto Connection = std::static_pointer_cast<Signal<Enums::PlaybackState>>(Value->GetCompleted())->Connect(
+			[&](Enums::PlaybackState) { ++Completions; });
+		Value->Play();
+		const auto Generation = GetRuntimeSchemaLifecycle().GetActiveGeneration();
+		BootstrapPackagedRuntimeSchema(std::nullopt);
+		Runtime.Script->StepTweens(0.5f);
+		Check(GetRuntimeSchemaLifecycle().GetActiveGeneration() != Generation &&
+			Value->GetPlaybackState() == Enums::PlaybackState::Cancelled && Target->GetRotation() == 0 &&
+			Completions == 0 && !Connection->Connected,
+			"schema generation replacement retires cached descriptors before sample access or callbacks");
+		auto Pending = MakeNativeTween(Runtime, Target, TweenInfo(1));
+		const auto PendingConnection = std::static_pointer_cast<Signal<Enums::PlaybackState>>(Pending->GetCompleted())->Connect(
+			[&](Enums::PlaybackState) { ++Completions; });
+		Pending->Play();
+		Pending->Cancel();
+		Runtime.Script->ShutdownRuntime();
+		Runtime.Script->StepTweens(0);
+		Check(Pending->GetPlaybackState() == Enums::PlaybackState::Cancelled && !Pending->GetInstance() &&
+			!PendingConnection->Connected && Completions == 0,
+			"VM shutdown releases pending native callbacks and leaves retained handles readable without a live target");
+	}
+
+	void TestTweenCreatorExamples() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer(Vector2(800, 600));
+		Engine Runtime(Game, &Renderer);
+		const auto RunExample = [&](const char *Name, Enums::RunContext Context) {
+			std::ifstream Input(std::filesystem::path(GARGANTUAN_TWEEN_EXAMPLE_ROOT) / Name);
+			if (!Input) throw std::runtime_error("[Tween:Test] Creator example is missing");
+			const std::string Source((std::istreambuf_iterator<char>(Input)), std::istreambuf_iterator<char>());
+			return RunTweenScript(Runtime, Source.c_str(), Context);
+		};
+		const auto GuiSource = RunExample("TweenTransitions.client.luau", Enums::RunContext::Client);
+		const auto WorldSource = RunExample("TweenWorld.server.luau", Enums::RunContext::Server);
+		Runtime.Script->StepTweens(0.5f);
+		const auto Player = Runtime.Players->GetLocalPlayer().value();
+		const auto Gui = Player->GetPlayerGui().value()->FindFirstChild("TweenTransitions", false);
+		Check(Gui && Gui->FindFirstChildOfClass("Frame", false), "the authored Client example creates its local PlayerGui transition");
+		Runtime.Script->StepTweens(1.5f);
+		const auto Door = std::dynamic_pointer_cast<Part>(Runtime.Workspace->FindFirstChild("TweenDoor", false));
+		Check(Door && Near(Door->GetPosition().y, 9) && Near(Door->GetTransparency(), 0.35f),
+			"the authored Server example reaches its simultaneous movement/color/transparency goal after delay");
+		Runtime.Script->StepTweens(7.5f);
+		Check(Door && Near(Door->GetPosition().y, 3) && Door->GetTransparency() == 0 &&
+			WorldSource->GetOwnedTweenSignalCount() == 0, "finite repeating reverse example returns to its exact start and destroys the completed handle");
+	}
+
 	void TestTweenPopulationAndShutdown() {
 		using namespace gargantuan;
 		using namespace gargantuan::runtime_detail;
@@ -2016,9 +2433,16 @@ int main() {
 		RunTest("GuiEventDestroysEngine", TestGuiEventDestroysEngine);
 		RunTest("FocusClearDestroysEngine", TestFocusClearDestroysEngine);
 		RunTest("TweenAllEasingFamilies", TestTweenAllEasingFamilies);
+		RunTest("TweenReusableInterpolation", TestTweenReusableInterpolation);
+		RunTest("TweenFoundationContracts", TestTweenFoundationContracts);
+		RunTest("TweenEngineClockAndPlay", TestTweenEngineClockAndPlay);
+		RunTest("TweenRetirementAndResources", TestTweenRetirementAndResources);
+		RunTest("TweenScaling", TestTweenScaling);
 		RunTest("TweenInterpolationAndLifecycle", TestTweenInterpolationAndLifecycle);
 		RunTest("TweenConflictAndAuthority", TestTweenConflictAndAuthority);
 		RunTest("TweenPopulationAndShutdown", TestTweenPopulationAndShutdown);
+		RunTest("TweenSchemaAndRetainedShutdown", TestTweenSchemaAndRetainedShutdown);
+		RunTest("TweenCreatorExamples", TestTweenCreatorExamples);
 	} catch (const std::exception &Exception) {
 		std::cerr << "[Gui:FoundationTest] unexpected exception: " << Exception.what() << '\n';
 		return 1;

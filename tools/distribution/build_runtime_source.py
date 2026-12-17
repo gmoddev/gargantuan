@@ -74,7 +74,7 @@ def WriteSource(Repository, Revision, Output, BuildRoot=None):
         "cmake, tools and CMakeLists.txt contain build settings and local integration patches. "
         "third_party/meshoptimizer contains the pinned simplifier sources, license and SourcePin.json. Read LICENSE.txt and "
         "DependencyRevisions.tsv for the MPL terms and exact separately obtained upstream inputs. "
-        "Preserve cmake/notices/Lute.txt, BoatTween.txt and JQueryPenner.txt with source and tooling copies; "
+        "Preserve cmake/notices/Lute.txt, Fusion.txt, BoatTween.txt and JQueryPenner.txt with source and tooling copies; "
         "the latter two also document historical source obligations.\n\n"
         "This is a runtime source kit. Repository tests, benchmarks, sample projects and CI captures are omitted. "
         "Use BUILD_TESTING=OFF; the repository's default test-enabled configure requires files outside this kit.\n"

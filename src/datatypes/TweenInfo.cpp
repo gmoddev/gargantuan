@@ -35,8 +35,8 @@ namespace gargantuan {
 	void TweenInfo::Validate() const {
 		if (!std::isfinite(Time) || Time < 0.0f || Time > 86'400.0f ||
 			!std::isfinite(DelayTime) || DelayTime < 0.0f || DelayTime > 86'400.0f ||
-			RepeatCount < 0 || RepeatCount > 1'000)
-			throw std::invalid_argument("[Tween:Info] Time and delay must be in [0, 86400], repeat count in [0, 1000]");
+			RepeatCount < -1 || RepeatCount > 1'000 || (RepeatCount == -1 && Time == 0))
+			throw std::invalid_argument("[Tween:Info] Time/delay must be in [0, 86400], repeats in [-1, 1000]; infinite playback needs positive time");
 		const auto Style = EasingCurves::CURVES.find(EasingStyle);
 		if (Style == EasingCurves::CURVES.end() || !Style->second.contains(EasingDirection))
 			throw std::invalid_argument("[Tween:Info] Unknown easing style or direction");

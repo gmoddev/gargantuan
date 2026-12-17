@@ -48,6 +48,7 @@ return c({
 			replicated = true,
 		},
 		Opacity = {
+			tweenable = true,
 			description = "Local opacity multiplied through descendants",
 			type = t.Float,
 			unmodified = "1.0f",

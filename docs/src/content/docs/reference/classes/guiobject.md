@@ -39,6 +39,7 @@ Origin point of this instance relative to it's absolute size
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Vector2",
   "Unmodified": "gargantuan::Vector2(0.0f, 0.0f)",
   "Serializable": true,
@@ -69,6 +70,7 @@ Background color of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Color3",
   "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
   "Serializable": true,
@@ -84,6 +86,7 @@ Background transparency of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "0.0f",
   "Serializable": true,
@@ -173,6 +176,7 @@ Relative position of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.UDim2",
   "Unmodified": "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
   "Serializable": true,
@@ -188,6 +192,7 @@ Relative rotation of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "0.0f",
   "Serializable": true,
@@ -218,6 +223,7 @@ Relative size of this instance
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.UDim2",
   "Unmodified": "gargantuan::UDim2(0.0f, 0, 0.0f, 0)",
   "Serializable": true,
@@ -248,6 +254,7 @@ The order in which this instance renders relative to others
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Integer",
   "Unmodified": "0",
   "Serializable": true,

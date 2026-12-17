@@ -14,6 +14,8 @@ return c({
 			overrideRead = "GetActive",
 		},
 		Attachment0 = {
+			overrideRead = "GetAttachment0",
+			overrideWrite = "SetAttachment0",
 			description = "First attachment of this constraint.",
 			type = t.Optional(t.Instance("Attachment")),
 			unmodified = "std::nullopt",
@@ -21,6 +23,8 @@ return c({
 			replicated = true,
 		},
 		Attachment1 = {
+			overrideRead = "GetAttachment1",
+			overrideWrite = "SetAttachment1",
 			description = "Second attachment of this constraint.",
 			type = t.Optional(t.Instance("Attachment")),
 			unmodified = "std::nullopt",

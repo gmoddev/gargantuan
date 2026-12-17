@@ -44,6 +44,12 @@ Stop
 Return to the unchanged authoring document
 ```
 
+### Recent Engine changes
+
+- [Native reactive state](docs/src/content/docs/developing/reactive-state.mdx) supports scoped bindings, collections and animation. [Beacon Outpost](samples/BeaconOutpost/README.md) demonstrates an interactive HUD.
+- [TweenService](devdocs/CurrentArchitecture/TweenRuntime.md) animates eligible properties and manages playback conflicts.
+- EditorHost supports revision-checked terrain samples and bounded palette previews. The engine also retires live physics references when their targets are destroyed.
+
 Implemented systems include:
 
 - generation-safe Instance identity and explicit lifetime/ownership rules;

@@ -14,9 +14,15 @@ namespace gargantuan {
 
 	  public:
 		void CommitRuntimeGeometry(Vector2 PositionValue, Vector2 SizeValue, float RotationValue) {
+			const bool PositionChanged = AbsolutePosition != PositionValue;
+			const bool SizeChanged = AbsoluteSize != SizeValue;
+			const bool RotationChanged = AbsoluteRotation != RotationValue;
 			AbsolutePosition = PositionValue;
 			AbsoluteSize = SizeValue;
 			AbsoluteRotation = RotationValue;
+			if (PositionChanged) NotifyNativePropertyCommitted("AbsolutePosition");
+			if (SizeChanged) NotifyNativePropertyCommitted("AbsoluteSize");
+			if (RotationChanged) NotifyNativePropertyCommitted("AbsoluteRotation");
 		}
 	};
 }

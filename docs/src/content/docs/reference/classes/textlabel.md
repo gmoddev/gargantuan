@@ -67,6 +67,7 @@ Text color
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Color3",
   "Unmodified": "gargantuan::Color3(1.0f, 1.0f, 1.0f)",
   "Serializable": true,
@@ -82,6 +83,7 @@ Logical text size before DPI scaling
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "16.0f",
   "Serializable": true,
@@ -98,6 +100,7 @@ Text transparency from zero opaque to one transparent
 
 ```json
 {
+  "Tweenable": true,
   "Type": "t.Float",
   "Unmodified": "0.0f",
   "Serializable": true,

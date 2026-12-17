@@ -15,6 +15,7 @@ return c({
 			category = "Behavior",
 		},
 		CFrame = {
+			tweenable = true,
 			description = "World transform of this instance",
 			type = t.CFrame,
 			unmodified = "gargantuan::CFrame()",
@@ -64,6 +65,8 @@ return c({
 
 		-- TODO: Calculate unmodified values for fovies
 		FieldOfView = {
+			tweenable = true,
+			tweenGroup = "FieldOfView",
 			description = "Vertical field of view in degrees",
 			type = t.Float,
 			unmodified = "70.0f",
@@ -73,6 +76,8 @@ return c({
 			range = { minimum = 1, maximum = 120 },
 		},
 		HorizontalFieldOfView = {
+			tweenable = true,
+			tweenGroup = "FieldOfView",
 			description = "Horizontal field of view in degrees",
 			type = t.Float,
 			unmodified = "70.0f",
@@ -82,6 +87,8 @@ return c({
 			editable = false,
 		},
 		DiagonalFieldOfView = {
+			tweenable = true,
+			tweenGroup = "FieldOfView",
 			description = "Horizontal field of view in degrees",
 			type = t.Float,
 			unmodified = "70.0f",

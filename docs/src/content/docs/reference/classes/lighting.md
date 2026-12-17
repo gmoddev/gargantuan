@@ -35,6 +35,308 @@ Per-channel ambient contribution applied to lit world surfaces.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### Lighting.AmbientOcclusionBias
+
+World-space self-occlusion bias.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.03f",
+  "Range": "{ minimum = 0, maximum = 1 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Ambient occlusion"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AmbientOcclusionEnabled
+
+Enables geometry-dependent screen-space indirect-light occlusion.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Ambient occlusion"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AmbientOcclusionRadius
+
+Screen-space occlusion radius in world units.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "2.0f",
+  "Range": "{ minimum = 0.01, maximum = 32 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Ambient occlusion"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AmbientOcclusionStrength
+
+Screen-space occlusion strength applied to indirect lighting.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 4 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Ambient occlusion"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AtmosphereAnisotropy
+
+Forward scattering asymmetry of aerosols.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.8f",
+  "Range": "{ minimum = 0, maximum = 0.95 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Atmosphere"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AtmosphereDensity
+
+Atmospheric optical density multiplier.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 8 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Atmosphere"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AtmosphereEnabled
+
+Enables atmospheric scattering and aerial perspective; an authored Sky keeps visible precedence.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Atmosphere"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AtmosphereMie
+
+Aerosol scattering multiplier.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 8 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Atmosphere"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AtmosphereRayleigh
+
+Molecular scattering multiplier.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 8 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Atmosphere"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AutoExposureAdaptation
+
+Exponential adaptation rate per second; zero freezes initialized exposure.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 20 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Exposure"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AutoExposureEnabled
+
+Enables GPU geometric-mean luminance metering and adaptation.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Exposure"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AutoExposureKey
+
+Target middle-gray luminance for automatic exposure.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.18f",
+  "Range": "{ minimum = 0.01, maximum = 1 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Exposure"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AutoExposureMaximum
+
+Maximum automatic exposure multiplier, at least one and before manual compensation.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "16.0f",
+  "Range": "{ minimum = 1, maximum = 256 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Exposure"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.AutoExposureMinimum
+
+Minimum automatic exposure multiplier, at most one and before manual compensation.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0625f",
+  "Range": "{ minimum = 0.00390625, maximum = 1 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Exposure"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.BloomEnabled
+
+Enables the optional HDR bloom pyramid.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Bloom"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.BloomIntensity
+
+Linear HDR bloom contribution before exposure and tone mapping.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.1f",
+  "Range": "{ minimum = 0, maximum = 8 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Bloom"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.BloomSpread
+
+Weight of wider pyramid levels; local quality determines level count.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.7f",
+  "Range": "{ minimum = 0, maximum = 1 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Bloom"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.BloomThreshold
+
+Scene-linear highlight threshold, with a soft knee.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 64 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Bloom"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### Lighting.Brightness
 
 Bounded multiplier for direct sun irradiance; it does not scale Ambient or Sky pixels.
@@ -68,6 +370,107 @@ Authored cyclic time in hours within the strict range 0 <= ClockTime < 24.
   "Replicated": true,
   "Category": "Time",
   "Range": "{ minimum = 0, maximum = 24 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.ColorBalance
+
+Linear RGB gains before tone mapping; Vector3(1, 1, 1) preserves the image.
+
+```json
+{
+  "Type": "t.Vector3",
+  "Unmodified": "glm::vec3(1.0f)",
+  "Range": "{ minimum = 0, maximum = 2 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Color grading"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.ColorContrast
+
+Display-linear contrast around middle gray; one preserves the image.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 2 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Color grading"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.ColorSaturation
+
+Display-linear saturation after tone mapping; one preserves the image.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 2 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Color grading"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.ContactShadowDistance
+
+Maximum contact-shadow ray length in world units.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.5f",
+  "Range": "{ minimum = 0.01, maximum = 16 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Shadows"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.ContactShadowStrength
+
+Directional sunlight attenuation for detected screen-space contacts.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "1.0f",
+  "Range": "{ minimum = 0, maximum = 1 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Shadows"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.ContactShadowsEnabled
+
+Enables bounded screen-space contact shadows for directional sunlight.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Shadows"
 }
 ```
 
@@ -235,6 +638,57 @@ Camera distance at or below which no fog is applied.
   "Replicated": true,
   "Category": "Fog",
   "Range": "{ minimum = 0, maximum = 100000 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.HeightFogBase
+
+Reference world height for analytic height fog.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Range": "{ minimum = -100000, maximum = 100000 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fog"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.HeightFogDensity
+
+Analytic height fog density per world unit; zero disables height fog.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.0f",
+  "Range": "{ minimum = 0, maximum = 1 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fog"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Lighting.HeightFogFalloff
+
+Exponential density falloff per world unit above the base height.
+
+```json
+{
+  "Type": "t.Float",
+  "Unmodified": "0.1f",
+  "Range": "{ minimum = 0, maximum = 10 }",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fog"
 }
 ```
 

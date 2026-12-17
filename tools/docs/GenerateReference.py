@@ -102,7 +102,7 @@ def BuildFrom(SourceRoot):
     Native["Enums"].sort(key=lambda E: E["Name"])
     if len({E["Name"] for E in Native["Enums"]}) != len(Native["Enums"]):
         raise ValueError("Duplicate native enum identity")
-    for Name, File in {"EnumItem": "src/datatypes/Enum.cpp", "SignalConnection": "src/datatypes/Signal.cpp", "AnimationTrack": "src/animation/AnimationTrack.cpp", "Rect": "src/datatypes/Rect.cpp"}.items():
+    for Name, File in {"EnumItem": "src/datatypes/Enum.cpp", "SignalConnection": "src/datatypes/Signal.cpp", "AnimationTrack": "src/animation/AnimationTrack.cpp", "Rect": "src/datatypes/Rect.cpp", "Tween": "src/classes/Tween.cpp"}.items():
         Labels = sorted(set(re.findall(r'\{"([^"\n]+)",', Docs.RemoveComments(Docs.Read(SourceRoot/File)))))
         Record = {"Name": Name, "Source": File, "BindingLabels": Labels, "Construction": "Returned native object; no standalone constructor established"}
         Native["Types"].append(Record)

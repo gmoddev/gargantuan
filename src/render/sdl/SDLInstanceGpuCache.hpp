@@ -12,7 +12,7 @@ namespace gargantuan {
 	// actually submitted command buffer.
 	class SDLInstanceGpuCache final {
 	  public:
-		SDLInstanceGpuCache(SDL_GPUDevice *GpuValue, float OutputMode);
+		SDLInstanceGpuCache(SDL_GPUDevice *GpuValue, float OutputMode, bool BoundedUploads = false);
 		SDLInstanceGpuCache(const SDLInstanceGpuCache &) = delete;
 		SDLInstanceGpuCache &operator=(const SDLInstanceGpuCache &) = delete;
 		~SDLInstanceGpuCache();

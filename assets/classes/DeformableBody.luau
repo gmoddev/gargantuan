@@ -81,6 +81,8 @@ return c({
 			category = "Collision",
 		},
 		Material = {
+			overrideRead = "GetMaterial",
+			overrideWrite = "SetMaterial",
 			description = "Optional serializable material definition; defaults are used when absent.",
 			type = t.Optional(t.Instance("SoftBodyMaterial")),
 			unmodified = "std::nullopt",

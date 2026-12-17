@@ -21,7 +21,45 @@ namespace gargantuan {
 	}
 
 	Script::Script() {
-		Destroying->Connect([this](std::monostate _) { this->Cleanup(); });
+		Destroying->Connect([this](std::monostate _) { RetireExecution(); Cleanup(); });
+	}
+
+	Script::~Script() { RetireExecution(); }
+
+	std::uint64_t Script::TrackTweenSignal(const std::shared_ptr<BaseSignal> &Signal, std::function<void()> Retire) {
+		if (OwnedTweenSignals.size() >= 65'536 || LastTweenSignal == std::numeric_limits<std::uint64_t>::max())
+			throw std::runtime_error("[Tween:Ownership] Script tween handle capacity exceeded");
+		const auto Id = ++LastTweenSignal;
+		OwnedTweenSignals.emplace(Id, OwnedTweenSignal{Signal, std::move(Retire)});
+		return Id;
+	}
+
+	void Script::UntrackTweenSignal(std::uint64_t Id) noexcept { OwnedTweenSignals.erase(Id); }
+
+	std::uint64_t Script::TrackReactiveScope(std::function<void()> Retire) {
+		if (LastReactiveScope == std::numeric_limits<std::uint64_t>::max())
+			throw std::runtime_error("[Reactive:Ownership] Script scope identity exhausted");
+		const auto Id = ++LastReactiveScope;
+		OwnedReactiveScopes.emplace(Id, std::move(Retire));
+		return Id;
+	}
+
+	void Script::UntrackReactiveScope(std::uint64_t Id) noexcept { OwnedReactiveScopes.erase(Id); }
+
+	void Script::RetireExecution() noexcept {
+		ExecutionActive = false;
+		// Root scopes own their descendants and remove their one retirement hook
+		// on destruction. Move the map before callbacks can erase live entries.
+		auto Scopes = std::move(OwnedReactiveScopes);
+		OwnedReactiveScopes.clear();
+		for (const auto &[Id, Retire] : Scopes) {
+			try { if (Retire) Retire(); } catch (...) {}
+		}
+		auto Signals = std::move(OwnedTweenSignals);
+		for (const auto &[Id, Entry] : Signals) {
+			if (Entry.Retire) Entry.Retire();
+			if (const auto Signal = Entry.Signal.lock()) Signal->DisconnectAll();
+		}
 	}
 
 	bool Script::GetEnabled() const {

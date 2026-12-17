@@ -85,6 +85,23 @@ Configures one authoritative offline logical source with separate automatic dema
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### Terrain.ConfigureVisualSource
+
+Attaches one versioned render-only exterior height descriptor to an authoritative offline canonical source. SurfaceLayersV1 is a distinct top-material display contract, not a density, air, collision or save acknowledgement. Domain is half-open supported sample coordinates including halo. Unsupported, edited, interior and unknown regions require volume fallback. Source envelope schema2 preserves the descriptor across save/reopen; baked token-free artifacts remain in the confined source/package closure and receive current native request identities when read.
+
+```text
+(self: Terrain, Configuration: { Representation: "ExteriorHeightfieldV1", Provider: "Procedural" | "Baked", Version: string, MaterialModel: "SurfaceLayersV1", ExteriorContract: "ClosedOuterEnvelopeV1", Domain: {MinX: number, MinZ: number, MaxXExclusive: number, MaxZExclusive: number}, MinimumY: number, MaximumY: number, MaximumError: number, ErrorLinear: number, ErrorQuadratic: number, ClosedShellDepth: number, Manifest: string? }) -> ()
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### Terrain.FailSourceRequest
 
 Marks this execution's pending request failed, never successful air. Read, query and movement coverage remains closed.
@@ -189,7 +206,23 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Returns local source availability, logical and durable revisions, bounded provider state and failure counters. Activity never increments logical Revision. Dirty or uncertain overrides retain eviction demand; durability failure is distinct from collision readiness. Network clients receive SourceAvailable false.
 
 ```text
-(self: Terrain) -> { SourceAvailable: boolean, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, VisualTargets: number?, VisualLeaves: number?, VisualReady: number?, VisualBytes: number?, VisualJobs: number?, VisualEmptyTargets: number?, VisualEffectiveDistance: number?, VisualPublications: number?, VisualRetirements: number?, VisualStaleResults: number?, VisualFailures: number?, AggregateSourcePreparationBytes: number?, VisualCapacityLimited: boolean?, VisualPreparationUnsupported: boolean?, VisualConfigured: boolean?, VisualAvailable: boolean?, VisualHierarchical: boolean?, VisualCollarUnavailable: boolean?, VisualCollarTargets: number?, VisualCollarReady: number?, VisualProofTerminals: number?, VisualProofBytes: number?, VisualCoveredTiles: number?, VisualCoverageRoots: number?, VisualCoveredRoots: number? }
+(self: Terrain) -> { SourceAvailable: boolean, ExteriorConfigured: boolean?, ExteriorAvailable: boolean?, VisualCoverageKind: string?, ExteriorTargets: number?, ExteriorReady: number?, ExteriorFallback: number?, ExteriorFallbackDomains: number?, ExteriorFallbackDomainsReady: number?, ExteriorInterfaces: number?, ExteriorInterfacesReady: number?, ExteriorBinding: string?, ExteriorVersion: string?, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, VisualTargets: number?, VisualLeaves: number?, VisualReady: number?, VisualBytes: number?, VisualJobs: number?, VisualEmptyTargets: number?, VisualEffectiveDistance: number?, VisualPublications: number?, VisualRetirements: number?, VisualStaleResults: number?, VisualFailures: number?, AggregateSourcePreparationBytes: number?, VisualCapacityLimited: boolean?, VisualPreparationUnsupported: boolean?, VisualConfigured: boolean?, VisualAvailable: boolean?, VisualHierarchical: boolean?, VisualCollarUnavailable: boolean?, VisualCollarTargets: number?, VisualCollarReady: number?, VisualProofTerminals: number?, VisualProofBytes: number?, VisualCoveredTiles: number?, VisualCoverageRoots: number?, VisualCoveredRoots: number? }
+```
+
+```json
+{
+  "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### Terrain.GetSourceStatus
+
+Returns a fresh read-only local physical source, descriptor and durability status without evaluating optional visual coverage. Visual, exterior-display and aggregate visual resource fields are omitted; use GetSourceInfo for complete diagnostics. Activity never changes logical Revision. This status does not replace IsAreaReady or a combined collision-area proof. Network clients and unconfigured Terrain receive only SourceAvailable false.
+
+```text
+(self: Terrain) -> { SourceAvailable: boolean, Kind: string?, Slot: string?, Version: string?, Seed: string?, Configuration: string?, Revision: string?, DurableRevision: string?, DurableReady: boolean?, Dirty: boolean?, PersistenceStatus: string?, AutomaticDemand: boolean?, Required: number?, Requested: number?, Generating: number?, Loading: number?, Admitting: number?, Ready: number?, Retiring: number?, Failed: number?, PreparedBytes: number?, Jobs: number?, Admissions: number?, Retirements: number?, VerifiedFineChunks: number?, SupportFineChunks: number?, RetainedFineRenderBytes: number?, FinePresentationMaskBytes: number?, Canceled: number?, StaleResults: number?, Failures: number?, DemandBudgetExceeded: boolean?, LastAdmissionFailure: string?, OverrideRegions: number?, OverrideBytes: number?, RetainedWriteBytes: number?, MaximumRegions: number?, MaximumJobs: number?, MaximumPreparedBytes: number?, ProgressiveServiceEnabled: boolean?, VisualDispatchWaiting: number?, VisualDispatchSubmitted: number?, VisualDispatchMetadataBytes: number? }
 ```
 
 ```json
@@ -302,10 +335,10 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### Terrain.TakeSourceRequest
 
-Claims one bounded procedural request for this server Script execution. Generate on the normal Luau thread and complete before the 30-second deadline. Nil means backpressure or no work. Result coordinates are half-open lattice samples, X fastest, six bytes per sample as WriteRegion. No worker executes creator Luau.
+Claims one bounded procedural request for this server Script execution, due within 30 seconds. AllowVisual defaults true; false offers physical requests only, leaving optional tokens unclaimed so a producer can reserve physical slots. Nil means backpressure or no work. VolumeV1 uses half-open lattice bounds and X-fast six-byte density/material samples. ExteriorHeightfieldV1 uses XZ patch coordinates and a fixed GEH1 height/material/eligibility frame, never collision data. The Terrain source API does not run creator callbacks on its native workers; projects may explicitly use isolated Compute jobs for pure generation and admit their results on Main.
 
 ```text
-(self: Terrain) -> { Token: string, Min: Vector3, MaxExclusive: Vector3, Version: string, Seed: string, Configuration: string }?
+(self: Terrain, AllowVisual: boolean?) -> { Token: string, Representation: "VolumeV1" | "ExteriorHeightfieldV1", Visual: boolean, Level: number, Stride: number, SamplesPerAxis: number, SampleSpacing: number, Min: Vector3?, MaxExclusive: Vector3?, PatchX: number?, PatchZ: number?, MinX: number?, MinZ: number?, EpochLow: number?, EpochHigh: number?, GenerationLow: number?, GenerationHigh: number?, SourceBinding: string?, VisualBinding: string?, OverrideDigest: string?, VisualVersion: string?, Version: string, Seed: string, Configuration: string }?
 ```
 
 ```json

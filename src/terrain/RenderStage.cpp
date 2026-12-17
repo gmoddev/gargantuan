@@ -100,15 +100,6 @@ namespace gargantuan::terrain {
                 static_cast<long long>(Rejected.Key.X), static_cast<long long>(Rejected.Key.Y), static_cast<long long>(Rejected.Key.Z),
                 CandidateVertices, CandidateIndices, BaseBytes, CohortChunks);
         }
-        // Linear swatches. Field material identities remain independent.
-        constexpr std::array<std::array<std::uint8_t, 4>, 6> Swatches{{
-            {107, 99, 82, 255},
-            {61, 94, 41, 255},
-            {97, 94, 84, 255},
-            {89, 59, 36, 255},
-            {161, 135, 79, 255},
-            {199, 209, 217, 255},
-        }};
         constexpr std::array<std::uint8_t, 4> White{255, 255, 255, 255};
         std::atomic<std::uint64_t> NextSlot{1};
 
@@ -284,7 +275,7 @@ namespace gargantuan::terrain {
             for (const auto &Vertex : Surface.Vertices) {
                 const glm::vec3 Position{Vertex.Position.X, Vertex.Position.Y, Vertex.Position.Z};
                 const glm::vec3 Normal{Vertex.Normal.X, Vertex.Normal.Y, Vertex.Normal.Z};
-                const auto Swatch = Vertex.Material < Swatches.size() ? Vertex.Material : 0;
+                const auto Swatch = Vertex.Material < TerrainSwatches.size() ? Vertex.Material : 0;
                 const auto Slot = Palette ? Palette->Find(Vertex.Material) : std::uint8_t{};
                 // A textured project palette opts in per entry. Its other
                 // bindings keep the original quantized tint/default material,
@@ -293,7 +284,7 @@ namespace gargantuan::terrain {
                 if (UsePbrRanges) Slots.push_back(Slot && (!Palette->HasTexturedBindings() ||
                     Palette->GetMaterial(Slot).WorldTextureScale > 0.f) ? Slot : std::uint8_t{});
                 Vertices->push_back({.Position = Position, .Normal = Normal,
-                    .Tint = Slot ? Palette->GetTint(Slot) : Swatches[Swatch]});
+                    .Tint = Slot ? Palette->GetTint(Slot) : TerrainSwatches[Swatch]});
                 Bounds.Minimum = glm::min(Bounds.Minimum, Position);
                 Bounds.Maximum = glm::max(Bounds.Maximum, Position);
             }
