@@ -1,0 +1,108 @@
+name: Contribution licensing
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+  issue_comment:
+    types: [created, edited, deleted]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      sample:
+        description: Optional PR number for a read-only API test, including closed PRs
+        type: number
+        default: 0
+
+permissions: {}
+
+jobs:
+  targets:
+    if: >-
+      (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
+      (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      pull-requests: read
+    outputs:
+      numbers: ${{ steps.select.outputs.numbers }}
+    steps:
+      - name: Select the affected PR or refresh all test merges after a base update
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          if [[ -n "$NUMBER" ]]; then
+            echo "numbers=[$NUMBER]" >> "$GITHUB_OUTPUT"
+          else
+            Numbers=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" --jq '.[].number' | jq -cs '.')
+            echo "numbers=$Numbers" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    needs: targets
+    if: needs.targets.outputs.numbers != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        number: ${{ fromJSON(needs.targets.outputs.numbers) }}
+    concurrency:
+      group: contribution-licensing-${{ matrix.number }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      statuses: write
+    steps:
+      # Never check out, import or run anything supplied by the pull request.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: .github/licensing
+      - name: Check acceptance on the current test merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ matrix.number }}
+        run: python3 -I .github/licensing/Verify.py "$NUMBER"
+
+  tests:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: refs/heads/main
+          persist-credentials: false
+          sparse-checkout: |
+            .github/licensing
+            docs/src/content/docs/developing
+      - run: python3 -m unittest discover -s .github/licensing -p 'test_*.py'
+      - name: Verify read access to the GitHub API without posting a status
+        if: inputs.sample > 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SAMPLE: ${{ inputs.sample }}
+        run: |
+          cd .github/licensing
+          python3 - <<'PY'
+          import os
+          from Verify import Query, Pages, Evaluate
+          Number = int(os.environ["SAMPLE"])
+          Pull = Query(Number)
+          Problems, Evidence = Evaluate(Pull["author"], Pages(Number, Pull, "commits"),
+                                       Pages(Number, Pull, "comments"))
+          print(f"PR #{Number}: {len(Evidence)} acceptances, {len(Problems)} outstanding issues")
+          PY

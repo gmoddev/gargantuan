@@ -4,6 +4,8 @@ owner: build-and-test
 last_verified: 2026-10-06
 related_code:
   - .github/workflows/native-ci.yml
+  - .github/workflows/contribution-licensing.yml
+  - .github/licensing/Verify.py
   - CMakeLists.txt
   - rokit.toml
   - tools/classgen.luau
@@ -11,6 +13,24 @@ related_adrs: []
 ---
 
 # Continuous native build and test contract
+
+## Contribution licensing
+
+The `main` ruleset requires a pull request and the GitHub Actions commit
+status `license/contributor-acceptance`. The workflow reads only trusted
+files from `main`. It checks the PR author and all commit authors and
+co-authors against unedited conversation comments on that PR by GitHub
+account ID. It reports on the current test merge so the same head commit
+cannot carry an approval into another PR. Missing identities, incomplete
+pages and missing statements block acceptance.
+
+PR changes, comment creation, edits and deletions trigger verification.
+Pushing to `main` refreshes open PRs after the base changes. Run **Contribution
+licensing** on `main` to retry all open PRs after an API failure. The optional
+sample number also exercises the read path without writing a sample status.
+Keep the versioned statement in the guide, PR template and verifier in sync.
+Bump the version for new terms. Run `python -m unittest discover -s .github/licensing`
+from the repository root to test the verifier.
 
 ## Supported CI configuration
 
