@@ -391,8 +391,14 @@ See the [measured tests](../Validation/WaterSurface20261217.md).
 
 The fragment stage uses the world atmosphere or environment fallback,
 directional shadows, Fresnel reflection, directional filtered slopes, sun
-glints, fog and instantaneous crest highlights. Blended transmission has no
-scene-depth refraction. Transparent sorting uses one depth per body. Water
+glints, fog and instantaneous crest highlights. The primary `WaveDirection`
+orients the fine ripples and foam noise even at zero amplitude. A publication
+carries this heading independently of its active wave list. The renderer
+computes the ripple axis once per draw and keeps the drift on simulation time.
+A calm surface therefore keeps its texture coordinates with zero displacement
+modes and just two triangles. Changing `ChopDirection` changes the chop
+without rotating the ripple field. Blended transmission has no scene-depth
+refraction. Transparent sorting uses one depth per body. Water
 cannot provide general underwater optics, displaced wakes or
 order-independent transparency.
 

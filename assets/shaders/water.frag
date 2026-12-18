@@ -11,12 +11,13 @@ struct Hull {
     vec4 CenterRadius, Tint;
     vec4 Axes[3];
 };
-layout(set = 3, binding = 2) uniform WakeParameters {
+layout(set = 3, binding = 2) uniform WaterDetailParameters {
     vec4 Paths[16];
     vec4 Profiles[16];
-    vec4 Counts;
+    vec2 Counts;
+    vec2 RippleAxis;
     Hull Hulls[4];
-} wakes;
+} detail;
 
 layout(location = 0) in vec4 WorldPosition;
 layout(location = 1) in vec2 Local;
@@ -25,7 +26,6 @@ layout(location = 3) flat in vec4 TintTransmission;
 layout(location = 4) flat in vec4 Drift;
 layout(location = 5) flat in vec4 Sky;
 layout(location = 6) flat in vec3 Lighting;
-layout(location = 7) flat in vec2 Direction;
 layout(location = 0) out vec4 OutputColor;
 
 layout(set = 2, binding = 0) uniform sampler2DShadow ShadowMap;
@@ -89,8 +89,8 @@ float PathDistance(vec2 Point, vec2 A, vec2 B) {
 float WakeMask(vec2 Point, float Noise) {
     float Mask = 0.0;
     for (int I = 0; I < int(water.Effects.z); ++I) {
-        vec4 Line = wakes.Paths[I];
-        vec4 Profile = wakes.Profiles[I];
+        vec4 Line = detail.Paths[I];
+        vec4 Profile = detail.Profiles[I];
         float Reach = Profile.x * 1.6 + Profile.z * 1.7;
         if (any(greaterThan(abs(Point - (Line.xy + Line.zw) * 0.5),
             abs(Line.xy - Line.zw) * 0.5 + Reach))) continue;
@@ -123,13 +123,13 @@ float HullLight(vec3 Ray, vec3 Ambient, vec3 Sun, inout vec3 Reflection) {
     float Nearest = 8.0;
     float Weight = 0.0;
     vec3 Tint = vec3(0.0);
-    for (int I = 0; I < int(wakes.Counts.x); ++I) {
-        vec4 Center = wakes.Hulls[I].CenterRadius;
+    for (int I = 0; I < int(detail.Counts.x); ++I) {
+        vec4 Center = detail.Hulls[I].CenterRadius;
         vec3 Offset = WorldPosition.xyz - Center.xyz;
         if (dot(Offset, Offset) > (Center.w + 8.0) * (Center.w + 8.0)) continue;
-        vec4 X = wakes.Hulls[I].Axes[0];
-        vec4 Y = wakes.Hulls[I].Axes[1];
-        vec4 Z = wakes.Hulls[I].Axes[2];
+        vec4 X = detail.Hulls[I].Axes[0];
+        vec4 Y = detail.Hulls[I].Axes[1];
+        vec4 Z = detail.Hulls[I].Axes[2];
         mat3 ToLocal = transpose(mat3(X.xyz, Y.xyz, Z.xyz));
         vec3 LocalPoint = ToLocal * Offset;
         vec3 Half = vec3(X.w, Y.w, Z.w);
@@ -147,7 +147,7 @@ float HullLight(vec3 Ray, vec3 Ambient, vec3 Sun, inout vec3 Reflection) {
             Nearest = Depth;
             // Fade grazing ray hits to avoid a cutout along the silhouette.
             Weight = smoothstep(0.0, 0.06 + 0.28 * Depth, Length);
-            Tint = wakes.Hulls[I].Tint.rgb;
+            Tint = detail.Hulls[I].Tint.rgb;
         }
     }
     float Fade = Weight * (1.0 - smoothstep(0.0, 8.0, Nearest)) * water.Effects.y;
@@ -177,6 +177,7 @@ void main() {
         }
         Dry = Dry || Thickness <= 0.0;
     }
+    vec2 Direction = detail.RippleAxis;
     vec2 Crosswind = vec2(-Direction.y, Direction.x);
     vec2 Wind = vec2(dot(Local, Direction), dot(Local, Crosswind));
     const mat2 Turn = mat2(0.8, 0.6, -0.6, 0.8);
@@ -207,7 +208,7 @@ void main() {
     float Crest = max(SlopeCrest.z, 0.0);
     vec3 Scattering = mix(TintTransmission.rgb, water.Shallow.rgb, Shoal) * (Ambient + Sun * (0.18 * NoL + 1.2 * Crest));
     float LightScale = 1.0;
-    if (wakes.Counts.x > 0.5 && dot(View, Geometric) > 0.0)
+    if (detail.Counts.x > 0.5 && dot(View, Geometric) > 0.0)
         LightScale = HullLight(Ray, Ambient, Sun, Reflection);
     vec3 Color = mix(Scattering, Reflection, Fresnel) * LightScale;
     // An instantaneous crest highlight. No extra displacement or force.

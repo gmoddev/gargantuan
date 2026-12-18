@@ -12,7 +12,6 @@ layout(location = 3) flat out vec4 TintTransmission;
 layout(location = 4) flat out vec4 Drift;
 layout(location = 5) flat out vec4 Sky;
 layout(location = 6) flat out vec3 Lighting;
-layout(location = 7) flat out vec2 Direction;
 
 void main() {
     // A repeated endpoint on each side joins rows with zero-area triangles.
@@ -55,5 +54,4 @@ void main() {
     Drift = water.Drift;
     Sky = water.Sky;
     Lighting = vec3(water.CenterOutput.w, water.Controls.zw);
-    Direction = water.Controls.x > 0.0 ? normalize(water.Modes[0].xy) : vec2(1, 0);
 }

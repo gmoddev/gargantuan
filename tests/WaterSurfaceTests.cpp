@@ -101,6 +101,19 @@ namespace {
 		auto InvalidModes = Start;
 		InvalidModes.Bodies[0].ModeCount = 0;
 		Require(!water::ValidForRendering(InvalidModes), "an unreported mode must not affect only one consumer");
+		auto Still = Lake;
+		Still.Waves[0] = {0, 88, 20, 0};
+		Still.Waves[1] = {0, 32, -49, 56};
+		auto Calm = water::Prepare(std::array{Still}, Gravity, 5, 300, 1);
+		Require(water::ValidForRendering(Calm) && Calm.Bodies[0].ModeCount == 0 &&
+			Calm.Bodies[0].RippleDirection == 20, "flat water retains its authored ripple heading");
+		Still.Waves[1].Amplitude = 0.2f;
+		auto Chop = water::Prepare(std::array{Still}, Gravity, 5, 300, 1);
+		Require(water::ValidForRendering(Chop) && Chop.Bodies[0].ModeCount == 1 &&
+			Chop.Bodies[0].RippleDirection == 20, "chop must not redirect the ripple field");
+		Calm.Bodies[0].RippleDirection = std::numeric_limits<float>::quiet_NaN();
+		Require(!water::ValidForRendering(Calm), "invalid ripple heading admitted");
+
 		WaterFluidProvider Provider(Start);
 		const std::array<glm::vec3, 3> Points{{{3, 30, -5}, {110, 12, -5}, {3, 30, -5}}};
 		std::array<FluidSample, 3> Samples;

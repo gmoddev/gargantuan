@@ -84,6 +84,8 @@ namespace gargantuan::water {
 		glm::vec3 Current{0}, Color{0};
 		float Transparency = 0.0f;
 		float RippleStrength = 0.25f;
+		// Authored primary heading in degrees, including when the wave list is empty.
+		float RippleDirection = 0.0f;
 		std::array<Mode, MaximumModes> Modes{};
 		std::uint32_t ModeCount = 0;
 		bool FlipDiagonal = false;

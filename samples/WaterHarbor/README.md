@@ -53,9 +53,11 @@ These point samples cannot certify clearance along the entire hull.
 Fixed water has a different wave period. To avoid a sudden change in height
 when entering or leaving **Fixed**, the panel eases the waves down over two
 simulation seconds, changes beds at zero amplitude and restores the selected
-sea over two seconds. The highlighted button is the target. The numbers
-always follow the active bed. To cancel, select the original bed during the
-fade. Calm water and direct Unbounded ↔ Terrain changes switch immediately.
+sea over two seconds. Shallow tint, transmission and shoreline foam fade
+to the same deep-water appearance at the switch. The highlighted button
+is the target. The numbers always follow the active bed. To cancel,
+select the original bed during the fade. Calm water and direct
+Unbounded ↔ Terrain changes switch immediately.
 
 The panel checks all keel points and the channel marker before accepting
 a change, then checks again at a delayed handoff. An unavailable sample
@@ -65,6 +67,11 @@ demonstrates this fallback.
 
 Presets ease over eight simulation seconds. They change amplitudes and
 lighting ripples while retaining the wave directions, periods and current.
+Try **Calm**, wait until the panel says **Steady**, then click **Harbor**.
+Watch the reflected sky beside the boat as the first wave arrives. Repeat in
+reverse. Small ripples keep their 20° heading even when both amplitudes reach
+zero. Only their strength changes with the preset.
+
 The progress bar and countdown track the blend. Selecting another target
 starts from the current values. Selecting the same target keeps the current
 timer. The reported instantaneous surface rate assumes fixed authored

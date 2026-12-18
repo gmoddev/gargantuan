@@ -66,7 +66,8 @@ namespace gargantuan::water {
 				Depth.Failure != Issue::None || !Depth.TerrainBed->Valid())) return false;
 			return InRange(Body.Center, -30000, 30000) && InRange(Body.Size.x, 1, 4096) &&
 				InRange(Body.Size.y, 1, 4096) && InRange(Body.Color, 0, 1) &&
-				InRange(Body.Transparency, 0, 0.9f) && InRange(Body.RippleStrength, 0, 1);
+				InRange(Body.Transparency, 0, 0.9f) && InRange(Body.RippleStrength, 0, 1) &&
+				InRange(Body.RippleDirection, -360, 360);
 		}
 
 		// Use the same rounded, closed world-space endpoints as the outer
@@ -313,7 +314,8 @@ namespace gargantuan::water {
 			auto &Body = Result.Bodies[Result.Count];
 			Body = {.Id = Input.Id, .Revision = Revision(Input, Gravity), .Center = Input.Center, .Size = Input.Size,
 				.Density = Input.Density, .Current = Input.Current, .Color = Input.Color, .Transparency = Input.Transparency,
-				.RippleStrength = Input.RippleStrength, .Depth = Input.Depth, .Wakes = Input.Wakes};
+				.RippleStrength = Input.RippleStrength, .RippleDirection = Input.Waves[0].Direction,
+				.Depth = Input.Depth, .Wakes = Input.Wakes};
 			if (!InRange(Body.Density, 0.000001f, 1000) || !ValidPoint(Body.Current))
 				return Fail(Issue::InvalidDescription);
 			if (Body.Depth.Mode == DepthMode::Terrain && !Body.Depth.TerrainBed && Body.Depth.Failure == Issue::None)

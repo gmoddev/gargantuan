@@ -224,6 +224,7 @@ local Selected = Presets[2]
 local SeaState = Selected.Target
 local PendingDepth, LastDepthTime = nil, 0
 local DepthLevel, FadeSeconds = 1, 2
+local ShallowReach, ShoreStrength = Sea.ShallowDepth, Sea.ShoreFoam
 
 local function Smooth(T)
 	return T * T * (3 - 2 * T)
@@ -557,10 +558,17 @@ local function UpdateView()
 		end
 		-- Depth and weather use separate envelopes. A new button press
 		-- reverses the depth fade from its live value, even mid-preset.
-		local Delta = (Time - LastDepthTime) / FadeSeconds
-		LastDepthTime = Time
-		DepthLevel = math.clamp(DepthLevel + (if PendingDepth then -Delta else Delta), 0, 1)
-		local Gain = Smooth(DepthLevel)
+		local Gain = 1
+		if PendingDepth or DepthLevel < 1 then
+			local Delta = (Time - LastDepthTime) / FadeSeconds
+			LastDepthTime = Time
+			DepthLevel = math.clamp(DepthLevel + (if PendingDepth then -Delta else Delta), 0, 1)
+			Gain = Smooth(DepthLevel)
+			-- Both beds use the same deep tint and transmission at the handoff.
+			-- A weather change alone never fades the shallow-water material.
+			Sea.ShallowDepth = ShallowReach * Gain
+			Sea.ShoreFoam = ShoreStrength * Gain
+		end
 		Sea.WaveAmplitude = SeaState.X * Gain
 		Sea.ChopAmplitude = SeaState.Y * Gain
 		if PendingDepth and DepthLevel == 0 then

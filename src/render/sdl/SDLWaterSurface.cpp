@@ -31,14 +31,14 @@ namespace gargantuan {
 			std::array<glm::vec4, 3> Axes;
 		};
 
-		struct alignas(16) WakeParameters {
+		struct alignas(16) WaterDetailParameters {
 			std::array<glm::vec4, water::MaximumWakeSegments> Paths, Profiles;
-			glm::vec4 Counts;
+			glm::vec2 Counts, RippleAxis;
 			std::array<Hull, water::MaximumHullContacts> Hulls;
 		};
-		static_assert(sizeof(WakeParameters) == 848);
+		static_assert(sizeof(WaterDetailParameters) == 848);
 
-		void ResolveContacts(const SDLFrameContext &Context, const water::WakeFrame &Frame, WakeParameters &Foam) {
+		void ResolveContacts(const SDLFrameContext &Context, const water::WakeFrame &Frame, WaterDetailParameters &Detail) {
 			const auto &Objects = Context.Projection.GetObjects();
 			std::size_t Count = 0;
 			for (const auto Id : std::span(Frame.Contacts).first(Frame.ContactCount)) {
@@ -61,9 +61,9 @@ namespace gargantuan {
 				if (RadiusSquared == 0) continue;
 				Box.CenterRadius = {glm::vec3(Item.ModelMatrix[3]), std::sqrt(RadiusSquared)};
 				Box.Tint = Item.Color;
-				Foam.Hulls[Count++] = Box;
+				Detail.Hulls[Count++] = Box;
 			}
-			Foam.Counts.x = static_cast<float>(Count);
+			Detail.Counts.x = static_cast<float>(Count);
 		}
 
 		glm::vec4 WaveData(const water::Mode &Mode) {
@@ -256,12 +256,16 @@ namespace gargantuan {
 				Depth.TerrainBed ? static_cast<float>(Depth.TerrainBed->TileCount.y) : 0.0f},
 		};
 		for (std::size_t I = 0; I < Body.ModeCount; ++I) Data.Modes[I] = WaveData(Body.Modes[I]);
-		WakeParameters Foam{};
-		if (Body.Wakes && Body.Wakes->ContactCount) ResolveContacts(Context, *Body.Wakes, Foam);
+		WaterDetailParameters Detail{};
+		// A zero-amplitude train drops out of Modes. Its texture basis must
+		// survive both flat water and a chop train becoming the first mode.
+		const float Heading = glm::radians(Body.RippleDirection);
+		Detail.RippleAxis = {std::cos(Heading), std::sin(Heading)};
+		if (Body.Wakes && Body.Wakes->ContactCount) ResolveContacts(Context, *Body.Wakes, Detail);
 		for (std::size_t I = 0; I < Wakes; ++I) {
 			const auto &Segment = Body.Wakes->Segments[I];
-			Foam.Paths[I] = {Segment.Start, Segment.End};
-			Foam.Profiles[I] = {Segment.Width, Segment.Strength, Segment.StartAge, Segment.EndAge};
+			Detail.Paths[I] = {Segment.Start, Segment.End};
+			Detail.Profiles[I] = {Segment.Width, Segment.Strength, Segment.StartAge, Segment.EndAge};
 		}
 		const std::array<SDL_GPUTextureSamplerBinding, 5> Bindings{{
 			{Context.ShadowMapTexture, Context.ShadowSampler},
@@ -275,7 +279,7 @@ namespace gargantuan {
 		SDL_BindGPUFragmentSamplers(Pass, 0, Bindings.data(), static_cast<Uint32>(Bindings.size()));
 		SDL_PushGPUVertexUniformData(Context.Commands, 1, &Data, sizeof(Data));
 		SDL_PushGPUFragmentUniformData(Context.Commands, 1, &Data, sizeof(Data));
-		SDL_PushGPUFragmentUniformData(Context.Commands, 2, &Foam, sizeof(Foam));
+		SDL_PushGPUFragmentUniformData(Context.Commands, 2, &Detail, sizeof(Detail));
 		// Two vertices per column boundary plus two degenerate endpoints.
 		// Run strips along the long axis even for nearly one-dimensional swells.
 		const auto [Rows, Columns] = std::minmax(Body.CellsX, Body.CellsZ);

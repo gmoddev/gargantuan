@@ -267,6 +267,59 @@ The moored demonstration hull has collision disabled. The independent
 bank fixture above supplies the grounding evidence. The debug probes sample
 clearance. They apply no forces.
 
+## Calm and Harbor texture continuity
+
+The former vertex shader chose the first active wave direction and fell
+back to +X for a flat plane. At the exact start or end of Calm the fine
+ripple field rotated by 20°. A chop-only sea also inherited the chop angle.
+The fragment stage now uses the published primary heading at every amplitude.
+The existing detail uniform has room for the two axis components. Its size
+stays at 848 bytes. The simulation clock, phase, wave count and two-triangle
+calm surface are unchanged.
+
+Run `gargantuan_water_surface_gpu_tests.exe captures --review` on the build
+worker. The panel test settles Calm, triggers Harbor, completes the blend
+and selects Calm again. It checks the first moving step on departure and
+the last moving step before settling. At each endpoint, keep the camera,
+pose, clock and lighting fixed. Capture the actual near-zero amplitudes,
+chop alone and a completely flat surface. Restore the original values
+and require an identical replay. A control rotates only the primary
+heading from 20° to 0° while flat so a missing ripple effect fails the test.
+
+The measured rectangle contains reflected sky to the right of the sail.
+It spans [832,1216) × [259,432) in the 1280 × 720 RGB8 readback. Values
+below are mean absolute changes per channel in 8-bit levels relative to
+the paired flat frame. The previous renderer was tested with the same
+added measurement before applying the change.
+
+| Transition | Old moving | New moving | New chop only | New rotation control |
+| --- | ---: | ---: | ---: | ---: |
+| Depart Calm, step 5,938 | 2.67004 | 0.00048 | 0.00096 | 2.66986 |
+| Return to Calm, step 6,896 | 2.42493 | 0.00094 | 0.00052 | 2.42474 |
+
+Of 66,432 pixels, the count with a change of at least three in any
+channel fell from 41,122 and 37,192 respectively to zero in both pairs.
+The largest observed change in the rectangle was one. A whole-frame
+comparison still includes silhouette pixels at the hull and distant
+shore, where even tiny physical displacements can change visibility.
+These comparisons isolate the switch. Real-time playback also includes
+wave travel, camera motion and drift.
+
+A separate live play session on the saved project captured 590 consecutive
+viewport images at 960 × 540. The camera stayed in follow mode, depth was
+Unbounded and ripples stayed on. The pointer selected Harbor at 1.11 seconds
+and Calm at 10.09 seconds. Within 0.2 seconds of either zero-amplitude
+endpoint, the mean absolute channel change between successive frames
+stayed below 0.20 in each of three patches. The rectangles were
+[30,155) × [308,407), [590,642) × [280,417) and [72,604) × [476,522).
+These timings refer to captured images. Capture overhead and the live
+camera make this a visual check only.
+
+The panel separately fades the shallow depth range and shore foam when
+easing the waves down for a fixed-bed change. Tests check intermediate
+values, cancellation, zero contribution at the handoff and restoration.
+A normal weather blend leaves both settings untouched.
+
 ## Suite coverage
 
 All six focused tests passed. The full Windows Release suite passed 256 of

@@ -775,6 +775,56 @@ namespace {
 		Require(bool(Output), "writing water conditions");
 	}
 
+	// Compare the actual first or last moving frame to flat water at that
+	// exact simulation boundary. No camera motion, clock drift, or hull motion
+	// can hide a texture rotation. Measure the bright water to the right of the boat.
+	bool CheckRippleJoin(Workspace &World, WaterBody &Sea, const RenderCameraInput &View,
+		EditorViewportRenderer &Renderer, RenderPublisher &Publisher,
+		const std::filesystem::path &Folder, const char *Label) {
+		const auto Capture = [&] {
+			return Renderer.Capture(Publisher.Publish(World, View, Width, Height));
+		};
+		const auto Main = Sea.GetWaveAmplitude(), Chop = Sea.GetChopAmplitude();
+		const auto Heading = Sea.GetWaveDirection(), Detail = Sea.GetRippleStrength();
+		Require(Main > 0 && Main < 0.0001f && Chop > 0 && Chop < 0.0001f &&
+			Heading == 20 && std::abs(Detail - 0.08f) < 0.0001f, "missing Calm and Harbor endpoint");
+		auto Moving = Capture();
+		Sea.SetWaveAmplitude(0);
+		auto ChopOnly = Capture();
+		Sea.SetChopAmplitude(0);
+		Sea.SetRippleStrength(0.08f);
+		auto Calm = Capture();
+		const auto State = World.CaptureWaterFrame();
+		Require(State.Count == 1 && State.Bodies[0].ModeCount == 0 &&
+			State.Bodies[0].CellsX == 1 && State.Bodies[0].CellsZ == 1, "Calm must still be a flat plane");
+		Sea.SetWaveDirection(0);
+		auto Rotated = Capture();
+		Sea.SetWaveDirection(Heading);
+		Sea.SetRippleStrength(Detail);
+		Sea.SetChopAmplitude(Chop);
+		Sea.SetWaveAmplitude(Main);
+		Require(Capture().RgbPixels == Moving.RgbPixels, "restoring the same sea changed the ripple pattern");
+		const auto Difference = [&](const EditorViewportFrame &Other) {
+			constexpr unsigned Left = Width * 13 / 20, Right = Width * 19 / 20;
+			constexpr unsigned Top = Height * 9 / 25, Bottom = Height * 3 / 5;
+			double Sum = 0;
+			for (unsigned Y = Top; Y < Bottom; ++Y) {
+				const auto End = (Y * Width + Right) * 3;
+				for (unsigned I = (Y * Width + Left) * 3; I < End; ++I)
+					Sum += std::abs(int(Calm.RgbPixels[I]) - int(Other.RgbPixels[I]));
+			}
+			return Sum / ((Right - Left) * (Bottom - Top) * 3);
+		};
+		const auto MainChange = Difference(Moving), ChopChange = Difference(ChopOnly), Rotation = Difference(Rotated);
+		std::cout << "[Water:Blend] " << Label << " step " << State.Step << " moving " << MainChange
+			<< " chop-only " << ChopChange << " rotated " << Rotation << '\n';
+		if (!Folder.empty()) {
+			Save(Folder, (std::string(Label) + "Moving.png").c_str(), Moving);
+			Save(Folder, (std::string(Label) + "Calm.png").c_str(), Calm);
+		}
+		return MainChange < 0.10 && ChopChange < 0.10 && Rotation > 0.50;
+	}
+
 	void CheckPanel(DataModel &Game, Workspace &World, RunService &Run, Part &Hull,
 		EditorViewportRenderer &Renderer, RenderPublisher &Publisher, const std::filesystem::path &Folder) {
 		const auto Screen = Game.FindFirstChild("HarborControls", false);
@@ -881,16 +931,20 @@ namespace {
 		const auto Bed = std::dynamic_pointer_cast<TextLabel>(Screen->FindFirstChild("DepthValue1", true));
 		const auto Detail = std::dynamic_pointer_cast<TextLabel>(Screen->FindFirstChild("DepthStatus", true));
 		using Depth = Enums::WaterDepthMode;
+		const auto Shallows = Sea->GetShallowDepth(), Foam = Sea->GetShoreFoam();
 		Activate("DepthFixed");
 		Advance(60);
 		const float Half = Sea->GetWaveAmplitude();
 		Require(Half > 0 && Half < 1.25f && Sea->GetDepthMode() == Depth::Unbounded,
 			"depth selection must ease out before changing dispersion");
+		Require(Sea->GetShallowDepth() > 0 && Sea->GetShallowDepth() < Shallows &&
+			Sea->GetShoreFoam() > 0 && Sea->GetShoreFoam() < Foam, "depth switch left the old material at full strength");
 		Activate("DepthUnbounded");
 		Require(Sea->GetWaveAmplitude() == Half, "cancelled depth switch stepped the waves");
 		Advance(70);
 		Require(Sea->GetWaveAmplitude() == 1.25f && Sea->GetDepthMode() == Depth::Unbounded,
 			"cancelling a depth change did not restore the original sea");
+		Require(Sea->GetShallowDepth() == Shallows && Sea->GetShoreFoam() == Foam, "cancelled fade lost its material");
 		Activate("HarborSwell");
 		Advance(481);
 		const auto Change = [&](const char *Button, Depth Target) {
@@ -904,9 +958,12 @@ namespace {
 				if (Step == 87) Activate(Button);
 				const auto Old = Sea->GetDepthMode();
 				Advance(1);
-				if (Sea->GetDepthMode() != Old)
+				if (Sea->GetDepthMode() != Old) {
 					Require(Sea->GetWaveAmplitude() == 0 && Sea->GetChopAmplitude() == 0,
 						"changed dispersion while waves were present");
+					Require(Sea->GetShallowDepth() == 0 && Sea->GetShoreFoam() == 0,
+						"changed bed with depth-dependent color, transmission or foam");
+				}
 				const auto Point = water::Evaluate(World.CaptureWaterFrame(), Probe);
 				Require(Point.InInfluence && std::abs(Point.Height - Height) < 0.12f,
 					"discontinuous swell when changing depth");
@@ -914,6 +971,8 @@ namespace {
 			}
 			Require(Sea->GetDepthMode() == Target && Sea->GetWaveAmplitude() == 2.75f,
 				"repeat click restarted depth change or failed to restore swell");
+			Require(Sea->GetShallowDepth() == Shallows && Sea->GetShoreFoam() == Foam,
+				"depth change failed to restore the material");
 		};
 		Change("DepthFixed", Depth::Fixed);
 		Require(Bed && Detail && Sea->GetDepthMode() == Depth::Fixed &&
@@ -928,6 +987,22 @@ namespace {
 		Require(Sea->GetWakeStrength() == 0, "panel disables foam trails");
 		Activate("HarborWakes");
 		Require(Sea->GetWakeStrength() > 0, "panel enables foam trails");
+		Activate("HarborCalm");
+		Advance(481);
+		Require(Sea->GetWaveAmplitude() == 0, "failed to reach Calm");
+		Activate("HarborWaves");
+		Advance(1);
+		const bool Depart = CheckRippleJoin(World, *Sea, MakeRenderCameraInput(*Camera),
+			Renderer, Publisher, Folder, "DepartCalm");
+		Advance(479);
+		Require(Sea->GetWaveAmplitude() == 1.25f, "failed to reach Harbor");
+		Activate("HarborCalm");
+		Advance(479);
+		const bool Return = CheckRippleJoin(World, *Sea, MakeRenderCameraInput(*Camera),
+			Renderer, Publisher, Folder, "ReturnCalm");
+		Advance(1);
+		Require(Sea->GetWaveAmplitude() == 0 && Sea->GetChopAmplitude() == 0, "blend left residual waves");
+		Require(Depart && Return, "ripple pattern must survive both sides of zero wave amplitude");
 		Activate("HarborProbes");
 		Sea->Destroy();
 		Advance(1);
