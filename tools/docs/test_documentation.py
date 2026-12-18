@@ -10,6 +10,16 @@ Spec.loader.exec_module(Documentation)
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_worktree_reference_uses_current_files_without_archiving_a_revision(self):
+        from PinnedApiSource import Snapshot
+
+        with tempfile.TemporaryDirectory() as Temporary:
+            Root = pathlib.Path(Temporary)
+            with mock.patch("subprocess.check_output") as Archive:
+                with Snapshot(Root, "WORKTREE") as Source:
+                    self.assertEqual(Source, Root)
+                Archive.assert_not_called()
+
     def test_routing_aliases_keep_target_context_on_windows_and_linux(self):
         with tempfile.TemporaryDirectory() as Temporary:
             Folder = pathlib.Path(Temporary)

@@ -1,4 +1,4 @@
-"""Read a local Git candidate into private scratch for reproducible reference extraction."""
+"""Use current declarations or extract a pinned Git revision into private scratch."""
 from contextlib import contextmanager
 import io
 from pathlib import Path
@@ -9,6 +9,9 @@ import tempfile
 
 @contextmanager
 def Snapshot(Root, Revision):
+    if Revision == "WORKTREE":
+        yield Root
+        return
     Data = subprocess.check_output(["git", "-C", str(Root), "archive", Revision, "assets/classes", "assets/services", "src", "include"])
     with tempfile.TemporaryDirectory(prefix="CreatorApiSource-") as Temp:
         Directory = Path(Temp)

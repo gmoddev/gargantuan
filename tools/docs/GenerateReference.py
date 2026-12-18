@@ -121,8 +121,6 @@ def BuildFrom(SourceRoot):
 
 
 def Build():
-    if Source == "WORKTREE":
-        return BuildFrom(Root)
     with Snapshot(Root, Source) as SourceRoot:
         return BuildFrom(SourceRoot)
 
