@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Team Fireworks
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 
+#include "WaterCapacity.hpp"
 #include "gargantuan/classes/Camera.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Part.hpp"
+#include "gargantuan/classes/TextButton.hpp"
+#include "gargantuan/classes/TextLabel.hpp"
 #include "gargantuan/classes/WaterBody.hpp"
 #include "gargantuan/editor/EditorViewport.hpp"
 #include "gargantuan/physics/WaterFluidProvider.hpp"
@@ -26,6 +29,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -216,6 +220,55 @@ namespace {
 		Require(Renderer.Capture(Publish()).RgbPixels == Dry.RgbPixels, "removal restores background");
 	}
 
+	void CheckCapacity(const std::filesystem::path &Folder, bool Profile) {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Seas = water::test::CapacityField(World);
+		const unsigned W = Profile ? 2560 : Width, H = Profile ? 1440 : Height;
+		EditorViewportRenderer Renderer(W, H);
+		RenderPublisher Publisher;
+		const auto Above = MakeLookAtRenderCameraInput({0, 750, 0}, {}, {0, 0, -1}, 92);
+		std::ofstream Times;
+		if (Profile) {
+			Times.open(Folder / "Capacity.csv");
+			Times << "Step,SubmitUs,WaitUs,ExtractUs,Draws,Vertices,Triangles\n";
+		}
+		const auto Draw = [&](bool Expected, int Index) {
+			const auto Packet = Publisher.Publish(*World, Above, W, H);
+			Require(bool(Packet->Frame.Water) == Expected, "partial publication at grid limit");
+			const auto Before = EditorViewportRendererTestAccess::Metrics(Renderer);
+			auto Image = Renderer.Capture(Packet);
+			const auto After = EditorViewportRendererTestAccess::Metrics(Renderer);
+			const auto Draws = After.WaterDraws - Before.WaterDraws;
+			const auto Triangles = After.WaterTriangles - Before.WaterTriangles;
+			const auto Vertices = After.WaterVertices - Before.WaterVertices;
+			constexpr auto StripVertices = water::MaximumBodies * 128 * (256 * 2 + 4);
+			Require(Draws == (Expected ? water::MaximumBodies : 0) && Vertices == (Expected ? StripVertices : 0) &&
+				Triangles == (Expected ? 2 * water::MaximumCells : 0), "incorrect capacity draw");
+			if (Index == 0) {
+				Save(Folder, "EightBodies.png", Image);
+				std::cout << "[Water:Capacity] " << Draws << " draws " << Vertices << " vertices "
+					<< Triangles << " triangles at " << W << "x" << H << '\n';
+			}
+			if (Profile && Index >= 30)
+				Times << Index << ',' << Image.RenderSubmission.count() << ',' << Image.GpuReadbackWait.count()
+					<< ',' << Image.CpuExtraction.count() << ',' << Draws << ',' << Vertices << ',' << Triangles << '\n';
+		};
+		for (int I = 0; I < (Profile ? 330 : 1); ++I) {
+			World->StepPhysics(1.0 / 60.0, std::nullopt);
+			Draw(true, I);
+		}
+		Seas.front()->SetWidth(555);
+		Require(World->CaptureWaterFrame().Failure == water::Issue::GridLimit, "fixture must exceed grid limit");
+		Draw(false, -1);
+		Seas.front()->SetWidth(552);
+		Draw(true, -1);
+		if (Profile) {
+			Times.close();
+			Require(bool(Times), "writing capacity timings");
+		}
+	}
+
 	// Optional paired capture measurement. Changing only the publication's
 	// water pointer holds camera, simulation, lighting and hull pose constant.
 	// These are host submission and synchronous fence waits, not GPU timestamps.
@@ -329,6 +382,251 @@ namespace {
 		for (const auto &Probe : Probes) Require(Probe->GetDestroyed(), "P should retire all gauges");
 	}
 
+	double Luma(const EditorViewportFrame &Frame, unsigned X, unsigned Y) {
+		const auto At = (Y * Frame.Width + X) * 3;
+		const auto &RGB = Frame.RgbPixels;
+		return (54 * RGB[At] + 183 * RGB[At + 1] + 19 * RGB[At + 2]) / 256.0;
+	}
+
+	// A fixed camera looking at unobstructed water. Screen-space luma changes
+	// include real wave motion. These measurements alone cannot identify aliasing.
+	void ReviewMotion(Workspace &World, RunService &Run, EditorViewportRenderer &Renderer,
+		RenderPublisher &Publisher, const std::filesystem::path &Folder) {
+		const auto Camera = MakeLookAtRenderCameraInput({120, 4.8f, 100}, {113, 1.6f, 86}, {0, 1, 0}, 43);
+		std::ofstream Output(Folder / "Motion.csv");
+		Output << "Step,Region,Samples,MeanLuma,MeanAbsChange,ChangedOver12,ChangedOver32,"
+			"MeanAbsScaleDifference,MeanAbsChangeDifference,MeanAbsReferenceChange\n";
+		// Compare the same state with the four corresponding display-space samples
+		// at twice the width and height. The higher resolution also has its own
+		// shader footprint, so this measures consistency across scales.
+		EditorViewportRenderer LargeRenderer(Width * 2, Height * 2);
+		RenderPublisher LargePublisher;
+		EditorViewportFrame Previous, PreviousLarge;
+		const auto Reference = [&](const EditorViewportFrame &Frame, unsigned X, unsigned Y) {
+			return (Luma(Frame, X * 2, Y * 2) + Luma(Frame, X * 2 + 1, Y * 2) +
+				Luma(Frame, X * 2, Y * 2 + 1) + Luma(Frame, X * 2 + 1, Y * 2 + 1)) * 0.25;
+		};
+		for (int I = 0; I <= 180; ++I) {
+			World.StepPhysics(1.0 / 60.0, std::nullopt);
+			Run.PostSimulation->Fire(1.0f / 60.0f);
+			const auto Packet = Publisher.Publish(World, Camera, Width, Height);
+			Require(Packet->Frame.Water && Packet->Frame.Water->Count == 1, "review lost the sea");
+			auto Image = Renderer.Capture(Packet);
+			const auto High = LargePublisher.Publish(World, Camera, Width * 2, Height * 2);
+			Require(High->Frame.Water && High->Frame.Water->Step == Packet->Frame.Water->Step &&
+				High->Frame.Water->Revision == Packet->Frame.Water->Revision, "resolution comparison lost sync");
+			auto Detail = LargeRenderer.Capture(High);
+			Require(Image.Width == Width && Image.Height == Height && Image.RgbPixels.size() == Width * Height * 3 &&
+				Detail.Width == 2 * Width && Detail.Height == 2 * Height &&
+				Detail.RgbPixels.size() == Width * Height * 12, "review capture size changed");
+			if (!I) {
+				Save(Folder, "OpenWater.png", Image);
+				Save(Folder, "OpenWater2x.png", Detail);
+				Previous = std::move(Image);
+				PreviousLarge = std::move(Detail);
+				continue;
+			}
+			for (unsigned Row : {240u, 512u}) {
+				unsigned Count = 0, Changes = 0, Large = 0;
+				double Sum = 0, Delta = 0, Scale = 0, Residual = 0, ReferenceChange = 0;
+				for (unsigned Y = Row; Y < Row + 128; Y += 2) {
+					for (unsigned X = 64; X < Width - 64; X += 2) {
+						const auto Value = Luma(Image, X, Y);
+						const auto Difference = Value - Luma(Previous, X, Y);
+						const auto Change = std::abs(Difference);
+						const auto Target = Reference(Detail, X, Y);
+						const auto TargetDelta = Target - Reference(PreviousLarge, X, Y);
+						Scale += std::abs(Value - Target);
+						Residual += std::abs(Difference - TargetDelta);
+						ReferenceChange += std::abs(TargetDelta);
+						Sum += Value;
+						Delta += Change;
+						Changes += Change > 12;
+						Large += Change > 32;
+						++Count;
+					}
+				}
+				Output << Packet->Frame.Water->Step << ',' << (Row == 240 ? "Far" : "Near") << ',' << Count
+					<< ',' << Sum / Count << ',' << Delta / Count << ',' << Changes << ',' << Large << ','
+					<< Scale / Count << ',' << Residual / Count << ',' << ReferenceChange / Count << '\n';
+			}
+			Previous = std::move(Image);
+			PreviousLarge = std::move(Detail);
+		}
+		Output.close();
+		Require(bool(Output), "writing water motion measurements");
+	}
+
+	// The boat takes a different pose in each preset. Compare another part of
+	// the bay from the same overhead camera at the same 36 phases. Restore
+	// Harbor before each physics step so the comparisons never move the boat.
+	void ReviewConditions(Workspace &World, RunService &Run, WaterBody &Sea, EditorViewportRenderer &Renderer,
+		RenderPublisher &Publisher, const std::filesystem::path &Folder) {
+		const auto Camera = MakeLookAtRenderCameraInput({120, 28, 100}, {120, 0, 100}, {0, 0, -1}, 50);
+		const auto SetSurface = [&](float Main, float Chop, float Ripples) {
+			Sea.SetWaveAmplitude(Main);
+			Sea.SetChopAmplitude(Chop);
+			Sea.SetRippleStrength(Ripples);
+		};
+		const glm::vec3 Harbor(Sea.GetWaveAmplitude(), Sea.GetChopAmplitude(), Sea.GetRippleStrength());
+		Require(Harbor == glm::vec3(1.25f, 0.2f, 0.87f), "expected harbor before comparison");
+		std::ofstream Output(Folder / "Conditions.csv");
+		Output << "Step,Sea,MeanLuma,BlockDeviation\n";
+		for (int I = 0; I < 36; ++I) {
+			if (I > 0) {
+				for (int J = 0; J < 30; ++J) {
+					World.StepPhysics(1.0 / 60.0, std::nullopt);
+					Run.PostSimulation->Fire(1.0f / 60.0f);
+				}
+			}
+			const auto Step = World.CaptureWaterFrame().Step;
+			const auto Measure = [&](const char *Name) {
+				const auto Packet = Publisher.Publish(World, Camera, Width, Height);
+				Require(Packet->Frame.Water && Packet->Frame.Water->Step == Step, "preset comparison lost sync");
+				auto Frame = Renderer.Capture(Packet);
+				Require(Frame.Width == Width && Frame.Height == Height &&
+					Frame.RgbPixels.size() == Width * Height * 3, "overhead capture size changed");
+				if (!I) Save(Folder, (std::string(Name) + "Field.png").c_str(), Frame);
+				// 10 x 8 tile means reduce the contribution of individual glints.
+				double Sum = 0, Squares = 0;
+				for (unsigned Y = 120; Y < 600; Y += 60) {
+					for (unsigned X = 320; X < 960; X += 64) {
+						double Tile = 0;
+						for (unsigned V = Y; V < Y + 60; ++V) {
+							for (unsigned U = X; U < X + 64; ++U) Tile += Luma(Frame, U, V);
+						}
+						Tile /= 64 * 60;
+						Sum += Tile;
+						Squares += Tile * Tile;
+					}
+				}
+				const double Mean = Sum / 80;
+				Output << Step << ',' << Name << ',' << Mean << ','
+					<< std::sqrt(std::max(0.0, Squares / 80 - Mean * Mean)) << '\n';
+			};
+			SetSurface(0, 0, 0.08f);
+			Measure("Calm");
+			SetSurface(2.75f, 0.44f, 1);
+			Measure("Swell");
+			SetSurface(Harbor.x, Harbor.y, Harbor.z);
+			Measure("Harbor");
+		}
+		Output.close();
+		Require(bool(Output), "writing water conditions");
+	}
+
+	void CheckPanel(DataModel &Game, Workspace &World, RunService &Run, Part &Hull,
+		EditorViewportRenderer &Renderer, RenderPublisher &Publisher, const std::filesystem::path &Folder) {
+		const auto Screen = Game.FindFirstChild("HarborControls", false);
+		const auto Sea = std::dynamic_pointer_cast<WaterBody>(World.FindFirstChild("OuterBay", true));
+		const auto Camera = World.GetCurrentCamera();
+		Require(Screen && Sea && Camera, "missing water panel");
+		const auto HeightText = std::dynamic_pointer_cast<TextLabel>(Screen->FindFirstChild("SurfaceY", true));
+		const auto BoardText = std::dynamic_pointer_cast<TextLabel>(Screen->FindFirstChild("Freeboard", true));
+		Require(HeightText && BoardText, "missing water telemetry");
+		const auto Activate = [&](const char *Name) {
+			auto Item = std::dynamic_pointer_cast<TextButton>(Screen->FindFirstChild(Name, true));
+			Require(Item && !Item->Activated->Connections.empty(), "missing connected water button");
+			Item->Activated->Fire({});
+		};
+		const auto Advance = [&](int Steps) {
+			for (int I = 0; I < Steps; ++I) {
+				World.StepPhysics(1.0 / 60.0, std::nullopt);
+				Run.PostSimulation->Fire(1.0f / 60.0f);
+			}
+		};
+		Activate("HarborCalm");
+		Advance(120);
+		const float Midpoint = Sea->GetWaveAmplitude();
+		Require(Midpoint > 0 && Midpoint < 1.25f, "panel blend never started");
+		Activate("HarborRipples");
+		Activate("HarborSwell");
+		Require(Sea->GetWaveAmplitude() == Midpoint, "panel retarget teleported the surface");
+		Activate("HidePanel");
+		Advance(240);
+		Activate("OpenPanel");
+		Require(std::abs(Sea->GetWaveAmplitude() - (Midpoint + 2.75f) * 0.5f) < 0.0001f &&
+			Sea->GetRippleStrength() == 0, "hidden controls lost their transition or ripple override");
+		Activate("HarborSwell");
+		Advance(241);
+		Require(Sea->GetWaveAmplitude() == 2.75f, "repeated selection restarted the blend");
+		Activate("HarborRipples");
+		Require(Sea->GetRippleStrength() == 1, "lost preset ripple strength");
+		Activate("HarborProbes");
+		Activate("HarborView");
+		Advance(1);
+		const auto Gauge = World.FindFirstChild("Probe4", true);
+		Require(Gauge && Camera->GetFieldOfView() == 51, "pointer and keyboard actions diverged");
+		Activate("HarborProbes");
+		Activate("HarborView");
+		Require(Gauge->GetDestroyed(), "gauges leaked after panel toggle");
+		// Matched pairs have the same camera, pose and fixed water time.
+		constexpr std::array Actions{"HarborSwell", "HarborCalm", "HarborWaves"};
+		constexpr std::array Names{"Swell", "Calm", "Harbor"};
+		constexpr std::array Heights{2.75f, 0.0f, 1.25f};
+		std::ofstream Poses;
+		if (!Folder.empty()) {
+			Poses.open(Folder / "Poses.csv");
+			Poses << "Sea,Step,Seconds,X,Y,Z,Xx,Xy,Xz,Yx,Yy,Yz,Zx,Zy,Zz,SizeX,SizeY,SizeZ,SurfaceY\n";
+		}
+		for (std::size_t I = 0; I < Actions.size(); ++I) {
+			Activate(Actions[I]);
+			Advance(540);
+			Require(Sea->GetWaveAmplitude() == Heights[I], "button missed target preset");
+			const auto Before = World.CaptureWaterFrame();
+			const auto Position = Hull.GetCFrame().Position;
+			const auto Reference = water::Evaluate(Before, Position);
+			if (!Folder.empty()) {
+				const auto Pose = Hull.GetCFrame();
+				Poses << Names[I] << ',' << Before.Step << ',' << std::setprecision(17) << Before.SimulationTime;
+				for (const auto V : {Position, Pose.Rotation[0], Pose.Rotation[1], Pose.Rotation[2], glm::vec3(Hull.GetSize())})
+					Poses << ',' << V.x << ',' << V.y << ',' << V.z;
+				Poses << ',' << Reference.Height << '\n';
+			}
+			const auto Original = Sea->GetRippleStrength();
+			for (bool Fine : {true, false}) {
+				if (!Fine) {
+					Activate("HarborRipples"); // Also requests a fresh panel reading.
+					const auto Top = Hull.GetCFrame().PointToWorldSpace({0, 0.8f, 0});
+					const auto Y = water::Evaluate(Before, Top).Height;
+					Require(std::abs(std::stof(HeightText->GetText()) - Y) <= 0.0051f &&
+						std::abs(std::stof(BoardText->GetText()) - (Top.y - Y)) <= 0.0051f, "incorrect panel readings");
+				}
+				const auto Current = World.CaptureWaterFrame();
+				const auto Point = water::Evaluate(Current, Position);
+				Require(Current.Step == Before.Step && Point.InInfluence && Point.Height == Reference.Height &&
+					Point.Normal == Reference.Normal && Point.Velocity == Reference.Velocity &&
+					Sea->GetRippleStrength() == (Fine ? Original : 0), "shading toggle changed gameplay");
+				if (Folder.empty()) continue;
+				const auto Eye = Position + glm::vec3(-8, 0, 9);
+				const auto Level = water::Evaluate(Before, Eye).Height;
+				const auto Aim = glm::vec3(Position.x - 0.36f, 2.3f + 0.33f * Position.y, Position.z);
+				const auto Capture = [&](const char *View, const RenderCameraInput &Input) {
+					const std::string Name = std::string(Names[I]) + View + (Fine ? ".png" : "Smooth.png");
+					auto Image = Renderer.Capture(Publisher.Publish(World, Input, Width, Height));
+					Save(Folder, Name.c_str(), Image);
+				};
+				Capture("Follow", MakeRenderCameraInput(*Camera));
+				Capture("Low", MakeLookAtRenderCameraInput({Eye.x, std::max(Aim.y, Level + 1.1f), Eye.z}, Aim, {0, 1, 0}, 51));
+				Capture("Above", MakeLookAtRenderCameraInput(Position + glm::vec3(0, 28, 0), Position, {0, 0, -1}, 50));
+			}
+			Activate("HarborRipples");
+		}
+		if (!Folder.empty()) {
+			Poses.close();
+			Require(bool(Poses), "writing measured water poses");
+			ReviewMotion(World, Run, Renderer, Publisher, Folder);
+			ReviewConditions(World, Run, *Sea, Renderer, Publisher, Folder);
+		}
+		Activate("HarborProbes");
+		Sea->Destroy();
+		Advance(1);
+		Require(Screen->GetDestroyed() && !World.FindFirstChild("Probe1", true), "water panel or probe outlived sea");
+		Press(Game, LogicalKey::P);
+		Require(!World.FindFirstChild("Probe1", true), "input still active after sample teardown");
+		std::cout << "[Water:Panel] all presets, retargeting, repeat, hide, gauges, view, ripple isolation and teardown passed\n";
+	}
+
 	enum class HarborTrial { Normal, Swell, Cycling };
 
 	void CheckExample(const std::filesystem::path &Folder, std::string_view Mode,
@@ -436,6 +734,9 @@ namespace {
 		if (Mode.empty() || Mode == "--controls")
 			CheckControls(*Game, *World, *Run, *Hull, *Marker, Renderer, Publisher,
 				Mode == "--controls" ? Folder : std::filesystem::path{});
+		if (Mode.empty() || Mode == "--review")
+			CheckPanel(*Game, *World, *Run, *Hull, Renderer, Publisher,
+				Mode == "--review" ? Folder : std::filesystem::path{});
 	}
 }
 
@@ -444,8 +745,8 @@ int main(int Count, char **Arguments) {
 		std::filesystem::path Folder;
 		const std::string_view Mode = Count == 3 ? Arguments[2] : "";
 		Require(Count <= 3 && (Mode.empty() || Mode == "--profile" || Mode == "--sequence" ||
-			Mode == "--endurance" || Mode == "--controls"),
-			"expected [folder [--sequence|--profile|--endurance|--controls]]");
+			Mode == "--endurance" || Mode == "--controls" || Mode == "--review"),
+			"expected [folder [--sequence|--profile|--endurance|--controls|--review]]");
 		if (Count >= 2) {
 			Folder = Arguments[1];
 			std::filesystem::create_directories(Folder);
@@ -454,6 +755,7 @@ int main(int Count, char **Arguments) {
 		if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
 		struct VideoGuard { ~VideoGuard() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } Guard;
 		CheckRaster(Folder);
+		if (Mode.empty() || Mode == "--review") CheckCapacity(Folder, Mode == "--review");
 		CheckExample(Folder, Mode);
 		if (Mode == "--endurance") {
 			std::filesystem::create_directories(Folder / "Swell");

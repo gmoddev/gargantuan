@@ -21,6 +21,9 @@ same moving interface for the same simulation boundary. An opaque provider
 and invalid authoring must fail explicitly. The [harbor](../../assets/examples/water-harbor.luau)
 makes this visible. A script moves a marker. Native forces move the boat.
 
+See the [follow-up measurements](WaterHarborReview20261217.md) for the
+clickable panel, maximum fleet, grid recovery and matched camera captures.
+
 ## Reproduction
 
 > Public documentation derivative. The measurements below cover the original

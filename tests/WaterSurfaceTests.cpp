@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Team Fireworks
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 
+#include "WaterCapacity.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Folder.hpp"
@@ -390,6 +391,97 @@ namespace {
 			ComputeFluidBoxForces(Box, Samples, {0, -TestGravity, 0}, State.SimulationTime, Result).Succeeded(),
 			"waterplane force measurement");
 		return Result;
+	}
+
+	// Exercise the whole rigid step in addition to ProfileWater's force-only
+	// measurement. The hulls do not collide, so contacts do not mask lost lift.
+	void TestFleet(bool Extended) {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Seas = water::test::CapacityField(World);
+		World->SetFluidEnabled(true);
+		const auto Initial = World->CaptureWaterFrame();
+		Require(Initial.Visible() && Initial.Count == water::MaximumBodies, "fleet admission");
+		std::size_t Cells = 0;
+		for (const auto &Sea : Initial.Bodies) {
+			Cells += Sea.CellsX * Sea.CellsZ;
+			Require(Sea.ModeCount == water::MaximumModes, "expected crossing seas for every hull");
+		}
+		Require(Cells == water::MaximumCells, "fleet must exercise the exact water grid limit");
+		std::array<std::shared_ptr<Part>, MaximumFluidBodies> Hulls;
+		for (std::size_t I = 0; I < Hulls.size(); ++I) {
+			const auto &Sea = Initial.Bodies[I % Initial.Count];
+			const auto Slot = I / Initial.Count;
+			auto Point = Sea.Center + glm::vec3(25 * (float(Slot % 4) - 1.5f), 0, 20 * (float(Slot / 4) - 1.5f));
+			Point.y = water::Evaluate(Initial, Point).Height - 0.32f;
+			auto &Hull = Hulls[I];
+			Hull = std::make_shared<Part>();
+			Hull->SetCanTouch(false);
+			Hull->SetCanCollide(false);
+			Hull->SetSize({7, 1.6f, 3.4f});
+			Hull->SetCFrame(CFrame(Point));
+			Hull->SetFluidDrag(3);
+			Hull->SetBuoyancyEnabled(true);
+			Hull->SetUseBuoyancyColumns(true);
+			Hull->SetParent(World);
+		}
+		const auto Advance = [&] { World->StepPhysics(Step, std::nullopt); };
+		const auto Check = [&](std::size_t Extra) {
+			const auto &Stats = World->GetLastFluidProfile();
+			Require(Stats.CandidateBodies == Hulls.size() + Extra && Stats.DeferredBodies == Extra &&
+				Stats.SampleCount == MaximumFluidSamples && Stats.AppliedBodies == Hulls.size() &&
+				!Stats.ProviderFailed && Stats.FailedBodies == 0, "incomplete fleet response");
+		};
+		using Clock = std::chrono::steady_clock;
+		std::vector<double> Times;
+		const unsigned Warmup = Extended ? 120 : 0;
+		const unsigned Count = Extended ? 10000 : 12;
+		Times.reserve(Count);
+		float MinBoard = 100, MaxBoard = -100, MinUp = 1;
+		for (unsigned I = 0; I < Count + Warmup; ++I) {
+			const auto Start = Clock::now();
+			Advance();
+			const auto End = Clock::now();
+			if (I >= Warmup) Times.push_back(std::chrono::duration<double, std::micro>(End - Start).count());
+			Check(0);
+			const auto Frame = World->CaptureWaterFrame();
+			Require(Frame.Step == Initial.Step + I + 1, "fleet skipped a fixed step");
+			for (std::size_t J = 0; J < Hulls.size(); ++J) {
+				const auto Pose = Hulls[J]->GetCFrame();
+				const auto Top = Pose.PointToWorldSpace({0, 0.8f, 0});
+				const auto Water = water::Evaluate(Frame, Top);
+				const auto Board = Top.y - Water.Height;
+				Require(Water.InInfluence && Frame.Bodies[Water.Index].Id == Initial.Bodies[J % Initial.Count].Id &&
+					std::isfinite(Board) && std::abs(Board) < 2 && Pose.Rotation[1].y > 0.6f, "fleet lost stability or coverage");
+				MinBoard = std::min(MinBoard, Board);
+				MaxBoard = std::max(MaxBoard, Board);
+				MinUp = std::min(MinUp, Pose.Rotation[1].y);
+			}
+		}
+		std::sort(Times.begin(), Times.end());
+		std::cout << "[Water:Fleet] " << Hulls.size() << " hulls, " << Cells << " cells, " << Count
+			<< " steps (us) p50 " << Times[Count / 2] << " p95 " << Times[Count * 95 / 100]
+			<< " p99 " << Times[Count * 99 / 100] << " max " << Times.back()
+			<< ", center freeboard " << MinBoard << " to " << MaxBoard << ", minimum up " << MinUp << '\n';
+
+		// Exercise both limits independently, and recover without a world reset.
+		auto Extra = std::make_shared<Part>();
+		Extra->SetCanCollide(false);
+		Extra->SetBuoyancyEnabled(true);
+		Extra->SetCFrame(Hulls.front()->GetCFrame());
+		Extra->SetParent(World);
+		Advance();
+		Check(1);
+		Extra->Destroy();
+		Seas.front()->SetWidth(555);
+		Advance();
+		const auto &Rejected = World->GetLastFluidProfile();
+		Require(World->CaptureWaterFrame().Failure == water::Issue::GridLimit &&
+			Rejected.ProviderFailed && Rejected.AppliedBodies == 0 && Rejected.FailedBodies == Hulls.size(),
+			"over-budget grid must reject all hull forces");
+		Seas.front()->SetWidth(552);
+		Advance();
+		Check(0);
 	}
 
 	void TestWaterplane() {
@@ -799,6 +891,7 @@ int main(int Count, char **Arguments) {
 		TestGrid();
 		TestAdmissionAndPublication();
 		TestBoat();
+		TestFleet(Count == 2 && std::string_view(Arguments[1]) == "--fleet");
 		TestWaterplane();
 		TestColumnDrag();
 		TestWaveHeadings();

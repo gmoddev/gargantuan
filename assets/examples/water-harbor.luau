@@ -1,6 +1,6 @@
 -- Run once as an offline/server Script in an empty place.
 -- One buoyant hull carries light welded fittings. No script sets its pose after launch.
--- Top row 1/2/3 selects calm, harbor or swell. P shows four height probes. V changes view.
+-- Click the water panel or use 1/2/3 for sea state, P for gauges and V for camera.
 local World = game:GetService("Workspace")
 local Lighting = game:GetService("Lighting")
 local RunService = game:GetService("RunService")
@@ -204,60 +204,220 @@ local Can = Box("ChannelMarker", CFrame.new(), Vector3.new(0.55, 0.74, 0.55), Or
 local Cap = Box("MarkerCap", CFrame.new(), Vector3.new(0.35, 0.13, 0.35), Navy, true)
 local Gauges = {}
 local LowView = false
+local Ripples = true
+local RippleAmount = Sea.RippleStrength
+local BlendSeconds = 8
 local Transition
+local Presets = {
+	{ Name = "Calm", Action = "HarborCalm", Key = Enum.KeyCode.One, Target = Vector3.new(0, 0, 0.08) },
+	{ Name = "Harbor", Action = "HarborWaves", Key = Enum.KeyCode.Two, Target = Vector3.new(1.25, 0.2, 0.87) },
+	{ Name = "Swell", Action = "HarborSwell", Key = Enum.KeyCode.Three, Target = Vector3.new(2.75, 0.44, 1) },
+}
+local Selected = Presets[2]
 local Bindings = {
-	Actions:BindKey("HarborCalm", Enum.KeyCode.One, 1, 220, true),
-	Actions:BindKey("HarborWaves", Enum.KeyCode.Two, 1, 220, true),
-	Actions:BindKey("HarborSwell", Enum.KeyCode.Three, 1, 220, true),
 	Actions:BindKey("HarborProbes", Enum.KeyCode.P, 1, 220, true),
 	Actions:BindKey("HarborView", Enum.KeyCode.V, 1, 220, true),
 }
 
-local function SelectSea(Amplitude, Chop, Ripples)
-	-- Leave current, wavelength and phase alone so existing crests keep travelling.
-	Transition = {
-		Start = World:SampleWater(Column).SimulationTime,
-		From = Vector3.new(Sea.WaveAmplitude, Sea.ChopAmplitude, Sea.RippleStrength),
-		To = Vector3.new(Amplitude, Chop, Ripples),
-	}
+-- This offline sample owns a single screen. Both input paths call the same
+-- actions. Only PostSimulation changes the wave amplitudes, even on a retarget.
+local Screen = Instance.new("ScreenGui")
+Screen.Name = "HarborControls"
+Screen.DisplayOrder = 20
+local Ink = Color3.fromRGB(8, 26, 39)
+local Surface = Color3.fromRGB(31, 59, 76)
+local Text = Color3.fromRGB(241, 250, 252)
+local Muted = Color3.fromRGB(174, 202, 216)
+local Accent = Color3.fromRGB(86, 224, 200)
+local Panel = Instance.new("Frame")
+Panel.Name = "WaterPanel"
+Panel.AnchorPoint = Vector2.new(1, 0)
+Panel.Position = UDim2.new(1, -12, 0, 12)
+Panel.Size = UDim2.fromOffset(296, 212)
+Panel.BackgroundColor3 = Ink
+Panel.BackgroundTransparency = 0.04
+Panel.Parent = Screen
+
+local function Label(Name, Value, X, Y, Width, Size, Color)
+	local Item = Instance.new("TextLabel")
+	Item.Name = Name
+	Item.Position = UDim2.fromOffset(X, Y)
+	Item.Size = UDim2.fromOffset(Width, 24)
+	Item.TextXAlignment = Enum.TextXAlignment.Left
+	Item.TextSize = Size
+	Item.TextColor3 = Color
+	Item.Text = Value
+	Item.Parent = Panel
+	return Item
 end
 
-local Input = Actions.ActionBegan:Connect(function(Action)
-	if Action == "HarborCalm" then
-		SelectSea(0, 0, 0.08)
-	elseif Action == "HarborWaves" then
-		SelectSea(1.25, 0.2, 0.87)
-	elseif Action == "HarborSwell" then
-		SelectSea(2.75, 0.44, 1)
+local function Button(Name, Value, X, Y, Width, Height, Activate)
+	local Item = Instance.new("TextButton")
+	Item.Name = Name
+	Item.Position = UDim2.fromOffset(X, Y)
+	Item.Size = UDim2.fromOffset(Width, Height)
+	Item.TextSize = 15
+	Item.TextColor3 = Text
+	Item.Text = Value
+	Item.BackgroundColor3 = Surface
+	Item.Activated:Connect(Activate)
+	Item.Parent = Panel
+	return Item
+end
+
+local function Highlight(Item, On)
+	Item.BackgroundColor3 = if On then Accent else Surface
+	Item.TextColor3 = if On then Ink else Text
+end
+
+Label("Title", "Water", 14, 10, 85, 20, Text)
+local Phase = Label("Phase", "", 99, 11, 113, 14, Accent)
+local Track = Instance.new("Frame")
+Track.Name = "Blend"
+Track.BackgroundColor3 = Surface
+Track.Position = UDim2.fromOffset(14, 91)
+Track.Size = UDim2.fromOffset(268, 3)
+Track.Parent = Panel
+local Fill = Instance.new("Frame")
+Fill.Name = "Progress"
+Fill.BackgroundColor3 = Accent
+Fill.Parent = Track
+Label("HeightTitle", "Water height", 14, 100, 132, 14, Muted)
+Label("FreeboardTitle", "Freeboard", 154, 100, 128, 14, Muted)
+local HeightText = Label("SurfaceY", "--", 14, 124, 130, 21, Text)
+local FreeboardText = Label("Freeboard", "--", 154, 124, 128, 21, Text)
+local Choices = {}
+local ProbeButton, ViewButton, RippleButton, Open
+local NextReading = 0
+
+local function Refresh(Time)
+	if not Panel.Visible then return end
+	local Fraction = if Transition then math.clamp((Time - Transition.Start) / BlendSeconds, 0, 1) else 1
+	Phase.Text = if Transition then string.format("Blending %.1f s", BlendSeconds * (1 - Fraction)) else "Steady"
+	Fill.Size = UDim2.fromScale(Fraction, 1)
+	-- Measure at the center of the upper hull face, even when the boat heels.
+	local Top = Hull.CFrame:PointToWorldSpace(Vector3.new(0, 0.8, 0))
+	local SurfaceY, Result = World:GetWaterHeight(Top)
+	if Result == "Ready" and SurfaceY ~= nil then
+		HeightText.Text = string.format("%+.2f", SurfaceY)
+		FreeboardText.Text = string.format("%+.2f", Top.Y - SurfaceY)
+	else
+		HeightText.Text = Result
+		FreeboardText.Text = "--"
+	end
+	NextReading = Time + 0.1
+end
+
+local function ShowState(Time)
+	for Index, Item in Choices do Highlight(Item, Presets[Index] == Selected) end
+	Highlight(ProbeButton, #Gauges > 0)
+	Highlight(ViewButton, LowView)
+	Highlight(RippleButton, Ripples)
+	Open.Text = "Water  /  " .. Selected.Name
+	Refresh(Time)
+end
+
+local function Active()
+	return not Harbor.Destroyed and not Hull.Destroyed and not Sea.Destroyed and not Screen.Destroyed
+		and Harbor.Parent and Hull.Parent and Sea.Parent and Screen.Parent
+end
+
+local function ClearGauges()
+	for _, Gauge in Gauges do
+		if not Gauge.Destroyed then Gauge:Destroy() end
+	end
+	table.clear(Gauges)
+end
+
+local function Act(Action)
+	if not Active() then return end
+	local Time = World:SampleWater(Column).SimulationTime
+	for _, Preset in Presets do
+		if Action == Preset.Action then
+			if Selected == Preset then return end
+			Selected = Preset
+			Transition = {
+				Start = Time,
+				From = Vector3.new(Sea.WaveAmplitude, Sea.ChopAmplitude, RippleAmount),
+				To = Preset.Target,
+			}
+			ShowState(Time)
+			return
+		end
+	end
+	if Action == "HarborRipples" then
+		Ripples = not Ripples
+		Sea.RippleStrength = if Ripples then RippleAmount else 0
 	elseif Action == "HarborView" then
 		LowView = not LowView
 	elseif Action == "HarborProbes" then
 		if #Gauges > 0 then
-			for _, Gauge in Gauges do Gauge:Destroy() end
-			table.clear(Gauges)
+			ClearGauges()
 		else
 			for I = 1, 4 do
 				Gauges[I] = Box("Probe" .. I, CFrame.new(), Vector3.new(0.41, 0.13, 0.41),
 					Color3.new(1, 0.85, 0.03), true)
+				Gauges[I].Transparency = 1
 			end
 		end
+	else
+		return
 	end
+	ShowState(Time)
+end
+
+for Index, Preset in Presets do
+	table.insert(Bindings, Actions:BindKey(Preset.Action, Preset.Key, 1, 220, true))
+	Choices[Index] = Button(Preset.Action, Preset.Name, 14 + 91 * (Index - 1), 46, 86, 37, function()
+		Act(Preset.Action)
+	end)
+end
+ProbeButton = Button("HarborProbes", "Gauges", 14, 162, 86, 36, function() Act("HarborProbes") end)
+ViewButton = Button("HarborView", "Low view", 105, 162, 86, 36, function() Act("HarborView") end)
+RippleButton = Button("HarborRipples", "Ripples", 196, 162, 86, 36, function() Act("HarborRipples") end)
+Button("HidePanel", "Hide", 217, 8, 65, 30, function()
+	Panel.Visible = false
+	Open.Visible = true
 end)
+Open = Button("OpenPanel", "", 0, 0, 154, 36, function()
+	if not Active() then return end
+	Open.Visible = false
+	Panel.Visible = true
+	ShowState(World:SampleWater(Column).SimulationTime)
+end)
+Open.Visible = false
+Open.AnchorPoint = Vector2.new(1, 0)
+Open.Position = Panel.Position
+Open.Parent = Screen
+ShowState(World:SampleWater(Column).SimulationTime)
+Screen.Parent = game
+local Input = Actions.ActionBegan:Connect(Act)
 
 local function UpdateView()
+	local Marker = World:SampleWater(Column)
+	local Time = Marker.SimulationTime
+	local Level, Coverage = Marker.SurfaceHeight, Marker.Status
 	if Transition then
-		local T = math.clamp((World:SampleWater(Column).SimulationTime - Transition.Start) / 8, 0, 1)
+		local T = math.clamp((Time - Transition.Start) / BlendSeconds, 0, 1)
 		local Blend = T * T * (3 - 2 * T)
 		local State = Transition.From * (1 - Blend) + Transition.To * Blend
 		Sea.WaveAmplitude = State.X
 		Sea.ChopAmplitude = State.Y
-		Sea.RippleStrength = State.Z
-		if T == 1 then Transition = nil end
+		RippleAmount = State.Z
+		Sea.RippleStrength = if Ripples then RippleAmount else 0
+		-- The clock has not advanced, but the authored surface just changed.
+		Level, Coverage = World:GetWaterHeight(Column)
+		if T == 1 then
+			Transition = nil
+			NextReading = 0
+		end
 	end
+	if Time >= NextReading then Refresh(Time) end
 	if #Gauges > 0 then
 		local Batch, Positions = ReadWaterline()
 		for Index, Sample in Batch.Samples do
 			local Gauge = Gauges[Index]
+			if Gauge.Destroyed then continue end
 			local Position = Positions[Index]
 			if Sample.Status == "Ready" then
 				Gauge.CFrame = CFrame.new(Position.X, Sample.SurfaceHeight, Position.Z)
@@ -267,7 +427,6 @@ local function UpdateView()
 			end
 		end
 	end
-	local Level, Coverage = World:GetWaterHeight(Column)
 	if Coverage == "Ready" and Level ~= nil then
 		Band.CFrame = CFrame.new(Column.X, Level, Column.Z)
 		Can.CFrame = CFrame.new(Column.X, Level + 0.45, Column.Z)
@@ -297,13 +456,12 @@ local function Stop()
 	Connection:Disconnect()
 	Connection = nil
 	Input:Disconnect()
+	if not Screen.Destroyed then Screen:Destroy() end
 	for _, Binding in Bindings do Actions:Unbind(Binding) end
-	for _, Gauge in Gauges do
-		if Gauge.Parent then Gauge:Destroy() end
-	end
+	ClearGauges()
 end
 Connection = RunService.PostSimulation:Connect(function()
-	if not Harbor.Parent or not Hull.Parent or not Sea.Parent then
+	if not Active() then
 		Stop()
 		return
 	end

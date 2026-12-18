@@ -14,18 +14,30 @@ still water. Set `RippleStrength` to zero to remove the small shading ripples.
 
 ## Live controls
 
-| Key | Effect |
-| --- | --- |
-| Top-row **1** | Flatten the surface. The background current continues. |
-| **2** | Return to the harbor swell and crossing chop. |
-| **3** | Raise the main swell to 2.75 and chop to 0.44 world units. |
-| **P** | Toggle four yellow gauges just outside the hull. Their centers track one ordered batch of public surface samples. |
-| **V** | Switch between the following camera and a low bow view. |
+Use the **Water** panel in the upper right. Teal marks the selected target
+and any active options. The shortcuts also work while the panel is hidden.
+
+| Button | Key | Effect |
+| --- | --- | --- |
+| Calm | Top-row **1** | Flatten the surface. The current continues. |
+| Harbor | **2** | Return to the harbor swell and crossing chop. |
+| Swell | **3** | Raise the main swell to 2.75 and chop to 0.44 world units. |
+| Gauges | **P** | Show four yellow gauges just outside the hull. Their centers track one ordered batch of public surface samples. |
+| Low view | **V** | Switch between the following camera and a low bow view. |
+| Ripples | Click | Toggle fine surface shading. The override survives preset changes. Sampled height, normal, velocity and buoyancy stay the same. |
+| Hide | Click | Collapse the panel. Click **Water / preset** to reopen it. |
+
+Water height is the sampled world Y at the center of the hull's upper face.
+Freeboard is the vertical gap from the water to that point, in world units.
+A negative value puts the point underwater. Bow and corner clearances can
+differ as the boat tilts. The panel refreshes about ten times per simulation
+second and displays the query status if the surface is unavailable.
 
 Presets ease over eight simulation seconds. They change amplitudes and
 lighting ripples while retaining the wave directions, periods and current.
-A new key press starts from the current values. This is a live authoring
-example. The reported instantaneous surface rate assumes fixed authored
+The progress bar and countdown track the blend. Selecting another target
+starts from the current values. Selecting the same target keeps the current
+timer. The reported instantaneous surface rate assumes fixed authored
 parameters. It excludes the change in amplitude made by the script.
 
 A compliant native distance joint connects the hull center to an invisible
@@ -64,5 +76,6 @@ uses an orbit for `--sequence` and the script's two views for `--controls`.
 - The field is a 640 × 640 patch. It has no terrain mask, streaming or
   infinite continuation beyond the harbor.
 
-See the [API](../../devdocs/CurrentArchitecture/WaterSurface.md) and
-[measured cases](../../devdocs/Validation/WaterSurface20261217.md).
+See the [API](../../devdocs/CurrentArchitecture/WaterSurface.md),
+[measured cases](../../devdocs/Validation/WaterSurface20261217.md)
+and [panel, fleet and capture tests](../../devdocs/Validation/WaterHarborReview20261217.md).
