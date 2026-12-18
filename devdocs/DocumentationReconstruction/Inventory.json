@@ -15,6 +15,19 @@
   },
   "Documents": [
     {
+      "Path": ".github/pull_request_template.md",
+      "Purpose": "<!-- Describe your change, the related issue, and how and where you tested it. -->",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/developing/contributing-to-gargantuan.mdx"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "AGENTS.md",
       "Purpose": "Routing alias to docs/src/content/docs/meta/agents.mdx",
       "LastMeaningfulUpdate": null,
