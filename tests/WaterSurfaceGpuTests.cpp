@@ -2,6 +2,9 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 
 #include "WaterCapacity.hpp"
+#include "gargantuan/terrain/Field.hpp"
+#include "gargantuan/water/Bed.hpp"
+#include "gargantuan/water/Wake.hpp"
 #include "gargantuan/classes/Camera.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Part.hpp"
@@ -218,6 +221,263 @@ namespace {
 		CheckEdge(Dry, Flat, World->CaptureWaterFrame(), Lake->Frame.Camera, Engine);
 		Body->Destroy();
 		Require(Renderer.Capture(Publish()).RgbPixels == Dry.RgbPixels, "removal restores background");
+	}
+
+	void CheckHullLight(const std::filesystem::path &Folder) {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->SetFluidEnabled(true);
+		World->SetGravity(10);
+		auto Sea = std::make_shared<WaterBody>();
+		Sea->SetWakeStrength(1);
+		Sea->SetRippleStrength(0.15f);
+		Sea->SetParent(World);
+		auto Ship = std::make_shared<Part>();
+		Ship->SetCanCollide(false);
+		Ship->SetBuoyancyEnabled(true);
+		Ship->SetSize({3, 1.6f, 2});
+		Ship->SetCFrame(CFrame(-2, -0.25f, 0));
+		Ship->SetColor(Color3(0.025f, 0.075f, 0.13f));
+		Ship->SetParent(World);
+		World->StepPhysics(1.0 / 60.0, std::nullopt);
+		EditorViewportRenderer Renderer(Width, Height);
+		RenderPublisher Publisher;
+		const auto View = MakeLookAtRenderCameraInput({0, 2.75f, 10}, {}, {0, 1, 0}, 42);
+		const auto Capture = [&](bool Enabled) {
+			auto Packet = std::make_shared<RenderPublication>(*Publisher.Publish(*World, View, Width, Height));
+			auto State = std::make_shared<water::Frame>(*Packet->Frame.Water);
+			auto &History = State->Bodies[0].Wakes;
+			Require(History && History->Count == 0 && History->ContactCount == 1,
+				"stationary hull has contact without a trailing wake");
+			if (!Enabled) History.reset();
+			Packet->Frame.Water = State;
+			return Renderer.Capture(Packet);
+		};
+		const auto Center = [&](const char *Name) {
+			auto Plain = Capture(false), Lit = Capture(true);
+			Save(Folder, Name, Lit);
+			std::size_t Count = 0, Total = 0;
+			for (std::size_t I = 0; I < Lit.RgbPixels.size(); I += 3) {
+				if (int(Plain.RgbPixels[I + 2]) - int(Lit.RgbPixels[I + 2]) <= 4) continue;
+				++Count;
+				Total += (I / 3) % Width;
+			}
+			Require(Count > 300, "hull has visible local contact");
+			std::cout << "[Water:Contact] " << Count << " darkened pixels near x " << Total / Count << '\n';
+			return Total / Count;
+		};
+		const auto Left = Center("ContactLeft.png");
+		// Same water step, changed render pose. A retained starting physics
+		// pose would leave the reflection behind on the other side.
+		Ship->SetCFrame(CFrame(2, -0.25f, 0));
+		const auto Right = Center("ContactRight.png");
+		Require(Right > Left + 150, "contact uses the current render pose");
+		Ship->Destroy();
+		Require(Capture(true).RgbPixels == Capture(false).RgbPixels, "removed hull leaves no reflection");
+	}
+
+	void CheckDepthRaster(const std::filesystem::path &Folder) {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		EditorViewportRenderer Renderer(Width, Height);
+		RenderPublisher Publisher;
+		const auto View = MakeLookAtRenderCameraInput({0, 15, 0}, {}, {0, 0, -1}, 45);
+		const auto Draw = [&](const water::Frame *State) {
+			auto Packet = std::make_shared<RenderPublication>(*Publisher.Publish(*World, View, Width, Height));
+			auto &Camera = Packet->Frame.Camera;
+			Camera.ProjectionMatrix = glm::orthoRH_ZO(-6.4f, 6.4f, -3.6f, 3.6f, Camera.NearPlane, Camera.FarPlane);
+			Camera.ViewProjectionMatrix = Camera.ProjectionMatrix * Camera.ViewMatrix;
+			if (State) Packet->Frame.Water = std::make_shared<water::Frame>(*State);
+			return Renderer.Capture(Packet);
+		};
+		const auto Dry = Draw(nullptr);
+		const auto CheckMask = [&](const water::Frame &State, const EditorViewportFrame &Image) {
+			std::size_t Different = 0, Clear = 0, Wet = 0;
+			// Inspect pixel centers on both sides of the shoreline. No
+			// terrain mesh is present to hide an erroneous water fragment.
+			for (unsigned Y = 63; Y < Height - 63; Y += 3) for (unsigned X = 43; X < Width - 43; X += 3) {
+				const auto P = glm::vec3((X + 0.5f - 640) * 0.01f, 0, (Y + 0.5f - 360) * 0.01f);
+				const auto Point = water::Evaluate(State, P);
+				const auto At = (std::size_t(Y) * Width + X) * 3;
+				bool Visible = false;
+				for (int I = 0; I < 3; ++I)
+					if (std::abs(int(Dry.RgbPixels[At + I]) - int(Image.RgbPixels[At + I])) > 4) Visible = true;
+				if (Point.InInfluence) ++Wet; else ++Clear;
+				if (Visible != Point.InInfluence) ++Different;
+			}
+			std::cout << "[Water:Mask] wet " << Wet << " clear " << Clear << " different " << Different << '\n';
+			Require(Wet && Clear && Different <= 4, "terrain and finite-volume visibility differ from native water");
+		};
+
+		water::Description Lake{.Id = 11, .Size = {12, 6}, .Color = {0.01f, 0.62f, 0.46f}, .Transparency = 0};
+		Lake.Depth.Mode = water::DepthMode::Fixed;
+		Lake.Depth.FixedDepth = 0.25f;
+		Lake.Waves[0] = {0.65f, 12, 0, 35};
+		const auto Frame = [&] { return water::Prepare(std::array{Lake}, 10, 0, 1, 1); };
+		const auto Fixed = Frame();
+		auto Trough = Draw(&Fixed);
+		Save(Folder, "PoolTrough.png", Trough);
+		CheckMask(Fixed, Trough);
+
+		terrain::Field Field;
+		std::vector<terrain::SampleWrite> Writes;
+		for (int X = -8; X <= 8; ++X) for (int Z = -5; Z <= 5; ++Z) {
+			const float Floor = std::max(-2.5f, 1.24f - std::hypot(float(X - 1), float(Z)));
+			for (int Y = -4; Y <= 3; ++Y) {
+				const auto D = static_cast<std::int16_t>((Y - Floor) * 512);
+				Writes.push_back({{X, Y, Z}, {D, D < 0 ? 1u : 0u}});
+			}
+		}
+		std::vector<terrain::ChunkKey> Keys;
+		for (int Z : {-1, 0}) for (int Y : {-1, 0}) for (int X : {-1, 0}) Keys.push_back({X, Y, Z});
+		const auto Commit = [&] {
+			auto Edit = terrain::Field::Prepare(Field.Capture(Keys).value(), Writes);
+			Require(Edit && Field.Commit(std::move(*Edit)).has_value(), "raster fixture terrain edit");
+		};
+		Commit();
+		Lake.Depth.Mode = water::DepthMode::Terrain;
+		Lake.Depth.TerrainDepthLimit = 4;
+		Lake.Depth.ShoreFoam = 0.93f;
+		Lake.Waves = {};
+		std::shared_ptr<water::BedCache> Cache;
+		const auto Read = [&](const water::Coverage &Cover = {}) {
+			water::BedBudget Budget;
+			water::CaptureBed(Lake, Field, Cover, Cache, Budget);
+			return Frame();
+		};
+		const auto Calm = Read();
+		const auto Metrics = [&] { return EditorViewportRendererTestAccess::Metrics(Renderer); };
+		const auto Initial = Metrics();
+		auto Island = Draw(&Calm);
+		Save(Folder, "Island.png", Island);
+		CheckMask(Calm, Island);
+		const auto Warm = Metrics();
+		Require(Warm.WaterBedTileUploads == Initial.WaterBedTileUploads + 4 &&
+			Warm.WaterTriangles == Initial.WaterTriangles + 2, "calm island does not consume wave tessellation");
+		Require(Draw(&Calm).RgbPixels == Island.RgbPixels && Metrics().WaterBedTileUploads == Warm.WaterBedTileUploads,
+			"retained bed uses no new transfers and paused frame is stable");
+
+		Writes = {{{4, 0, 1}, {-100, 1}}};
+		Commit();
+		const auto Cave = Read();
+		const auto Changed = Draw(&Cave);
+		CheckMask(Cave, Changed);
+		Require(Metrics().WaterBedTileUploads == Warm.WaterBedTileUploads + 1 &&
+			Changed.RgbPixels != Island.RgbPixels, "only changed tile uploaded for overhang");
+		const auto Gap = Read([](glm::vec3 P, glm::vec3) { return P.x <= 0; });
+		const auto Missing = Draw(&Gap);
+		CheckMask(Gap, Missing);
+		Require(Draw(&Calm).RgbPixels == Island.RgbPixels, "retained pre-edit publication restores correct pixels");
+		Lake.Waves[0] = {0.45f, 14, -27, 35};
+		Lake.Waves[1] = {0.08f, 9, 12, 64};
+		Lake.WaveSpread = 0.8f;
+		Lake.Depth.WaveAttenuationDepth = 3;
+		const auto Coast = Read();
+		auto Waves = Draw(&Coast);
+		CheckMask(Coast, Waves);
+		Save(Folder, "CoastalWaves.png", Waves);
+		// Put the trail across the island and the missing column. It should
+		// appear on wet pixels without filling either kind of hole.
+		const auto BeforeWake = Metrics();
+		auto Wake = std::make_shared<water::WakeFrame>();
+		Wake->Count = 1;
+		Wake->Segments[0] = {{-5, 0}, {5, 0}, 0.9f, 1, 1.4f, 0.05f};
+		auto Trail = Coast;
+		Trail.Bodies[0].Depth.WakeStrength = 1;
+		Trail.Bodies[0].Wakes = Wake;
+		auto Foam = Draw(&Trail);
+		CheckMask(Trail, Foam);
+		Save(Folder, "Wake.png", Foam);
+		std::size_t Lit = 0;
+		for (std::size_t I = 0; I < Foam.RgbPixels.size(); I += 3)
+			if (int(Foam.RgbPixels[I]) - int(Waves.RgbPixels[I]) > 8) ++Lit;
+		std::cout << "[Water:Wake] pixels brighter by over 8 red levels " << Lit << '\n';
+		Require(Lit > 2000 && Metrics().WaterWakeSegments == BeforeWake.WaterWakeSegments + 1 &&
+			Metrics().WaterBedTileUploads == BeforeWake.WaterBedTileUploads &&
+			Draw(&Coast).RgbPixels == Waves.RgbPixels, "foam draws, leaves the bed intact and disappears cleanly");
+		Require(Draw(nullptr).RgbPixels == Dry.RgbPixels, "bed retirement restores empty frame");
+	}
+
+	// Optional worst-case transfer and shading profile. Use the same scene
+	// and camera in every case. Capture waits include driver and readback.
+	void ProfileDepthRaster(const std::filesystem::path &Folder) {
+		constexpr unsigned W = 1920, H = 1080;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		EditorViewportRenderer Renderer(W, H);
+		RenderPublisher Publisher;
+		const auto View = MakeLookAtRenderCameraInput({0, 10, 12}, {}, {0, 1, 0}, 52);
+		const auto Metrics = [&] { return EditorViewportRendererTestAccess::Metrics(Renderer); };
+		auto Bed = std::make_shared<water::Bed>();
+		Bed->First = {-512, -512};
+		Bed->TileCount = {32, 32};
+		for (std::size_t I = 0; I < water::MaximumBedTiles; ++I) {
+			auto Tile = std::make_shared<water::BedTile>();
+			for (int Z = 0; Z < 32; ++Z) for (int X = 0; X < 32; ++X)
+				Tile->Heights[Z * 32 + X] = -4.0f + 2.0f * std::sin(0.19634954f * (X + Z));
+			Bed->Tiles.push_back(std::move(Tile));
+		}
+		auto History = std::make_shared<water::WakeFrame>();
+		std::array<std::shared_ptr<Part>, water::MaximumHullContacts> Hulls;
+		for (std::size_t I = 0; I < Hulls.size(); ++I) {
+			auto &Hull = Hulls[I];
+			Hull = std::make_shared<Part>();
+			Hull->SetAnchored(true);
+			Hull->SetSize({3, 1.6f, 2});
+			Hull->SetCFrame(CFrame(5.0f * float(I) - 7.5f, -0.2f, 0));
+			Hull->SetParent(World);
+			History->Contacts[History->ContactCount++] = Hull->GetObjectId();
+			for (int J = 0; J < 4; ++J) {
+				const auto End = glm::vec2(5.0f * float(I) - 7.5f, -1.0f - 2.0f * J);
+				History->Segments[History->Count++] = {End - glm::vec2(0, 2), End, 1.5f, 1, 0.2f * (J + 1), 0.2f * J};
+			}
+		}
+		water::Description Sea{.Id = 1, .Center = {-0.5f, 0, -0.5f}, .Size = {1022, 1022}};
+		Sea.Waves[0] = {0.6f, 102, 24, 0};
+		Sea.Waves[1] = {0.09f, 40, -49, 55};
+		Sea.WaveSpread = 0.85f;
+		Sea.Depth.TerrainDepthLimit = 28;
+		std::ofstream Times(Folder / "BedGpu.csv");
+		Times << "Case,Frame,SubmitUs,WaitUs,ExtractUs,Vertices,Triangles,Uploads,Bytes,Segments\n";
+		for (int Test = 0; Test < 6; ++Test) {
+			Sea.Depth.Mode = Test == 0 ? water::DepthMode::Unbounded :
+				Test == 1 ? water::DepthMode::Fixed : water::DepthMode::Terrain;
+			Sea.Depth.WaveAttenuationDepth = Test >= 3 ? 6 : 0;
+			Sea.Depth.WakeStrength = Test >= 4 ? 1 : 0;
+			Sea.Wakes = Test >= 4 ? History : nullptr;
+			for (int I = 0; I < 150; ++I) {
+				if (Test == 5) {
+					// Replace one central tile per frame and retain the old
+					// version in the previously submitted render publication.
+					Bed = std::make_shared<water::Bed>(*Bed);
+					const int Index = 16 * 32 + 16;
+					auto Tile = std::make_shared<water::BedTile>(*Bed->Tiles[Index]);
+					Tile->Heights[0] = I % 2 ? -4.0f : -4.2f;
+					Bed->Tiles[Index] = std::move(Tile);
+					++Bed->Revision;
+				}
+				Sea.Depth.TerrainBed = Test >= 2 ? Bed : nullptr;
+				const auto State = water::Prepare(std::array{Sea}, 10, I / 60.0, I, 1);
+				Require(water::ValidForRendering(State), "depth stress field admission");
+				auto Packet = std::make_shared<RenderPublication>(*Publisher.Publish(*World, View, W, H));
+				Packet->Frame.Water = std::make_shared<water::Frame>(State);
+				const auto Before = Metrics();
+				const auto Image = Renderer.CaptureBgra(Packet);
+				const auto After = Metrics();
+				const auto Uploads = After.WaterBedTileUploads - Before.WaterBedTileUploads;
+				const auto Bytes = After.WaterBedUploadBytes - Before.WaterBedUploadBytes;
+				const auto Segments = After.WaterWakeSegments - Before.WaterWakeSegments;
+				const auto Expected = Test == 2 && !I ? 1024 : Test == 5 ? 1 : 0;
+				Require(After.WaterDraws == Before.WaterDraws + 1 && Uploads == Expected && Bytes == Uploads * 8192 &&
+					Segments == (Test >= 4 ? water::MaximumWakeSegments : 0), "depth stress upload or draw count");
+				Times << Test << ',' << I << ',' << Image.RenderSubmission.count() << ',' << Image.GpuReadbackWait.count()
+					<< ',' << Image.CpuExtraction.count() << ',' << After.WaterVertices - Before.WaterVertices << ','
+					<< After.WaterTriangles - Before.WaterTriangles << ',' << Uploads << ',' << Bytes << ',' << Segments << '\n';
+			}
+		}
+		Times.close();
+		Require(bool(Times), "writing depth profile");
+		std::cout << "[Water:GpuCost] six cases, 900 frames, 1024 initial uploads and 150 single-tile edits passed\n";
 	}
 
 	void CheckCapacity(const std::filesystem::path &Folder, bool Profile) {
@@ -618,13 +878,63 @@ namespace {
 			ReviewMotion(World, Run, Renderer, Publisher, Folder);
 			ReviewConditions(World, Run, *Sea, Renderer, Publisher, Folder);
 		}
+		const auto Bed = std::dynamic_pointer_cast<TextLabel>(Screen->FindFirstChild("DepthValue1", true));
+		const auto Detail = std::dynamic_pointer_cast<TextLabel>(Screen->FindFirstChild("DepthStatus", true));
+		using Depth = Enums::WaterDepthMode;
+		Activate("DepthFixed");
+		Advance(60);
+		const float Half = Sea->GetWaveAmplitude();
+		Require(Half > 0 && Half < 1.25f && Sea->GetDepthMode() == Depth::Unbounded,
+			"depth selection must ease out before changing dispersion");
+		Activate("DepthUnbounded");
+		Require(Sea->GetWaveAmplitude() == Half, "cancelled depth switch stepped the waves");
+		Advance(70);
+		Require(Sea->GetWaveAmplitude() == 1.25f && Sea->GetDepthMode() == Depth::Unbounded,
+			"cancelling a depth change did not restore the original sea");
+		Activate("HarborSwell");
+		Advance(481);
+		const auto Change = [&](const char *Button, Depth Target) {
+			const auto Before = Sea->GetDepthMode();
+			Activate(Button);
+			Require(Sea->GetDepthMode() == Before && Sea->GetWaveAmplitude() == 2.75f,
+				"starting a change moved the waterline");
+			const glm::vec3 Probe(-3, 0, 2);
+			float Height = water::Evaluate(World.CaptureWaterFrame(), Probe).Height;
+			for (int Step = 1; Step <= 246; ++Step) {
+				if (Step == 87) Activate(Button);
+				const auto Old = Sea->GetDepthMode();
+				Advance(1);
+				if (Sea->GetDepthMode() != Old)
+					Require(Sea->GetWaveAmplitude() == 0 && Sea->GetChopAmplitude() == 0,
+						"changed dispersion while waves were present");
+				const auto Point = water::Evaluate(World.CaptureWaterFrame(), Probe);
+				Require(Point.InInfluence && std::abs(Point.Height - Height) < 0.12f,
+					"discontinuous swell when changing depth");
+				Height = Point.Height;
+			}
+			Require(Sea->GetDepthMode() == Target && Sea->GetWaveAmplitude() == 2.75f,
+				"repeat click restarted depth change or failed to restore swell");
+		};
+		Change("DepthFixed", Depth::Fixed);
+		Require(Bed && Detail && Sea->GetDepthMode() == Depth::Fixed &&
+			Sea->GetFixedDepth() == 4 && Bed->GetText() == "-4.00", "panel selects and measures the fixed floor");
+		Activate("DepthTerrain");
+		Require(Sea->GetDepthMode() == Enums::WaterDepthMode::Fixed && Sea->GetWidth() == 640 &&
+			Detail->GetText().find("Terrain") != std::string::npos, "empty world retains the last usable mode");
+		Change("DepthUnbounded", Depth::Unbounded);
+		Require(Sea->GetDepthMode() == Depth::Unbounded && Bed->GetText() == "--",
+			"panel clears fixed floor telemetry");
+		Activate("HarborWakes");
+		Require(Sea->GetWakeStrength() == 0, "panel disables foam trails");
+		Activate("HarborWakes");
+		Require(Sea->GetWakeStrength() > 0, "panel enables foam trails");
 		Activate("HarborProbes");
 		Sea->Destroy();
 		Advance(1);
 		Require(Screen->GetDestroyed() && !World.FindFirstChild("Probe1", true), "water panel or probe outlived sea");
 		Press(Game, LogicalKey::P);
 		Require(!World.FindFirstChild("Probe1", true), "input still active after sample teardown");
-		std::cout << "[Water:Panel] all presets, retargeting, repeat, hide, gauges, view, ripple isolation and teardown passed\n";
+		std::cout << "[Water:Panel] all presets, retargeting, repeat, hide, gauges, view, smooth depth changes, cancellation, empty terrain, wakes, ripple isolation and teardown passed\n";
 	}
 
 	enum class HarborTrial { Normal, Swell, Cycling };
@@ -745,8 +1055,8 @@ int main(int Count, char **Arguments) {
 		std::filesystem::path Folder;
 		const std::string_view Mode = Count == 3 ? Arguments[2] : "";
 		Require(Count <= 3 && (Mode.empty() || Mode == "--profile" || Mode == "--sequence" ||
-			Mode == "--endurance" || Mode == "--controls" || Mode == "--review"),
-			"expected [folder [--sequence|--profile|--endurance|--controls|--review]]");
+			Mode == "--endurance" || Mode == "--controls" || Mode == "--review" || Mode == "--depth" || Mode == "--depth-profile"),
+			"expected [folder [--sequence|--profile|--endurance|--controls|--review|--depth|--depth-profile]]");
 		if (Count >= 2) {
 			Folder = Arguments[1];
 			std::filesystem::create_directories(Folder);
@@ -754,7 +1064,16 @@ int main(int Count, char **Arguments) {
 		gargantuan::BootstrapNativeRuntimeSchema();
 		if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
 		struct VideoGuard { ~VideoGuard() { SDL_QuitSubSystem(SDL_INIT_VIDEO); } } Guard;
+		if (Mode == "--depth-profile") {
+			ProfileDepthRaster(Folder);
+			return 0;
+		}
 		CheckRaster(Folder);
+		if (Mode.empty() || Mode == "--depth") {
+			CheckDepthRaster(Folder);
+			CheckHullLight(Folder);
+		}
+		if (Mode == "--depth") return 0;
 		if (Mode.empty() || Mode == "--review") CheckCapacity(Folder, Mode == "--review");
 		CheckExample(Folder, Mode);
 		if (Mode == "--endurance") {

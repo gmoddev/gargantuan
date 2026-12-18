@@ -1,4 +1,5 @@
--- Run once as an offline/server Script in an empty place.
+-- Run once as an offline/server Script. BuildProject.py supplies the terrain cove.
+-- In an empty place the two non-terrain modes remain available.
 -- One buoyant hull carries light welded fittings. No script sets its pose after launch.
 -- Click the water panel or use 1/2/3 for sea state, P for gauges and V for camera.
 local World = game:GetService("Workspace")
@@ -32,6 +33,12 @@ Sea.CurrentX = 0.25
 Sea.Density = 1.35
 Sea.WaterColor = Color3.new(0.012, 0.21, 0.27)
 Sea.Transparency = 0.09
+Sea.FixedDepth = 4
+Sea.TerrainDepthLimit = 9
+Sea.ShallowColor = Color3.new(0.038, 0.50, 0.43)
+Sea.ShallowDepth = 7.5
+Sea.ShoreFoam = 0.82
+Sea.WakeStrength = 0.9
 Sea.Parent = Harbor
 
 Lighting.ClockTime = 15.45
@@ -214,6 +221,14 @@ local Presets = {
 	{ Name = "Swell", Action = "HarborSwell", Key = Enum.KeyCode.Three, Target = Vector3.new(2.75, 0.44, 1) },
 }
 local Selected = Presets[2]
+local SeaState = Selected.Target
+local PendingDepth, LastDepthTime = nil, 0
+local DepthLevel, FadeSeconds = 1, 2
+
+local function Smooth(T)
+	return T * T * (3 - 2 * T)
+end
+
 local Bindings = {
 	Actions:BindKey("HarborProbes", Enum.KeyCode.P, 1, 220, true),
 	Actions:BindKey("HarborView", Enum.KeyCode.V, 1, 220, true),
@@ -233,7 +248,7 @@ local Panel = Instance.new("Frame")
 Panel.Name = "WaterPanel"
 Panel.AnchorPoint = Vector2.new(1, 0)
 Panel.Position = UDim2.new(1, -12, 0, 12)
-Panel.Size = UDim2.fromOffset(296, 212)
+Panel.Size = UDim2.fromOffset(296, 383)
 Panel.BackgroundColor3 = Ink
 Panel.BackgroundTransparency = 0.04
 Panel.Parent = Screen
@@ -287,13 +302,72 @@ Label("FreeboardTitle", "Freeboard", 154, 100, 128, 14, Muted)
 local HeightText = Label("SurfaceY", "--", 14, 124, 130, 21, Text)
 local FreeboardText = Label("Freeboard", "--", 154, 124, 128, 21, Text)
 local Choices = {}
-local ProbeButton, ViewButton, RippleButton, Open
+local ProbeButton, ViewButton, RippleButton, Open, WakeButton, MapButton
+local DepthChoices = {}
+local Depths = {
+	{ Name = "Unbounded", Mode = Enum.WaterDepthMode.Unbounded },
+	{ Name = "Fixed", Mode = Enum.WaterDepthMode.Fixed },
+	{ Name = "Terrain", Mode = Enum.WaterDepthMode.Terrain },
+}
+local Overhead = false
+local NextPulse = 0
+local Warning, WarningUntil = "", 0
+local Readings = {}
+for Index, Name in { "Bed Y", "Depth", "Keel gap" } do
+	local X = 14 + 91 * (Index - 1)
+	Label("DepthTitle" .. Index, Name, X, 251, 86, 14, Muted)
+	Readings[Index] = Label("DepthValue" .. Index, "--", X, 273, 86, 18, Text)
+end
+local Detail = Label("DepthStatus", "", 14, 349, 270, 14, Muted)
+
+local function Keel()
+	local Pose = Hull.CFrame
+	return World:SampleWaterBatch({
+		Pose:PointToWorldSpace(Vector3.new(0, -0.8, 0)),
+		Pose:PointToWorldSpace(Vector3.new(-3, -0.8, -1.5)),
+		Pose:PointToWorldSpace(Vector3.new(-3, -0.8, 1.5)),
+		Pose:PointToWorldSpace(Vector3.new(3, -0.8, -1.5)),
+		Pose:PointToWorldSpace(Vector3.new(3, -0.8, 1.5)),
+		Pose:PointToWorldSpace(Vector3.new(3.86, -1.08, 0)),
+	})
+end
+
+local function ReadDepth(Time)
+	local Samples = Keel().Samples
+	local First = Samples[1]
+	local Reason
+	local Gap = math.huge
+	for _, Point in Samples do
+		if Point.Status ~= "Ready" then
+			Reason = Point.Reason or Point.Status
+			break
+		end
+		if Point.BedHeight then
+			local Y = Point.SurfaceHeight - Point.SignedImmersion
+			Gap = math.min(Gap, Y - Point.BedHeight)
+		end
+	end
+	Readings[1].Text = if First.BedHeight then string.format("%+.2f", First.BedHeight) else "--"
+	Readings[2].Text = if First.ColumnDepth then string.format("%.2f", First.ColumnDepth) else "--"
+	Readings[3].Text = if not Reason and Gap < math.huge then string.format("%+.2f", Gap) else "--"
+	Readings[3].TextColor3 = if Gap <= 0 then Color3.fromRGB(255, 156, 112) else Text
+	Detail.Text = if Time < WarningUntil then Warning elseif Reason then Reason
+		elseif PendingDepth then "Changing depth at still water"
+		elseif First.BedStatus == "Unbounded" then "Open water. No bed or keel limit."
+		elseif Gap <= 0 then "Keel at or below the bed"
+		else "Minimum gap across 6 hull probes"
+end
 local NextReading = 0
 
 local function Refresh(Time)
 	if not Panel.Visible then return end
 	local Fraction = if Transition then math.clamp((Time - Transition.Start) / BlendSeconds, 0, 1) else 1
-	Phase.Text = if Transition then string.format("Blending %.1f s", BlendSeconds * (1 - Fraction)) else "Steady"
+	if PendingDepth or DepthLevel < 1 then
+		Fraction = if PendingDepth then (1 - DepthLevel) * 0.5 else (1 + DepthLevel) * 0.5
+		Phase.Text = if PendingDepth then "Easing down" else "Restoring"
+	else
+		Phase.Text = if Transition then string.format("Blending %.1f s", BlendSeconds * (1 - Fraction)) else "Steady"
+	end
 	Fill.Size = UDim2.fromScale(Fraction, 1)
 	-- Measure at the center of the upper hull face, even when the boat heels.
 	local Top = Hull.CFrame:PointToWorldSpace(Vector3.new(0, 0.8, 0))
@@ -305,6 +379,7 @@ local function Refresh(Time)
 		HeightText.Text = Result
 		FreeboardText.Text = "--"
 	end
+	ReadDepth(Time)
 	NextReading = Time + 0.1
 end
 
@@ -313,6 +388,9 @@ local function ShowState(Time)
 	Highlight(ProbeButton, #Gauges > 0)
 	Highlight(ViewButton, LowView)
 	Highlight(RippleButton, Ripples)
+	for Index, Item in DepthChoices do Highlight(Item, (PendingDepth or Sea.DepthMode) == Depths[Index].Mode) end
+	Highlight(WakeButton, Sea.WakeStrength > 0)
+	Highlight(MapButton, Overhead)
 	Open.Text = "Water  /  " .. Selected.Name
 	Refresh(Time)
 end
@@ -329,6 +407,55 @@ local function ClearGauges()
 	table.clear(Gauges)
 end
 
+local function SetDepth(Mode)
+	local Terrain = Mode == Enum.WaterDepthMode.Terrain
+	Sea.Width = if Terrain then 64 else 640
+	Sea.Length = Sea.Width
+	Sea.WaveAttenuationDepth = if Terrain then 6 else 0
+	Sea.DepthMode = Mode
+end
+
+local function TryDepth(Mode, Time)
+	local Previous = Sea.DepthMode
+	WarningUntil = 0
+	SetDepth(Mode)
+	-- A raw script in an empty place has no cove. Test the actual field
+	-- and restore the last usable mode before the next physics step.
+	local Invalid
+	for _, Point in Keel().Samples do
+		if Point.Status ~= "Ready" then Invalid = Point.Reason or Point.Status break end
+	end
+	local Marker = World:SampleWater(Column)
+	if Marker.Status ~= "Ready" then Invalid = Marker.Reason or Marker.Status end
+	if Invalid then
+		SetDepth(Previous)
+		Warning = if Invalid == "MissingBed" then "Terrain needs a continuous floor" else "Depth unavailable / " .. Invalid
+		WarningUntil = Time + 4
+		return false
+	end
+	return true
+end
+
+local function SelectDepth(Mode)
+	if not Active() or Mode == PendingDepth then return end
+	local Previous = Sea.DepthMode
+	local Time = World:SampleWater(Column).SimulationTime
+	if TryDepth(Mode, Time) then
+		PendingDepth = nil
+		-- Fixed depth changes the dispersion of every wave. At the same
+		-- world time its crest could replace a trough. Keep the old bed
+		-- until wave amplitudes reach zero, then verify the new bed again.
+		local Fixed = Enum.WaterDepthMode.Fixed
+		if Mode ~= Previous and (Previous == Fixed or Mode == Fixed)
+			and (Sea.WaveAmplitude > 0 or Sea.ChopAmplitude > 0) then
+			SetDepth(Previous)
+			PendingDepth = Mode
+		end
+		LastDepthTime = Time
+	end
+	ShowState(Time)
+end
+
 local function Act(Action)
 	if not Active() then return end
 	local Time = World:SampleWater(Column).SimulationTime
@@ -338,7 +465,7 @@ local function Act(Action)
 			Selected = Preset
 			Transition = {
 				Start = Time,
-				From = Vector3.new(Sea.WaveAmplitude, Sea.ChopAmplitude, RippleAmount),
+				From = SeaState,
 				To = Preset.Target,
 			}
 			ShowState(Time)
@@ -349,7 +476,18 @@ local function Act(Action)
 		Ripples = not Ripples
 		Sea.RippleStrength = if Ripples then RippleAmount else 0
 	elseif Action == "HarborView" then
+		Overhead = false
 		LowView = not LowView
+	elseif Action == "HarborMap" then
+		LowView = false
+		Overhead = not Overhead
+	elseif Action == "HarborWakes" then
+		Sea.WakeStrength = if Sea.WakeStrength == 0 then 0.9 else 0
+	elseif Action == "HarborNudge" then
+		if Time < NextPulse then return end
+		NextPulse = Time + 2
+		local X = Hull.CFrame.Position.X
+		Hull:ApplyImpulse(Vector3.new(if X > -3 then -7 else 7, 0, 0) * Hull:GetMass())
 	elseif Action == "HarborProbes" then
 		if #Gauges > 0 then
 			ClearGauges()
@@ -375,6 +513,14 @@ end
 ProbeButton = Button("HarborProbes", "Gauges", 14, 162, 86, 36, function() Act("HarborProbes") end)
 ViewButton = Button("HarborView", "Low view", 105, 162, 86, 36, function() Act("HarborView") end)
 RippleButton = Button("HarborRipples", "Ripples", 196, 162, 86, 36, function() Act("HarborRipples") end)
+for Index, Depth in Depths do
+	DepthChoices[Index] = Button("Depth" .. Depth.Name, Depth.Name, 14 + 91 * (Index - 1), 210, 86, 36, function()
+		SelectDepth(Depth.Mode)
+	end)
+end
+WakeButton = Button("HarborWakes", "Wakes", 14, 306, 86, 36, function() Act("HarborWakes") end)
+Button("HarborNudge", "Nudge", 105, 306, 86, 36, function() Act("HarborNudge") end)
+MapButton = Button("HarborMap", "Above", 196, 306, 86, 36, function() Act("HarborMap") end)
 Button("HidePanel", "Hide", 217, 8, 65, 30, function()
 	Panel.Visible = false
 	Open.Visible = true
@@ -397,20 +543,33 @@ local function UpdateView()
 	local Marker = World:SampleWater(Column)
 	local Time = Marker.SimulationTime
 	local Level, Coverage = Marker.SurfaceHeight, Marker.Status
-	if Transition then
-		local T = math.clamp((Time - Transition.Start) / BlendSeconds, 0, 1)
-		local Blend = T * T * (3 - 2 * T)
-		local State = Transition.From * (1 - Blend) + Transition.To * Blend
-		Sea.WaveAmplitude = State.X
-		Sea.ChopAmplitude = State.Y
-		RippleAmount = State.Z
-		Sea.RippleStrength = if Ripples then RippleAmount else 0
+	if Transition or PendingDepth or DepthLevel < 1 then
+		if Transition then
+			local T = math.clamp((Time - Transition.Start) / BlendSeconds, 0, 1)
+			local Blend = Smooth(T)
+			SeaState = Transition.From * (1 - Blend) + Transition.To * Blend
+			RippleAmount = SeaState.Z
+			Sea.RippleStrength = if Ripples then RippleAmount else 0
+			if T == 1 then
+				Transition = nil
+				NextReading = 0
+			end
+		end
+		-- Depth and weather use separate envelopes. A new button press
+		-- reverses the depth fade from its live value, even mid-preset.
+		local Delta = (Time - LastDepthTime) / FadeSeconds
+		LastDepthTime = Time
+		DepthLevel = math.clamp(DepthLevel + (if PendingDepth then -Delta else Delta), 0, 1)
+		local Gain = Smooth(DepthLevel)
+		Sea.WaveAmplitude = SeaState.X * Gain
+		Sea.ChopAmplitude = SeaState.Y * Gain
+		if PendingDepth and DepthLevel == 0 then
+			TryDepth(PendingDepth, Time)
+			PendingDepth = nil
+			ShowState(Time)
+		end
 		-- The clock has not advanced, but the authored surface just changed.
 		Level, Coverage = World:GetWaterHeight(Column)
-		if T == 1 then
-			Transition = nil
-			NextReading = 0
-		end
 	end
 	if Time >= NextReading then Refresh(Time) end
 	if #Gauges > 0 then
@@ -436,14 +595,22 @@ local function UpdateView()
 	if Camera and FollowHull then
 		local Position = Hull.CFrame.Position
 		local Aim = Vector3.new(Position.X - 0.36, 2.3 + 0.33 * Position.Y, Position.Z)
+		local Shift = if Panel.Visible then 1 else 0
 		Camera.CameraType = Enum.CameraType.Scriptable
-		if LowView then
-			local Eye = Position + Vector3.new(-8, 0, 9)
+		if Overhead then
+			Camera.FieldOfView = 48
+			local X = -1 + Shift * 5
+			Camera.CFrame = CFrame.new(Vector3.new(X, 28, 8), Vector3.new(X, 0, -5))
+		elseif LowView then
+			local Offset = Vector3.new(1.9, 0, 1.6) * Shift
+			Aim += Offset
+			local Eye = Position + Offset + Vector3.new(-8, 0, 9)
 			local Waterline = World:GetWaterHeight(Eye)
 			local EyeY = math.max(Aim.Y, (Waterline or 0) + 1.1)
 			Camera.FieldOfView = 51
 			Camera.CFrame = CFrame.new(Vector3.new(Eye.X, EyeY, Eye.Z), Aim)
 		else
+			Aim += Vector3.new(2.1, 0, -1.05) * Shift
 			Camera.FieldOfView = 43
 			Camera.CFrame = CFrame.new(Aim + Vector3.new(7, 3.2, 14), Aim)
 		end

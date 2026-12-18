@@ -1004,9 +1004,12 @@ The fluid path admits 128 boxes and 1,024 samples per step. A level box uses
 four distinct X/Z stations by default. `UseBuoyancyColumns` gives a hull
 eight stations and integrates submerged depth and moments. Short waves,
 clipping and partial coverage at a shore remain approximate even with exact
-point heights. [Water V1](devdocs/CurrentArchitecture/WaterSurface.md) uses bounded
-rectangles without terrain occupancy, synchronized network phase or a
-qualified large-ship displacement model. The existing SDL Cylinder render
+point heights. [Water](devdocs/CurrentArchitecture/WaterSurface.md) supports
+bounded rectangles with an optional fixed or single exposed terrain floor.
+Ambiguous columns and missing coverage suppress local water and withhold
+fluid support for affected hulls. Terrain scans are bounded and synchronous.
+Underground connectivity, synchronized network phase and large-ship
+displacement remain unqualified. The existing SDL Cylinder render
 provider still selects Block geometry despite corrected native cylinder collision.
 Simulated structural/pose transport does not establish physical GNS, prediction,
 internet latency or cross-platform vehicle behavior. See

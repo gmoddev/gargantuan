@@ -25,6 +25,8 @@
 #include "gargantuan/environment/EnvironmentSemantics.hpp"
 #include "render/RenderEnvironmentEffects.hpp"
 #include "render/RenderWater.hpp"
+#include "gargantuan/water/Bed.hpp"
+#include "gargantuan/water/Wake.hpp"
 #include "gargantuan/environment/ReflectionProbeSemantics.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/SemanticSpatialResolver.hpp"
@@ -609,7 +611,19 @@ namespace gargantuan {
 		std::size_t EstimatePublicationBytes(const RenderPublication &Publication) {
             terrain::trace::Scope EstimateTrace("RenderPublicationEstimate");
 			std::size_t Result = sizeof(RenderPublication);
-			if (Publication.Frame.Water) Result = AddBounded(Result, sizeof(water::Frame));
+			if (const auto &Water = Publication.Frame.Water) {
+				Result = AddBounded(Result, sizeof(water::Frame));
+				// Count the retained payload even on a cache hit. Reserving
+				// missing slots too keeps this estimate constant per body.
+				for (const auto &Body : std::span(Water->Bodies).first(Water->Count)) {
+					if (Body.Wakes) Result = AddBounded(Result, sizeof(water::WakeFrame));
+					if (const auto &Bed = Body.Depth.TerrainBed) {
+						Result = AddBounded(Result, sizeof(water::Bed));
+						Result = AddBounded(Result, MultiplyBounded(Bed->Tiles.size(),
+							sizeof(water::BedTile) + sizeof(Bed->Tiles.front())));
+					}
+				}
+			}
 			const auto AddVariants=[&](const auto &Object) {
 				if (!Object.GeometryVariants) return;
 				Result=AddBounded(Result,MultiplyBounded(Object.GeometryVariants->size(),sizeof(RenderGeometryVariant)));

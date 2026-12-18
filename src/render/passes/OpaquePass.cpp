@@ -390,14 +390,18 @@ namespace gargantuan {
 			SDLRenderPass::Destroy(Gpu);
 		}
 
-		void OnFrameSubmitted() override { VisibleInstances.OnFrameSubmitted(); }
+		void OnFrameSubmitted() override {
+			VisibleInstances.OnFrameSubmitted();
+			Water.OnFrameSubmitted();
+		}
 		void OnFrameAborted() override {
 			VisibleInstances.OnFrameAborted();
+			Water.OnFrameAborted();
 			InstancePreparationValid = false;
 		}
 
 		SDL_GPURenderPass *Draw(SDL_GPUDevice *gpu, SDLFrameContext &context) override {
-			if (context.Projection.GetFrame().Water) Water.Prepare(gpu, InstanceColorFormat, context.Metrics);
+			Water.Prepare(gpu, InstanceColorFormat, context);
 			if (context.Projection.GetFrame().BoundedVisualPreparation && context.TextureResources->GetTerrainBlendReadyCount())
 				(void)EnsureTerrainPipeline(gpu, context.Metrics);
 			RejectSceneEnvelope = false;

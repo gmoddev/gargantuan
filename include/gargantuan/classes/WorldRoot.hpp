@@ -250,6 +250,8 @@ namespace gargantuan {
 		struct WaterMember {
 			std::weak_ptr<WaterBody> Body;
 			std::uint64_t Id;
+			mutable std::shared_ptr<water::BedCache> Bed;
+			std::shared_ptr<water::WakeHistory> Wakes;
 		};
 		std::map<ObjectId, WaterMember> WaterBodies;
 		[[nodiscard]] water::Frame CopyWaterFrame() const;

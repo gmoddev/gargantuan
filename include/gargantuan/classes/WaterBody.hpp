@@ -6,6 +6,14 @@
 #include "gargantuan/classes/generated/WaterBody.hpp"
 
 namespace gargantuan {
+	G_ENUM(
+		WaterDepthMode,
+
+		Unbounded,
+		Fixed,
+		Terrain
+	)
+
 	class WaterBody final : public Instance {
 		I_WaterBody;
 	};

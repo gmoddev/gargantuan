@@ -4,6 +4,7 @@
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/scripting/StackValue.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <stdexcept>
@@ -24,8 +25,8 @@ namespace gargantuan {
 			return Position;
 		}
 
-		const char *Status(const water::Frame &State, bool Covered) {
-			if (State.Failure != water::Issue::None) return "Unavailable";
+		const char *Status(const water::Frame &State, bool Covered, water::Issue Failure) {
+			if (State.Failure != water::Issue::None || Failure != water::Issue::None) return "Unavailable";
 			return Covered ? "Ready" : "Dry";
 		}
 
@@ -44,9 +45,10 @@ namespace gargantuan {
 			lua_setfield(L, -2, Name);
 		}
 
-		void SetHeader(lua_State *L, const water::Frame &State, bool Covered) {
-			SetString(L, "Status", Status(State, Covered));
-			if (State.Failure != water::Issue::None) SetString(L, "Reason", water::Describe(State.Failure));
+		void SetHeader(lua_State *L, const water::Frame &State, bool Covered, water::Issue Failure = water::Issue::None) {
+			if (State.Failure != water::Issue::None) Failure = State.Failure;
+			SetString(L, "Status", Status(State, Covered, Failure));
+			if (Failure != water::Issue::None) SetString(L, "Reason", water::Describe(Failure));
 			SetString(L, "WorldEpoch", std::to_string(State.WorldEpoch).c_str());
 			SetString(L, "WaterRevision", std::to_string(State.Revision).c_str());
 			SetNumber(L, "Step", static_cast<double>(State.Step));
@@ -56,8 +58,8 @@ namespace gargantuan {
 
 		void PushSample(lua_State *L, const water::Frame &State, glm::vec3 Position) {
 			const auto Point = water::Evaluate(State, Position);
-			lua_createtable(L, 0, Point.InInfluence ? 20 : 7);
-			SetHeader(L, State, Point.InInfluence);
+			lua_createtable(L, 0, Point.InInfluence ? (Point.HasBed ? 23 : 20) : 7);
+			SetHeader(L, State, Point.InInfluence, Point.Failure);
 			if (Point.InInfluence) {
 				const auto &Body = State.Bodies[Point.Index];
 				const bool Waves = Body.ModeCount != 0;
@@ -68,13 +70,18 @@ namespace gargantuan {
 				SetNumber(L, "SurfaceHeight", Point.Height);
 				SetNumber(L, "SurfaceVerticalRate", Point.VerticalRate);
 				SetNumber(L, "SignedImmersion", Point.Height - Position.y);
-				lua_pushboolean(L, Point.Height > Position.y);
+				lua_pushboolean(L, Point.Height > Position.y && (!Point.HasBed || Position.y > Point.BedHeight));
 				lua_setfield(L, -2, "IsSubmerged");
 				SetVector(L, "SurfaceNormal", Point.Normal);
 				SetVector(L, "CurrentVelocity", Body.Current);
 				SetVector(L, "FluidVelocity", Point.Velocity);
 				SetNumber(L, "Density", Body.Density);
-				SetString(L, "BedStatus", "Unbounded");
+				SetString(L, "BedStatus", Point.HasBed ? "Known" : "Unbounded");
+				if (Point.HasBed) {
+					SetNumber(L, "BedHeight", Point.BedHeight);
+					SetNumber(L, "BaseDepth", std::max(0.0f, Body.Center.y - Point.BedHeight));
+					SetNumber(L, "ColumnDepth", Point.Height - Point.BedHeight);
+				}
 			}
 			lua_setreadonly(L, -1, true);
 		}
@@ -85,7 +92,7 @@ namespace gargantuan {
 		const auto Point = water::Evaluate(State, ReadPoint(L, 2));
 		if (Point.InInfluence) lua_pushnumber(L, Point.Height);
 		else lua_pushnil(L);
-		lua_pushstring(L, Status(State, Point.InInfluence));
+		lua_pushstring(L, Status(State, Point.InInfluence, Point.Failure));
 		return 2;
 	}
 

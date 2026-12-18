@@ -8,7 +8,9 @@ related_code:
   - src/classes/WorldRootFluid.cpp
   - src/physics/WaterFluidProvider.cpp
   - tests/FluidForcesTests.cpp
-related_adrs: []
+  - tests/WaterDepthTests.cpp
+related_adrs:
+  - docs/adr/WaterSurface.md
 ---
 
 # Fluid force foundation
@@ -48,7 +50,7 @@ forces just as they suppress queued direct body controls.
 
 `WorldRoot:GetFluidStepInfo()` returns an immutable read-only table with
 `CandidateBodies`, `AppliedBodies`, `UnsupportedBodies`, `FailedBodies`,
-`DeferredBodies`, `SampleCount` and `ProviderFailed`. It requires ReadDataModel.
+`UnavailableBodies`, `DeferredBodies`, `SampleCount` and `ProviderFailed`. It requires ReadDataModel.
 The counters describe the most recent fixed-step fluid stage, not per-render
 frame history. Disabled fluid work clears these counters at the next step.
 
@@ -58,7 +60,8 @@ frame history. Disabled fluid work clears these counters at the next step.
 and fills an equally sized caller-owned span of `FluidSample` values. A sample
 contains an influence bit, surface height at queried X/Z, unit outward surface
 normal, positive density, local fluid velocity and exact requested simulation
-time. Submersion is derived from the signed surface plane and box cell extent.
+time. A finite sample also supplies bed height and an upward bed normal.
+The force calculation intersects the cell or column with the available fluid.
 Flow direction is the normalized velocity when nonzero; it is not another
 independently authored authority. Surface normals must point upward with Y
 greater than 0.0001. This surface-height contract represents a single-valued
@@ -96,7 +99,8 @@ that over-cap bodies are supported. Native creators should stay within the
 response computation have the explicit cap. Temporary arrays use bounded stack
 storage, not retained per-body histories.
 
-By default each box is divided into eight equal-volume local cells. Cell centers are
+By default each box is divided into eight equal-volume local cells. For water
+without a bed, cell centers are
 transformed to world space. A cell's projected half-depth along the sampled
 surface normal bounds a linear submerged fraction, clamped to [0,1]. This gives
 exact displaced volume for an axis-aligned box in flat fluid and approximate
@@ -123,7 +127,7 @@ and a second moment of 1/12. Transverse offsets are ±1/(2√3), each weighted
 and cubic terms along each axis. The eight sample centers have local Y = 0.
 
 At station P with upward fluid normal N and unit local-Y axis A in world
-coordinates, the tangent plane gives
+coordinates, the upper tangent plane in unbounded water gives
 
 ```text
 q = dot(N, A)
@@ -150,6 +154,30 @@ the columns with a wave tangent, short wavelengths, large rotations and
 changing velocity with depth can all introduce substantial error. A column
 uses the station's horizontal coverage even if its end crosses a boundary.
 See the [measured waterplane cases](../Validation/WaterSurface20261217.md).
+
+### Finite volumes and missing data
+
+A fixed or terrain bottom limits the wet region at the lower end. For the
+cell layout, clip the eight oriented cells against the upper and lower tangent
+planes at their respective samples. Integrate volume, centroid and second
+moments of each surviving polyhedron. Distributed drag uses the second
+moments about that centroid. For the column layout, intersect both plane
+constraints with the station's local-Y segment. Use the midpoint and length
+of the remaining interval, including inverted hulls.
+
+A nearly sideways hull can put every line station on the same side of an
+interface. Blend toward clipping eight adjacent prisms using the same samples
+as the local-Y axis approaches a tangent. The prism result has full weight
+at an absolute normal dot product of 0.25 or less and zero weight at 0.6
+or greater. This remains a local plane approximation at a curved floor,
+a wave crest or a partially wet footprint. Collision and grounding require
+independent physical geometry. See [finite hull measurements](../Validation/WaterDepth20261217.md).
+
+When any of a hull's eight authored-water samples is unavailable, withhold
+the entire fluid response for that hull and increment `UnavailableBodies`.
+Other valid hulls continue. Dry stations on an exposed shore contribute
+zero volume. A gap is never extrapolated as open water. An external provider
+returning malformed or unavailable values still fails the full batch.
 
 ### Operating limits
 

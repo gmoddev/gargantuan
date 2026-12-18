@@ -25,6 +25,11 @@ namespace gargantuan {
 				.Density = Point.InInfluence ? State.Bodies[Point.Index].Density : 1.0f,
 				.Velocity = Point.Velocity,
 				.SimulationTime = SimulationTime,
+				.HasBed = Point.HasBed,
+				.Unavailable = Point.Failure != water::Issue::None,
+				.WaterIndex = Point.Index,
+				.BedHeight = Point.BedHeight,
+				.BedNormal = Point.BedNormal,
 			};
 		}
 		return {};

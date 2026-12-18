@@ -125,6 +125,10 @@ namespace gargantuan::terrain {
         // supplied buffer in owned sample order and return an empty optional.
         [[nodiscard]] std::expected<std::optional<Sample>, FieldError> ReadBrick(ChunkKey Key, std::size_t BrickIndex,
             std::span<Sample, BrickSide * BrickSide * BrickSide> Mixed) const noexcept;
+        // Same storage order and capture checks as ReadBrick. Geometry
+        // consumers need neither a material lookup nor a palette copy.
+        [[nodiscard]] std::expected<std::optional<std::int16_t>, FieldError> ReadDensityBrick(ChunkKey Key,
+            std::size_t BrickIndex, std::span<std::int16_t, BrickSide * BrickSide * BrickSide> Mixed) const noexcept;
 
     private:
         friend class Field;

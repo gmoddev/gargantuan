@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <glm/vec2.hpp>
 #include <glm/vec3.hpp>
+#include <memory>
 #include <span>
 
 namespace gargantuan::water {
@@ -19,8 +20,28 @@ namespace gargantuan::water {
 
 	enum class Issue : std::uint8_t {
 		None, InactiveWorld, ExternalProvider, TooManyBodies, InvalidDescription, Overlap, Steepness, GridLimit,
+		NoTerrain, BedLimit, TerrainCoverage, MissingBed, UnsupportedColumn,
 	};
 	[[nodiscard]] const char *Describe(Issue Value);
+
+	enum class DepthMode : std::uint8_t { Unbounded, Fixed, Terrain };
+	struct Bed;
+	struct BedCache;
+	struct WakeHistory;
+	struct WakeFrame;
+
+	struct DepthSettings {
+		DepthMode Mode = DepthMode::Unbounded;
+		float FixedDepth = 4.0f;
+		float TerrainDepthLimit = 32.0f;
+		float WaveAttenuationDepth = 0.0f;
+		glm::vec3 ShallowColor{0.065f, 0.44f, 0.405f};
+		float ShallowDepth = 6.0f;
+		float ShoreFoam = 0.45f;
+		float WakeStrength = 0.0f;
+		std::shared_ptr<const Bed> TerrainBed;
+		Issue Failure = Issue::None;
+	};
 
 	struct Wave {
 		float Amplitude = 0.0f;
@@ -39,6 +60,8 @@ namespace gargantuan::water {
 		float Transparency = 0.18f;
 		float RippleStrength = 0.25f, WaveSpread = 0.0f;
 		std::array<Wave, 2> Waves{};
+		DepthSettings Depth;
+		std::shared_ptr<const WakeFrame> Wakes;
 	};
 
 	// Phase is reduced at the center in double precision for this simulation
@@ -50,6 +73,7 @@ namespace gargantuan::water {
 		float IntrinsicFrequency = 0.0f;
 		float AngularFrequency = 0.0f;
 		float WaveNumber = 0.0f;
+		glm::vec2 OrbitalDirection{0};
 	};
 
 	struct Surface {
@@ -64,6 +88,8 @@ namespace gargantuan::water {
 		std::uint32_t ModeCount = 0;
 		bool FlipDiagonal = false;
 		std::uint32_t CellsX = 1, CellsZ = 1;
+		DepthSettings Depth;
+		std::shared_ptr<const WakeFrame> Wakes;
 		[[nodiscard]] glm::vec3 Extent() const {
 			float Height = 0.004f;
 			for (const auto &Mode : Modes) Height += Mode.Amplitude;
@@ -71,7 +97,7 @@ namespace gargantuan::water {
 		}
 	};
 
-	// Fixed storage. No graph references, renderer clocks or callbacks.
+	// Fixed body array. Only immutable value data may be shared by publications.
 	struct Frame {
 		std::uint64_t WorldEpoch = 0, Step = 0, Revision = 0;
 		double SimulationTime = 0;
@@ -86,9 +112,13 @@ namespace gargantuan::water {
 
 	struct Sample {
 		bool InInfluence = false;
-		std::size_t Index = 0;
+		std::uint8_t Index = 0;
+		Issue Failure = Issue::None;
+		bool HasBed = false;
 		float Height = 0.0f, VerticalRate = 0.0f;
 		glm::vec3 Normal{0, 1, 0}, Velocity{0};
+		float BedHeight = 0;
+		glm::vec3 BedNormal{0, 1, 0};
 	};
 
 	// Initialize a complete, non-overlapping field or publish no partial field.

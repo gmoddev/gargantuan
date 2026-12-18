@@ -3,10 +3,15 @@
 A small sailboat floats under native buoyancy. The white band on the orange
 marker follows the height returned by `Workspace:GetWaterHeight`. The sea
 combines two crossing wave trains, directional spread and a uniform current.
-The sailboat is passive. The sails and rigging move with the hull. There is
-no steering or scripted hull positioning after launch.
+The sails and rigging move with the hull. A short optional impulse lets you
+test the wake. The script never sets the hull pose after launch.
 
-For the quickest experiment, run [water-harbor.luau](../../assets/examples/water-harbor.luau)
+For all three depth modes, use the [saved project](#editable-project-and-standalone-player)
+or the player built from it. Choose **Terrain**, switch to **Above** and
+press **Nudge**. Watch the foam trail spread, fade and drift with the current.
+Compare the shallow bands and dry islands with **Fixed** at the same preset.
+
+To try water without authoring terrain, run [water-harbor.luau](../../assets/examples/water-harbor.luau)
 once in an empty offline world. The script sets camera, lighting, gravity,
 water and the boat. Change `WaveAmplitude`, `ChopAmplitude` and `WaveSpread`
 to explore different seas. Set both amplitudes and `CurrentX` to zero for
@@ -25,6 +30,12 @@ and any active options. The shortcuts also work while the panel is hidden.
 | Gauges | **P** | Show four yellow gauges just outside the hull. Their centers track one ordered batch of public surface samples. |
 | Low view | **V** | Switch between the following camera and a low bow view. |
 | Ripples | Click | Toggle fine surface shading. The override survives preset changes. Sampled height, normal, velocity and buoyancy stay the same. |
+| Unbounded | Click | No lower limit. The fixed and terrain beds are ignored. |
+| Fixed | Click | Use a floor at Y = −4. This limits the wet volume without adding a collider. |
+| Terrain | Click | Use the saved 64 × 64 cove, fade waves over the last six units of depth and show shallow color and shoreline foam. |
+| Wakes | Click | Toggle the short hull reflection, contact shading and moving foam trail. |
+| Nudge | Click | Give the hull a sideways impulse. This has a two-second cooldown. |
+| Above | Click | Toggle the overhead view. |
 | Hide | Click | Collapse the panel. Click **Water / preset** to reopen it. |
 
 Water height is the sampled world Y at the center of the hull's upper face.
@@ -32,6 +43,25 @@ Freeboard is the vertical gap from the water to that point, in world units.
 A negative value puts the point underwater. Bow and corner clearances can
 differ as the boat tilts. The panel refreshes about ten times per simulation
 second and displays the query status if the surface is unavailable.
+
+**Bed Y** is the bottom elevation beneath the center of the keel.
+**Depth** is the water column there, including the current wave. **Keel gap**
+is the smallest vertical clearance across six probes on the hull. A negative
+gap indicates a probe below the floor. A dash means no measured value.
+These point samples cannot certify clearance along the entire hull.
+
+Fixed water has a different wave period. To avoid a sudden change in height
+when entering or leaving **Fixed**, the panel eases the waves down over two
+simulation seconds, changes beds at zero amplitude and restores the selected
+sea over two seconds. The highlighted button is the target. The numbers
+always follow the active bed. To cancel, select the original bed during the
+fade. Calm water and direct Unbounded ↔ Terrain changes switch immediately.
+
+The panel checks all keel points and the channel marker before accepting
+a change, then checks again at a delayed handoff. An unavailable sample
+restores the last usable mode before the next physics step and shows a
+warning. An empty place has no continuous floor. Its Terrain button
+demonstrates this fallback.
 
 Presets ease over eight simulation seconds. They change amplitudes and
 lighting ripples while retaining the wave directions, periods and current.
@@ -60,6 +90,8 @@ build/gargantuan-packager.exe validate output/HarborPlayer
 output/HarborPlayer/GargantuanPlayer.exe --headless --startup-smoke
 ```
 
+The builder saves the sloping bed and islands as native terrain, reopens
+the project and tests one submerged floor and two dry high points.
 Open the project in a compatible editor to change the Harbor server script.
 Rebuild the package after editing. To see the scene in a standalone window,
 launch `GargantuanPlayer.exe` from the intact player directory without flags.
@@ -73,9 +105,12 @@ uses an orbit for `--sequence` and the script's two views for `--controls`.
   boat. The four optional Luau gauges only visualize the batch API.
 - Switch `Hull.UseBuoyancyColumns` to false to compare the original layout.
   The density, mass, gravity and water surface remain unchanged.
-- The field is a 640 × 640 patch. It has no terrain mask, streaming or
-  infinite continuation beyond the harbor.
+- The open and fixed modes use a 640 × 640 patch. Terrain mode uses the
+  center 64 × 64 where the saved foundation spans the nine-unit scan.
+  The underlying terrain remains physical in every mode. Only Terrain
+  uses it to determine water coverage, depth and buoyancy limits.
 
 See the [API](../../devdocs/CurrentArchitecture/WaterSurface.md),
-[measured cases](../../devdocs/Validation/WaterSurface20261217.md)
-and [panel, fleet and capture tests](../../devdocs/Validation/WaterHarborReview20261217.md).
+[measured cases](../../devdocs/Validation/WaterSurface20261217.md),
+[panel and capture tests](../../devdocs/Validation/WaterHarborReview20261217.md)
+and [depth validation](../../devdocs/Validation/WaterDepth20261217.md).

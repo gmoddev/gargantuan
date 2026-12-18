@@ -31,6 +31,38 @@ inverse map to answer queries at a world coordinate. A vertical graph with
 advected, dispersive components keeps the mapping unique, makes derivatives
 analytic and lets us bound interpolation error before submitting a draw.
 
+## Depth and coverage
+
+Use one `DepthMode` with the choices `Unbounded`, `Fixed` and `Terrain`.
+The first preserves previously authored water. A pool can have a finite bed
+independent of terrain. Each mode determines a single vertical interval at
+each covered horizontal point. Surface height remains useful above the water
+and below the bed. Gameplay uses both endpoints to decide immersion.
+
+A terrain floor is a bounded derivative of the authoritative terrain field.
+Capture publishes immutable tiled heights and validity at terrain spacing.
+Retained frames share unchanged tiles and never consult a live terrain owner.
+Geometry versions identify edits, while coverage checks identify loss or
+return of source data even when the field revision is unchanged. The shared
+tile and density budgets bound one capture. The cost of synchronous misses
+is measurable and can matter on the fixed-step path.
+
+Support one exposed column with continuous ground through the scan limit.
+A void below solid ground in that interval is ambiguous. Return an explicit
+unavailable reason for that stencil, suppress its fragments and skip fluid
+support for each hull touching it. Unrelated valid hulls keep their response.
+Arbitrary underground connectivity needs a separate design. Fixed depth
+sets a buoyancy limit and creates no collision geometry.
+
+Use finite-depth dispersion for a constant bottom. Keep a coherent phase
+across a variable bottom and optionally modulate wave amplitude over the
+same triangulation for every consumer. Replacing frequency independently
+at each point would accumulate phase discontinuities. Persist the authored
+controls through ordinary schema properties. The renderer resolves a bounded
+set of contact IDs against its own projection to shade nearby block hulls.
+Wake foam is transient visual history derived from fixed-step contacts. It has no authority
+over displacement, gameplay queries or contacts.
+
 ## Consequences
 
 There are two response layouts under the same provider contract. Existing
@@ -50,13 +82,13 @@ introduced.
   and graph replication paths remain in place. A trusted opaque override owns
   the native force path exclusively.
 - Resident rectangles have an explicit budget and reject ambiguous membership.
-  A mask, bed, overhang, streamed coverage, network presentation timestamp or
-  two-way wake would require its own validity rules. Terrain occupancy stays
-  under the existing terrain owner.
+  Water never issues streaming demand or changes terrain admission. A network
+  presentation timestamp or two-way wake would need further validity rules.
 - A field is local to one world lifetime. The revision identifies content for
   comparison. It grants no authority or permission to replay an old request.
 
 The [contract](../../devdocs/CurrentArchitecture/WaterSurface.md) gives the
 math, API, bounds and failure policy. The
-[qualification record](../../devdocs/Validation/WaterSurface20261217.md)
-distinguishes measured fixtures from future work.
+[original qualification](../../devdocs/Validation/WaterSurface20261217.md) and
+[depth measurements](../../devdocs/Validation/WaterDepth20261217.md) describe
+the separate tested envelopes.

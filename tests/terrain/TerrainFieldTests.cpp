@@ -158,6 +158,19 @@ namespace {
         Require(Snapshot.ReadRow({80, 0, 0}, Row).error() == FieldError::UncapturedDependency,
             "unrequested row dependency is not canonical air");
         Require(!Snapshot.ReadRow({0, 0, 0}, std::span<Sample>{}), "empty row denied");
+        std::array<std::int16_t, BrickSide * BrickSide * BrickSide> Scalars;
+        std::array<Sample, BrickSide * BrickSide * BrickSide> Samples;
+        for (std::size_t I = 0; I < 64; ++I) {
+            const auto Uniform = Snapshot.ReadDensityBrick({}, I, Scalars).value();
+            const auto Full = Snapshot.ReadBrick({}, I, Samples).value();
+            Require(Uniform.has_value() == Full.has_value(), "uniform density brick classification");
+            if (Full) Require(*Uniform == Full->Density, "uniform density value");
+            else for (std::size_t J = 0; J < Samples.size(); ++J)
+                Require(Samples[J].Density == Scalars[J], "density-only reads match complete brick storage");
+        }
+        Require(!Snapshot.ReadDensityBrick({}, 64, Scalars) &&
+            Snapshot.ReadDensityBrick({12, 0, 0}, 0, Scalars).error() == FieldError::UncapturedDependency,
+            "invalid brick or missing geometry dependency denied");
     }
 
     void TestBrushesAndSharedReads() {

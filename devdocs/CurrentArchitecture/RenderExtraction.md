@@ -3,8 +3,12 @@
 Each full and incremental publication can carry an immutable
 [water field](WaterSurface.md) at the completed fixed simulation boundary.
 It is copied frame state because phase can change with no object dirtiness.
-The byte estimate includes the value. RenderProjection validates the field
-before mutation. SDL draws bounded procedural strips using camera, world
+The byte estimate includes the frame, each wake snapshot and a conservative
+reservation for the bed, its tile directory and all height slots. A tile can
+be shared between publications. Budget checks still charge its payload to
+each publication independently, including reserved missing slots. The Main
+cache, allocator overhead and GPU resources are separate. RenderProjection
+validates the field before mutation. SDL draws bounded procedural strips using camera, world
 lighting and the copied coefficients. A held publication never needs a
 live WorldRoot, GPU readback or independent clock to evaluate the waterline.
 

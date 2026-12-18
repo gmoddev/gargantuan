@@ -390,6 +390,15 @@ assert(Initial.SourceAvailable and Initial.Kind=="Procedural" and Initial.Seed==
 assert(not pcall(function() Initial.Revision="99" end))
 assert(not pcall(function() T:ReadRegion(V(8,4,8),V(9,5,9)) end),"unresolved source read became air")
 assert(not T:IsAreaReady(V(7,3,7),V(9,6,9)))
+local Lake=Instance.new("WaterBody")
+Lake.Center=V(8,9,8) Lake.Width=8 Lake.Length=8 Lake.TerrainDepthLimit=5
+Lake.DepthMode=Enum.WaterDepthMode.Terrain Lake.Parent=W
+local Probe=V(8,8.5,8)
+local function WaterGap(Reason)
+    local S=W:SampleWater(Probe)
+    assert(S.Status=="Unavailable" and S.Reason==Reason and S.SurfaceHeight==nil,"bed availability: "..tostring(S.Reason))
+end
+WaterGap("TerrainCoverage")
 local Params=RaycastParams.new() Params.IncludeTerrain=true
 assert(not pcall(function() W:Raycast(V(8,12,8),V(0,-12,0),Params) end),"unresolved query became empty success")
 local A=assert(W:RequestCollisionArea(V(7,3,7),V(9,6,9),30,"Interactive"))
@@ -419,6 +428,8 @@ local function Until(Condition)
 end
 Until(function() return A:GetStatus().Collision=="Ready" and B:GetStatus().Collision=="Ready" end)
 assert(Generated>=27 and T:GetGridInfo().Revision=="1","residency fabricated a logical revision")
+local Water=W:SampleWater(Probe)
+assert(Water.Status=="Ready" and Water.BedHeight==8 and Water.ColumnDepth==1 and Water.IsSubmerged,"source-backed water column")
 local Data,Revision=T:ReadRegion(V(8,4,8),V(9,5,9)) assert(Revision=="1" and buffer.readi16(Data,0)<0)
 local Hit=W:Raycast(V(8,12,8),V(0,-12,0),Params) assert(Hit and Hit.Instance==T)
 Character.Position=V(8,11,8) Character.Velocity=V(0,0,0)
@@ -436,8 +447,10 @@ local function Commit(Ticket)
     return T:GetEditStatus(Ticket).Revision
 end
 local Edited=Commit(T:PaintBall(V(8,4,8),2,3)) assert(Edited=="2" and T:GetGridInfo().Revision==Edited)
+assert(W:SampleWater(Probe).WaterRevision==Water.WaterRevision,"painting rebuilt water geometry")
 assert(not pcall(function() T:WriteRegion(V(8,4,8),V(9,5,9),Data,"1") end))
 local Cleared=Commit(T:ClearRegion(V(8,4,8),V(9,5,9))) assert(Cleared=="3")
+WaterGap("UnsupportedColumn")
 Until(function() local S=T:GetSourceInfo() return S.DurableReady and not S.Dirty end)
 A:Release() for _=1,5 do task.wait() end
 assert(B:GetStatus().Collision=="Ready","releasing one demand destroyed overlapping readiness")
@@ -445,16 +458,20 @@ Character.Position=V(136,11,8) assert(B:SetArea(V(135,3,7),V(137,6,9)))
 Until(function() return B:GetStatus().Collision=="Ready" and T:GetResourceInfo().FieldPages==0 end)
 assert(T:GetGridInfo().Revision==Cleared and T:GetSourceInfo().OverrideRegions==1,"retirement destroyed edits or fabricated a revision")
 assert(not pcall(function() T:ReadRegion(V(8,4,8),V(9,5,9)) end),"nonresident content silently read as air")
+WaterGap("TerrainCoverage")
 Character.Position=V(8,11,8) assert(B:SetArea(V(7,3,7),V(9,6,9)))
 Until(function() return B:GetStatus().Collision=="Ready" end)
 local Returned,R=T:ReadRegion(V(8,4,8),V(9,5,9))
 assert(R==Cleared and buffer.readi16(Returned,0)==32767 and buffer.readu32(Returned,2)==0,"semantic clear did not survive nondestructive re-admission")
+WaterGap("UnsupportedColumn")
+assert(W:SampleWater(V(9,8,8)).Status=="Ready","neighboring support was lost on readmission")
 Character.Position=V(8,80,8) Character.Velocity=V(0,0,0)
 local Min,Max=V(0,64,0),V(31.99,95.99,31.99)
 assert(B:SetArea(Min,Max))
 Until(function() return B:GetStatus().Collision=="Ready" and T:GetResourceInfo().FieldPages==0 end)
 assert(T:IsAreaReady(Min,Max),"exact area bounds gained a phantom lower lattice leaf")
 assert(not T:IsAreaReady(V(8,4,8),V(9,5,9)),"unloaded lower content became successful air")
+WaterGap("TerrainCoverage")
 script:SetAttribute("SourceVerified",true)
 )lua");
     Driver->SetParent(World);

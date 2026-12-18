@@ -722,6 +722,33 @@ namespace {
 			catch (const std::runtime_error &) { Denied = true; }
 		}
 		Require(Denied, "native read capability enforced");
+		Run(R"(
+			local W = game:GetService("Workspace")
+			local Sea = W.Sea
+			local Below = Vector3.new(0, 0, 0)
+			assert(Sea.DepthMode == Enum.WaterDepthMode.Unbounded)
+			assert(W:SampleWater(Below).BedHeight == nil)
+			assert(not pcall(function() Sea.FixedDepth = 0 end))
+			Sea.DepthMode = Enum.WaterDepthMode.Fixed
+			Sea.FixedDepth = 4
+			local B = W:SampleWaterBatch({Below, Vector3.new(0,1,0), Vector3.new(0,1.1,0), Vector3.new(0,6,0)})
+			assert(B.Status == "Ready")
+			for I, S in B.Samples do
+				assert(S.Status == "Ready" and S.BedStatus == "Known" and S.BedHeight == 1)
+				assert(S.BaseDepth == 4 and S.ColumnDepth == 5 and S.IsSubmerged == (I == 3))
+			end
+			assert(B.Samples[1].SignedImmersion == 6 and W:GetWaterHeight(Below) == 6)
+			Sea.DepthMode = Enum.WaterDepthMode.Terrain
+			local H, Status = W:GetWaterHeight(Below)
+			assert(H == nil and Status == "Unavailable")
+			local Unknown = W:SampleWaterBatch({Below, Vector3.new(50, 0, 0)})
+			assert(Unknown.Status == "Ready" and Unknown.Samples[1].Status == "Unavailable")
+			assert(Unknown.Samples[1].Reason == "MissingBed" and Unknown.Samples[2].Status == "Dry")
+			Sea.DepthMode = Enum.WaterDepthMode.Fixed
+			Sea.ShoreFoam = 0.8
+			Sea.WakeStrength = 0.7
+			Sea.TerrainDepthLimit = 14
+		)", ScriptSecurityContext::ServerRuntime());
 		Game->MarkPersistenceSubtreeArchivable();
 		std::shared_ptr<Instance> Root = Game;
 		const auto Bytes = InstanceSerialization::Serialize(InstanceSerialization::InstanceFormat::Json, Root);
@@ -734,6 +761,11 @@ namespace {
 			Near(water::Evaluate(Restored->CaptureWaterFrame(), {}).Height, 6) &&
 			Restored->CaptureWaterFrame().WorldEpoch != World->CaptureWaterFrame().WorldEpoch,
 			"saved water restores through native schema with new world epoch");
+		const auto SavedSea = std::dynamic_pointer_cast<WaterBody>(Restored->FindFirstChild("Sea", false));
+		Require(SavedSea && SavedSea->GetDepthMode() == Enums::WaterDepthMode::Fixed &&
+			SavedSea->GetFixedDepth() == 4 && SavedSea->GetTerrainDepthLimit() == 14 &&
+			Near(SavedSea->GetWakeStrength(), 0.7) && Near(SavedSea->GetShoreFoam(), 0.8) &&
+			water::Evaluate(Restored->CaptureWaterFrame(), {}).BedHeight == 1, "finite settings survive save and reopen");
 		const auto RestoredHull = std::dynamic_pointer_cast<Part>(Restored->FindFirstChild("TestHull", false));
 		Require(RestoredHull && RestoredHull->GetUseBuoyancyColumns(), "saved hull retains its sampling rule");
 		World->SetFluidProvider(std::make_shared<FlatFluidProvider>(FlatFluidDescription{}));

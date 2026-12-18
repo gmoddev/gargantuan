@@ -19,6 +19,11 @@ namespace gargantuan {
 		float Density = 1.0f;
 		glm::vec3 Velocity{0.0f};
 		double SimulationTime = 0.0;
+		bool HasBed = false;
+		bool Unavailable = false;
+		std::uint8_t WaterIndex = 0;
+		float BedHeight = 0.0f;
+		glm::vec3 BedNormal{0.0f, 1.0f, 0.0f};
 	};
 
 	class IFluidProvider {
@@ -84,5 +89,6 @@ namespace gargantuan {
 		std::size_t DeferredBodies = 0;
 		std::size_t SampleCount = 0;
 		bool ProviderFailed = false;
+		std::size_t UnavailableBodies = 0;
 	};
 }

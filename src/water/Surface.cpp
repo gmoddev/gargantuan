@@ -2,6 +2,9 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 
 #include "gargantuan/water/Surface.hpp"
+#include "gargantuan/water/Bed.hpp"
+#include "gargantuan/water/Wake.hpp"
+#include <glm/common.hpp>
 
 #include <algorithm>
 #include <bit>
@@ -38,10 +41,29 @@ namespace gargantuan::water {
 			for (const auto &Wave : Body.Waves)
 				for (float Value : {Wave.Amplitude, Wave.Length, Wave.Direction, Wave.Phase})
 					Mix(Hash, std::bit_cast<std::uint32_t>(Value));
+			const auto &Depth = Body.Depth;
+			if (Depth.WakeStrength > 0) Mix(Hash, std::bit_cast<std::uint32_t>(Depth.WakeStrength));
+			if (Depth.Mode != DepthMode::Unbounded) {
+				Mix(Hash, static_cast<std::uint64_t>(Depth.Mode));
+				Mix(Hash, static_cast<std::uint64_t>(Depth.Failure));
+				Mix(Hash, Depth.TerrainBed ? Depth.TerrainBed->Revision : 0);
+				for (float Value : {Depth.Mode == DepthMode::Fixed ? Depth.FixedDepth : Depth.TerrainDepthLimit,
+					Depth.WaveAttenuationDepth, Depth.ShallowColor.x, Depth.ShallowColor.y, Depth.ShallowColor.z,
+					Depth.ShallowDepth, Depth.ShoreFoam})
+					Mix(Hash, std::bit_cast<std::uint32_t>(Value));
+			}
 			return Hash;
 		}
 
 		bool ValidAppearance(const Surface &Body) {
+			const auto &Depth = Body.Depth;
+			if (Depth.Mode > DepthMode::Terrain || !InRange(Depth.WakeStrength, 0, 1)) return false;
+			if (!InRange(Depth.WaveAttenuationDepth, 0, 128) ||
+				!InRange(Depth.ShallowColor, 0, 1) || !InRange(Depth.ShallowDepth, 0, 128) ||
+				!InRange(Depth.ShoreFoam, 0, 1) || !InRange(Depth.FixedDepth, 0.01f, 4096) ||
+				!InRange(Depth.TerrainDepthLimit, 1, 128)) return false;
+			if (Depth.TerrainBed && (Depth.Mode != DepthMode::Terrain ||
+				Depth.Failure != Issue::None || !Depth.TerrainBed->Valid())) return false;
 			return InRange(Body.Center, -30000, 30000) && InRange(Body.Size.x, 1, 4096) &&
 				InRange(Body.Size.y, 1, 4096) && InRange(Body.Color, 0, 1) &&
 				InRange(Body.Transparency, 0, 0.9f) && InRange(Body.RippleStrength, 0, 1);
@@ -64,22 +86,156 @@ namespace gargantuan::water {
 				First.Low.y <= Second.High.y && First.High.y >= Second.Low.y;
 		}
 
+		float Strength(float Depth, float Limit) {
+			if (Limit == 0) return 1.0f;
+			const float T = std::clamp(Depth / Limit, 0.0f, 1.0f);
+			return T * T * (3.0f - 2.0f * T);
+		}
+
+		Issue ReadBed(const Surface &Body, glm::vec2 Position, float &Height, glm::vec3 &Normal) {
+			const auto &Depth = Body.Depth;
+			if (Depth.Failure != Issue::None) return Depth.Failure;
+			if (!Depth.TerrainBed) return Issue::NoTerrain;
+			const auto Failure = Depth.TerrainBed->Read(Position, Height, Normal);
+			if (Failure != Issue::None) return Failure;
+			if (Height < Body.Center.y - Depth.TerrainDepthLimit) return Issue::MissingBed;
+			return Issue::None;
+		}
+
+		// Use the actual strip triangle for spatially varying attenuation.
+		// A second derivative bound for an unmodulated cosine cannot bound a
+		// sharp shore gradient. Interpolating all three modal samples instead
+		// keeps height, normal and rates on the same surface as the mesh.
+		struct CoastalVertex {
+			glm::vec2 Local;
+			float Weight, Scale, Offset = 0;
+		};
+		struct CoastalTriangle {
+			std::array<CoastalVertex, 3> Vertices;
+			glm::vec2 SlopeScale;
+		};
+
+		CoastalTriangle Triangle(const Surface &Body, glm::vec2 Local) {
+			const glm::vec2 Cells(Body.CellsX, Body.CellsZ);
+			auto Grid = glm::clamp((Local / Body.Size + 0.5f) * Cells, glm::vec2(0), Cells);
+			if (Body.FlipDiagonal) Grid.x = Cells.x - Grid.x;
+			const auto Base = glm::min(glm::floor(Grid), Cells - 1.0f);
+			const auto UV = Grid - Base;
+			const bool Second = UV.x + UV.y > 1.0f;
+			const float Sign = Second ? -1.0f : 1.0f;
+			const glm::vec2 Origin = Second ? Base + 1.0f : Base;
+			const auto Vertex = [&](glm::vec2 Cell, float Weight) {
+				if (Body.FlipDiagonal) Cell.x = Cells.x - Cell.x;
+				const auto P = (Cell / Cells - 0.5f) * Body.Size;
+				float Y;
+				glm::vec3 N;
+				const auto Failure = ReadBed(Body, glm::vec2(Body.Center.x, Body.Center.z) + P, Y, N);
+				return CoastalVertex{P, Weight, Failure == Issue::None ?
+					Strength(Body.Center.y - Y, Body.Depth.WaveAttenuationDepth) : 0.0f};
+			};
+			const auto Fraction = Second ? 1.0f - UV : UV;
+			return {{Vertex(Origin, 1.0f - Fraction.x - Fraction.y),
+				Vertex(Origin + glm::vec2(Sign, 0), Fraction.x),
+				Vertex(Origin + glm::vec2(0, Sign), Fraction.y)},
+				Cells / Body.Size * glm::vec2(Body.FlipDiagonal ? -Sign : Sign, Sign)};
+		}
+
+		template <DepthMode Kind, bool Attenuated = false>
+		Sample EvaluateBody(const Surface &Body, std::size_t Index, glm::vec3 Position) {
+			const glm::vec2 Local(Position.x - Body.Center.x, Position.z - Body.Center.z);
+			Sample Result{.InInfluence = true, .Index = static_cast<std::uint8_t>(Index), .Height = Body.Center.y, .Velocity = Body.Current};
+			constexpr bool Finite = Kind != DepthMode::Unbounded;
+			Result.HasBed = Finite;
+			if constexpr (Kind == DepthMode::Fixed) Result.BedHeight = Body.Center.y - Body.Depth.FixedDepth;
+			if constexpr (Kind == DepthMode::Terrain) {
+				const auto Failure = ReadBed(Body, {Position.x, Position.z}, Result.BedHeight, Result.BedNormal);
+				if (Failure != Issue::None) return Sample{.Index = static_cast<std::uint8_t>(Index), .Failure = Failure};
+			}
+			if (!Body.ModeCount) return Result.HasBed && Result.Height <= Result.BedHeight ? Sample{} : Result;
+			CoastalTriangle Patch;
+			if constexpr (Attenuated) Patch = Triangle(Body, Local);
+			std::array<glm::vec3, MaximumModes> Orbital;
+			float Offset = 0;
+			for (std::size_t I = 0; I < Body.ModeCount; ++I) {
+				const auto &Mode = Body.Modes[I];
+				const auto K = Mode.WaveVector;
+				float S = 0, C = 0;
+				if constexpr (Attenuated) {
+					for (auto &Node : Patch.Vertices) {
+						const float Phase = glm::dot(K, Node.Local) + Mode.Phase;
+						const float Y = Mode.Amplitude * std::cos(Phase) * Node.Scale;
+						Node.Offset += Y;
+						S += Mode.Amplitude * std::sin(Phase) * Node.Scale * Node.Weight;
+						C += Y * Node.Weight;
+					}
+				} else {
+					const float Phase = glm::dot(K, Local) + Mode.Phase;
+					S = Mode.Amplitude * std::sin(Phase);
+					C = Mode.Amplitude * std::cos(Phase);
+				}
+				Offset += C;
+				Result.Normal.x += K.x * S;
+				Result.Normal.z += K.y * S;
+				Result.VerticalRate += Mode.AngularFrequency * S;
+				// Particle motion uses the intrinsic frequency. The height derivative
+				// also includes advection. Neither is the horizontal crest speed.
+				Orbital[I] = {Mode.OrbitalDirection.x * C, S * Mode.IntrinsicFrequency, Mode.OrbitalDirection.y * C};
+			}
+			Result.Height += Offset;
+			if (Result.HasBed && Result.Height <= Result.BedHeight) return {};
+			if constexpr (Attenuated) {
+				const auto &[A, B, C] = Patch.Vertices;
+				Result.Normal = {(A.Offset - B.Offset) * Patch.SlopeScale.x, 1, (A.Offset - C.Offset) * Patch.SlopeScale.y};
+			}
+			// A query in air reports the velocity just at the actual interface,
+			// including a trough below mean level. Limit linear theory at datum.
+			const float Depth = std::min(0.0f, std::min(Position.y, Result.Height) - Body.Center.y);
+			if constexpr (!Finite) {
+				if (Depth == 0) {
+					for (std::size_t I = 0; I < Body.ModeCount; ++I) Result.Velocity += Orbital[I];
+				} else {
+					for (std::size_t I = 0; I < Body.ModeCount; ++I)
+						Result.Velocity += Orbital[I] * std::exp(Body.Modes[I].WaveNumber * Depth);
+				}
+			} else {
+				// Stable sinh/cosh ratios without large positive exponents.
+				// Clamp probes below the bed to its no-penetration limit.
+				constexpr bool Fixed = Kind == DepthMode::Fixed;
+				const float H = Fixed ? Body.Depth.FixedDepth : std::max(0.0f, Body.Center.y - Result.BedHeight);
+				const float Above = std::clamp(std::min(Position.y, Result.Height) - Result.BedHeight, 0.0f, H);
+				for (std::size_t I = 0; I < Body.ModeCount; ++I) {
+					const float K = Body.Modes[I].WaveNumber;
+					const float Falloff = std::exp(K * (Above - H));
+					const float Denominator = -std::expm1(-2 * K * H);
+					const float Vertical = H > 0 ? Falloff * -std::expm1(-2 * K * Above) / Denominator : 0;
+					const float Lateral = Fixed ? Falloff * (1 + std::exp(-2 * K * Above)) / Denominator : Falloff;
+					Result.Velocity += Orbital[I] * glm::vec3(Lateral, Vertical, Lateral);
+				}
+			}
+			Result.Normal = glm::normalize(Result.Normal);
+			return Result;
+		}
+
 		Issue PrepareBody(const Description &Source, float Gravity, double Time, Surface &Body) {
 			if (!ValidAppearance(Body) || !InRange(Body.Current, -100, 100) || Body.Current.y != 0 ||
 				Body.Id == 0) return Issue::InvalidDescription;
 			if (!InRange(Source.WaveSpread, 0, 1)) return Issue::InvalidDescription;
+			const bool Fixed = Body.Depth.Mode == DepthMode::Fixed;
+			const float ScaleAtDepth = Fixed ? Strength(Body.Depth.FixedDepth, Body.Depth.WaveAttenuationDepth) : 1.0f;
 			double Slope = 0, XX = 0, ZZ = 0, XZ = 0;
 			const auto Add = [&](const Wave &Input, float Weight, double Scale, double AngleOffset) {
 				const double Angle = (Input.Direction + AngleOffset) * (Tau / 360.0);
 				const double K = Tau / (Input.Length * Scale);
 				auto &Mode = Body.Modes[Body.ModeCount++];
-				Mode.Amplitude = Input.Amplitude * Weight;
+				Mode.Amplitude = Input.Amplitude * Weight * ScaleAtDepth;
 				Mode.WaveNumber = static_cast<float>(K);
 				const double Kx = K * std::cos(Angle), Kz = K * std::sin(Angle);
 				Mode.WaveVector = {static_cast<float>(Kx), static_cast<float>(Kz)};
-				const double Sigma = std::sqrt(Gravity * K);
+				// Never multiply elapsed time by a spatially varying frequency.
+				const double Sigma = std::sqrt(Gravity * K * (Fixed ? std::tanh(K * Body.Depth.FixedDepth) : 1.0));
 				const double Omega = Sigma + Kx * Body.Current.x + Kz * Body.Current.z;
 				Mode.IntrinsicFrequency = static_cast<float>(Sigma);
+				Mode.OrbitalDirection = Mode.WaveVector * (Mode.IntrinsicFrequency / Mode.WaveNumber);
 				Mode.AngularFrequency = static_cast<float>(Omega);
 				Mode.Phase = static_cast<float>(std::remainder(Input.Phase * (Tau / 360.0) - Omega * Time, Tau));
 				Slope += K * Mode.Amplitude;
@@ -115,6 +271,10 @@ namespace gargantuan::water {
 			const double Limit = std::sqrt(4.0 * GridError * (1.0 + R));
 			Body.CellsX = std::max(1u, static_cast<std::uint32_t>(std::ceil(Body.Size.x * std::sqrt(XX) / Limit)));
 			Body.CellsZ = std::max(1u, static_cast<std::uint32_t>(std::ceil(Body.Size.y * std::sqrt(ZZ) / Limit)));
+			if (Body.ModeCount && Body.Depth.Mode == DepthMode::Terrain && Body.Depth.WaveAttenuationDepth > 0) {
+				Body.CellsX = std::max(Body.CellsX, static_cast<unsigned>(std::ceil(Body.Size.x * 0.5f)));
+				Body.CellsZ = std::max(Body.CellsZ, static_cast<unsigned>(std::ceil(Body.Size.y * 0.5f)));
+			}
 			return Issue::None;
 		}
 	}
@@ -129,6 +289,11 @@ namespace gargantuan::water {
 			case Issue::Overlap: return "Overlap";
 			case Issue::Steepness: return "Steepness";
 			case Issue::GridLimit: return "GridLimit";
+			case Issue::NoTerrain: return "NoTerrain";
+			case Issue::BedLimit: return "BedLimit";
+			case Issue::TerrainCoverage: return "TerrainCoverage";
+			case Issue::MissingBed: return "MissingBed";
+			case Issue::UnsupportedColumn: return "UnsupportedColumn";
 		}
 		return "Unknown";
 	}
@@ -148,10 +313,13 @@ namespace gargantuan::water {
 			auto &Body = Result.Bodies[Result.Count];
 			Body = {.Id = Input.Id, .Revision = Revision(Input, Gravity), .Center = Input.Center, .Size = Input.Size,
 				.Density = Input.Density, .Current = Input.Current, .Color = Input.Color, .Transparency = Input.Transparency,
-				.RippleStrength = Input.RippleStrength};
+				.RippleStrength = Input.RippleStrength, .Depth = Input.Depth, .Wakes = Input.Wakes};
 			if (!InRange(Body.Density, 0.000001f, 1000) || !ValidPoint(Body.Current))
 				return Fail(Issue::InvalidDescription);
+			if (Body.Depth.Mode == DepthMode::Terrain && !Body.Depth.TerrainBed && Body.Depth.Failure == Issue::None)
+				Body.Depth.Failure = Issue::NoTerrain;
 			if (LegacyFlat) {
+				if (Body.Depth.Mode != DepthMode::Unbounded) return Fail(Issue::InvalidDescription);
 				if (!InRange(Body.Center.y, -100000, 100000)) return Fail(Issue::InvalidDescription);
 				Body.Center = {0, Body.Center.y, 0};
 				Body.Size = glm::vec2(200000.0f);
@@ -183,34 +351,14 @@ namespace gargantuan::water {
 			if (Position.x < Area.Low.x || Position.x > Area.High.x ||
 				Position.z < Area.Low.y || Position.z > Area.High.y) continue;
 			if (Body.ModeCount > MaximumModes) return {};
-			const glm::vec2 Local(Position.x - Body.Center.x, Position.z - Body.Center.z);
-			Sample Result{.InInfluence = true, .Index = Index, .Height = Body.Center.y, .Velocity = Body.Current};
-			if (!Body.ModeCount) return Result;
-			std::array<glm::vec3, MaximumModes> Orbital;
-			float Offset = 0;
-			for (std::size_t I = 0; I < Body.ModeCount; ++I) {
-				const auto &Mode = Body.Modes[I];
-				const auto K = Mode.WaveVector;
-				const float Phase = glm::dot(K, Local) + Mode.Phase;
-				const float S = Mode.Amplitude * std::sin(Phase);
-				const float C = Mode.Amplitude * std::cos(Phase);
-				Offset += C;
-				Result.Normal.x += K.x * S;
-				Result.Normal.z += K.y * S;
-				Result.VerticalRate += Mode.AngularFrequency * S;
-				// Particle motion uses the intrinsic frequency. The height derivative
-				// also includes advection. Neither is the horizontal crest speed.
-				const float Horizontal = C / Mode.WaveNumber;
-				Orbital[I] = glm::vec3(K.x * Horizontal, S, K.y * Horizontal) * Mode.IntrinsicFrequency;
-			}
-			Result.Height += Offset;
-			// A query in air reports the velocity just at the actual interface,
-			// including a trough below mean level. Limit linear theory at datum.
-			const float Depth = std::min(0.0f, std::min(Position.y, Result.Height) - Body.Center.y);
-			for (std::size_t I = 0; I < Body.ModeCount; ++I)
-				Result.Velocity += Orbital[I] * std::exp(Body.Modes[I].WaveNumber * Depth);
-			Result.Normal = glm::normalize(Result.Normal);
-			return Result;
+			// Keep the original bedless wave loop free of finite-depth branches.
+			if (Body.Depth.Mode == DepthMode::Unbounded)
+				return EvaluateBody<DepthMode::Unbounded>(Body, Index, Position);
+			if (Body.Depth.Mode == DepthMode::Fixed)
+				return EvaluateBody<DepthMode::Fixed>(Body, Index, Position);
+			if (Body.Depth.WaveAttenuationDepth > 0)
+				return EvaluateBody<DepthMode::Terrain, true>(Body, Index, Position);
+			return EvaluateBody<DepthMode::Terrain>(Body, Index, Position);
 		}
 		return {};
 	}
@@ -218,10 +366,34 @@ namespace gargantuan::water {
 	bool ValidForRendering(const Frame &State) {
 		if (!State.Visible() || !std::isfinite(State.SimulationTime) || State.SimulationTime < 0) return false;
 		std::uint64_t Cells = 0;
+		std::size_t Tiles = 0;
 		for (std::size_t I = 0; I < State.Count; ++I) {
 			const auto &Body = State.Bodies[I];
 			if (!Body.Id || !ValidAppearance(Body) || Body.ModeCount > MaximumModes || !Body.CellsX || !Body.CellsZ ||
 				Body.CellsX > MaximumCells || Body.CellsZ > MaximumCells) return false;
+			if (Body.Depth.TerrainBed) {
+				const auto &Bed = *Body.Depth.TerrainBed;
+				Tiles += Bed.Tiles.size();
+				if (Tiles > MaximumBedTiles) return false;
+				const Bounds Extent(Body);
+				const auto Low = Extent.Low / Bed.Spacing - glm::vec2(Bed.First);
+				const auto High = Extent.High / Bed.Spacing - glm::vec2(Bed.First);
+				if (Low.x < 0 || Low.y < 0 || High.x >= Bed.TileCount.x * TileSide - 1 ||
+					High.y >= Bed.TileCount.y * TileSide - 1) return false;
+			}
+			if (Body.Wakes) {
+				if (Body.Wakes->Count > MaximumWakeSegments || Body.Wakes->ContactCount > MaximumHullContacts) return false;
+				for (std::size_t J = 0; J < Body.Wakes->ContactCount; ++J)
+					if (!Body.Wakes->Contacts[J].IsValid()) return false;
+				for (std::size_t J = 0; J < Body.Wakes->Count; ++J) {
+					const auto &S = Body.Wakes->Segments[J];
+					if (!InRange(S.Start.x, -1e6f, 1e6f) || !InRange(S.Start.y, -1e6f, 1e6f) ||
+						!InRange(S.End.x, -1e6f, 1e6f) || !InRange(S.End.y, -1e6f, 1e6f) ||
+						glm::length(S.End - S.Start) < 0.01f || !InRange(S.Width, 0.15f, 16) ||
+						!InRange(S.Strength, 0, 1) ||
+						!InRange(S.StartAge, 0, 4) || !InRange(S.EndAge, 0, S.StartAge)) return false;
+				}
+			}
 			for (std::size_t J = 0; J < Body.Modes.size(); ++J) {
 				const auto &Mode = Body.Modes[J];
 				if (!InRange(Mode.Amplitude, 0, 16) || !InRange(Mode.WaveVector.x, -1, 1) ||

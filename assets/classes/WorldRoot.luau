@@ -64,21 +64,21 @@ return c({
 			luauSignature = [=[(self: WorldRoot, Position: Vector3) -> (number?, "Ready" | "Dry" | "Unavailable")]=],
 		},
 		SampleWater = {
-			description = "Samples the current simulation surface and local fluid motion. Positive SignedImmersion means below the waterline.",
+			description = "Samples the current simulation surface and local fluid motion. SignedImmersion is measured from the surface. IsSubmerged also checks the bed.",
 			asLuau = true,
 			requiredCapability = "ReadDataModel",
-			luauSignature = [=[(self: WorldRoot, Position: Vector3) -> { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: "Unbounded"? }]=],
+			luauSignature = [=[(self: WorldRoot, Position: Vector3) -> { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: ("Unbounded" | "Known")?, BedHeight: number?, BaseDepth: number?, ColumnDepth: number? }]=],
 		},
 		SampleWaterBatch = {
-			description = "Samples a dense array of 1 to 128 world points in order at one simulation boundary. The result and each sample are read-only.",
+			description = "Samples a dense array of 1 to 128 world points in order at one simulation boundary. The result and each sample are read-only. Check each status for unavailable terrain.",
 			asLuau = true,
 			requiredCapability = "ReadDataModel",
-			luauSignature = [=[(self: WorldRoot, Positions: { Vector3 }) -> { Status: "Ready" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", Samples: { { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: "Unbounded"? } } }]=],
+			luauSignature = [=[(self: WorldRoot, Positions: { Vector3 }) -> { Status: "Ready" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", Samples: { { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: ("Unbounded" | "Known")?, BedHeight: number?, BaseDepth: number?, ColumnDepth: number? } } }]=],
 		},
 		GetFluidStepInfo = {
 			description = "Returns bounded read-only native fluid work and failure counters for the last fixed step.",
 			asLuau = true,
-			luauSignature = "(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?",
+			luauSignature = "(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, UnavailableBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?",
 		},
 		RequestCollisionArea = {
 			description = "Holds an observation of applied collision for this world in an authorized running server Script. Each Script execution owns its handles. Seconds defaults to five.",

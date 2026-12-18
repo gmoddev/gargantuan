@@ -2,15 +2,8 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "world-uniforms.glsl"
-layout(set = 1, binding = 1) uniform WaterParameters {
-    vec4 CenterOutput;
-    vec4 SizeGrid;
-    vec4 Modes[6];
-    vec4 TintTransmission;
-    vec4 Drift;
-    vec4 Controls;
-    vec4 Sky;
-} water;
+#define WATER_VERTEX
+#include "water-depth.glsl"
 
 layout(location = 0) out vec4 WorldPosition;
 layout(location = 1) out vec2 Local;
@@ -41,6 +34,17 @@ void main() {
         Height += Y;
         Shape.xy += Mode.xy * (Mode.z * sin(Phase));
         Shape.z += Y * length(Mode.xy);
+    }
+    if (CoastalMesh()) {
+        vec2 Gradient;
+        float FloorY = TerrainBed(water.CenterOutput.xz + XZ, Gradient);
+        float T = FloorY < water.Depth.z ? 0.0 : clamp((water.CenterOutput.y - FloorY) / water.Depth.w, 0.0, 1.0);
+        float Scale = T * T * (3.0 - 2.0 * T);
+        // Differentiate the amplitude envelope for smooth optical normals.
+        // Surface contact still uses the actual displaced strip triangles.
+        Shape *= Scale;
+        Shape.xy += Height * (6.0 * T * (1.0 - T) / water.Depth.w) * Gradient;
+        Height *= Scale;
     }
     vec4 Position = vec4(water.CenterOutput.xyz + vec3(XZ.x, Height, XZ.y), 1.0);
     gl_Position = world.ProjectionMatrix * world.ViewMatrix * Position;

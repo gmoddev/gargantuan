@@ -338,6 +338,28 @@ namespace gargantuan::terrain {
         return std::optional<Sample>{};
     }
 
+    std::expected<std::optional<std::int16_t>, FieldError> Snapshot::ReadDensityBrick(ChunkKey Key,
+        std::size_t BrickIndex, std::span<std::int16_t, BrickSide * BrickSide * BrickSide> Mixed) const noexcept {
+        if (!terrain::IsValid(Key) || BrickIndex >= BricksPerChunk)
+            return std::unexpected(FieldError::InvalidCoordinate);
+        const auto *Owner = Find(Key);
+        if (!Owner) return std::unexpected(FieldError::UncapturedDependency);
+        if (!Owner->Data || !Owner->Data->Bricks[BrickIndex]) return std::optional{AirSample.Density};
+        const auto &Storage = Owner->Data->Bricks[BrickIndex]->Storage;
+        if (const auto *Constant = std::get_if<Sample>(&Storage)) return std::optional{Constant->Density};
+        if (const auto *Dense = std::get_if<std::unique_ptr<const DenseBrick>>(&Storage)) {
+            std::ranges::copy((*Dense)->Density, Mixed.begin());
+        } else {
+            const auto &Height = *std::get<std::unique_ptr<const field_detail::Brick::HeightBrick>>(Storage);
+            std::size_t I = 0;
+            for (int Z = 0; Z < BrickSide; ++Z)
+                for (int Y = 0; Y < BrickSide; ++Y)
+                    for (int X = 0; X < BrickSide; ++X)
+                        Mixed[I++] = Height.Read(X, Y, Z).Density;
+        }
+        return std::optional<std::int16_t>{};
+    }
+
     PreparedEdit::PreparedEdit(Snapshot Base) : Preview(std::move(Base)) {}
 
     std::expected<std::vector<ChunkKey>, FieldError> GetRegionChunks(SampleBox Bounds, int Halo) {
