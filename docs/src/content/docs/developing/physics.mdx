@@ -84,6 +84,33 @@ and implemented by [`WorldRoot.cpp`](../../../../../src/classes/WorldRoot.cpp)
 and [`Box3DAdvancedQueries.inl`](../../../../../src/physics/Box3DAdvancedQueries.inl).
 Controller movement policy stays in engine-shipped Luau.
 
+## Water height and buoyancy
+
+Parent a `WaterBody` to the world for a still lake. Set `WaveAmplitude` and
+`WaveLength` to move its surface. A call works above the water and on a
+headless server. Handle dry columns and unavailable fields explicitly.
+
+```luau
+local World = game:GetService("Workspace")
+local Position = Vector3.new(0, 5, 0)
+local Height, Status = World:GetWaterHeight(Position)
+if Status == "Ready" then
+    local Water = World:SampleWater(Position)
+    print("[Boat:Waterline]", Height, Water.SurfaceNormal, Water.FluidVelocity)
+end
+```
+
+Use `SampleWaterBatch` for 1–128 points at a common simulation time. The
+ready result includes the signed distance below the surface and the local
+material velocity, including current. A positive distance means submerged.
+Set `World.FluidEnabled` and the dynamic box's `BuoyancyEnabled` for native
+lift and drag. For a rectangular hull with local Y up, set
+`Hull.UseBuoyancyColumns = true` to distribute all eight native samples
+across the footprint. The [harbor example](../../../../../assets/examples/water-harbor.luau)
+also transforms four script probes with the moving hull. See the
+[water contract](../../../../../devdocs/CurrentArchitecture/WaterSurface.md)
+for the response limits, field failures and time semantics.
+
 ## Deformable simulation
 
 The [advanced mechanical foundation](../../../../../devdocs/CurrentArchitecture/AdvancedPhysicsMechanicalFoundation.md)

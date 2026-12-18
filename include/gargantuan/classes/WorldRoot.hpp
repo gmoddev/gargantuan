@@ -14,6 +14,7 @@
 #include "gargantuan/runtime/SpatialDestination.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
 #include "gargantuan/runtime/WorldVisualPolicy.hpp"
+#include "gargantuan/water/Surface.hpp"
 #include <span>
 
 #include <cstdint>
@@ -34,6 +35,7 @@ namespace gargantuan {
 	struct BlockGridWorldState;
 	class LocalLight;
 	class ReflectionProbe;
+	class WaterBody;
 	class Terrain;
 	class PersistenceRuntime;
 	struct RenderCameraInput;
@@ -223,8 +225,9 @@ namespace gargantuan {
 		[[nodiscard]] std::optional<glm::vec3> GetDeformableVertex(ObjectId Object, std::size_t VertexIndex) const;
 		[[nodiscard]] const SoftBodyStepProfile &GetLastSoftBodyProfile() const { return LastSoftBodyProfile; }
 		[[nodiscard]] const FluidStepProfile &GetLastFluidProfile() const { return LastFluidProfile; }
-		// Trusted native provider installation on Main; nullptr restores the authored flat provider.
+		// Trusted native override on Main. Null restores the authored field or legacy flat fallback.
 		void SetFluidProvider(std::shared_ptr<const IFluidProvider> Provider);
+		[[nodiscard]] water::Frame CaptureWaterFrame() const;
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<LocalLight>> &GetLocalLights() const { return LocalLights; }
 		[[nodiscard]] const std::map<ObjectId, std::weak_ptr<ReflectionProbe>> &GetReflectionProbes() const { return ReflectionProbes; }
 		[[nodiscard]] std::shared_ptr<Terrain> GetOwnedTerrain() const;
@@ -243,6 +246,13 @@ namespace gargantuan {
 		std::shared_ptr<const IFluidProvider> FluidProvider;
 		FluidStepProfile LastFluidProfile;
 		double FluidSimulationTime = 0.0;
+		std::uint64_t FluidStep = 0, WaterEpoch = 0, NextWaterId = 1;
+		struct WaterMember {
+			std::weak_ptr<WaterBody> Body;
+			std::uint64_t Id;
+		};
+		std::map<ObjectId, WaterMember> WaterBodies;
+		[[nodiscard]] water::Frame CopyWaterFrame() const;
 		void ApplyFluidForces();
 		[[nodiscard]] static bool FindEffectiveWorld(
 			const Instance &Member, std::shared_ptr<WorldRoot> &World, const Instance *RequiredAncestor = nullptr);

@@ -199,6 +199,8 @@ The following documents describe recently implemented, source-verified slices:
 - [Renderer Foundation 2C final backend decision](../../devdocs/CurrentArchitecture/RendererFoundation2C.md)
 - [Renderer Foundation 3 experiment and qualification](../../devdocs/CurrentArchitecture/RendererFoundation3.md)
 - [Physics backend](../../devdocs/CurrentArchitecture/PhysicsBackend.md)
+- [Water surfaces, sampling and rendering](../../devdocs/CurrentArchitecture/WaterSurface.md)
+- [Distributed box buoyancy](../../devdocs/CurrentArchitecture/FluidForcesFoundation.md)
 - [Asset collision and solid compiler decisions](../../devdocs/CurrentArchitecture/AssetCollisionGeometryDecisions.md)
 - [Canonical mesh collision](../../devdocs/CurrentArchitecture/AssetCollisionFoundation2B.md)
 - [Headless solid geometry compiler](../../devdocs/CurrentArchitecture/SolidGeometryFoundation1A.md)

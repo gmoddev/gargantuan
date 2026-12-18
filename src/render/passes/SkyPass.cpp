@@ -94,6 +94,7 @@ namespace gargantuan {
 				Bindings.fill({Context.TextureResources->GetWhiteTexture(), Sampler});
 			}
 			const auto AtmosphereBinding = Atmosphere.Prepare(Context);
+			Context.AtmosphereLookup = AtmosphereBinding;
 			if (AtmosphereBinding.texture) Bindings[0] = AtmosphereBinding;
 			const auto Before = Context.Metrics ? Context.Metrics->IblBuilds : 0;
 			Context.EnvironmentLighting = ImageBasedLighting.Prepare(

@@ -24,6 +24,7 @@
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/environment/EnvironmentSemantics.hpp"
 #include "render/RenderEnvironmentEffects.hpp"
+#include "render/RenderWater.hpp"
 #include "gargantuan/environment/ReflectionProbeSemantics.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/SemanticSpatialResolver.hpp"
@@ -608,6 +609,7 @@ namespace gargantuan {
 		std::size_t EstimatePublicationBytes(const RenderPublication &Publication) {
             terrain::trace::Scope EstimateTrace("RenderPublicationEstimate");
 			std::size_t Result = sizeof(RenderPublication);
+			if (Publication.Frame.Water) Result = AddBounded(Result, sizeof(water::Frame));
 			const auto AddVariants=[&](const auto &Object) {
 				if (!Object.GeometryVariants) return;
 				Result=AddBounded(Result,MultiplyBounded(Object.GeometryVariants->size(),sizeof(RenderGeometryVariant)));
@@ -1708,6 +1710,7 @@ namespace gargantuan {
 			Result->Diagnostics = Snapshot->Diagnostics;
 			const auto Environment = BuildEnvironmentState(World, Result->Diagnostics);
 			Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, Environment};
+			Result->Frame.Water = Snapshot->Water;
 			ConfigureVisualPreparation(Result->Frame, World);
 			Result->Frame.MeshLodEnabled=MeshLodEnabled;
 			Result->EnvironmentChanged = true;
@@ -2032,6 +2035,7 @@ namespace gargantuan {
 											  LocalLightOwners.contains(Record.Object));
 									  });
 		Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, PublishedEnvironment};
+		Result->Frame.Water = ExtractWater(World, Result->Diagnostics);
 		ConfigureVisualPreparation(Result->Frame, World);
 		Result->Frame.MeshLodEnabled=MeshLodEnabled;
 		if (EnvironmentDirty) {

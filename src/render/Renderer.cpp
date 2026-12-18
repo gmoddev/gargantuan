@@ -59,6 +59,7 @@ namespace gargantuan {
 			Snapshot->ViewportWidth, Snapshot->ViewportHeight, 1.0f, Snapshot->Camera, Snapshot->Environment,
 			Snapshot->BoundedVisualPreparation,
 		};
+		Publication->Frame.Water = Snapshot->Water;
 		Publication->EnvironmentChanged = true;
 		Publication->Diagnostics = Snapshot->Diagnostics;
 		Publication->Creates.reserve(Snapshot->Items.size());

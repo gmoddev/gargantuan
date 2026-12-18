@@ -13,11 +13,11 @@ return c({
 			category = "Simulation", range = { minimum = 1, maximum = 16 },
 		},
 		FluidEnabled = {
-			description = "Enables native buoyancy for opted-in dynamic box bodies in this physical world.",
+			description = "Enables native buoyancy for opted-in dynamic boxes. Explicit WaterBody surfaces remain visible and queryable with buoyancy off.",
 			type = t.Bool, unmodified = "false", serializable = true, replicated = true, category = "Fluid",
 		},
 		FluidSurfaceHeight = {
-			description = "Surface Y of the authored flat fluid provider; independent of water rendering.",
+			description = "Fallback flat water level when FluidEnabled is true and there are no WaterBody instances or native overrides.",
 			type = t.Float, unmodified = "0.0f", serializable = true, replicated = true, category = "Fluid",
 			range = { minimum = -100000, maximum = 100000 },
 		},
@@ -56,6 +56,24 @@ return c({
 			description = "Configures bounded native visual residency and derived LOD for this world from an authoritative offline server Script. Omitted fields use defaults. Geometry budgets are whole bytes: total resident1-1024MiB and prepared1-192MiB; optional Terrain preparation is at most128MiB. Terrain partitions default0 for equal halves; explicit values guarantee at least1MiB each for Terrain and BlockGrid, without borrowing. Does not grant collision or movement readiness. Reapply during session startup; this runtime policy is not saved in world geometry.",
 			asLuau = true,
 			luauSignature = "(self: WorldRoot, Options: { Enabled: boolean?, TerrainLod: boolean?, BlockGridLod: boolean?, MaterialBlending: boolean?, HierarchicalTerrain: boolean?, TerrainSurfaceView: string?, TerrainSurfaceErrorPixels: number?, BlockGridLodErrorPixels: number?, MaximumDistance: number?, DetailedDistance: number?, LodEnterDistance: number?, LodExitDistance: number?, ResidentGeometryBudget: number?, PreparedGeometryBudget: number?, TerrainResidentGeometryBudget: number?, TerrainPreparedGeometryBudget: number? }) -> ()",
+		},
+		GetWaterHeight = {
+			description = "Returns the simulation waterline at world X/Z and a status. A dry or unavailable column has no height.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = [=[(self: WorldRoot, Position: Vector3) -> (number?, "Ready" | "Dry" | "Unavailable")]=],
+		},
+		SampleWater = {
+			description = "Samples the current simulation surface and local fluid motion. Positive SignedImmersion means below the waterline.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = [=[(self: WorldRoot, Position: Vector3) -> { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: "Unbounded"? }]=],
+		},
+		SampleWaterBatch = {
+			description = "Samples a dense array of 1 to 128 world points in order at one simulation boundary. The result and each sample are read-only.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = [=[(self: WorldRoot, Positions: { Vector3 }) -> { Status: "Ready" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", Samples: { { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: "Unbounded"? } } }]=],
 		},
 		GetFluidStepInfo = {
 			description = "Returns bounded read-only native fluid work and failure counters for the last fixed step.",

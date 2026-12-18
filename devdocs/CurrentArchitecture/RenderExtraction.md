@@ -1,5 +1,13 @@
 # Render publication boundary
 
+Each full and incremental publication can carry an immutable
+[water field](WaterSurface.md) at the completed fixed simulation boundary.
+It is copied frame state because phase can change with no object dirtiness.
+The byte estimate includes the value. RenderProjection validates the field
+before mutation. SDL draws bounded procedural strips using camera, world
+lighting and the copied coefficients. A held publication never needs a
+live WorldRoot, GPU readback or independent clock to evaluate the waterline.
+
 World visual residency policies contribute a copied `VisualDistanceLimit` to the
 frame. The native player graphics overlay scales the authored fog band when the
 player shortens that distance, bounds its end before the effective horizon, and

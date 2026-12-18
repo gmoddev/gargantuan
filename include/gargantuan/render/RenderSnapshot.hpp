@@ -16,6 +16,8 @@
 #include <glm/glm.hpp>
 
 namespace gargantuan {
+	namespace water { struct Frame; }
+
 	using RenderSnapshotId = std::uint64_t;
 	inline constexpr RenderSnapshotId InvalidRenderSnapshotId = 0;
 
@@ -79,6 +81,7 @@ namespace gargantuan {
 		std::vector<RenderItem> Items;
 		std::vector<RenderExtractionDiagnostic> Diagnostics;
 		bool BoundedVisualPreparation = false;
+		std::shared_ptr<const water::Frame> Water;
 	};
 
 	using RenderSnapshotPtr = std::shared_ptr<const RenderSnapshot>;

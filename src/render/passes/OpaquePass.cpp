@@ -16,6 +16,7 @@
 #include "render/sdl/SDLSkinPaletteCache.hpp"
 #include "render/sdl/SDLTextureCache.hpp"
 #include "render/sdl/SDLWorldUniforms.hpp"
+#include "render/sdl/SDLWaterSurface.hpp"
 #include "render/sdl/SDLIblDeviceCapture.hpp"
 
 #include <SDL3/SDL.h>
@@ -29,6 +30,7 @@
 #include <format>
 #include <limits>
 #include <memory>
+#include <span>
 #include <map>
 #include <string>
 #include <tuple>
@@ -352,6 +354,7 @@ namespace gargantuan {
 		};
 
 		void Destroy(SDL_GPUDevice *Gpu) override {
+			Water.Destroy(Gpu);
 			for (auto &Variant : SurfacePipelines) {
 				if (Variant.Single) SDL_ReleaseGPUGraphicsPipeline(Gpu, Variant.Single);
 				if (Variant.Double) SDL_ReleaseGPUGraphicsPipeline(Gpu, Variant.Double);
@@ -394,6 +397,7 @@ namespace gargantuan {
 		}
 
 		SDL_GPURenderPass *Draw(SDL_GPUDevice *gpu, SDLFrameContext &context) override {
+			if (context.Projection.GetFrame().Water) Water.Prepare(gpu, InstanceColorFormat, context.Metrics);
 			if (context.Projection.GetFrame().BoundedVisualPreparation && context.TextureResources->GetTerrainBlendReadyCount())
 				(void)EnsureTerrainPipeline(gpu, context.Metrics);
 			RejectSceneEnvelope = false;
@@ -1675,11 +1679,37 @@ namespace gargantuan {
 					if (Left.Depth != Right.Depth) return Left.Depth > Right.Depth;
 					return Left.Object->Item.Object < Right.Object->Item.Object;
 				});
+				// Water is frame state, outside the scene mesh envelope. Cull the
+				// full displacement bounds and merge by the same view-space depth
+				// used for transparent objects, without fabricating mesh identities.
+				struct WaterDraw { float Depth; const water::Surface *Body; };
+				std::array<WaterDraw, water::MaximumBodies> Queue;
+				std::size_t WaterCount = 0, Next = 0;
+				if (Frame.Water) {
+					for (std::size_t I = 0; I < Frame.Water->Count; ++I) {
+						const auto &Body = Frame.Water->Bodies[I];
+						const auto Extent = Body.Extent();
+						if (OutsideView(Planes, glm::mat4(1), {Body.Center - Extent, Body.Center + Extent})) continue;
+						const auto Depth = -(Frame.Camera.ViewMatrix * glm::vec4(Body.Center, 1.0f)).z;
+						Queue[WaterCount++] = {std::isfinite(Depth) ? Depth : 0.0f, &Body};
+					}
+					std::ranges::sort(std::span(Queue).first(WaterCount), [](const WaterDraw &A, const WaterDraw &B) {
+						return A.Depth != B.Depth ? A.Depth > B.Depth : A.Body->Id < B.Body->Id;
+					});
+				}
+				const auto DrawThrough = [&](float Depth) {
+					while (Next < WaterCount && Queue[Next].Depth >= Depth) {
+						Water.Draw(Pass, Context, *Queue[Next++].Body, Frame.Water->SimulationTime, OutputMode);
+						BoundPipeline = nullptr;
+					}
+				};
 				for (const auto &Draw : TransparentDraws) {
+					DrawThrough(Draw.Depth);
 					ForPrimitives(Draw, [&](std::uint32_t First, std::uint32_t Count, const RenderMaterialState &Material) {
 						if (Material.OpacityMode == RenderOpacityMode::Transparent) DrawPrimitive(Draw, First, Count, Material);
 					});
 				}
+				DrawThrough(-std::numeric_limits<float>::infinity());
 				TransparentDraws.clear();
 				if (Detailed) Context.Metrics->LastTransparentNanoseconds = ElapsedNanoseconds(TransparentStart);
 			}
@@ -1691,6 +1721,7 @@ namespace gargantuan {
 			bool Failed = false;
 		};
 		std::array<SurfacePipelineVariant, 3> SurfacePipelines;
+		SDLWaterSurface Water;
 		SDL_GPUGraphicsPipeline *DoubleSidedPipeline = nullptr;
 		SDLOcclusion ScreenOcclusion;
 		SDLFileShader OcclusionDepthShader, OcclusionTerrainShader;

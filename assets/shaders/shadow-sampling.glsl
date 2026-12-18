@@ -1,8 +1,12 @@
 #ifndef GARGANTUAN_SHADOW_SAMPLING
 #define GARGANTUAN_SHADOW_SAMPLING
 
+#ifdef GARGANTUAN_WATER_DIRECTIONAL
+layout(set = 2, binding = 2) uniform sampler2DArrayShadow CascadeShadowMap;
+#else
 layout(set = 2, binding = 9) uniform sampler2DArrayShadow CascadeShadowMap;
 layout(set = 2, binding = 10) uniform sampler2DArrayShadow SpotShadowMap;
+#endif
 
 const vec2 ShadowPoisson[4] = vec2[](
     vec2(-0.94201624, -0.39906216),
@@ -57,6 +61,7 @@ float EvaluateDirectionalCascades(vec3 Normal, float NormalDotLight) {
     return mix(Current, SampleCascadeShadow(Index + 1, Normal, NormalDotLight), Weight);
 }
 
+#ifndef GARGANTUAN_WATER_DIRECTIONAL
 float EvaluateSpotShadow(float LayerPlusOne, vec3 Normal, float NormalDotLight) {
     if (LayerPlusOne < 0.5 || world.SpotShadowControls.x < 0.5) return 1.0;
     int Index = int(LayerPlusOne + 0.5) - 1;
@@ -75,4 +80,5 @@ float EvaluateSpotShadow(float LayerPlusOne, vec3 Normal, float NormalDotLight) 
     }
     return Factor * 0.25;
 }
+#endif
 #endif

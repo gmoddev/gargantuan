@@ -1,4 +1,7 @@
 #include "gargantuan/classes/WorldRoot.hpp"
+#include "gargantuan/classes/WaterBody.hpp"
+#include "gargantuan/physics/WaterFluidProvider.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
@@ -9,6 +12,56 @@
 #include <stdexcept>
 
 namespace gargantuan {
+	water::Frame WorldRoot::CaptureWaterFrame() const {
+		if (GetCurrentExecutionDomain() != ExecutionDomain::Main ||
+			!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::ReadDataModel))
+			throw std::runtime_error("[Physics:Authority] Water queries require ReadDataModel on Main");
+		return CopyWaterFrame();
+	}
+
+	water::Frame WorldRoot::CopyWaterFrame() const {
+		const auto Unavailable = [&](water::Issue Failure) {
+			return water::Frame{.WorldEpoch = WaterEpoch, .Step = FluidStep,
+				.SimulationTime = FluidSimulationTime, .Failure = Failure};
+		};
+		if (ShuttingDownPhysics || GetDestroyed() || IsDestroying() || !IsSpatiallyAvailable())
+			return Unavailable(water::Issue::InactiveWorld);
+		// An arbitrary native override has no renderable description. Never
+		// pretend it matches a different, authored field or invoke it from Luau.
+		if (FluidProvider) return Unavailable(water::Issue::ExternalProvider);
+		if (WaterBodies.size() > water::MaximumBodies)
+			return Unavailable(water::Issue::TooManyBodies);
+		std::array<water::Description, water::MaximumBodies> Bodies;
+		std::size_t Count = 0;
+		const bool Flat = WaterBodies.empty() && GetFluidEnabled();
+		if (Flat) {
+			auto &Input = Bodies[Count++];
+			Input.Center.y = GetFluidSurfaceHeight();
+			Input.Density = GetFluidDensity();
+			Input.Current = GetFluidVelocity();
+		}
+		for (const auto &[Id, Entry] : WaterBodies) {
+			const auto Body = Entry.Body.lock();
+			if (!Body || Body->GetDestroyed() || Body->IsDestroying() || !Body->GetEnabled()) continue;
+			auto &Input = Bodies[Count++];
+			Input.Id = Entry.Id;
+			Input.Center = Body->GetCenter();
+			Input.Size = {Body->GetWidth(), Body->GetLength()};
+			Input.Density = Body->GetDensity();
+			Input.Current = {Body->GetCurrentX(), 0, Body->GetCurrentZ()};
+			Input.Color = static_cast<glm::vec3>(Body->GetWaterColor());
+			Input.Transparency = Body->GetTransparency();
+			Input.RippleStrength = Body->GetRippleStrength();
+			Input.WaveSpread = Body->GetWaveSpread();
+			Input.Waves[0] = {Body->GetWaveAmplitude(), Body->GetWaveLength(),
+				Body->GetWaveDirection(), Body->GetWavePhase()};
+			Input.Waves[1] = {Body->GetChopAmplitude(), Body->GetChopLength(),
+				Body->GetChopDirection(), Body->GetChopPhase()};
+		}
+		return water::Prepare(std::span(Bodies).first(Count), GetGravity(),
+			FluidSimulationTime, FluidStep, WaterEpoch, Flat);
+	}
+
 	void WorldRoot::SetFluidProvider(std::shared_ptr<const IFluidProvider> Provider) {
 		AssertCanMutate();
 		if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::MutateDataModel))
@@ -51,6 +104,7 @@ namespace gargantuan {
 				.LinearVelocity = State->LinearVelocity,
 				.AngularVelocity = State->AngularVelocity,
 				.Drag = Part->GetFluidDrag(),
+				.UseBuoyancyColumns = Part->GetUseBuoyancyColumns(),
 			}};
 			if (!BuildFluidBoxSamples(Input.Motion,
 				std::span<glm::vec3, FluidSamplesPerBox>(Positions.data() + Count * FluidSamplesPerBox, FluidSamplesPerBox)).Succeeded()) {
@@ -61,12 +115,12 @@ namespace gargantuan {
 		}
 		if (Count == 0) return;
 		LastFluidProfile.SampleCount = Count * FluidSamplesPerBox;
-		FlatFluidProvider Flat({.SurfaceHeight = GetFluidSurfaceHeight(), .Density = GetFluidDensity(), .Velocity = GetFluidVelocity()});
 		const auto Provider = FluidProvider;
+		const WaterFluidProvider Water(CopyWaterFrame());
 		for (std::size_t Index = 0; Index < LastFluidProfile.SampleCount; ++Index)
 			Samples[Index].SimulationTime = std::numeric_limits<double>::quiet_NaN();
 		try {
-			if (!(Provider ? Provider.get() : &Flat)->SampleBatch(
+			if (!(Provider ? Provider.get() : &Water)->SampleBatch(
 				std::span<const glm::vec3>(Positions.data(), LastFluidProfile.SampleCount), FluidSimulationTime,
 				std::span<FluidSample>(Samples.data(), LastFluidProfile.SampleCount)).Succeeded()) {
 				LastFluidProfile.ProviderFailed = true;

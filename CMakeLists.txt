@@ -1559,7 +1559,8 @@ if(BUILD_TESTING)
 	add_executable(gargantuan_renderer_visibility_index_tests "tests/RendererVisibilityIndexTests.cpp")
 	find_package(Threads REQUIRED)
 	add_executable(gargantuan_renderer_execution_experiment
-		"tests/RendererExecutionExperiment.cpp" "src/runtime/JobSystem.cpp" "src/runtime/ExecutionDomain.cpp")
+		"tests/RendererExecutionExperiment.cpp" "src/runtime/JobSystem.cpp" "src/runtime/ExecutionDomain.cpp"
+		"src/scripting/ScriptSecurity.cpp")
 	target_include_directories(gargantuan_renderer_execution_experiment PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 	target_link_libraries(gargantuan_renderer_execution_experiment PRIVATE glm::glm Threads::Threads)
 	target_compile_features(gargantuan_renderer_execution_experiment PRIVATE cxx_std_23)
@@ -1600,6 +1601,10 @@ if(BUILD_TESTING)
 	target_link_libraries(gargantuan_fluid_forces_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_fluid_forces COMMAND gargantuan_fluid_forces_tests)
 	set_tests_properties(gargantuan_fluid_forces PROPERTIES LABELS "physics;fluid;runtime;headless" TIMEOUT 120)
+	add_executable(gargantuan_water_surface_tests "tests/WaterSurfaceTests.cpp")
+	target_link_libraries(gargantuan_water_surface_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_water_surface COMMAND gargantuan_water_surface_tests)
+	set_tests_properties(gargantuan_water_surface PROPERTIES LABELS "physics;fluid;runtime;renderer;headless" TIMEOUT 120)
 	add_executable(gargantuan_physics_quality_tests "tests/PhysicsQualityTests.cpp")
 	target_link_libraries(gargantuan_physics_quality_tests PRIVATE gargantuan_core)
 	add_test(NAME gargantuan_physics_quality COMMAND gargantuan_physics_quality_tests)
@@ -2327,6 +2332,13 @@ if(BUILD_TESTING)
 		add_dependencies(gargantuan_surface_variation_gpu_tests gargantuan_shaders)
 		add_test(NAME gargantuan_surface_variation_gpu COMMAND gargantuan_surface_variation_gpu_tests)
 		set_tests_properties(gargantuan_surface_variation_gpu PROPERTIES LABELS "renderer;materials;gpu" TIMEOUT 120)
+		add_executable(gargantuan_water_surface_gpu_tests "tests/WaterSurfaceGpuTests.cpp")
+		target_link_libraries(gargantuan_water_surface_gpu_tests PRIVATE gargantuan_core)
+		target_compile_definitions(gargantuan_water_surface_gpu_tests PRIVATE
+			GARGANTUAN_WATER_EXAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/assets/examples/water-harbor.luau")
+		add_dependencies(gargantuan_water_surface_gpu_tests gargantuan_shaders)
+		add_test(NAME gargantuan_water_surface_gpu COMMAND gargantuan_water_surface_gpu_tests)
+		set_tests_properties(gargantuan_water_surface_gpu PROPERTIES LABELS "renderer;fluid;gpu" TIMEOUT 120)
 		add_executable(gargantuan_renderer_alpha_coverage_cache_gpu_tests
 			"tests/RendererAlphaCoverageCacheGpuTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
 		target_link_libraries(gargantuan_renderer_alpha_coverage_cache_gpu_tests PRIVATE gargantuan_core)
@@ -2501,6 +2513,7 @@ if(BUILD_TESTING)
 			gargantuan_attributes_tags_profile
 			gargantuan_physics_backend_tests
 			gargantuan_fluid_forces_tests
+			gargantuan_water_surface_tests
 			gargantuan_physics_quality_tests
 			gargantuan_mechanical_vehicle_tests
 			gargantuan_mechanical_replication_tests
@@ -2657,6 +2670,7 @@ if(BUILD_TESTING)
 				gargantuan_renderer_prepared_texture_gputests
 				gargantuan_renderer_alpha_coverage_cache_gpu_tests
 				gargantuan_surface_variation_gpu_tests
+				gargantuan_water_surface_gpu_tests
 				gargantuan_renderer_benchmark
 				gargantuan_renderer_foundation2_benchmark
 				gargantuan_runtime_foundation6_benchmark

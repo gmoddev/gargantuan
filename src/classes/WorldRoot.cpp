@@ -10,6 +10,7 @@
 #include "gargantuan/classes/Attachment.hpp"
 #include "gargantuan/classes/LocalLight.hpp"
 #include "gargantuan/classes/ReflectionProbe.hpp"
+#include "gargantuan/classes/WaterBody.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/classes/Script.hpp"
@@ -32,6 +33,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <exception>
@@ -1173,6 +1175,7 @@ namespace gargantuan {
 		if (ShuttingDownPhysics) return;
 		ShuttingDownPhysics = true;
 		FluidProvider.reset();
+		WaterBodies.clear();
 		LastFluidProfile = {};
 		while (BlockGridState && !BlockGridState->Members.empty())
 			RemoveBlockGrid(BlockGridState->Members.begin()->second.Grid);
@@ -1296,6 +1299,8 @@ namespace gargantuan {
 	}
 
 	WorldRoot::WorldRoot() : Physics(PhysicsWorldConfig{.Gravity = {0.0f, -Gravity, 0.0f}}) {
+		static std::atomic<std::uint64_t> NextWaterEpoch{1};
+		WaterEpoch = NextWaterEpoch.fetch_add(1, std::memory_order_relaxed);
 		GravityConnection = GetPropertyChangedSignal("Gravity")->Connect([this](std::monostate) {
 			if (!ShuttingDownPhysics) GravityDirty = true;
 		});
@@ -1340,6 +1345,8 @@ namespace gargantuan {
 			LocalLights.insert_or_assign(Light->GetObjectId(), Light);
 		} else if (auto Probe = std::dynamic_pointer_cast<ReflectionProbe>(Instance)) {
 			ReflectionProbes.insert_or_assign(Probe->GetObjectId(), Probe);
+		} else if (auto Water = std::dynamic_pointer_cast<WaterBody>(Instance)) {
+			if (WaterBodies.try_emplace(Water->GetObjectId(), WaterMember{Water, NextWaterId}).second) ++NextWaterId;
 		}
 	}
 
@@ -1359,6 +1366,8 @@ namespace gargantuan {
 			LocalLights.erase(Light->GetObjectId());
 		else if (auto Probe = std::dynamic_pointer_cast<ReflectionProbe>(Instance))
 			ReflectionProbes.erase(Probe->GetObjectId());
+		else if (auto Water = std::dynamic_pointer_cast<WaterBody>(Instance))
+			WaterBodies.erase(Water->GetObjectId());
 	}
 
 	WorldRoot::~WorldRoot() {
@@ -2033,6 +2042,7 @@ namespace gargantuan {
 				[&] { return Physics.Step({.DeltaTime = STEP_INTERVAL, .SubStepCount = GetRigidSubsteps()}); });
 			StepAccumulator -= STEP_INTERVAL;
 			FluidSimulationTime += STEP_INTERVAL;
+			++FluidStep;
 			++Steps;
 			if (Steps == MAX_STEPS_PER_FRAME) StepAccumulator = 0.0f;
 			ReadbackDynamicBodies();

@@ -75,6 +75,7 @@ namespace gargantuan {
 		SDLMaterialSamplers *MaterialSamplers = nullptr;
 		const SDLViewportRenderer *Viewports = nullptr;
 		SDLImageBasedLightingBindings EnvironmentLighting;
+		SDL_GPUTextureSamplerBinding AtmosphereLookup{};
 		SDLReflectionProbeBindings ReflectionProbes;
 		SDLRendererMetrics *Metrics = nullptr;
 		SDL_GPUCommandBuffer *Commands = nullptr;

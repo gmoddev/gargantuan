@@ -8,7 +8,11 @@ return c({
 
 	properties = {
 		BuoyancyEnabled = {
-			description = "Opts this body into native eight-cell box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.",
+			description = "Opts this body into native eight-sample box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.",
+			type = t.Bool, unmodified = "false", serializable = true, replicated = true, category = "Fluid",
+		},
+		UseBuoyancyColumns = {
+			description = "For buoyant boxes with local Y up, sample eight hull stations and integrate submerged columns. Defaults to the original eight volume cells.",
 			type = t.Bool, unmodified = "false", serializable = true, replicated = true, category = "Fluid",
 		},
 		FluidDrag = {

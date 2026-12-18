@@ -182,6 +182,7 @@ namespace gargantuan {
 			const auto &Camera = Frame.Camera;
 			return Frame.ViewportWidth != 0 && Frame.ViewportHeight != 0 && std::isfinite(Frame.DpiScale) &&
 				Frame.DpiScale > 0.0f && IsValid(Frame.Environment) &&
+				(!Frame.Water || water::ValidForRendering(*Frame.Water)) &&
 				IsFinite(Camera.Position) && IsFinite(Camera.RightDirection) && IsFinite(Camera.UpDirection) &&
 				IsFinite(Camera.LookDirection) && std::isfinite(Camera.VerticalFieldOfView) &&
 				Camera.VerticalFieldOfView > 0.0f && Camera.VerticalFieldOfView < 180.0f &&
@@ -1093,6 +1094,8 @@ namespace gargantuan {
 	RenderProjectionChanges RenderProjection::Apply(const RenderSnapshot &Snapshot) {
 		if (Snapshot.Id == InvalidRenderSnapshotId)
 			throw std::invalid_argument("Render projection requires a valid RenderSnapshot identity");
+		if (Snapshot.Water && !water::ValidForRendering(*Snapshot.Water))
+			throw std::invalid_argument("[Render:Water] Invalid snapshot water field");
 
 		std::unordered_set<ObjectId> Seen;
 		Seen.reserve(Snapshot.Items.size());
@@ -1140,6 +1143,7 @@ namespace gargantuan {
 		Frame.ViewportHeight = Snapshot.ViewportHeight;
 		Frame.Camera = Snapshot.Camera;
 		Frame.Environment = Snapshot.Environment;
+		Frame.Water = Snapshot.Water;
 		Frame.BoundedVisualPreparation = Snapshot.BoundedVisualPreparation;
 		// Legacy snapshots carry no requested/chosen Terrain intent contract.
 		Frame.TerrainPublicationAvailable=false;Frame.TerrainPublicationComplete=false;
@@ -1473,6 +1477,7 @@ namespace gargantuan {
 		Snapshot->ViewportHeight = Frame.ViewportHeight;
 		Snapshot->Camera = Frame.Camera;
 		Snapshot->Environment = Frame.Environment;
+		Snapshot->Water = Frame.Water;
 		Snapshot->BoundedVisualPreparation = Frame.BoundedVisualPreparation;
 		std::vector<const RenderProjectedObject *> Ordered;
 		Ordered.reserve(Entries.size());

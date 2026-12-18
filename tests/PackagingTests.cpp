@@ -53,6 +53,7 @@ namespace {
 		"surface-terrain-blend-portable.frag.spv", "surface-terrain-blend.frag.spv",
 		"terrain-blend-portable.frag.spv", "terrain-blend.frag.spv",
 		"temporal-resolve.frag.spv",
+		"water.frag.spv", "water.vert.spv",
 	};
 
 	void TestCompatibilityContractMaterialization() {
@@ -1516,7 +1517,8 @@ int main(int Count, char **Arguments) {
 		std::filesystem::remove(MissingContent / "shaders/gui.vert.spv");
 		ExpectInvalid(MissingContent, "missing required package content was accepted");
 		std::filesystem::copy_file(ReleaseA / "shaders/gui.vert.spv", MissingContent / "shaders/gui.vert.spv");
-		for (const auto Shader : {"scene-resolve-base.frag.spv", "post-process.frag.spv", "temporal-resolve.frag.spv"}) {
+		for (const auto Shader : {"scene-resolve-base.frag.spv", "post-process.frag.spv", "temporal-resolve.frag.spv",
+				"water.frag.spv", "water.vert.spv"}) {
 			auto Unlisted = PublishedManifest;
 			auto &Content = Unlisted["Content"];
 			const auto Entry = std::ranges::find_if(Content, [&](const Json &Record) {

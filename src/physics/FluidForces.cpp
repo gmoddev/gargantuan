@@ -24,6 +24,21 @@ namespace gargantuan {
 		PhysicsOperationResult Invalid(const char *Message) {
 			return {PhysicsOperationStatus::InvalidDescription, Message};
 		}
+
+		// Midpoints along the longer side avoid clustering samples at the
+		// ends. Adjust the weights to integrate x² and use two Gauss points
+		// across the beam. Both axes integrate cubics exactly on a flat box.
+		static_assert(FluidSamplesPerBox == 8);
+		glm::vec3 ColumnStation(glm::vec3 Size, std::size_t Index) {
+			const float Length = (static_cast<float>(Index % 4) - 1.5f) * 0.25f;
+			constexpr float Offset = 0.28867513459481287f; // 1 / (2 sqrt(3))
+			const float Beam = Index < 4 ? -Offset : Offset;
+			return Size.x >= Size.z ? glm::vec3(Length, 0, Beam) : glm::vec3(Beam, 0, Length);
+		}
+
+		double ColumnWeight(std::size_t Index) {
+			return Index % 4 == 0 || Index % 4 == 3 ? 13.0 / 96.0 : 11.0 / 96.0;
+		}
 	}
 
 	PhysicsOperationResult FlatFluidProvider::SampleBatch(
@@ -60,8 +75,9 @@ namespace gargantuan {
 		if (!ValidBox(Box)) return Invalid("Invalid buoyancy box motion");
 		std::array<glm::vec3, FluidSamplesPerBox> Candidate;
 		for (std::size_t Index = 0; Index < Candidate.size(); ++Index) {
-			const glm::vec3 Local{(Index & 1) ? 0.25f : -0.25f, (Index & 2) ? 0.25f : -0.25f,
-				(Index & 4) ? 0.25f : -0.25f};
+			const auto Local = Box.UseBuoyancyColumns ? ColumnStation(Box.Size, Index) :
+				glm::vec3((Index & 1) ? 0.25f : -0.25f, (Index & 2) ? 0.25f : -0.25f,
+					(Index & 4) ? 0.25f : -0.25f);
 			Candidate[Index] = Box.Transform.Position + Box.Transform.Rotation * (Box.Size * Local);
 			if (!ValidVector(Candidate[Index])) return Invalid("Buoyancy sample is outside the supported coordinate bound");
 		}
@@ -91,17 +107,40 @@ namespace gargantuan {
 				Sample.SimulationTime != SimulationTime) return Invalid("Malformed or stale fluid sample");
 			const auto &N = Sample.SurfaceNormal;
 			const auto &R = Box.Transform.Rotation;
-			const float HalfDepth = 0.25f * (std::abs(glm::dot(N, R[0])) * Box.Size.x +
-				std::abs(glm::dot(N, R[1])) * Box.Size.y + std::abs(glm::dot(N, R[2])) * Box.Size.z);
 			const float SignedDepth = (Sample.SurfaceHeight - Positions[Index].y) * N.y;
-			const double Fraction = std::clamp(0.5 + static_cast<double>(SignedDepth) / (2.0 * HalfDepth), 0.0, 1.0);
-			const double DisplacedMass = Sample.Density * CellVolume * Fraction;
-			const auto Arm = Positions[Index] - Box.CenterOfMass;
+			auto Arm = Positions[Index] - Box.CenterOfMass;
+			double Fraction;
+			double Volume = CellVolume;
+			float WetLength = 0;
+			if (Box.UseBuoyancyColumns) {
+				// Clip the local-Y segment against this station's tangent
+				// plane. With a vertical side and flat water this also moves
+				// the roll lever to the actual submerged centroid.
+				const float Projection = glm::dot(N, R[1]);
+				const double Extent = std::abs(static_cast<double>(Projection)) * Box.Size.y;
+				Fraction = Extent > 0 ? std::clamp(0.5 + SignedDepth / Extent, 0.0, 1.0) :
+					(SignedDepth > 0 ? 1.0 : SignedDepth < 0 ? 0.0 : 0.5);
+				WetLength = static_cast<float>(Box.Size.y * Fraction);
+				if (Projection != 0)
+					Arm -= R[1] * std::copysign(0.5f * (Box.Size.y - WetLength), Projection);
+				Volume *= FluidSamplesPerBox * ColumnWeight(Index);
+			} else {
+				const float HalfDepth = 0.25f * (std::abs(glm::dot(N, R[0])) * Box.Size.x +
+					std::abs(glm::dot(N, R[1])) * Box.Size.y + std::abs(glm::dot(N, R[2])) * Box.Size.z);
+				Fraction = std::clamp(0.5 + static_cast<double>(SignedDepth) / (2.0 * HalfDepth), 0.0, 1.0);
+			}
+			const double DisplacedMass = Sample.Density * Volume * Fraction;
 			const auto RelativeVelocity = Box.LinearVelocity + glm::cross(Box.AngularVelocity, Arm) - Sample.Velocity;
 			const auto Force = static_cast<float>(DisplacedMass) * (-Gravity - Box.Drag * RelativeVelocity);
 			Candidate.Force += Force;
 			Candidate.Torque += glm::cross(Arm, Force);
-			Candidate.SubmergedVolume += static_cast<float>(CellVolume * Fraction);
+			if (Box.UseBuoyancyColumns && WetLength > 0 && Box.Drag > 0) {
+				// Integrate angular drag about the column centroid. A segment
+				// has mean squared distance WetLength²/12 along its axis.
+				const auto Spin = Box.AngularVelocity - R[1] * glm::dot(Box.AngularVelocity, R[1]);
+				Candidate.Torque -= Spin * static_cast<float>(DisplacedMass * Box.Drag * WetLength * WetLength / 12.0);
+			}
+			Candidate.SubmergedVolume += static_cast<float>(Volume * Fraction);
 		}
 		if (!ValidVector(Candidate.Force) || !ValidVector(Candidate.Torque) ||
 			!std::isfinite(Candidate.SubmergedVolume)) return Invalid("Fluid force exceeds rigid control bounds");

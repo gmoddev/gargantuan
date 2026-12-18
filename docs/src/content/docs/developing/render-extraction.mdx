@@ -20,6 +20,12 @@ The governing dependency rule is:
 > Renderer/pass code consumes immutable extracted state and does not traverse
 > the DataModel.
 
+The publisher samples [resident water](../../../../../devdocs/CurrentArchitecture/WaterSurface.md)
+on each full and incremental frame at the completed simulation boundary.
+Movement of a wave requires no dirty Part. The SDL pass receives the copied
+phase, bounded grid and appearance. Shading ripples never change the height
+available to Luau or native buoyancy.
+
 Foundation 10 extends the existing view and resolve owners with bounded
 submitted-frame history and opt-in native TAA. Publication/camera, submitted
 render, readback and presented-frame identities remain distinct. See

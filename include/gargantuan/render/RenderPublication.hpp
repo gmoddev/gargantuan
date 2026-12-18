@@ -9,6 +9,7 @@
 #include "gargantuan/render/RenderSnapshot.hpp"
 #include "gargantuan/render/RenderPreparedTexture.hpp"
 #include "gargantuan/runtime/TerrainMaterialField.hpp"
+#include "gargantuan/water/Surface.hpp"
 
 #include <algorithm>
 #include <array>
@@ -41,6 +42,8 @@ namespace gargantuan {
 		std::uint64_t TerrainRequestedDraws = 0, TerrainChosenDraws = 0;
 		// Independent native experimental mesh policy; no Terrain demand authority.
 		bool MeshLodEnabled = false;
+		// Published at the same completed simulation boundary as world transforms.
+		std::shared_ptr<const water::Frame> Water;
 	};
 
 	enum class RenderUpdateDomain : std::uint32_t {

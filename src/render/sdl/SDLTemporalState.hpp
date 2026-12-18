@@ -140,6 +140,20 @@ class SDLTemporalState final {
         for (const auto &[Object, Draw] : Projection.GetObjects()) { (void)Object; Add(Draw, 0); }
         for (const auto &Draw : Projection.GetTerrainDraws()) Add(Draw, 1);
         for (const auto &Draw : Projection.GetBlockGridDraws()) Add(Draw, 2);
+        // Screen history has no per-water motion vectors. Invalidate both old
+        // and current footprints through the existing transparent draw path.
+        if (const auto &Water = Projection.GetFrame().Water) {
+            for (std::size_t I = 0; I < Water->Count; ++I) {
+                if (Current.size() == MaximumRecords) { Overflow = true; break; }
+                const auto &Body = Water->Bodies[I];
+                Record Value;
+                Value.Key.Namespace = 4;
+                Value.Key.LogicalInstance = Body.Id;
+                Value.Bounds = {Body.Center - Body.Extent(), Body.Center + Body.Extent()};
+                Value.AlwaysReject = true;
+                Current.push_back(std::move(Value));
+            }
+        }
         std::ranges::sort(Current, {}, &Record::Key);
         Prepared = !Overflow;
         HistoryValid = Prepared && HaveHistory && Width == SubmittedWidth && Height == SubmittedHeight &&

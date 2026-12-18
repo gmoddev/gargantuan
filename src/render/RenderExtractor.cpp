@@ -12,6 +12,7 @@
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/environment/EnvironmentSemantics.hpp"
 #include "render/RenderEnvironmentEffects.hpp"
+#include "render/RenderWater.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/services/Lighting.hpp"
 
@@ -188,6 +189,7 @@ namespace gargantuan {
 		candidate->ViewportHeight = viewportHeight;
 		candidate->Camera = BuildCameraSnapshot(cameraInput, viewportWidth, viewportHeight);
 		candidate->Environment = BuildBasicEnvironment(world);
+		candidate->Water = ExtractWater(world, candidate->Diagnostics);
 		candidate->Items.reserve(world.Parts.size());
 
 		for (const auto &basePart : world.Parts) {

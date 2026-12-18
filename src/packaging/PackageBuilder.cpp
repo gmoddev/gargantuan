@@ -114,6 +114,7 @@ namespace gargantuan {
 			"shaders/surface-terrain-blend-portable.frag.spv", "shaders/surface-terrain-blend.frag.spv",
 			"shaders/terrain-blend-portable.frag.spv", "shaders/terrain-blend.frag.spv",
 			"shaders/temporal-resolve.frag.spv",
+			"shaders/water.frag.spv", "shaders/water.vert.spv",
 		};
 		static_assert(RequiredRendererShaders.size() <= MaximumRequiredShaders);
 

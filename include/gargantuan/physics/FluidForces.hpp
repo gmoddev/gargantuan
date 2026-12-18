@@ -56,6 +56,7 @@ namespace gargantuan {
 		glm::vec3 LinearVelocity{0.0f};
 		glm::vec3 AngularVelocity{0.0f};
 		float Drag = 1.0f;
+		bool UseBuoyancyColumns = false;
 	};
 
 	struct FluidBoxForces {
@@ -66,8 +67,9 @@ namespace gargantuan {
 
 	[[nodiscard]] PhysicsOperationResult BuildFluidBoxSamples(
 		const FluidBoxMotion &Box, std::span<glm::vec3, FluidSamplesPerBox> Positions);
-	// Eight equal-volume cells approximate partial submersion. Displaced volume is exact
-	// for an axis-aligned box in flat fluid; force distribution and other cases are approximate.
+	// The default samples eight equal-volume cells. The optional hull rule samples
+	// eight area-weighted local-Y columns, integrating depth and first moments.
+	// Both approximate a curved surface and partial coverage at the shore.
 	// Invalid input leaves Output untouched. Force and torque each use the existing
 	// rigid-control magnitude ceiling (1e6), with explicit failure rather than clamping.
 	[[nodiscard]] PhysicsOperationResult ComputeFluidBoxForces(

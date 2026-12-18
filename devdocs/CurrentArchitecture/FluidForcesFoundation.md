@@ -1,11 +1,12 @@
 ---
 status: current
 owner: physics
-last_verified: 2026-12-02
+last_verified: 2026-12-17
 related_code:
   - include/gargantuan/physics/FluidForces.hpp
   - src/physics/FluidForces.cpp
   - src/classes/WorldRootFluid.cpp
+  - src/physics/WaterFluidProvider.cpp
   - tests/FluidForcesTests.cpp
 related_adrs: []
 ---
@@ -27,8 +28,9 @@ WorldRoot exposes serializable/replicated `FluidEnabled` (default false),
 default box in density-1 fluid rests at approximately 70 percent displacement
 when GravityScale is 1. These are engine units, not an implicit SI conversion.
 
-BasePart exposes serializable/replicated `BuoyancyEnabled` (default false) and
-`FluidDrag` (default 1, finite [0,100]). They travel through the ordinary class
+BasePart exposes serializable/replicated `BuoyancyEnabled` and
+`UseBuoyancyColumns` (both default false) and `FluidDrag` (default 1, finite
+[0,100]). They travel through the ordinary class
 schema, reflection, validation, authoritative mutation, project persistence and
 configuration replication paths. Generic Studio property authoring can discover
 them without dedicated water tooling. No client graphics preference selects
@@ -50,7 +52,7 @@ forces just as they suppress queued direct body controls.
 The counters describe the most recent fixed-step fluid stage, not per-render
 frame history. Disabled fluid work clears these counters at the next step.
 
-## Provider contract and future water handoff
+## Provider contract and water surfaces
 
 `IFluidProvider::SampleBatch` accepts copied positions and one simulation time
 and fills an equally sized caller-owned span of `FluidSample` values. A sample
@@ -63,15 +65,16 @@ greater than 0.0001. This surface-height contract represents a single-valued
 surface, not caves, overhangs or a volumetric CFD field.
 
 The native `FlatFluidProvider` has immutable density, height, velocity and finite
-inclusive X/Z bounds. The authored provider covers [-100000,100000] on X and Z
-and extends downward. A future native wave/river provider can supply different
-samples through the same contract without exposing renderer geometry. The query
-clock is world-local completed fixed simulation time starting at zero. The same
-clock advances while fluid response is disabled, so enabling fluid does not
-restart a future provider's phase.
+inclusive X/Z bounds. `WaterFluidProvider` evaluates the copied
+[world water field](WaterSurface.md) at the start of each rigid step. With
+response enabled and no explicit members, the legacy flat field covers
+[-100000,100000] on X and Z and extends downward. Explicit members replace
+that fallback, including when all are disabled. The world-local clock starts
+at zero and advances on each completed fixed step even with response disabled.
+Fresh script queries and render publications share that completed boundary.
 
 Trusted native code can install one shared immutable provider with
-`WorldRoot::SetFluidProvider`; nullptr restores authored flat samples. Installation
+`WorldRoot::SetFluidProvider`. Passing nullptr restores authored selection. Installation
 requires Main mutation capability, a live world, and a non-stepping safe point.
 The world owns the provider's shared lifetime; no request, worker or callback
 queue exists. The provider is runtime host state, not serialized pointer data or
@@ -93,7 +96,7 @@ that over-cap bodies are supported. Native creators should stay within the
 response computation have the explicit cap. Temporary arrays use bounded stack
 storage, not retained per-body histories.
 
-Each box is divided into eight equal-volume local cells. Cell centers are
+By default each box is divided into eight equal-volume local cells. Cell centers are
 transformed to world space. A cell's projected half-depth along the sampled
 surface normal bounds a linear submerged fraction, clamped to [0,1]. This gives
 exact displaced volume for an axis-aligned box in flat fluid and approximate
@@ -103,12 +106,56 @@ exactly clip arbitrary submerged polyhedra. Buoyancy is
 independently of the body's custom GravityScale. Point velocity includes angular
 velocity about the backend's actual center of mass. Resistance is
 `-FluidDrag * displacedFluidMass * (pointVelocity - fluidVelocity)`.
-Forces sum at the center of mass; their moments sum into torque. Distributed drag
+Forces sum at the center of mass and their moments sum into torque. Distributed drag
 therefore resists translation and rotation without a separate angular drag knob.
+
+### Eight hull stations
+
+With `UseBuoyancyColumns`, the same provider batch and budgets cover eight
+columns along local Y. The longer local X/Z extent (X on ties) gets four
+stations. The shorter gets two. Supply this setting on a buoyant box whose
+local Y is the hull height. It has no effect on eligibility, authority, density,
+gravity, provider selection or input failure. The long-axis fractions are
+−3/8, −1/8, 1/8, 3/8 from the center. Weights 13/48, 11/48, 11/48, 13/48
+are the symmetric weights for those midpoints satisfying both unit total
+and a second moment of 1/12. Transverse offsets are ±1/(2√3), each weighted
+1/2. Multiply the two weights. This integrates constant, linear, quadratic
+and cubic terms along each axis. The eight sample centers have local Y = 0.
+
+At station P with upward fluid normal N and unit local-Y axis A in world
+coordinates, the tangent plane gives
+
+```text
+q = dot(N, A)
+s = (height − P.y) N.y
+fraction = clamp(0.5 + s / (abs(q) H), 0, 1)
+length = H × fraction
+centroid = P − A × sign(q) (H − length) / 2
+```
+
+When q is zero use full, dry or half coverage according to the sign of s.
+A coplanar column uses its midpoint. Multiply total volume by the station
+weight and fraction. Lift and linear resistance act at the wet centroid.
+The sample's fluid velocity and density are constant over that segment.
+For wet mass m, angular velocity ω and drag rate d the additional moment
+about the centroid is `−d m length² (ω − A dot(ω,A)) / 12`. It accounts
+for the variation of rigid point velocity along the immersed segment.
+
+In flat water cutting both vertical sides without crossing deck or keel,
+the depth is affine in the two station coordinates. First moments are then
+at most quadratic. The rule reproduces the continuous prism's displacement
+and righting moment to floating-point precision under those conditions.
+Breaking that assumption, clipping the footprint at a shore, aligning
+the columns with a wave tangent, short wavelengths, large rotations and
+changing velocity with depth can all introduce substantial error. A column
+uses the station's horizontal coverage even if its end crosses a boundary.
+See the [measured waterplane cases](../Validation/WaterSurface20261217.md).
+
+### Operating limits
 
 The response follows existing 60 Hz/four-substep simulation. Drag is an explicit
 force law; very high drag, unusual mass ratios, severe impact, fast changes to
-surface height or coarse eight-cell displacement can oscillate or require a
+surface height or coarse spatial quadrature can oscillate or require a
 smaller authored drag. The tested equilibrium fixture uses a 2-unit box,
 density ratio 0.7, gravity 10 and drag 3. This fixture does not qualify arbitrary
 boats, large waves or engineering-grade hydrodynamics. There is no added

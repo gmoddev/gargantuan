@@ -115,6 +115,30 @@ void LocalControls() {
     State.Begin(Projection,128,128);State.Commit();State.Begin(Projection,128,128);
     Require(State.HistoryValid && Rejected(State,Pixel(Full.Frame.Camera.ViewProjectionMatrix,{-2,0,0})) && State.GetRejectedTileCount()<64,"transparent layer reused opaque motion or reset all");
 }
+void WaterControls() {
+    RenderProjection Projection;
+    SDLTemporalState Temporal;
+    auto Packet = Publication(1);
+    water::Description Body{.Id = 1, .Center = {-2, 0, 0}, .Size = {1, 1}};
+    Body.Waves[0] = {0.2f, 12, 0, 0};
+    Packet.Frame.Water = std::make_shared<water::Frame>(water::Prepare(std::array{Body}, 10, 0, 0, 1));
+    (void)Projection.Apply(Packet);
+    Temporal.Begin(Projection, 128, 128);
+    Temporal.Commit();
+    const auto Covered = Pixel(Packet.Frame.Camera.ViewProjectionMatrix, {-2, 0, 0});
+    const auto Outside = Pixel(Packet.Frame.Camera.ViewProjectionMatrix, {2, 0, 0});
+    for (unsigned FrameId : {2u, 3u, 4u}) {
+        Packet = Publication(FrameId);
+        if (FrameId == 2)
+            Packet.Frame.Water = std::make_shared<water::Frame>(water::Prepare(std::array{Body}, 10, 1, 60, 1));
+        (void)Projection.Apply(Packet);
+        Temporal.Begin(Projection, 128, 128);
+        Require(Temporal.HistoryValid && !Rejected(Temporal, Outside) && Rejected(Temporal, Covered) == (FrameId != 4),
+            "moving and removed water reject only affected temporal footprints");
+        Temporal.Commit();
+    }
+}
+
 void ResourceControls() {
     RenderProjection Projection;auto Full=Publication(1);auto Left=Object(1,-2);auto Right=Object(2,2);
     const RenderTextureIdentity Texture{10,1};Left.Material.BaseColorTexture=Texture;
@@ -136,7 +160,7 @@ void ResourceControls() {
 }
 }
 int main() {
-    try { FrameControls();LocalControls();ResourceControls();
+    try { FrameControls();LocalControls();ResourceControls();WaterControls();
         std::cout<<"[Render:Temporal] jitter/submission/abort/view/resize/cut/local-motion/texture/Terrain controls passed\n";
         return 0;
     } catch(const std::exception &Error) { std::cerr<<"[Render:Temporal] "<<Error.what()<<'\n';return 1; }

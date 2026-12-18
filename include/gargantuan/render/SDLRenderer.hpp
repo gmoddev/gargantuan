@@ -191,6 +191,7 @@ namespace gargantuan {
 		std::uint64_t AtmosphereFailures = 0;
 		std::uint64_t OcclusionDepthDraws = 0;
 		std::uint64_t TransparentQueueObjects = 0;
+		std::uint64_t WaterDraws = 0, WaterTriangles = 0, WaterVertices = 0;
 		std::uint64_t OcclusionPasses = 0;
 		std::uint64_t OcclusionTargetBytes = 0;
 		std::uint64_t OcclusionTargetAllocations = 0;

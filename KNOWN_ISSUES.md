@@ -1000,8 +1000,13 @@ rigid cloth targets, area-based wind and Box buoyancy. Dedicated ropes,
 self-collision, tearing, two-way soft/rigid feedback, arbitrary-shape displaced
 volume, fluid sleep optimization, dedicated Studio force/limit visualization and
 real networked vehicle driving remain outside the implemented/qualified scope.
-The eight-cell fluid path admits 128 boxes/1,024 samples per step; rotated and
-shoreline displacement remain approximate. The existing SDL Cylinder render
+The fluid path admits 128 boxes and 1,024 samples per step. A level box uses
+four distinct X/Z stations by default. `UseBuoyancyColumns` gives a hull
+eight stations and integrates submerged depth and moments. Short waves,
+clipping and partial coverage at a shore remain approximate even with exact
+point heights. [Water V1](devdocs/CurrentArchitecture/WaterSurface.md) uses bounded
+rectangles without terrain occupancy, synchronized network phase or a
+qualified large-ship displacement model. The existing SDL Cylinder render
 provider still selects Block geometry despite corrected native cylinder collision.
 Simulated structural/pose transport does not establish physical GNS, prediction,
 internet latency or cross-platform vehicle behavior. See

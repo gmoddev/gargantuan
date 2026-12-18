@@ -224,6 +224,8 @@ foreach(GARGANTUAN_SHADER
 	terrain-blend-portable.frag.spv
 	terrain-blend.frag.spv
 	temporal-resolve.frag.spv
+	water.frag.spv
+	water.vert.spv
 )
 	GargantuanStageRuntimeFile(
 		"${GARGANTUAN_BINARY_DIR}/shaders/${GARGANTUAN_SHADER}"
