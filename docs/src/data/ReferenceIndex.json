@@ -326,6 +326,10 @@
       "Kind": "Class"
     },
     {
+      "Name": "WaterBody",
+      "Kind": "Class"
+    },
+    {
       "Name": "WeldConstraint",
       "Kind": "Class"
     },

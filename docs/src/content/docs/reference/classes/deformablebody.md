@@ -85,6 +85,8 @@ Optional serializable material definition; defaults are used when absent.
 
 ```json
 {
+  "OverrideRead": "GetMaterial",
+  "OverrideWrite": "SetMaterial",
   "Type": "t.Optional(t.Instance(\"SoftBodyMaterial\"))",
   "Unmodified": "std::nullopt",
   "Serializable": true,

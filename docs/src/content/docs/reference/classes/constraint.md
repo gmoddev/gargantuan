@@ -35,6 +35,8 @@ First attachment of this constraint.
 
 ```json
 {
+  "OverrideRead": "GetAttachment0",
+  "OverrideWrite": "SetAttachment0",
   "Type": "t.Optional(t.Instance(\"Attachment\"))",
   "Unmodified": "std::nullopt",
   "Serializable": true,
@@ -50,6 +52,8 @@ Second attachment of this constraint.
 
 ```json
 {
+  "OverrideRead": "GetAttachment1",
+  "OverrideWrite": "SetAttachment1",
   "Type": "t.Optional(t.Instance(\"Attachment\"))",
   "Unmodified": "std::nullopt",
   "Serializable": true,

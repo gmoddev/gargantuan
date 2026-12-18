@@ -50,7 +50,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### BasePart.BuoyancyEnabled
 
-Opts this body into native eight-cell box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.
+Opts this body into native eight-sample box buoyancy when its world enables fluid forces. Non-box shapes are reported unsupported.
 
 ```json
 {
@@ -404,6 +404,22 @@ The visual transparency of this instance
   "Replicated": true,
   "Category": "Appearance",
   "Range": "{ minimum = 0, maximum = 1 }"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BasePart.UseBuoyancyColumns
+
+For buoyant boxes with local Y up, sample eight hull stations and integrate submerged columns. Defaults to the original eight volume cells.
+
+```json
+{
+  "Type": "t.Bool",
+  "Unmodified": "false",
+  "Serializable": true,
+  "Replicated": true,
+  "Category": "Fluid"
 }
 ```
 

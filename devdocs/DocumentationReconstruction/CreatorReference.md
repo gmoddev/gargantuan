@@ -4,21 +4,21 @@
 {
   "SourceRevision": "WORKTREE",
   "Availability": "Development source; qualification recorded separately",
-  "Classes": 64,
+  "Classes": 65,
   "Services": 21,
-  "Properties": 317,
-  "Methods": 249,
+  "Properties": 386,
+  "Methods": 256,
   "Signals": 66,
-  "Descriptions": 632,
-  "NativeBindings": 21,
+  "Descriptions": 708,
+  "NativeBindings": 23,
   "Enums": 37,
   "EnumItems": 343,
-  "GeneratedPages": 144,
+  "GeneratedPages": 147,
   "StructuralDeclarationCoverage": "All declared members",
   "BehavioralCoverage": "Descriptions counted separately; native overloads and missing policy metadata remain backlog",
   "Examples": "See docs/examples/README.md for execution scope",
   "GlobalLibraries": 4,
-  "StandaloneExampleFiles": 13,
+  "StandaloneExampleFiles": 20,
   "ExampleTypeChecking": "Not performed against generated Engine definitions"
 }
 ```

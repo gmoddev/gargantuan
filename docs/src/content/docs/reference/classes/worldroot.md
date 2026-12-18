@@ -34,7 +34,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### WorldRoot.FluidEnabled
 
-Enables native buoyancy for opted-in dynamic box bodies in this physical world.
+Enables native buoyancy for opted-in dynamic boxes. Explicit WaterBody surfaces remain visible and queryable with buoyancy off.
 
 ```json
 {
@@ -50,7 +50,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 
 ### WorldRoot.FluidSurfaceHeight
 
-Surface Y of the authored flat fluid provider; independent of water rendering.
+Fallback flat water level when FluidEnabled is true and there are no WaterBody instances or native overrides.
 
 ```json
 {
@@ -220,7 +220,7 @@ Metadata reproduces declaration expressions. Missing defaults, validation, permi
 Returns bounded read-only native fluid work and failure counters for the last fixed step.
 
 ```text
-(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?
+(self: WorldRoot) -> { CandidateBodies: number, AppliedBodies: number, UnsupportedBodies: number, FailedBodies: number, UnavailableBodies: number, DeferredBodies: number, SampleCount: number, ProviderFailed: boolean }?
 ```
 
 ```json
@@ -295,6 +295,23 @@ Returns bounded read-only counters from the last completed deformable fixed step
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### WorldRoot.GetWaterHeight
+
+Returns the simulation waterline at world X/Z and a status. A dry or unavailable column has no height.
+
+```text
+(self: WorldRoot, Position: Vector3) -> (number?, "Ready" | "Dry" | "Unavailable")
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### WorldRoot.MoveKinematicCapsule
 
 Moves a bounded capsule through real world geometry and returns neutral collision resolution data.
@@ -338,6 +355,40 @@ Holds an observation of applied collision for this world in an authorized runnin
 ```json
 {
   "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.SampleWater
+
+Samples the current simulation surface and local fluid motion. SignedImmersion is measured from the surface. IsSubmerged also checks the bed.
+
+```text
+(self: WorldRoot, Position: Vector3) -> { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: ("Unbounded" | "Known")?, BedHeight: number?, BaseDepth: number?, ColumnDepth: number? }
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.SampleWaterBatch
+
+Samples a dense array of 1 to 128 world points in order at one simulation boundary. The result and each sample are read-only. Check each status for unavailable terrain.
+
+```text
+(self: WorldRoot, Positions: { Vector3 }) -> { Status: "Ready" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", Samples: { { Status: "Ready" | "Dry" | "Unavailable", Reason: string?, WorldEpoch: string, Step: number, WaterRevision: string, SimulationTime: number, TimeKind: "Simulation", BodyId: string?, BodyKind: string?, BodyRevision: string?, BaseHeight: number?, SurfaceHeight: number?, SurfaceNormal: Vector3?, SurfaceVerticalRate: number?, SignedImmersion: number?, IsSubmerged: boolean?, Density: number?, CurrentVelocity: Vector3?, FluidVelocity: Vector3?, BedStatus: ("Unbounded" | "Known")?, BedHeight: number?, BaseDepth: number?, ColumnDepth: number? } } }
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
 }
 ```
 

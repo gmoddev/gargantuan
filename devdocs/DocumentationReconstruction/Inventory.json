@@ -123,10 +123,10 @@
         "src/classes/TextButton.cpp",
         "src/classes/TextLabel.cpp",
         "src/editor/EditorHost.cpp",
+        "src/host/player/StandalonePlayer.cpp",
         "src/mesh_contact.c",
         "src/network/ReplicaApplier.cpp",
-        "src/network/ReplicationCoordinator.cpp",
-        "src/packaging/PackageBuilder.cpp"
+        "src/network/ReplicationCoordinator.cpp"
       ],
       "Status": "Incomplete",
       "StatusLabel": "Current but incomplete",
@@ -161,6 +161,7 @@
       },
       "RelevantSourceSubsystem": [
         "assets/github/banner.png",
+        "src/content/docs/developing/reactive-state.mdx",
         "src/content/docs/index.mdx",
         "tools/classgen"
       ],
@@ -186,6 +187,84 @@
       "Status": "Unverified",
       "StatusLabel": "Unverified",
       "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/BoatTween.txt",
+      "Purpose": "MIT License",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/Fusion.txt",
+      "Purpose": "MIT License",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/FusionProvenance.md",
+      "Purpose": "Fusion adaptation provenance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/HistoricalImports.md",
+      "Purpose": "Historical import notice supplement",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/JQueryPenner.txt",
+      "Purpose": "jQuery Easing - http://gsgd.co.uk/sandbox/jquery/easing/",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/Lute.txt",
+      "Purpose": "MIT License",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
       "ObsoleteTermMentions": []
     },
     {
@@ -240,6 +319,19 @@
         "Date": "2026-09-02T08:54:11-04:00",
         "Subject": "Integrate production Character game sessions"
       },
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "cmake/notices/Provenance.md",
+      "Purpose": "Targeted third-party licensing and provenance",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
       ],
@@ -425,7 +517,8 @@
       "RelevantSourceSubsystem": [
         "assets/Animator",
         "include/gargantuan/population/PopulationBindings.hpp",
-        "src/scripting/LibPopulation.cpp"
+        "src/scripting/LibPopulation.cpp",
+        "tools/population/AI2AWorker.py"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -477,7 +570,7 @@
       },
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "tools/population/AI2BWorker.py"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -527,7 +620,7 @@
       },
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "tools/population/AI2CWorker.py"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -580,7 +673,7 @@
       },
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "tools/population/AI2DWorker.py"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -1675,6 +1768,7 @@
         "tests/Foundation3LFinalAcceptance.md",
         "tools/classgen",
         "tools/classgen.luau",
+        "tools/distribution/test_release_compliance.py",
         "tools/docs/README.md",
         "tools/tests/DefaultOverrides"
       ],
@@ -1853,6 +1947,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/EngineIntegration2.md",
+      "Purpose": "Product qualification successor",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-08",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/EntitlementService.md",
       "Purpose": "EntitlementService",
       "LastMeaningfulUpdate": {
@@ -1966,7 +2076,7 @@
       "Path": "devdocs/CurrentArchitecture/FluidForcesFoundation.md",
       "Purpose": "Fluid force foundation",
       "LastMeaningfulUpdate": {
-        "Date": "2026-12-02",
+        "Date": "2026-12-17",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": null,
@@ -1975,7 +2085,9 @@
         "include/gargantuan/physics/FluidForces.hpp",
         "src/classes/WorldRootFluid.cpp",
         "src/physics/FluidForces.cpp",
-        "tests/FluidForcesTests.cpp"
+        "src/physics/WaterFluidProvider.cpp",
+        "tests/FluidForcesTests.cpp",
+        "tests/WaterDepthTests.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -2162,6 +2274,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/IndependentEasingProvenance.md",
+      "Purpose": "Independent derivation record",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/CurrentArchitecture/InputActions.md",
       "Purpose": "Input action foundation",
       "LastMeaningfulUpdate": {
@@ -2329,7 +2454,7 @@
     },
     {
       "Path": "devdocs/CurrentArchitecture/LuiInputIntegration.md",
-      "Purpose": "Studio-compatible Input Action composition \u2014 2026-11-03",
+      "Purpose": "Studio-compatible Input Action composition — 2026-11-03",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "a56a99cc785959383157261a166b22f22f47a7f9",
@@ -2456,7 +2581,7 @@
     },
     {
       "Path": "devdocs/CurrentArchitecture/NetworkingFoundationValidation.md",
-      "Purpose": "Networking Foundations 1\u20134 validation",
+      "Purpose": "Networking Foundations 1–4 validation",
       "LastMeaningfulUpdate": {
         "Date": "2026-08-15",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
@@ -2483,7 +2608,7 @@
     },
     {
       "Path": "devdocs/CurrentArchitecture/NetworkingFoundations1To7Validation.md",
-      "Purpose": "Networking Foundations 1\u20137 adversarial validation",
+      "Purpose": "Networking Foundations 1–7 adversarial validation",
       "LastMeaningfulUpdate": {
         "Date": "2026-08-16",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
@@ -2885,7 +3010,7 @@
     },
     {
       "Path": "devdocs/CurrentArchitecture/PlayInputInspectionValidation.md",
-      "Purpose": "Historical input-branch inspection qualification \u2014 2026-11-03",
+      "Purpose": "Historical input-branch inspection qualification — 2026-11-03",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "a56a99cc785959383157261a166b22f22f47a7f9",
@@ -3314,6 +3439,22 @@
         "src/services/RunService.cpp",
         "tests/Foundation3LFinalAcceptance.md",
         "tools/classgen.luau"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/ReactiveRuntime.md",
+      "Purpose": "Native reactive state",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "cmake/notices/FusionProvenance.md",
+        "src/reactive/Graph.cpp",
+        "src/reactive/ReactiveRuntime.cpp",
+        "src/scripting/ScriptEngine.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -4468,7 +4609,7 @@
     },
     {
       "Path": "devdocs/CurrentArchitecture/ScriptDocumentBindingQualification20261103.md",
-      "Purpose": "Durable Script binding qualification \u2014 2026-11-03",
+      "Purpose": "Durable Script binding qualification — 2026-11-03",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "a56a99cc785959383157261a166b22f22f47a7f9",
@@ -4527,7 +4668,8 @@
         "src/datatypes/Signal.cpp",
         "src/scripting/ScriptSecurity.cpp",
         "src/scripting/ThreadEngine.cpp",
-        "src/services/ProcessService.cpp"
+        "src/services/ProcessService.cpp",
+        "tests/ReactiveInstanceTests.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5023,13 +5165,15 @@
     },
     {
       "Path": "devdocs/CurrentArchitecture/TweenRuntime.md",
-      "Purpose": "Property tween runtime",
+      "Purpose": "Native property tween foundation",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "assets/services/TweenService.luau",
+        "include/gargantuan/math/Interpolation.hpp",
+        "src/classes/Script.cpp",
         "src/classes/Tween.cpp",
-        "src/scripting/ScriptEngine.cpp",
+        "src/content/docs/api/input-gui-and-media.mdx",
         "src/services/TweenService.cpp"
       ],
       "Status": "Unverified",
@@ -5096,6 +5240,37 @@
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
       "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/CurrentArchitecture/WaterSurface.md",
+      "Purpose": "Water surfaces",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-17",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/classes/WaterBody.luau",
+        "assets/classes/WorldRoot.luau",
+        "assets/examples/water-harbor.luau",
+        "assets/shaders/water-depth.glsl",
+        "assets/shaders/water.frag",
+        "assets/shaders/water.vert",
+        "include/gargantuan/water/Surface.hpp",
+        "src/classes/WorldRoot.cpp",
+        "src/classes/WorldRootFluid.cpp",
+        "src/classes/WorldRootWater.cpp",
+        "src/physics/FluidForces.cpp",
+        "src/physics/WaterFluidProvider.cpp",
+        "src/render/RenderProjection.cpp",
+        "src/render/RenderPublisher.cpp",
+        "src/render/sdl/SDLWaterSurface.cpp",
+        "src/terrain/Field.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
       "ObsoleteTermMentions": []
     },
     {
@@ -5377,7 +5552,7 @@
     },
     {
       "Path": "devdocs/FutureArchitecture/Foundation3LEgressInvestigation.md",
-      "Purpose": "Foundation 3L \u2014 bounded GNS egress investigation",
+      "Purpose": "Foundation 3L — bounded GNS egress investigation",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "db3344689a410248dc8ebcb89f6bd2889a136df8",
@@ -5405,7 +5580,7 @@
     },
     {
       "Path": "devdocs/FutureArchitecture/Foundation3LNativeEgressOwnershipDecision.md",
-      "Purpose": "Foundation 3L \u2014 execution-domain and native-egress ownership decision",
+      "Purpose": "Foundation 3L — execution-domain and native-egress ownership decision",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "db3344689a410248dc8ebcb89f6bd2889a136df8",
@@ -5437,7 +5612,7 @@
     },
     {
       "Path": "devdocs/FutureArchitecture/Foundation3LNetworkingCapacityReview.md",
-      "Purpose": "Foundation 3L \u2014 bounded networking architecture review",
+      "Purpose": "Foundation 3L — bounded networking architecture review",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "db3344689a410248dc8ebcb89f6bd2889a136df8",
@@ -5802,7 +5977,7 @@
     },
     {
       "Path": "devdocs/Research/Rendering11/README.md",
-      "Purpose": "Rendering Foundation 11 \u2014 rejected diffuse-lighting experiment",
+      "Purpose": "Rendering Foundation 11 — rejected diffuse-lighting experiment",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -5941,7 +6116,6 @@
         "src/population/GameplayZones.cpp",
         "src/population/PopulationRuntime.cpp",
         "src/scripting/LibPopulation.cpp",
-        "tests/AI1NativeReceipt.json",
         "tests/PopulationEngineTests.cpp",
         "tests/PopulationFoundationTests.cpp"
       ],
@@ -5957,6 +6131,7 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "tests/AI1NativeReceipt.json",
+        "tools/population/PackageReports.py",
         "tools/population/VerifyNative.ps1"
       ],
       "Status": "Historical",
@@ -5983,7 +6158,7 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "tests/AI1NativeReceipt.json"
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -5992,7 +6167,7 @@
     },
     {
       "Path": "devdocs/Validation/AI1RuntimeResume.md",
-      "Purpose": "AI Foundation 1 \u2014 resumed runtime qualification",
+      "Purpose": "AI Foundation 1 — resumed runtime qualification",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -6206,25 +6381,6 @@
       "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
       "ObsoleteTermMentions": [
         "InstanceClass",
-        "opengl"
-      ]
-    },
-    {
-      "Path": "devdocs/Validation/AdvancedPhysics20261202/baseline-configure.txt",
-      "Purpose": "-- The CXX compiler identification is MSVC 19.44.35228.0",
-      "LastMeaningfulUpdate": null,
-      "LastPathCommit": null,
-      "RelevantSourceSubsystem": [
-        "cmake/Findwebp.cmake",
-        "cmake/WebPCodec.cmake",
-        "tools/glslc.exe"
-      ],
-      "Status": "Historical",
-      "StatusLabel": "Historical evidence requiring preservation",
-      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
-      "ObsoleteTermMentions": [
-        "OPENGL",
-        "OpenGL",
         "opengl"
       ]
     },
@@ -7050,19 +7206,6 @@
     {
       "Path": "devdocs/Validation/AdvancedPhysics20261202/final-performance/perf-3-candidate-soft-mixed.txt",
       "Purpose": "{\"Type\":\"SoftBodyPhysicsFoundationBenchmark\",\"Cpu\":\"AMD Ryzen 9 5900X 12-Core Processor\",\"Build\":\"Release\",\"SimulationThreading\":\"BoundedIndependentBodyJobs\",\"RendererApplication\":\"HeadlessRenderProjection\"}",
-      "LastMeaningfulUpdate": null,
-      "LastPathCommit": null,
-      "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
-      ],
-      "Status": "Historical",
-      "StatusLabel": "Historical evidence requiring preservation",
-      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
-      "ObsoleteTermMentions": []
-    },
-    {
-      "Path": "devdocs/Validation/AdvancedPhysics20261202/first-tests.txt",
-      "Purpose": "Internal ctest changing into directory: [retained private locator]",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -7947,19 +8090,6 @@
       "ObsoleteTermMentions": []
     },
     {
-      "Path": "devdocs/Validation/AdvancedPhysics20261202/qualified-tests.txt",
-      "Purpose": "Internal ctest changing into directory: [retained private locator]",
-      "LastMeaningfulUpdate": null,
-      "LastPathCommit": null,
-      "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
-      ],
-      "Status": "Historical",
-      "StatusLabel": "Historical evidence requiring preservation",
-      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
-      "ObsoleteTermMentions": []
-    },
-    {
       "Path": "devdocs/Validation/AdvancedPhysics20261202/source-boundaries.txt",
       "Purpose": "2d6a87917e1d2fb6e4486eb614c7c914fe4e21f1 2026-11-28 Qualify composed creator flows and retire physical control input safely",
       "LastMeaningfulUpdate": null,
@@ -8255,7 +8385,7 @@
     },
     {
       "Path": "devdocs/Validation/EditorViewportAsyncReadback.md",
-      "Purpose": "EditorViewport asynchronous readback \u2014 Foundation 7",
+      "Purpose": "EditorViewport asynchronous readback — Foundation 7",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8268,7 +8398,7 @@
     },
     {
       "Path": "devdocs/Validation/EngineFoundations3To6Integration.md",
-      "Purpose": "Engine Foundation 3\u20136 mainline integration",
+      "Purpose": "Engine Foundation 3–6 mainline integration",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "7bd9f54866427aecba93fb76d2a65d2a536d5bcd",
@@ -8364,7 +8494,7 @@
     },
     {
       "Path": "devdocs/Validation/EngineIntegration1/Groundwork/ProgressiveAcceptance.md",
-      "Purpose": "Groundwork progressive private candidate \u2014 December5",
+      "Purpose": "Groundwork progressive private candidate — December5",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8422,7 +8552,7 @@
     },
     {
       "Path": "devdocs/Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md",
-      "Purpose": "Streaming service reassessment \u2014 final result",
+      "Purpose": "Streaming service reassessment — final result",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8661,7 +8791,7 @@
     },
     {
       "Path": "devdocs/Validation/GroundworkRenderingContinuation.md",
-      "Purpose": "Groundwork rendering continuation \u2014 November 30, 2026",
+      "Purpose": "Groundwork rendering continuation — November 30, 2026",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8676,7 +8806,7 @@
     },
     {
       "Path": "devdocs/Validation/GroundworkStabilization.md",
-      "Purpose": "Focused Groundwork stabilization \u2014 November 30, 2026",
+      "Purpose": "Focused Groundwork stabilization — November 30, 2026",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8691,7 +8821,7 @@
     },
     {
       "Path": "devdocs/Validation/GroundworkVisualFollowup.md",
-      "Purpose": "Groundwork visual follow-up \u2014 bounded evidence",
+      "Purpose": "Groundwork visual follow-up — bounded evidence",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8732,7 +8862,7 @@
     },
     {
       "Path": "devdocs/Validation/IdleSlopeSupportCandidate.md",
-      "Purpose": "Idle slope support candidate \u2014 November 30, 2026",
+      "Purpose": "Idle slope support candidate — November 30, 2026",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8826,7 +8956,7 @@
     },
     {
       "Path": "devdocs/Validation/PreRunAuthoring20261030.md",
-      "Purpose": "PreRun authoring native checkpoint \u2014 2026-10-30",
+      "Purpose": "PreRun authoring native checkpoint — 2026-10-30",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "7231fbf2ba8e39a3561bb678bc7423363dededb5",
@@ -8843,7 +8973,7 @@
     },
     {
       "Path": "devdocs/Validation/ProceduralThroughput.md",
-      "Purpose": "Procedural streaming throughput candidate \u2014 2026-11-30",
+      "Purpose": "Procedural streaming throughput candidate — 2026-11-30",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8873,7 +9003,7 @@
     },
     {
       "Path": "devdocs/Validation/RendererArchitectureAudit20261203.md",
-      "Purpose": "Renderer architecture audit \u2014 December2026",
+      "Purpose": "Renderer architecture audit — December2026",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -8899,7 +9029,7 @@
     },
     {
       "Path": "devdocs/Validation/RendererDepthKI008.md",
-      "Purpose": "Engine depth qualification \u2014 originating Studio KI-008",
+      "Purpose": "Engine depth qualification — originating Studio KI-008",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "41efd95a28162ad7158bfe8ae4c9f0be25e0d51a",
@@ -9125,7 +9255,7 @@
     },
     {
       "Path": "devdocs/Validation/RenderingFoundation7BQualification.md",
-      "Purpose": "Rendering Foundation 7B qualification \u2014 2026-12-04",
+      "Purpose": "Rendering Foundation 7B qualification — 2026-12-04",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -9151,7 +9281,7 @@
     },
     {
       "Path": "devdocs/Validation/RenderingFoundation7Qualification.md",
-      "Purpose": "Rendering Foundation 7 qualification \u2014 2026-12-04",
+      "Purpose": "Rendering Foundation 7 qualification — 2026-12-04",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -9203,7 +9333,7 @@
     },
     {
       "Path": "devdocs/Validation/ReplicatedStorage20261029.md",
-      "Purpose": "ReplicatedStorage implementation checkpoint \u2014 2026-10-29",
+      "Purpose": "ReplicatedStorage implementation checkpoint — 2026-10-29",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "5bf629b732f6c51987f175c5c180960c6042ee66",
@@ -10065,8 +10195,68 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/WaterDepth20261217.md",
+      "Purpose": "Finite water and terrain validation",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-17",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/examples/water-harbor.luau",
+        "tests/WaterDepthTests.cpp",
+        "tests/WaterSurfaceGpuTests.cpp",
+        "tests/WaterSurfaceTests.cpp",
+        "tests/terrain/SourceBindingTests.cpp",
+        "tests/terrain/TerrainFieldTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WaterHarborReview20261217.md",
+      "Purpose": "Water Harbor controls and capacity",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-17",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/examples/water-harbor.luau",
+        "tests/WaterCapacity.hpp",
+        "tests/WaterSurfaceGpuTests.cpp",
+        "tests/WaterSurfaceTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/WaterSurface20261217.md",
+      "Purpose": "Water surface V1 validation",
+      "LastMeaningfulUpdate": {
+        "Date": "2026-12-17",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/examples/water-harbor.luau",
+        "tests/PackagingTests.cpp",
+        "tests/RendererTemporalStateTests.cpp",
+        "tests/WaterSurfaceGpuTests.cpp",
+        "tests/WaterSurfaceTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/WorldAntialiasingCandidate.md",
-      "Purpose": "World antialiasing candidate \u2014 November 30, 2026",
+      "Purpose": "World antialiasing candidate — November 30, 2026",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -10092,7 +10282,7 @@
     },
     {
       "Path": "devdocs/Validation/WorldScalability/GroundworkScaleRunner.md",
-      "Purpose": "Actual Groundwork scale trials \u2014 candidate harness",
+      "Purpose": "Actual Groundwork scale trials — candidate harness",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -10285,7 +10475,7 @@
     },
     {
       "Path": "docs/adr/D01-pooled-service-curve.md",
-      "Purpose": "D01 \u2014 POOLED_SERVICE is a rate-plus-bounded-deficit contract",
+      "Purpose": "D01 — POOLED_SERVICE is a rate-plus-bounded-deficit contract",
       "LastMeaningfulUpdate": {
         "Date": "2026-09-28",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
@@ -10305,7 +10495,7 @@
     },
     {
       "Path": "docs/adr/D02-pooled-service-product-contract-review.md",
-      "Purpose": "D02 \u2014 Reassess pooled service against product outcomes",
+      "Purpose": "D02 — Reassess pooled service against product outcomes",
       "LastMeaningfulUpdate": {
         "Date": "2026-10-11",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
@@ -10326,7 +10516,7 @@
     },
     {
       "Path": "docs/adr/D03-hybrid-pooled-service-and-permit-ownership.md",
-      "Purpose": "D03 \u2014 Product service, exact structural permits and independent progress",
+      "Purpose": "D03 — Product service, exact structural permits and independent progress",
       "LastMeaningfulUpdate": {
         "Date": "2026-10-20",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
@@ -10348,7 +10538,7 @@
     },
     {
       "Path": "docs/adr/D04-durable-script-resource-bindings.md",
-      "Purpose": "D04 \u2014 Durable Script resource bindings",
+      "Purpose": "D04 — Durable Script resource bindings",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": {
         "Sha": "a56a99cc785959383157261a166b22f22f47a7f9",
@@ -10456,6 +10646,32 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/NativePropertyBindings.md",
+      "Purpose": "RX2 native property integration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/NativeReactiveGraph.md",
+      "Purpose": "Native reactive graph: RX1",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/OptionalCreatorPlatformProvider.md",
       "Purpose": "Optional creator platform provider",
       "LastMeaningfulUpdate": null,
@@ -10478,6 +10694,32 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/content/docs/developing/render-extraction.mdx"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/ReactiveAnimation.md",
+      "Purpose": "RX4 — Scoped native reactive animation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/ReactiveCollections.md",
+      "Purpose": "RX3 — Scoped collections and ordinary Luau components",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -10643,6 +10885,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/WaterSurface.md",
+      "Purpose": "A queryable water surface at the fixed simulation boundary",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/WorldSaveCompatibility.md",
       "Purpose": "Persistent world compatibility across game updates",
       "LastMeaningfulUpdate": null,
@@ -10745,6 +11000,7 @@
         "src/content/docs/developing/instance-attributes.mdx",
         "src/content/docs/developing/instance-tags.mdx",
         "src/content/docs/developing/networking-architecture.mdx",
+        "src/content/docs/developing/reactive-state.mdx",
         "src/content/docs/developing/render-extraction.mdx",
         "src/content/docs/developing/roadmap.mdx",
         "src/content/docs/developing/runtime-schema.mdx",
@@ -10773,6 +11029,19 @@
     {
       "Path": "docs/architecture/groundwork/Assumptions.md",
       "Purpose": "Groundwork integration assumptions",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/architecture/reactive/Assumptions.md",
+      "Purpose": "Reactive assumptions",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
@@ -11308,6 +11577,7 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "assets/examples/water-harbor.luau",
         "assets/examples/wind-sail.luau",
         "include/gargantuan/classes/WorldRoot.hpp",
         "src/classes/WorldRoot.cpp",
@@ -11315,6 +11585,19 @@
         "tests/PhysicsBackendTests.cpp",
         "tests/PhysicsImportedMeshTests.cpp",
         "tests/SoftBodyPhysicsTests.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/developing/reactive-state.mdx",
+      "Purpose": "Reactive state",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -12760,6 +13043,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/src/content/docs/reference/classes/waterbody.md",
+      "Purpose": "WaterBody",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/src/content/docs/reference/classes/weldconstraint.md",
       "Purpose": "WeldConstraint",
       "LastMeaningfulUpdate": null,
@@ -12929,6 +13225,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/src/content/docs/reference/datatypes/population.md",
+      "Purpose": "Population native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibPopulation.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/src/content/docs/reference/datatypes/random.md",
       "Purpose": "Random native binding",
       "LastMeaningfulUpdate": null,
@@ -13013,6 +13322,19 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/scripting/LibTask.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/tween.md",
+      "Purpose": "Tween",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/classes/Tween.cpp"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -13579,6 +13901,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "samples/BeaconOutpost/README.md",
+      "Purpose": "Beacon Outpost — Field Terminal",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "samples/ConstructionYard/README.md",
       "Purpose": "Construction Yard",
       "LastMeaningfulUpdate": null,
@@ -13775,6 +14110,20 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/WaterHarbor/README.md",
+      "Purpose": "Water Harbor",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/examples/water-harbor.luau",
+        "tests/WaterSurfaceGpuTests.cpp"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -14029,6 +14378,32 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "tests/fixtures/reactive/FusionReference/LICENSE.txt",
+      "Purpose": "MIT License",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/fixtures/reactive/FusionReference/README.md",
+      "Purpose": "Pinned Fusion reference for RX1",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "third_party/meshoptimizer/LICENSE.md",
       "Purpose": "MIT License",
       "LastMeaningfulUpdate": null,
@@ -14048,6 +14423,20 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "tools/CreatorCharacter/AuthorProject.py"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Inspect owning source before promoting to current authority",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tools/batteries/README.md",
+      "Purpose": "Tool library licensing",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "cmake/notices/Lute.txt",
+        "cmake/notices/Provenance.md"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -14148,6 +14537,7 @@
         "include/gargantuan/network",
         "src/network",
         "tests/PhysicalFarmAnalysisInventory.ps1",
+        "tests/StandaloneAuthenticatedSpatialPhysical.py",
         "tools/physical-qualifier/bootstrap.py",
         "tools/physical-qualifier/make_f1_source_archive.py",
         "tools/physical-qualifier/qualifier.py",
@@ -14294,10 +14684,5 @@
       "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
       "ObsoleteTermMentions": []
     }
-  ],
-  "PublicDerivative": {
-    "OriginalSHA256": "c513e3fcada57a21fead6eab9211d184fb69758582392368479d21540522064f",
-    "Scope": "Documentation inventory derivative, not an original qualification receipt.",
-    "HistoricalSourceIdentities": "Refer to original private development sources; public replacements/exclusions have separate policy provenance."
-  }
+  ]
 }

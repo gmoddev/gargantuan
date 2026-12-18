@@ -88,6 +88,7 @@ Declaration source `WORKTREE`. Declaration coverage establishes structure. Runti
 - [UnreliableSequencedRemoteEvent](./classes/unreliablesequencedremoteevent.md) — Class
 - [UserInputService](./classes/userinputservice.md) — Service
 - [ViewportFrame](./classes/viewportframe.md) — Class
+- [WaterBody](./classes/waterbody.md) — Class
 - [WeldConstraint](./classes/weldconstraint.md) — Class
 - [Workspace](./classes/workspace.md) — Service
 - [WorldRoot](./classes/worldroot.md) — Class

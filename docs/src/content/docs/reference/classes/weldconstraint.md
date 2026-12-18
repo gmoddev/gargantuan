@@ -23,6 +23,8 @@ First part of this constraint.
 
 ```json
 {
+  "OverrideRead": "GetPart0",
+  "OverrideWrite": "SetPart0",
   "Type": "t.Optional(t.Instance(\"BasePart\"))",
   "Unmodified": "std::nullopt",
   "Serializable": true,
@@ -38,6 +40,8 @@ Second part of this constraint.
 
 ```json
 {
+  "OverrideRead": "GetPart1",
+  "OverrideWrite": "SetPart1",
   "Type": "t.Optional(t.Instance(\"BasePart\"))",
   "Unmodified": "std::nullopt",
   "Serializable": true,
