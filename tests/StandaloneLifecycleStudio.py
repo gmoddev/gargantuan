@@ -39,7 +39,18 @@ def Main():
         Slot = Created.Value
     end
     print("[Lifecycle:StudioSlot] " .. Slot.SaveId)
-    local Previous =""").replace("local Operation = Sessions:StartLocal()", "local Operation = Sessions:StartLocal({SaveId=Slot.SaveId})")
+    local Previous =""").replace("local Operation = Sessions:StartLocal()", """
+        -- MarkPlayed can still own the catalog when the next cycle starts.
+        -- Only retry an immediate refusal, never an admitted operation.
+        local Operation
+        for Attempt = 1, 100 do
+            Operation = Sessions:StartLocal({SaveId=Slot.SaveId})
+            local Refused = Operation:GetResult()
+            if not Refused then break end
+            assert(Refused.Code == "Busy" and Cycle > 1, Refused.Code)
+            task.wait(0.02)
+        end
+        assert(Operation:GetState() == "Pending", "Studio world selection remained busy")""")
         Source = Source.replace("local Started = Operation:Await()", """local Started = Operation:Await()
         assert(Started.Ok and Started.Value.WorldId == Slot.WorldId and Started.Value.SaveId == Slot.SaveId)
         print("[Lifecycle:StudioWorld] " .. Started.Value.SaveId)""")
@@ -79,7 +90,8 @@ def Main():
                         break
                     time.sleep(0.005)
                 else:
-                    raise RuntimeError("Application Play did not stop: " + str(Messages[-12:]))
+                    raise RuntimeError(f"Application Play did not stop in {Mode}, last state {States[-1:]}: "
+                                       + str([Message for Message in Messages if "Gameplay tick" not in Message][-20:]))
                 Host.Call("StopPlaySession", PlaySessionId=Session)
                 Log = "\n".join(Messages)
                 assert "[Lifecycle:Acceptance] Offline cycles complete" in Log, Log[-2200:]

@@ -48,7 +48,17 @@ function Wait-Count {
     param([string] $Path, [int] $Expected, [int] $Seconds)
     $Deadline = [DateTime]::UtcNow.AddSeconds($Seconds)
     while ([DateTime]::UtcNow -lt $Deadline) {
-        if ([IO.File]::Exists($Path) -and [IO.File]::ReadAllText($Path).Trim() -eq [string]$Expected) { return }
+        if ([IO.File]::Exists($Path)) {
+            # The fixture rewrites the count while it polls. Allow concurrent
+            # writes and accept only a complete, newline-terminated record.
+            $Stream = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $Reader = [IO.StreamReader]::new($Stream)
+                try {
+                    if ($Reader.ReadToEnd() -ceq "$Expected`n") { return }
+                } finally { $Reader.Dispose() }
+            } finally { $Stream.Dispose() }
+        }
         Start-Sleep -Milliseconds 20
     }
     throw 'Identity fixture message count did not match.'
