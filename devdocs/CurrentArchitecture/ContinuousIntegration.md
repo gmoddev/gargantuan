@@ -248,6 +248,13 @@ operator-provided FetchContent checkout outside the Engine and build trees.
 On Linux, Player and Server search beside the executable first and use
 origin-relative entries for build-tree libraries such as SDL.
 
+On Linux with Clang sanitizers, CTest reads the concrete property defaults
+and replicated storage executables sequentially before launching each once.
+This limits demand paging during project schema registration. The file read
+counts against the CTest deadline. PreRun still enforces 250 ms, and the
+invalid-service tests require a schema registration error. A timeout fails
+the test.
+
 Both native jobs enable the pinned SQLite provider for persistent Play, local
 world catalogs, migration and save-backed multiplayer. The Windows production
 contract runs the complete headless matrix. The Linux
