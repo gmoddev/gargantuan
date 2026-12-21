@@ -651,8 +651,12 @@ jobs:
           set -euo pipefail
           GccInstallDir=/usr/lib/gcc/x86_64-linux-gnu/14
           SanitizerFlags="--gcc-install-dir=$GccInstallDir -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          # Hundreds of test binaries link the engine objects. Keep file/line
+          # diagnostics without duplicating full type information in each binary.
           cmake -S . -B build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            '-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -gline-tables-only -DNDEBUG' \
+            '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -gline-tables-only -DNDEBUG' \
             -DCMAKE_C_COMPILER=clang-19 \
             -DCMAKE_CXX_COMPILER=clang++-19 \
             -DCMAKE_C_FLAGS="$SanitizerFlags" \

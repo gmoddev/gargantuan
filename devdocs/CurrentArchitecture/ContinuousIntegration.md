@@ -826,6 +826,11 @@ as the Windows gate on failure. UBSan is not described as an MSVC feature, and
 the workflow does not weaken the normal Windows ABI/toolchain contract to obtain
 sanitizer coverage.
 
+The native Linux job uses `-O2 -gline-tables-only -DNDEBUG` for C and C++.
+Each linked test contains the engine objects. Keeping source locations
+without the full debug type information saves runner disk space while
+preserving symbolized sanitizer reports.
+
 The Linux Clang ASan/UBSan build gives C and C++ source inputs stable relative
 names. Clang 19 records input names in sanitizer globals independently of
 its DWARF and preprocessor prefix maps. The compiler launcher points the

@@ -62,6 +62,13 @@ class CIJUnitTests(unittest.TestCase):
             self.assertIn("--label-exclude '^gpu$'", Command)
             self.assertIn('--no-tests=error', Command)
 
+    def test_linux_native_keeps_sanitizers_and_compact_line_tables(self):
+        Native = (ROOT / '.github/workflows/native-ci.yml').read_text()
+        Linux = Native.split('  linux-sanitizers:\n', 1)[1]
+        self.assertIn('-fsanitize=address,undefined', Linux)
+        for Language in ('C', 'CXX'):
+            self.assertIn(f'-DCMAKE_{Language}_FLAGS_RELWITHDEBINFO=-O2 -gline-tables-only -DNDEBUG', Linux)
+
     def test_pages_publication_requires_manual_main_opt_in(self):
         Text = (ROOT / '.github/workflows/docs.yml').read_text()
         Events, Jobs = Text.split('\njobs:\n', 1)
