@@ -214,7 +214,7 @@ S.Root=Scope:New('Folder',{Name='SchemaCollection',Parent=game,[Reactive.Childre
 int main() {
     try {
         BootstrapNativeRuntimeSchema();
-        for(auto [Name,Test]: {std::pair{"MappingFamilies",MappingFamilies}, {"KeyedComponents",KeyedComponents},
+        for(auto [Name,Test]: {std::pair<const char *,void(*)()>{"MappingFamilies",MappingFamilies}, {"KeyedComponents",KeyedComponents},
             {"RecoveryAndBounds",RecoveryAndBounds}, {"ConditionalAndAuthority",ConditionalAndAuthority},
             {"ClientWindowedInventory",ClientWindowedInventory},{"MappingEdges",MappingEdges},{"SchemaRetirement",SchemaRetirement}}) {
             std::cout<<"[Reactive:RX3] BEGIN "<<Name<<std::endl; Test(); std::cout<<"[Reactive:RX3] PASS "<<Name<<std::endl;

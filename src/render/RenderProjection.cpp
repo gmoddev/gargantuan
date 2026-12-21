@@ -945,14 +945,18 @@ namespace gargantuan {
 		}
 		for (const auto &Remove : Publication.Removes) { Entries.erase(Remove.Object); ++Changes.Removed; }
 		for (const auto &Remove : Publication.MeshRemoves) { Meshes.erase(Remove.Mesh); ++Changes.MeshesRemoved; }
-		// Keep the legacy reserve and resulting enumeration at every cardinality
-		// boundary. A stable delta needs no new capacity after that reservation.
-		// Other extraction paths require one normalization before reuse is safe.
+		// Preserve the legacy reserve order. After inserts, libstdc++ can grow
+		// a full table on the next reserve(size()) to leave room for one more
+		// entry. Normalize once at the new size before skipping stable deltas.
 		if (!EntriesReservationCurrent || Publication.FullResync ||
 			!Publication.Creates.empty() || !Publication.Removes.empty()) {
+			const auto PreviousBuckets = Entries.bucket_count();
 			Entries.reserve(Entries.size() + Publication.Creates.size());
-			CompactTraversalValid = false;
-			EntriesReservationCurrent = true;
+			if (Entries.bucket_count() != PreviousBuckets) {
+				CompactTraversalValid = false;
+				VisibilityOrderDirty = true;
+			}
+			EntriesReservationCurrent = Publication.Creates.empty();
 		}
 		for (const auto &Create : Publication.Creates) {
 			Entries.emplace(Create.Item.Object, RenderProjectedObject{

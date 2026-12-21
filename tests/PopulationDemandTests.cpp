@@ -142,8 +142,10 @@ void Run() {
         assert(Bench.P:InspectEmbodiment(Bench.H[33]).Intent.Kind=='Direction')
         Bench.D.Set(Bench.H[34],Bench.Goal)
     )");
-    Test.Tick();
-    Execute(S,"assert(Bench.D.Inspect(Bench.H[34]).Ticket);Bench.Wall.CFrame=CFrame.new(34,3.5,0)");
+    // The previous wall edit can still be rebuilding geometry or requeuing H[1].
+    // Observe admission before invalidating this request, regardless of worker timing.
+    Wait(Test,"Bench.D.Inspect(Bench.H[34]).Ticket~=nil");
+    Execute(S,"Bench.Wall.CFrame=CFrame.new(34,3.5,0)");
     Wait(Test,"Bench.D.Inspect(Bench.H[34]).Phase=='Ready'");
     Execute(S,"Bench.New()");Test.Tick(8);
     Execute(S,R"(

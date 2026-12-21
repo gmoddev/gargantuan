@@ -64,6 +64,7 @@
 #include <iostream>
 #include <mutex>
 #include <set>
+#include <source_location>
 #include <stdexcept>
 #include <thread>
 #include <tuple>
@@ -143,10 +144,12 @@ namespace {
     template<class T, class E> T Take(std::expected<T, E> Value) {
         Require(Value.has_value(), "source operation unexpectedly rejected"); return std::move(*Value);
     }
-    template<class F> void Until(F Done) {
+    template<class F> void Until(F Done, std::source_location Site = std::source_location::current()) {
         const auto Deadline = PersistenceClock::now() + std::chrono::seconds{GARGANTUAN_SOURCE_TEST_WAIT_SECONDS};
         while (!Done()) {
-            Require(PersistenceClock::now() < Deadline, "source acceptance deadline");
+            if (PersistenceClock::now() >= Deadline)
+                throw std::runtime_error("source acceptance deadline at line " + std::to_string(Site.line()) +
+                    " in " + Site.function_name());
             std::this_thread::sleep_for(1ms);
         }
     }
@@ -5148,7 +5151,13 @@ namespace {
             Capture.ManifestDigest}), Project, GetTerrainDatasetId(Project)));
         auto Source = Take(RegionSource::Create(Definition(RegionSourceKind::Authored), Manifest, Files.Reader()));
         Fixture F(Source); F.Areas = {Area({0, 0, 0})};
-        Until([&] { F.Step(); return F.Runtime->GetEditResourceInfo().PendingEdits != 0; });
+        // Observe the first ticket before Poll can commit a fast worker's result.
+        Until([&] {
+            F.Persistence->Pump();
+            Require(F.Residency->SetDemand(F.Areas), "fallback demand accepted");
+            F.Residency->Step();
+            return F.Runtime->GetEditResourceInfo().PendingEdits != 0;
+        });
         // Exercise the capacity fallback state transition with an explicit
         // simulated limit receipt. First cancel/drain the real bulk job so
         // this policy test cannot invent a commit or leave work unaccounted.
@@ -5189,13 +5198,24 @@ namespace {
         const auto Before=F.Storage.GetRevision();
         const auto SourceBefore=F.Source->GetRevision();
         Require(Before==1&&Take(F.Storage.Read(AP))==Solid,"source pair fixture must start with one real admission");
+        // Ticket 2 must belong to B. Independent reads can finish in either
+        // order, so request C only once B owns the admission slot. Keep both
+        // results eligible before retiring A, without polling a receipt.
+        const auto AwaitAdmission = [&](unsigned Expected) {
+            Until([&] {
+                F.Persistence->Pump();
+                Require(F.Residency->SetDemand(F.Areas), "pair demand accepted");
+                F.Residency->Step();
+                return F.Runtime->GetEditResourceInfo().PendingEdits == 1 &&
+                    F.Residency->GetPhysicalInfo().Admitting == Expected;
+            });
+        };
         F.Areas={Area(A),Area(B)};
-        if(CapacityPolicy)F.Areas.push_back(Area(C));
-        // Do not collect a receipt: retain B's real source ownership while its
-        // immutable Field candidate finishes. The second source role can then
-        // be queued at another bounded Main opportunity, before either receipt.
-        Until([&]{F.Persistence->Pump();Require(F.Residency->SetDemand(F.Areas),"pair demand accepted");F.Residency->Step();
-            return F.Runtime->GetEditResourceInfo().PendingEdits==1&&F.Residency->GetPhysicalInfo().Admitting==(CapacityPolicy?2u:1u);});
+        AwaitAdmission(1);
+        if (CapacityPolicy) {
+            F.Areas.push_back(Area(C));
+            AwaitAdmission(2);
+        }
         Until([&]{return F.Runtime->GetEditResourceInfo().PreparedEdits==1;});
         const EditTicket Admission=2,Retirement=3;
         struct Gate{std::atomic<bool>Started{},Released{};};
