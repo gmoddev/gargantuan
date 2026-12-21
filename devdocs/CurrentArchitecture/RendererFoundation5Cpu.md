@@ -111,7 +111,11 @@ order as a vector of object, pose, and mesh-bounds pointers. Existing object,
 pose, and mesh-bounds updates mutate map values in place, so the vector keeps
 its addresses. Structural create/remove, mesh create/remove, pose create/remove,
 full resync, snapshot application, and clear invalidate it. The next enabled
-opaque traversal rebuilds it in the map's current order. An invalid publication
+opaque traversal rebuilds it in the map's current order. The first publication
+after insertion repeats the legacy reservation at the populated size. On
+libstdc++ a full table can grow at this point even on an empty delta. A bucket
+count change invalidates both the traversal and indexed visibility ordinals.
+Further stable deltas reuse the normalized order. An invalid publication
 does not change either projection or traversal. No Engine Instance pointer or
 new authority enters the renderer.
 
