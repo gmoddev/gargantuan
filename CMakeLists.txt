@@ -996,6 +996,11 @@ if(BUILD_TESTING)
 		add_test(NAME "${TerrainTarget}" COMMAND "${TerrainTarget}")
 		set_tests_properties("${TerrainTarget}" PROPERTIES LABELS "terrain;headless" TIMEOUT 60)
 	endforeach()
+	if(GargantuanSanitizerAliasDirectory)
+		# The full residency workload reached the 60-second terrain limit on
+		# hosted Linux. Allow sanitizer overhead without changing fixture deadlines.
+		set_tests_properties(gargantuan_sourceresidencytests PROPERTIES TIMEOUT 180)
+	endif()
 	if(MSVC)
 		# The large source-residency qualifier exceeds ordinary COFF section
 		# limits under address instrumentation. Qualified with this exact flag.

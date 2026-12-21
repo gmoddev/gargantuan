@@ -366,11 +366,14 @@ establish a wait reason, change the workload or replace wall-clock acceptance.
 Ordinary PR/`main` and default manual dispatch retain complete Windows CTest,
 tooling and all five standalone Release workloads, with their original argv,
 logical order and fatal nonzero-exit guards. Five fixed steps execute the
-existing native binary directly, each retaining the helper's600-second workload
+existing native binary directly, each retaining the helper's 600-second workload
 bound through a 10-minute step timeout. Each native job allows 150 minutes
-for a cold build and CTest, including the five workloads on Windows. The
-individual test and workload deadlines, execution order and failure policy
-are unchanged.
+for a cold build and CTest, including the five workloads on Windows.
+Linux Clang sanitizer builds allow 180 seconds for the full
+`gargantuan_sourceresidencytests` process. The hosted run exhausted the shared
+60-second terrain allowance. The ordinary process limit remains 60 seconds.
+The fixture's own deadlines, workload bounds, execution order and failure
+policy are unchanged.
 Original job logs own workload stdout/stderr and exits; CTest owns its JUnit.
 There is no routine ETW capture, CSV decode or requirement to prove scheduler
 coverage in order to accept a workload result.
