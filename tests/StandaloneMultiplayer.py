@@ -22,15 +22,18 @@ from SpatialConstructionPackageSession import ConsoleCapture, ManagedEnvironment
 def ControlOwnedServer(Player, Root, Suspend=False):
     if os.name == "nt":
         Shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
-        Script = """
+        Script = r"""
 $ErrorActionPreference='Stop'
 $Rows=@(Get-CimInstance Win32_Process -Filter ("ParentProcessId="+$env:QUALIFICATION_PLAYER_PID) |
     Where-Object Name -eq 'GargantuanServer.exe')
 if($Rows.Count -ne 1){throw 'Owned Server count differs'}
 $Process=Get-Process -Id $Rows[0].ProcessId
 try {
-    if(!$Process.Path.StartsWith($env:QUALIFICATION_PROFILE_ROOT+'\\',[StringComparison]::OrdinalIgnoreCase) -or
-       $Process.Path -cne $Rows[0].ExecutablePath){throw 'Owned Server image differs'}
+    # CIM can retain the extended-length prefix that Get-Process omits.
+    $Image=$Rows[0].ExecutablePath
+    if($Image.StartsWith('\\?\',[StringComparison]::Ordinal)){$Image=$Image.Substring(4)}
+    if(!$Process.Path.StartsWith($env:QUALIFICATION_PROFILE_ROOT+'\',[StringComparison]::OrdinalIgnoreCase) -or
+       $Process.Path -cne $Image){throw 'Owned Server image differs'}
     if($env:QUALIFICATION_CHILD_ACTION -eq 'Suspend'){
         Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class OwnedThreads { [DllImport("kernel32")] public static extern IntPtr OpenThread(uint rights, bool inherit, uint thread); [DllImport("kernel32")] public static extern uint SuspendThread(IntPtr handle); [DllImport("kernel32")] public static extern bool CloseHandle(IntPtr handle); }'
         foreach($Thread in $Process.Threads){
@@ -45,10 +48,12 @@ try {
     }
 } finally {$Process.Dispose()}
 """
-        subprocess.run([Shell, "-NoProfile", "-NonInteractive", "-Command", Script], check=True, timeout=12,
+        Result = subprocess.run([Shell, "-NoProfile", "-NonInteractive", "-Command", Script], capture_output=True, timeout=12,
                        env=dict(os.environ, QUALIFICATION_PLAYER_PID=str(Player.pid), QUALIFICATION_PROFILE_ROOT=str(Root),
                                 QUALIFICATION_CHILD_ACTION="Suspend" if Suspend else "Stop"),
                        creationflags=subprocess.CREATE_NO_WINDOW)
+        if Result.returncode:
+            raise RuntimeError("Owned Server control failed\n" + Result.stderr.decode(errors="replace")[-1500:])
     else:
         Children = Path(f"/proc/{Player.pid}/task/{Player.pid}/children").read_text().split()
         Owned = [int(Pid) for Pid in Children if (Image := Path(f"/proc/{Pid}/exe").resolve()).name == "GargantuanServer"

@@ -641,15 +641,19 @@ Write-Output ('HOST_BOUNDARY_RESULT=' + ([ordered]@{Failed=$Failed;Reason=$Reaso
         self.assertNotIn('SCHEDULER_TRACE_TEST_HELPER', Routine)
         self.assertNotIn('cl /', Routine)
         self.assertIn("'Windows causal diagnostic - not qualification'", Workflow)
-        Upload = Workflow[Workflow.index('      - name: Upload native CI diagnostics'):]
+        UploadStart = Workflow.index('      - name: Upload native CI diagnostics')
+        Upload = Workflow[UploadStart:Workflow.index('      - name:', UploadStart + 20)]
         self.assertIn('        if: always()', Upload)
-        self.assertIn('            build-ci/scheduler-trace/\n', Upload)
-        self.assertIn('            build-ci/scheduler-trace-aggregate32-structural/', Upload)
-        self.assertIn('            build-ci/scheduler-trace-aggregate32/\n', Upload)
-        self.assertIn('            build-ci/scheduler-trace-pooled-aggregate32-structural/\n', Upload)
-        self.assertIn('            build-ci/scheduler-trace-pooled-full/\n', Upload)
-        self.assertEqual(Upload.count('            build-ci/scheduler-trace.exe\n'), 1)
-        self.assertEqual(Upload.count('            build-ci/gargantuan_game_session_real_transport_tests.exe\n'), 1)
+        # Trace directories and executables stay on the runner. Only the pair
+        # report belongs in the public artifact alongside ordinary CI receipts.
+        Paths = [Line.strip() for Line in Upload.splitlines() if Line.startswith('            ')]
+        self.assertEqual([Path for Path in Paths if 'scheduler-trace' in Path],
+                         ['build-ci/scheduler-trace-pair.json'])
+        self.assertFalse(any(Path.endswith('.exe') for Path in Paths))
+        Wrapper = (ROOT / 'tools/ci/SchedulerTrace.ps1').read_text()
+        for Suffix in ('', '-aggregate32-structural', '-aggregate32', '-pooled-aggregate32-structural', '-pooled-full'):
+            self.assertIn("Binary='build-ci/gargantuan_game_session_real_transport_tests.exe'; "
+                          f"Output='build-ci/scheduler-trace{Suffix}'", Wrapper)
 
     @unittest.skipUnless(os.name == 'nt', 'Windows cmd exit semantics')
     def test_direct_workloads_route_exact_once_and_stop_on_signed_failures(self):
@@ -804,9 +808,10 @@ Write-Output ('HOST_BOUNDARY_RESULT=' + ([ordered]@{Failed=$Failed;Reason=$Reaso
             StepStart = Workflow.index(f'      - name: {StepName}')
             StepEnd = Workflow.find('      - name:', StepStart + len(StepName))
             self.assertIn('continue-on-error: true', Workflow[StepStart:StepEnd])
-        self.assertIn('build-ci/scheduler-trace-ack-cycle-funded/', Workflow)
-        self.assertIn('build-ci/gargantuan_real_transport_tests.exe', Workflow)
         Wrapper = (ROOT / 'tools/ci/SchedulerTrace.ps1').read_text()
+        self.assertIn("Binary='build-ci/gargantuan_real_transport_tests.exe'; "
+                      "Output='build-ci/scheduler-trace-ack-cycle-funded'", Wrapper)
+        self.assertNotIn('build-ci/scheduler-trace-ack-cycle-funded/', Workflow)
         self.assertIn("Argument=@('--ack-cycle-funded','1348'); Command='--run-ack-cycle-funded'", Wrapper)
         self.assertIn("$Info.Environment['GARGANTUAN_SCHEDULER_ACK_CYCLE'] = '1'", Wrapper)
         self.assertIn("$First = & $InvokeCase 'Full'", Wrapper)

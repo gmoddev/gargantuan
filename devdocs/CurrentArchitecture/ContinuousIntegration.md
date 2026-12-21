@@ -384,6 +384,11 @@ original bounded capture/cleanup validators remain intact. Diagnostic source
 changes require the corresponding manual diagnostic before claiming that tool
 qualified; they do not authorize a physical campaign.
 
+The fixed output directories and executable paths belong to `SchedulerTrace.ps1`.
+The public diagnostics upload selects only `build-ci/scheduler-trace-pair.json`
+from the scheduler outputs. The noncapture regression checks both the local
+paths and the exclusion of raw trace directories and executables from uploads.
+
 Complete Windows CTest owns both Farm32 capture mocks; the workflow no longer
 calls the identical scripts a second time. The investigation-only
 `gargantuan_gns_service_reproducer` remains explicitly buildable but is excluded
