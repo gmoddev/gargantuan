@@ -120,6 +120,7 @@ CMAKE_BUILD_TYPE=Release
 BUILD_TESTING=ON
 GARGANTUAN_TRACY=OFF
 GARGANTUAN_WITH_GNS=ON
+GARGANTUAN_WITH_LOCAL_SQLITE=ON
 GARGANTUAN_BUILD_RENDERER_BENCHMARKS=ON
 GARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON
 GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF
@@ -219,7 +220,7 @@ CI builds the default Release target graph, including `gargantuan`, the shader
 outputs, and registered test executables, then runs:
 
 ```text
-ctest --test-dir build-ci -C Release --parallel 2 --timeout 300
+ctest --test-dir build-ci -C Release --label-exclude '^gpu$' --parallel 2 --timeout 300
       --output-on-failure --no-tests=error
 ```
 
@@ -241,7 +242,9 @@ operator-provided FetchContent checkout outside the Engine and build trees.
 On Linux, Player and Server search beside the executable first and use
 origin-relative entries for build-tree libraries such as SDL.
 
-The Windows production contract runs the complete registered matrix. The Linux
+Both native jobs enable the pinned SQLite provider for persistent Play, local
+world catalogs, migration and save-backed multiplayer. The Windows production
+contract runs the complete headless matrix. The Linux
 sanitizer configuration with `GARGANTUAN_WITH_GNS=OFF` and renderer benchmarks
 disabled omits platform/real-transport and renderer-headless entries; that
 reduced matrix is not the complete Windows gate. Current CMake registration,
@@ -280,12 +283,13 @@ rather than a duplicated numeric count in this document, is authoritative.
 | FirstCompleteGame CLI build/validate/inspect, relocation, dedicated player startup, animated-anchor asset closure, and corruption rejection | `gargantuan_first_complete_game_package_smoke` |
 
 CTest labels mirror those coverage groups so developers can select a subsystem,
-but CI runs the complete registered set rather than maintaining a second list of
-test executables.
+and CI selects the headless set by excluding only the exact `gpu` label.
 
 ## Headless boundary
 
-Every registered test in this configuration runs without a display or GPU.
+Both jobs keep GPU tests registered for capable hosts. Run `ctest -L '^gpu$'`
+on such a host to exercise them separately. The hosted jobs build their
+configured targets and run all entries without that label.
 Player-runtime tests use `HeadlessRenderer`. The renderer smoke entries invoke
 the existing renderer benchmark with `projection` and `headless` backends; those
 paths do not initialize SDL video or create an SDL GPU device. Foundation tests
@@ -357,8 +361,9 @@ Ordinary PR/`main` and default manual dispatch retain complete Windows CTest,
 tooling and all five standalone Release workloads, with their original argv,
 logical order and fatal nonzero-exit guards. Five fixed steps execute the
 existing native binary directly, each retaining the helper's600-second workload
-bound through a10-minute step timeout. The Windows job's90-minute bound remains; no workload retries,
-deadline increases, affinity, priority or production-network changes are added.
+bound through a 10-minute step timeout. The Windows job allows 150 minutes
+for the cold build, CTest and all five workloads. The individual workload
+deadlines, execution order and failure policy are unchanged.
 Original job logs own workload stdout/stderr and exits; CTest owns its JUnit.
 There is no routine ETW capture, CSV decode or requirement to prove scheduler
 coverage in order to accept a workload result.

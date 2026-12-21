@@ -26,7 +26,7 @@ namespace gargantuan::terrain::test {
             if(At==Leaves.end())break;
             std::set<ExteriorHeightKey>Split{*At};std::vector<ExteriorHeightKey>Queue{*At};
             for(std::size_t I=0;I<Queue.size();++I)for(auto C:Queue[I].Children())for(unsigned L=C.Level+2;L<=6;++L){
-                const auto F=1LL<<(L-C.Level),BX=Floor(C.X,F),BZ=Floor(C.Z,F);
+                const std::int64_t F=1LL<<(L-C.Level),BX=Floor(C.X,F),BZ=Floor(C.Z,F);
                 for(auto X:{BX-1,BX,BX+1})for(auto Z:{BZ-1,BZ,BZ+1}){const ExteriorHeightKey K{X,Z,std::uint8_t(L)};
                     if(!Leaves.contains(K)||Split.contains(K))continue;const auto A=C.Span(),B=K.Span();
                     if(C.X*A>K.X*B+B||K.X*B>C.X*A+A||C.Z*A>K.Z*B+B||K.Z*B>C.Z*A+A)continue;

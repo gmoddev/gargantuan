@@ -32,7 +32,7 @@ jobs:
   windows-native:
     name: ${{ github.event_name == 'workflow_dispatch' && (inputs.scheduler_trace || inputs.scheduler_pair_diagnostic || inputs.scheduler_ack_cycle_diagnostic) && 'Windows causal diagnostic - not qualification' || 'Windows x64 / MSVC 19.50+ / Release' }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       VULKAN_SDK_CHOCOLATEY_VERSION: 1.4.350
@@ -235,7 +235,7 @@ jobs:
           cl /Bv
           cmake --version
           ninja --version
-          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DGARGANTUAN_TRACY=OFF -DGARGANTUAN_WITH_GNS=ON -DGARGANTUAN_BUILD_RENDERER_BENCHMARKS=ON -DGARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON -DGARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF -DGARGANTUAN_GLSLC_EXECUTABLE="%GLSLC_EXECUTABLE%" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_TOOLCHAIN%" -DVCPKG_MANIFEST_DIR="%CD%\cmake\gns" -DVCPKG_INSTALLED_DIR="%CD%\build-ci\vcpkg_installed" -DVCPKG_TARGET_TRIPLET=x64-windows -DFETCHCONTENT_BASE_DIR="%CD%\build-ci\_deps"
+          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DGARGANTUAN_TRACY=OFF -DGARGANTUAN_WITH_GNS=ON -DGARGANTUAN_WITH_LOCAL_SQLITE=ON -DGARGANTUAN_BUILD_RENDERER_BENCHMARKS=ON -DGARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON -DGARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF -DGARGANTUAN_GLSLC_EXECUTABLE="%GLSLC_EXECUTABLE%" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_TOOLCHAIN%" -DVCPKG_MANIFEST_DIR="%CD%\cmake\gns" -DVCPKG_INSTALLED_DIR="%CD%\build-ci\vcpkg_installed" -DVCPKG_TARGET_TRIPLET=x64-windows -DFETCHCONTENT_BASE_DIR="%CD%\build-ci\_deps"
 
       - name: Check recipient source recovery and public artifact boundaries
         run: python tools/distribution/test_release_compliance.py
@@ -363,7 +363,7 @@ jobs:
           # Native/ordinary/Main/turnover targets remain measured diagnostics.
           [IO.File]::WriteAllText((Join-Path $PWD 'qualification-contract.txt'), "POOLED_CORRECTNESS_V1`n", [Text.UTF8Encoding]::new($false))
           # CTest changes into --test-dir before opening its JUnit output.
-          ctest --test-dir build-ci -C Release --parallel 2 --timeout 300 --output-on-failure --no-tests=error --output-junit "$env:GITHUB_WORKSPACE/build-ci/ctest-results.xml"
+          ctest --test-dir build-ci -C Release --label-exclude '^gpu$' --parallel 2 --timeout 300 --output-on-failure --no-tests=error --output-junit "$env:GITHUB_WORKSPACE/build-ci/ctest-results.xml"
           if ($LASTEXITCODE -ne 0) { throw 'Complete headless CTest contract failed' }
           if (-not (Test-Path -LiteralPath build-ci/ctest-results.xml -PathType Leaf) -or
               (Get-Item -LiteralPath build-ci/ctest-results.xml).Length -eq 0) {
@@ -662,6 +662,7 @@ jobs:
             -DBUILD_TESTING=ON \
             -DGARGANTUAN_TRACY=OFF \
             -DGARGANTUAN_WITH_GNS=OFF \
+            -DGARGANTUAN_WITH_LOCAL_SQLITE=ON \
             -DGARGANTUAN_BUILD_RENDERER_BENCHMARKS=OFF \
             -DGARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON \
             -DGARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF \
@@ -677,6 +678,7 @@ jobs:
           set -euo pipefail
           printf 'POOLED_CORRECTNESS_V1\n' > qualification-contract.txt
           ctest --test-dir build-sanitizers \
+            --label-exclude '^gpu$' \
             --parallel 1 \
             --timeout 300 \
             --output-on-failure \
