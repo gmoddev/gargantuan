@@ -17,6 +17,7 @@ Statement = (
     "both MPL-2.0 and MIT, subject to any written exceptions approved under that policy."
 )
 Identity = "author { __typename ... on User { id login } }"
+MaintainerId = "MDQ6VXNlcjY2ODU0Nzg1"  # GitHub account database ID 66854785.
 Snapshot = """
     state baseRefName baseRefOid headRefOid mergeable updatedAt
     potentialMergeCommit { oid parents(first: 2) { nodes { oid } } }
@@ -121,7 +122,11 @@ def Evaluate(Author, Commits, Comments):
         if (Human(Actor) and Actor["id"] in Required and Comment["lastEditedAt"] is None
                 and " ".join(Comment["body"].split()) == Statement):
             Accepted[Actor["id"]] = Comment["url"]
-    Missing = sorted(Login for Id, Login in Required.items() if Id not in Accepted)
+    # Commit authorship can be attributed by email. Only the authenticated PR
+    # author can put their own maintainer ID in scope for this exemption.
+    Exempt = {MaintainerId} if Human(Author) and Author["id"] == MaintainerId else set()
+    Missing = sorted(Login for Id, Login in Required.items()
+                     if Id not in Accepted and Id not in Exempt)
     if Missing:
         Problems.append("Missing acceptance from " + ", ".join("@" + Login for Login in Missing))
     Evidence = [f"[@{Required[Id]}]({Url})" for Id, Url in Accepted.items()]
@@ -181,7 +186,7 @@ def Verify(Number):
     if Problems:
         Status(Sha, "failure", Problems[0])
         raise SystemExit("Contributor acceptance is incomplete. See the run summary.")
-    Status(Sha, "success", f"Policy v1.0 accepted by all {len(Evidence)} contributors")
+    Status(Sha, "success", "All required policy v1.0 acceptances verified")
 
 
 if __name__ == "__main__":
