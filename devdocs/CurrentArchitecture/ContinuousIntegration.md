@@ -361,9 +361,10 @@ Ordinary PR/`main` and default manual dispatch retain complete Windows CTest,
 tooling and all five standalone Release workloads, with their original argv,
 logical order and fatal nonzero-exit guards. Five fixed steps execute the
 existing native binary directly, each retaining the helper's600-second workload
-bound through a 10-minute step timeout. The Windows job allows 150 minutes
-for the cold build, CTest and all five workloads. The individual workload
-deadlines, execution order and failure policy are unchanged.
+bound through a 10-minute step timeout. Each native job allows 150 minutes
+for a cold build and CTest, including the five workloads on Windows. The
+individual test and workload deadlines, execution order and failure policy
+are unchanged.
 Original job logs own workload stdout/stderr and exits; CTest owns its JUnit.
 There is no routine ETW capture, CSV decode or requirement to prove scheduler
 coverage in order to accept a workload result.
