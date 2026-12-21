@@ -48,7 +48,7 @@ acceptance evidence. Blocked, deferred, and superseded describe planning state.
 | --- | --- | --- | --- |
 | Studio | Documents, palette, multi-selection, batch properties and PreRun | Source and scoped checks | Extend recovery, runtime inspection and multi-client orchestration. Studio owns UX and EditorHost owns authoritative edits. |
 | Script editing | Foundation implemented | Not assessed here | External two-way file sync, durable mappings and three-way conflict workflow remain. |
-| MCP | Bridge and revision-aware tools on main | Incompatible with the upstream LUI handshake | Review method negotiation and the separately gated creator extension. |
+| MCP | Method negotiation and opt-in creator tools merged at `260caba9` | Creator evidence applies to the pinned private Studio pairing | Verify supported pairings before broader promotion. |
 | Runtime GUI | Partial | Not assessed here | Retained controls, text editing and scrolling exist; broader controls/layout/accessibility remain. |
 | Rendering / assets | Imported metallic-roughness shading, normal maps, image-based lighting, local lights and visibility culling | Path-specific evidence | Broader device, latency and resource qualification remains. |
 | Player / physics | Foundation implemented | Not assessed here | Replaceable Character control, static mesh collision, authored joints and overlap queries are available. |
@@ -61,6 +61,9 @@ acceptance evidence. Blocked, deferred, and superseded describe planning state.
 | ECS semantic migration | Superseded | Not applicable | Retain DataModel/Instance authority and subsystem-owned derived stores. |
 | ScriptSecurity privilege enum | Superseded | Not applicable | Domains remain separate from host-granted capabilities. |
 | Ribbon/plugin-first Studio plan | Superseded | Not applicable | First-party tools use the existing shell/panels; plugin support is additive. |
+
+Public multiplayer Player distribution requires verified package audience
+isolation. Private and standalone results retain their tested scope.
 
 Studio sends `SupportedMethods` during discovery. The strict MCP decoder at
 `508ea24` rejects that field. [MCP PR #1](https://github.com/GantriaEngine/gargantuan-mcp/pull/1)

@@ -5,6 +5,10 @@ authority: non-normative
 
 # Delivery roadmap
 
+Public multiplayer Player distribution requires verified package audience
+isolation. Scoped private and standalone qualification remains evidence
+for the specific artifacts and usage modes tested.
+
 ## December review
 
 On 2026-12-21 the upstream defaults were Engine `main` at `e946d2380`,
