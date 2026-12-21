@@ -2824,7 +2824,7 @@ if(BUILD_TESTING)
 						-m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_authenticated_spatial_controller.py")
 					set_tests_properties(gargantuan_authenticated_spatial_controller PROPERTIES LABELS "spatial;qualification;tooling" TIMEOUT 30)
 					add_test(NAME gargantuan_installed_spatial_physical_controller COMMAND "${GARGANTUAN_LIFECYCLE_TEST_PYTHON}" -B
-						-m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_installed_spatial_physical.py")
+						"${CMAKE_CURRENT_SOURCE_DIR}/tests/ControllerTests.py" spatial)
 					set_tests_properties(gargantuan_installed_spatial_physical_controller PROPERTIES LABELS "spatial;qualification;tooling" TIMEOUT 30)
 				endif()
 			endif()

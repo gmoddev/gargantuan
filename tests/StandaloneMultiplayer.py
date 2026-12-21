@@ -120,7 +120,8 @@ def Main():
     Parser.add_argument("--export-host-fixture", type=Path, help="stage relocated packages for a separate two-device acceptance run")
     Options = Parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="glm-") as Scratch, ExitStack() as Resources:
-        Root = Path(Scratch)
+        # Resolve Windows TEMP aliases before matching the owned server image.
+        Root = Path(Scratch).resolve(strict=True)
         Project = Root / "Project"
         shutil.copytree(Options.project, Project)
         PathValue = Project / ".gargantuan" / "project.instance.json"
@@ -242,9 +243,13 @@ print("[Lifecycle:Multiplayer] Owner GUI hydrated")
             local Observed = false
             for Attempt = 1, 160 do
                 local Records = Saves:List():Await()
-                assert(Records.Ok, Records.Code)
-                for _, Item in Records.Value.Items do
-                    if Item.Name == "Writer denied" and Item.Seed == Slot.SaveId then Observed = true end
+                -- MarkPlayed can still own the catalog after StartLocal returns.
+                if Records.Ok then
+                    for _, Item in Records.Value.Items do
+                        if Item.Name == "Writer denied" and Item.Seed == Slot.SaveId then Observed = true end
+                    end
+                else
+                    assert(Records.Code == "Busy", Records.Code)
                 end
                 if Observed then break end
                 task.wait(0.1)
@@ -532,14 +537,19 @@ end)
             """
     print("[Lifecycle:PrivateHost] Ready for incomplete drain")
     local Received = false
-    while not Received do
+    for Attempt = 1, 320 do
         local Listed = Saves:List():Await()
-        assert(Listed.Ok)
-        for _, Item in Listed.Value.Items do
-            if Item.Name == "Release drain test" then Received = true end
+        if Listed.Ok then
+            for _, Item in Listed.Value.Items do
+                if Item.Name == "Release drain test" then Received = true end
+            end
+        else
+            assert(Listed.Code == "Busy", Listed.Code)
         end
-        if not Received then task.wait(0.05) end
+        if Received then break end
+        task.wait(0.05)
     end
+    assert(Received, "Release drain marker did not arrive")
     local Left = Sessions:Leave():Await()
     assert(not Left.Ok and Left.Code == "UnknownOutcome", Left.Code)
     assert(Terminal and Terminal.Code == Left.Code and Terminal.Message == Left.Message)

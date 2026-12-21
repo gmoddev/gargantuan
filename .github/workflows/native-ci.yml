@@ -384,7 +384,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'F1 raw evidence collection tests failed' }
           python -m unittest discover -s tools/physical-qualifier/tests -p 'test_qualifier.py' -k phase1_stage_is_distinct_and_fixed -v
           if ($LASTEXITCODE -ne 0) { throw 'F1 fixed capture staging test failed' }
-          python -m unittest discover -s tools/physical-qualifier/tests -p 'test_farm_*.py' -v
+          python -B tests/ControllerTests.py farm
           if ($LASTEXITCODE -ne 0) { throw 'Farm32 control and evidence tests failed' }
           python -m unittest discover -s tests -p 'test_foundation3l_acceptance.py' -v
           if ($LASTEXITCODE -ne 0) { throw 'Final Foundation 3L conjunction tests failed' }

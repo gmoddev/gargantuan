@@ -160,6 +160,12 @@ receipt does not certify Local32, real-TLS Node32 or deployment performance.
 Dedicated native race-hook builds remain separate from production packages;
 the existing focused worker preflight supplies that fault/lifetime coverage.
 
+The installed spatial controller and Farm32 unit suites use
+`tests/ControllerTests.py` to provide disposable TEST-NET identities and
+nonexistent tool pins during test discovery and execution. The physical
+adapters still require an explicit operator binding for real commands.
+These unit tests provide no physical qualification.
+
 The Windows complete CTest pass includes the funded structural ACK matrix,
 ordinary/FULL_RESERVATION and mixed FIFO isolation, simultaneous four-grant
 F1/pool verification, and one paired control/funded native statistics-boundary
