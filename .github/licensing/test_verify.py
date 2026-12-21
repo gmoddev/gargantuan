@@ -21,6 +21,20 @@ def Comment(Id, Body=Verify.Statement, Edited=None):
 
 
 class Acceptance(unittest.TestCase):
+    def test_verified_owner_exemption_preserves_external_coauthor_acceptance(self):
+        Owner = User(Verify.MaintainerId)
+        Owner["login"] = "renamed-owner"
+        Commits = [Commit(Owner, User(2), Message="Co-authored-by: External <external@example.org>")]
+        self.assertEqual(Verify.Evaluate(Owner, Commits, [Comment(2)])[0], [])
+        self.assertIn("@person2", Verify.Evaluate(Owner, Commits, [])[0][0])
+
+    def test_external_submitter_cannot_claim_owner_exemption(self):
+        Owner = User(Verify.MaintainerId)
+        Impostor = User(2)
+        Owner["login"] = Impostor["login"] = "gmoddev"
+        Problems, _ = Verify.Evaluate(Impostor, [Commit(Owner)], [Comment(2)])
+        self.assertIn("@gmoddev", Problems[0])
+
     def test_policy_and_template_match(self):
         for File in [Verify.Guide, Path(".github/pull_request_template.md")]:
             Text = File.read_text(encoding="utf-8")

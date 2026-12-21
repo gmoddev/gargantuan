@@ -245,8 +245,19 @@ void CreatorLifecycle() {
     const auto Connections=[&] { return std::count_if(RunService->PreSimulation->Connections.begin(),
         RunService->PreSimulation->Connections.end(),[](const auto &C){return C->Connected;}); };
     const auto BeforeConnections=Connections();
-    const auto Source=Read(std::filesystem::path(GARGANTUAN_REACTIVE_FIXTURE_ROOT)/
-        "../../../samples/BeaconOutpost/Game/Outpost.server.luau");
+    const auto Sample=std::filesystem::path(GARGANTUAN_REACTIVE_FIXTURE_ROOT)/"../../../samples/BeaconOutpost";
+    const auto Source=Read(Sample/"Game/Outpost.server.luau");
+    // Direct script startup bypasses the saved place's StarterGui provisioning.
+    std::ifstream Project(Sample/".gargantuan/project.instance.json");
+    Check(Project.is_open(),"Beacon Outpost project missing");
+    const auto Place=InstanceSerialization::Deserialize(InstanceSerialization::InstanceFormat::Json,Project);
+    Check(Place.Ok&&Place.Instance,"Beacon Outpost project could not be loaded");
+    const auto Starter=Place.Instance->FindFirstChild("StarterGui",false);
+    const auto Terminal=Starter?Starter->FindFirstChild("FieldTerminal",false):nullptr;
+    const auto PlayerGui=Test.World->FindFirstChild("PlayerGui",true);
+    Check(Terminal&&PlayerGui,"creator terminal template or PlayerGui missing");
+    Terminal->MarkPersistenceSubtreeArchivable();
+    Terminal->Clone()->SetParent(PlayerGui);
     const auto Button=[&](const char *Name) {
         auto Value=std::dynamic_pointer_cast<TextButton>(Test.World->FindFirstChild(Name,true));
         Check(static_cast<bool>(Value),"creator button missing");
@@ -273,13 +284,15 @@ void CreatorLifecycle() {
             StaleAction->Pressed->Fire({}); Test.Runtime.Step();
             Check(Graph->GetStatistics().Writes==Writes,"retired input reached a restarted creator scope");
         }
-        Check(Input->GetCompiledActions().size()==Actions+2,
+        Check(Input->GetCompiledActions().size()==Actions+3,
             ("creator input definitions missing/duplicated: baseline="+std::to_string(Actions)+
              " current="+std::to_string(Input->GetCompiledActions().size())).c_str());
         Check(Connections()==BeforeConnections+1,"creator timing connection missing/duplicated");
         auto Controls=Input->FindFirstChild("OutpostControls",false);
         auto OldGui=Test.World->FindFirstChild("BeaconOutpostInterface",false);
         Check(Controls&&OldGui,"creator owned roots missing");
+        Check(Controls->FindFirstChild("Terminal",false)&&Controls->FindFirstChild("Settings",false),
+            "creator terminal or settings action missing");
         StaleAction=std::dynamic_pointer_cast<InputAction>(Controls->FindFirstChild("Backpack",false));
         Check(static_cast<bool>(StaleAction),"creator action missing");
         Button("BackpackToggle"); Button("UseTonic");
@@ -310,7 +323,11 @@ void CreatorLifecycle() {
             Check(Test.Runtime.Script->GetTweenRuntime().HasPropertyClaim(Gate->GetObjectId(),"Transform"),"creator active world Tween retirement was vacuous");
         }
         auto FinalGui=Test.World->FindFirstChild("BeaconOutpostInterface",false);
+        auto Display=PlayerGui->FindFirstChild("TerminalDisplay",false);
+        Check(static_cast<bool>(Display),"creator terminal display missing");
         Owner->SetEnabled(false); Test.Runtime.Step();
+        Check(Display->GetDestroyed()&&!PlayerGui->FindFirstChild("TerminalDisplay",false)&&
+            PlayerGui->FindFirstChild("FieldTerminal",false),"creator terminal retirement failed");
         const auto Graph=Test.Runtime.Script->GetExistingReactiveRuntime();
         Check(Graph&&!Graph->GetStatistics().LiveNodes&&!Graph->GetStatistics().LiveScopes&&
             !Graph->GetLuaReferenceCount(),"creator retirement retained graph roots");

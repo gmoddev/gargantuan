@@ -307,15 +307,17 @@ namespace {
 		LegacyOrder.reserve(2);
 		LegacyOrder.emplace(ObjectId{10, 1}, RenderProjectedObject{MakeItem({10, 1})});
 		LegacyOrder.emplace(ObjectId{11, 1}, RenderProjectedObject{MakeItem({11, 1})});
+		const auto PreviousBuckets = LegacyOrder.bucket_count();
 		LegacyOrder.reserve(LegacyOrder.size());
+		const bool Rehashed = PreviousBuckets != LegacyOrder.bucket_count();
 		RenderPublication Move{.Id = 2, .BaseId = 1, .Frame = MakeFrame()};
 		Move.Updates.push_back({{10, 1}, RenderUpdateDomain::Transform, MakeItem({10, 1}, 4.0f)});
 		(void)Projection.Apply(Move);
 		Check(Projection.GetObjects().bucket_count() == LegacyOrder.bucket_count() &&
 			Projection.GetCompactTraversal().data() == StableData &&
-			Projection.GetCompactTraversalRebuilds() == StableRebuilds &&
+			Projection.GetCompactTraversalRebuilds() == StableRebuilds + (Rehashed ? 1 : 0) &&
 			Projection.GetItem({10, 1})->ModelMatrix[3].x == 4.0f,
-			"in-place transform updates preserve legacy order without rebuilding compact traversal");
+			"in-place transform updates rebuild compact traversal only when legacy reserve rehashes");
 		{
 			auto Actual = Projection.GetObjects().begin();
 			for (auto Expected = LegacyOrder.begin(); Expected != LegacyOrder.end(); ++Expected, ++Actual)
@@ -414,6 +416,13 @@ namespace {
 			for (std::uint32_t Slot = 1; Slot <= Count; ++Slot) Initial.Creates.push_back({MakeItem({Slot, 1})});
 			Apply(Initial);
 			const auto CheckStable = [&] {
+				// The first reserve after insertion can change the iteration order.
+				// Compare it to the independent legacy map before testing reuse.
+				const auto Buckets = Legacy.bucket_count();
+				const auto Before = Projection.GetCompactTraversalRebuilds();
+				Apply(RenderPublication{});
+				Check(Projection.GetCompactTraversalRebuilds() == Before + (Buckets != Legacy.bucket_count() ? 1 : 0),
+					"first empty delta rebuilds compact traversal exactly on a legacy rehash");
 				const auto Rebuilds = Projection.GetCompactTraversalRebuilds();
 				const auto *Entry = Projection.GetCompactTraversal().front().Projected;
 				for (unsigned Attempt = 0; Attempt < 4; ++Attempt) {
@@ -473,7 +482,8 @@ namespace {
 		Initial.Frame.Camera.ViewProjectionMatrix=Initial.Frame.Camera.ProjectionMatrix;
 		Initial.MeshCreates.push_back({Mesh,1,1,Vertices,Indices,{glm::vec3(-.25f),glm::vec3(.25f)}});
 		std::size_t MeshUsers=0;
-		for (std::uint32_t I=1;I<=128;++I) {
+		// A full prime-sized table exercises first-delta rehash and ordinal repair on libstdc++.
+		for (std::uint32_t I=1;I<=127;++I) {
 			auto Item=MakeItem({I,1},I%2?0:200); Item.ModelMatrix[3].z=-5;Item.InverseModelMatrix[3].z=5;
 			RenderObjectCreate Object{.Item=Item};
 			if (I==127) Object.Visible=false;

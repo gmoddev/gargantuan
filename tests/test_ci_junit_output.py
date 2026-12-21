@@ -54,6 +54,21 @@ class CIJUnitTests(unittest.TestCase):
             self.assertIn('qualified-source-commit.txt', Text)
             self.assertIn('qualification-contract.txt', Text)
 
+    def test_native_headless_jobs_provide_storage_and_exclude_only_gpu_label(self):
+        Native = (ROOT / '.github/workflows/native-ci.yml').read_text()
+        for Job in Native.split('  linux-sanitizers:\n', 1):
+            self.assertIn('-DGARGANTUAN_WITH_LOCAL_SQLITE=ON', Job)
+            Command = Job.split('ctest --test-dir ', 1)[1].split('--output-junit', 1)[0]
+            self.assertIn("--label-exclude '^gpu$'", Command)
+            self.assertIn('--no-tests=error', Command)
+
+    def test_linux_native_keeps_sanitizers_and_compact_line_tables(self):
+        Native = (ROOT / '.github/workflows/native-ci.yml').read_text()
+        Linux = Native.split('  linux-sanitizers:\n', 1)[1]
+        self.assertIn('-fsanitize=address,undefined', Linux)
+        for Language in ('C', 'CXX'):
+            self.assertIn(f'-DCMAKE_{Language}_FLAGS_RELWITHDEBINFO=-O2 -gline-tables-only -DNDEBUG', Linux)
+
     def test_pages_publication_requires_manual_main_opt_in(self):
         Text = (ROOT / '.github/workflows/docs.yml').read_text()
         Events, Jobs = Text.split('\njobs:\n', 1)

@@ -27,7 +27,7 @@ namespace {
 		throw std::runtime_error(std::string(Message));
 	}
 	struct Scratch {
-		Fs::path Root=Fs::temp_directory_path()/("gargantuan-blockgrid-persistence-"+ProjectId::New().ToString());
+		Fs::path Root=Fs::temp_directory_path()/("gbg-"+ProjectId::New().ToString());
 		Scratch() { Require(Fs::create_directory(Root),"Could not create a fresh project"); }
 		~Scratch() { std::error_code Ignored; Fs::remove_all(Root,Ignored); }
 	};

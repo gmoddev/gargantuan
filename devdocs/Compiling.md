@@ -47,9 +47,9 @@ implementations are ignored artifacts and **must exist before CMake configure**.
 ## Configure, build, and test
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DGARGANTUAN_TRACY=OFF
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DGARGANTUAN_TRACY=OFF -DGARGANTUAN_WITH_LOCAL_SQLITE=ON
 cmake --build build --parallel 4
-ctest --test-dir build -C Release --parallel 2 --timeout 300 --output-on-failure --no-tests=error
+ctest --test-dir build -C Release --parallel 2 --timeout 300 --output-on-failure --no-tests=error --label-exclude '^gpu$'
 ```
 
 If discovery fails, pass the actual shader compiler with
@@ -109,6 +109,7 @@ successful packaging alone does not qualify a particular GPU.
 | CMake option | Default | Effect |
 | --- | --- | --- |
 | `GARGANTUAN_WITH_GNS` | `OFF` | Pinned GameNetworkingSockets adapter and real-transport tests; enabled in Windows CI |
+| `GARGANTUAN_WITH_LOCAL_SQLITE` | `OFF` | Durable local storage required by the headless profile, world and Studio Play tests in both native jobs |
 | `GARGANTUAN_WITH_NODE_CONTENT` | `OFF` | Trusted Server-only Node content adapter; needs canonical Node proto root, Protobuf and gRPC |
 | `GARGANTUAN_TRACY` | `OFF` | Instrumented client; compare performance under a declared profile |
 | `GARGANTUAN_WORK_TRACE` | `OFF` | Bounded local Engine phase summaries and scoped timing export |

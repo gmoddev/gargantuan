@@ -189,6 +189,9 @@ namespace {
 			if (Socket)
 				std::this_thread::sleep_for(2ms);
 			else {
+				// Terrain preparation runs on real workers. Pace the simulated
+				// character fixture so its tick clock cannot race past their receipts.
+				if (CharacterProfile) std::this_thread::sleep_for(1ms);
 				(void)Sim->Advance(10ms);
 				Sim->Pump();
 			}

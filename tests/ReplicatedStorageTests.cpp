@@ -319,7 +319,8 @@ assert(not pcall(function() game:GetService("Game.PrivateInventory") end))
 			bool Rejected = false;
 			try {
 				BootstrapProjectRuntimeSchema(Root);
-			} catch (const std::exception &) {
+			} catch (const PreRunRegistrationError &Error) {
+				if (Error.GetDiagnostic().Code != PreRunDiagnosticCode::SchemaRegistrationError) throw;
 				Rejected = true;
 			}
 			Check(

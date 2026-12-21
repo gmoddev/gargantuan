@@ -323,7 +323,12 @@ namespace {
 			return Json::parse(Host.HandleRequest(Json{{"Version", 1}, {"RequestId", "reset"}, {"SessionToken", "reset-token"},
 				{"Method", Method}, {"Params", std::move(Params)}}.dump()));
 		};
-		Require(Call("OpenProject", {{"Root", Root.string()}}).at("Ok").get<bool>(), "reset project opens");
+		const auto OpenProject = [&] {
+			const auto Response = Call("OpenProject", {{"Root", Root.string()}});
+			if (!Response.at("Ok").get<bool>())
+				throw std::runtime_error("reset project open failed: " + Response.at("Error").dump());
+		};
+		OpenProject();
 		const auto Snapshot = Call("GetSnapshot", Json::object());
 		const auto Scope = Snapshot.at("Result").at("Snapshot").at("Cursor").at("Scope");
 		const auto ScopeId = JsonCodec::DecodeObjectId(Scope);
@@ -454,7 +459,7 @@ namespace {
 		Require(Call("SetProperty", {{"Object", Maximum[0]["Object"]}, {"Property", "Name"},
 			{"Value", JsonCodec::EncodeWireValue(std::string("LegacyEdited"))}}).at("Ok").get<bool>(), "legacy editing survives v7 opt-in");
 		const auto Delayed = Params(Maximum);
-		Require(Call("OpenProject", {{"Root", Root.string()}}).at("Ok").get<bool>(), "project replacement retires reset cache");
+		OpenProject();
 		Require(Call("GetSnapshot", Json::object()).at("Ok").get<bool>(), "replacement snapshot");
 		const auto Rejected = Call("SetPropertyBatch", Delayed);
 		Require(!Rejected.at("Ok").get<bool>() && Rejected.at("Error").at("Code") == "StaleProject", "prior-scope reset cannot use replacement schema");

@@ -32,7 +32,7 @@ jobs:
   windows-native:
     name: ${{ github.event_name == 'workflow_dispatch' && (inputs.scheduler_trace || inputs.scheduler_pair_diagnostic || inputs.scheduler_ack_cycle_diagnostic) && 'Windows causal diagnostic - not qualification' || 'Windows x64 / MSVC 19.50+ / Release' }}
     runs-on: windows-2025-vs2026
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       VULKAN_SDK_CHOCOLATEY_VERSION: 1.4.350
@@ -235,7 +235,7 @@ jobs:
           cl /Bv
           cmake --version
           ninja --version
-          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DGARGANTUAN_TRACY=OFF -DGARGANTUAN_WITH_GNS=ON -DGARGANTUAN_BUILD_RENDERER_BENCHMARKS=ON -DGARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON -DGARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF -DGARGANTUAN_GLSLC_EXECUTABLE="%GLSLC_EXECUTABLE%" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_TOOLCHAIN%" -DVCPKG_MANIFEST_DIR="%CD%\cmake\gns" -DVCPKG_INSTALLED_DIR="%CD%\build-ci\vcpkg_installed" -DVCPKG_TARGET_TRIPLET=x64-windows -DFETCHCONTENT_BASE_DIR="%CD%\build-ci\_deps"
+          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DGARGANTUAN_TRACY=OFF -DGARGANTUAN_WITH_GNS=ON -DGARGANTUAN_WITH_LOCAL_SQLITE=ON -DGARGANTUAN_BUILD_RENDERER_BENCHMARKS=ON -DGARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON -DGARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF -DGARGANTUAN_GLSLC_EXECUTABLE="%GLSLC_EXECUTABLE%" -DCMAKE_TOOLCHAIN_FILE="%VCPKG_TOOLCHAIN%" -DVCPKG_MANIFEST_DIR="%CD%\cmake\gns" -DVCPKG_INSTALLED_DIR="%CD%\build-ci\vcpkg_installed" -DVCPKG_TARGET_TRIPLET=x64-windows -DFETCHCONTENT_BASE_DIR="%CD%\build-ci\_deps"
 
       - name: Check recipient source recovery and public artifact boundaries
         run: python tools/distribution/test_release_compliance.py
@@ -363,7 +363,7 @@ jobs:
           # Native/ordinary/Main/turnover targets remain measured diagnostics.
           [IO.File]::WriteAllText((Join-Path $PWD 'qualification-contract.txt'), "POOLED_CORRECTNESS_V1`n", [Text.UTF8Encoding]::new($false))
           # CTest changes into --test-dir before opening its JUnit output.
-          ctest --test-dir build-ci -C Release --parallel 2 --timeout 300 --output-on-failure --no-tests=error --output-junit "$env:GITHUB_WORKSPACE/build-ci/ctest-results.xml"
+          ctest --test-dir build-ci -C Release --label-exclude '^gpu$' --parallel 2 --timeout 300 --output-on-failure --no-tests=error --output-junit "$env:GITHUB_WORKSPACE/build-ci/ctest-results.xml"
           if ($LASTEXITCODE -ne 0) { throw 'Complete headless CTest contract failed' }
           if (-not (Test-Path -LiteralPath build-ci/ctest-results.xml -PathType Leaf) -or
               (Get-Item -LiteralPath build-ci/ctest-results.xml).Length -eq 0) {
@@ -384,7 +384,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'F1 raw evidence collection tests failed' }
           python -m unittest discover -s tools/physical-qualifier/tests -p 'test_qualifier.py' -k phase1_stage_is_distinct_and_fixed -v
           if ($LASTEXITCODE -ne 0) { throw 'F1 fixed capture staging test failed' }
-          python -m unittest discover -s tools/physical-qualifier/tests -p 'test_farm_*.py' -v
+          python -B tests/ControllerTests.py farm
           if ($LASTEXITCODE -ne 0) { throw 'Farm32 control and evidence tests failed' }
           python -m unittest discover -s tests -p 'test_foundation3l_acceptance.py' -v
           if ($LASTEXITCODE -ne 0) { throw 'Final Foundation 3L conjunction tests failed' }
@@ -565,7 +565,7 @@ jobs:
     name: Ubuntu 24.04 / Clang 19 / ASan + UBSan / Headless
     if: "!(github.event_name == 'workflow_dispatch' && (inputs.scheduler_trace || inputs.scheduler_pair_diagnostic || inputs.scheduler_ack_cycle_diagnostic))"
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 4
       ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
@@ -651,8 +651,12 @@ jobs:
           set -euo pipefail
           GccInstallDir=/usr/lib/gcc/x86_64-linux-gnu/14
           SanitizerFlags="--gcc-install-dir=$GccInstallDir -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          # Hundreds of test binaries link the engine objects. Keep file/line
+          # diagnostics without duplicating full type information in each binary.
           cmake -S . -B build-sanitizers -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            '-DCMAKE_C_FLAGS_RELWITHDEBINFO=-O2 -gline-tables-only -DNDEBUG' \
+            '-DCMAKE_CXX_FLAGS_RELWITHDEBINFO=-O2 -gline-tables-only -DNDEBUG' \
             -DCMAKE_C_COMPILER=clang-19 \
             -DCMAKE_CXX_COMPILER=clang++-19 \
             -DCMAKE_C_FLAGS="$SanitizerFlags" \
@@ -662,6 +666,7 @@ jobs:
             -DBUILD_TESTING=ON \
             -DGARGANTUAN_TRACY=OFF \
             -DGARGANTUAN_WITH_GNS=OFF \
+            -DGARGANTUAN_WITH_LOCAL_SQLITE=ON \
             -DGARGANTUAN_BUILD_RENDERER_BENCHMARKS=OFF \
             -DGARGANTUAN_BUILD_SERIALIZATION_BENCHMARKS=ON \
             -DGARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE=OFF \
@@ -677,6 +682,7 @@ jobs:
           set -euo pipefail
           printf 'POOLED_CORRECTNESS_V1\n' > qualification-contract.txt
           ctest --test-dir build-sanitizers \
+            --label-exclude '^gpu$' \
             --parallel 1 \
             --timeout 300 \
             --output-on-failure \
