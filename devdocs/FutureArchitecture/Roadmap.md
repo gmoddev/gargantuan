@@ -5,55 +5,43 @@ authority: non-normative
 
 # Delivery roadmap
 
-## AI Foundation 1 runtime qualification — 2026-12-04
+Public multiplayer Player distribution requires verified package audience
+isolation. Scoped private and standalone qualification remains evidence
+for the specific artifacts and usage modes tested.
 
-The [resumed verdict and measurements](../Validation/AI1ResumeSummary.md) qualify
-the headless Engine/Server-Luau population scope: actual disk-reopened authored
-settlement, fidelity/zones/partitions, bounded scheduling, finite overload and
-recovery, pause/retirement/shutdown, and 75 fresh-process physical/record/work
-benchmark cases. No production population code correction was necessary;
-qualification fixtures and their build dependencies were corrected.
+## December review
 
-- [x] Full production Engine/shaders/normal executable build and actual Server-Luau population execution
-- [x] Matched record/active-work/Character trials, memory attribution, lateness/fairness and EngineStep distributions
-- [x] Actual Project disk save/reopen and bounded native inspection
-- [x] Existing Studio owner proof: eight actual authored Folder rows via native accessibility on its frozen pairing
-- [ ] Virtual population Explorer/selection/Properties and generic population Attributes/Tags editing through existing Studio owners
-- [ ] Broader graphical/network/animation/crowd and full Engine sanitizer qualification
+On 2026-12-21 the upstream defaults were Engine `main` at `e946d2380`,
+Studio `main` at `048a7b3d`, Node `master` at `de852b2` and MCP `main`
+at `508ea24`. Studio and Node still pointed to November revisions. This review
+compares implementation and tests. Historical measurements apply only to the
+sources and workloads in their receipts. The [September ledger](RoadmapEvidence20260912.md)
+retains the earlier baseline, including Telemetry.
 
-No material dormant-count cost growth was demonstrated in the tested matched
-groups; memory still grows with records. This is no universal population capacity
-or hard real-time claim. Navigation, full durable checkpoints and general physical
-promotion/demotion remain subsequent scopes; existing evidence is preserved.
+The [feature checklist](../../docs/src/content/docs/developing/roadmap.mdx)
+tracks individual capabilities. A check covers only the stated implementation.
+No phase exit, current CI result, physical deployment or release follows from
+the presence of source, tests or a prior qualification.
 
-## AI Foundation 1 candidate — 2026-12-04
-
-The isolated `foundation/AI1-Population-20261204` candidate builds on `6aa752a14`.
-See its [current-source reconciliation](../CurrentArchitecture/AI1CapabilityReconciliation.md),
-[population contract](../CurrentArchitecture/AI1PopulationFoundation.md),
-[qualification ledger](../Validation/AI1PopulationQualification.md), and
-[historical AI 0–8 proposal](PersistentPopulationAndAIScheduling.md).
-
-| AI campaign scope | Implementation | Qualification / remaining gate |
+| Area | Implementation and verification basis | Boundary to retain |
 | --- | --- | --- |
-| AI 0: recovery, storage comparison and fixture | Implemented candidate | Native mechanism and standalone Luau storage measurements are scoped separately from EngineStep and physical Characters. |
-| AI 1: records, simulation time, bounded scheduling, fidelity and partitions | Implemented candidate | Native lifecycle/fairness/overload/combined convergence controls; full Engine/Luau and host-pause execution must have an actual receipt before promotion. |
-| AI 2: semantic zones and bounded queries | Implemented candidate: max64 static AABB/spheres and point membership | Native controls; zone edits invalidate cursors for bounded resync rather than fan out per-person callbacks. Large/moving/multi-space volumes remain future. |
-| Creator authoring and inspection | Saved Folder convention, example and typed bounded native/Lua views implemented; Studio protocol handoff specified | Engine save/reopen and installed Studio are separate gates. Active Foundation13 worktree is untouched. |
-| AI 3: physical representation | Future | Associate/promote/demote Characters and reuse locomotion authority; no full physical population qualification in Foundation1. |
-| AI 4–5: navigation, perception and game behavior | Future | Integrate bounded revision-safe work with this scheduler; behavior remains Luau. |
-| AI 6: durable population checkpoints | Future | Foundation11 storage already exists; AI1 adds compatible identity/schema semantics, not a new provider or complete checkpoint protocol. |
-| AI 7–8: residency integration and broad qualification | Future | Reuse existing 3L/3M owners and their current qualified scopes; no obsolete blanket '3M absent' assumption. |
+| Engine streaming | [3L core](../../tests/Foundation3LFinalAcceptance.md), [3M tests and measurements](../Validation/TrustedResidencyDemand3M.md), [startup integration](../CurrentArchitecture/TrustedResidencyStreamingReadiness3M.md) | 3M requests demand. Only 3L admits content. The earlier timings exclude the later startup changes. |
+| Admission and storage | [GameSession tests](../../tests/GameSessionTests.cpp), [authenticated spatial sessions](../CurrentArchitecture/AuthenticatedSpatialSessions.md), [Foundation 11](../Validation/Foundation11Persistence.md) and [standalone lifecycle](../Validation/StandaloneLifecycle.md) | Node tests exercise issue, redemption, denial, replay and storage. Engine validates the session and creates the Player only after approval in authenticated mode. Public rollout and compatibility across all packages remain open. |
+| Editor | [PreRun](../CurrentArchitecture/PreRunAuthoring.md), [authoritative reset](../CurrentArchitecture/AuthoritativePropertyResetToDefault.md) and [Team Create tests](../../tests/TeamCreateAuthorityTests.cpp) | Studio checks cover the palette, selection, mixed properties, document switching and source editing. EditorHost remains authoritative. Team authoring and local Play have different lifetimes. |
+| Rendering and assets | [Material and visibility paths](../CurrentArchitecture/RendererFoundation3.md), [environment lighting](../CurrentArchitecture/EnvironmentLightingFoundation4.md), [spatial lighting](../CurrentArchitecture/RendererFoundation5SpatialLighting.md), [water](../CurrentArchitecture/WaterSurface.md) | Feature support varies by path and hardware. Preserve the [known limits](../../KNOWN_ISSUES.md) on experimental modes, frame costs and compatibility. |
+| Worlds | [Terrain](../CurrentArchitecture/TerrainObject.md), [spatial domains](../../tests/SpatialDomainTests.cpp), [transfer](../../tests/SpatialTransferTests.cpp) and [construction](../Validation/SpatialConstructionQualification.md) | A region owns local coordinates and queries. General portal traversal and cross-domain budgets remain separate work. |
 
-Unchecked qualification gates are not complete because a candidate or test exists.
-Do not merge or publish this foundation without authorization. No supported
-population capacity is asserted independently of workload, hardware, policy
-cost and physical Character count.
+## Population and navigation
+
+- [x] [AI1](../Validation/AI1ResumeSummary.md) stores individual records independently of Characters and schedules bounded Server Luau work across partitions and zones. The headless receipt covers disk reopen and 75 matched benchmark cases.
+- [x] [AI2A](../CurrentArchitecture/AI2AEmbodiment.md) gives a record a temporary physical Character. Retiring the body preserves the individual's identity.
+- [x] [AI2B](../Validation/AI2BQualification.md) supports a bounded flat grid of resident, unrotated anchored boxes. [AI2C](../Validation/AI2CQualification.md) adds coalesced route demand and [AI2D](../Validation/AI2DQualification.md) adds dependency reads and route summaries.
+- [ ] Extend navigation to broader geometry, slopes and streamed terrain. Crowd steering, perception, durable population checkpoints and production capacity remain open.
+- [ ] Implement virtual population inspection and editing in Studio. The [Studio handoff](../CurrentArchitecture/AI1StudioAndPersistenceContract.md) and inspection of authored folders establish only the existing authoring boundary.
 
 ## Foundation 10B developer runtime
 
-The development branch builds on Foundation 9 merge `bf50b0987`. Acceptance
-requires consistent Instance table keys, Player-targeted delivery over the
+The integrated runtime supports consistent Instance table keys, Player-targeted delivery over the
 session mapping, bounded structured messages and buffers, tweened properties
 and ordinary script deadline diagnostics. Relay Rescue exercises the
 integrated APIs with two clients. The [qualification record](../Validation/Foundation10BDeveloperRuntime.md)
@@ -61,39 +49,22 @@ identifies the source, affected subsystem gates and measured runtime costs.
 The [independent promotion review](../Validation/Foundation10BIndependentReview.md)
 records the reliable-dispatch correction, requalification and promotion decision.
 
-Provider-neutral persistence follows the [Engine handoff](GameplayPersistenceHandoff.md).
-The distributed Player package and the existing lifecycle assignments retain
-their own acceptance criteria.
+The [persistence handoff](GameplayPersistenceHandoff.md) records the earlier
+design. Foundation 11 now includes server-side storage and provider adapters.
+[Reactive state](../CurrentArchitecture/ReactiveRuntime.md) supplies scoped
+bindings and collections independently of storage.
 
-This roadmap optimizes for a dependable creator loop, not checkbox parity. Phases
-have exit tests; dates should be assigned only after Phase 0 measures build and
-defect throughput.
-
-## Review status — 2026-09-12
-
-**Foundation3L update — 2026-10-21:** the
-[core acceptance receipt](../../tests/Foundation3LFinalAcceptance.md#current-core-contract--2026-10-20)
-qualifies `POOLED_CORRECTNESS_V1` atb420a7fd1 on draftPR6. KI-006 CLOSED;
-core3L COMPLETE. Physical/provider deployment and performance certification
-remain deferred. This update does not certify another subsystem, merge, release
-or authorize3M. Older reviewed-revision statements retain their original scope.
-
-Reviewed across main, Node, MCP, Telemetry, and Studio; see the
-[revision/evidence ledger](RoadmapEvidence20260912.md) and the
-[feature checklist](../../docs/src/content/docs/developing/roadmap.mdx).
-Checked deliverables represent the stated implemented slice. Unchecked
-**Partial** entries cross off only delivered work. No phase exit is certified by
-this documentation review, and the runtime suites were not rerun.
+## Phase status
 
 | Phase | Status | Remaining exit scope |
 | --- | --- | --- |
 | 0 | Partial; build, security and test foundations exist | Full finding closure/release blocks, complete configuration/tooling matrix and clean-machine safety qualification. |
 | 1 | Partial; identity/schema/journal/capabilities/persistence are implemented | Broader migrations, API conformance and end-to-end quota/lifecycle qualification. |
-| 2 | Partial; input, audio/animation, retained GUI, assets, Lighting/Sky and Windows packaging exist | Mesh collision, rendering breadth/performance and every minimum-game acceptance gate. |
-| 3 | Foundation3L core correctness qualified on draftPR6 | Deferred physical/provider deployment certification; authenticated admission before public hosting; broader release qualification. |
-| 4 | Partial; native Studio shell, docking, source editing/history, local Play and MCP exist | Two-way source sync, advanced authoring/language tooling, multi-client orchestration and plugin trust. |
-| 5 | Partial; Node, telemetry, and durable PostgreSQL storage exist. Foundation 11 adds a candidate Engine/Studio persistence consumer | Authenticated player binding, broad storage and query qualification, creator distribution, public operations, signing/provenance and external-creator qualification. |
-| 6 | Future, demand-led | Default-space 3M precedes semantic regions/topology; other expansion requires its own measured gates. |
+| 2 | Player, retained GUI, audio, animation, imported meshes and static collision | Complete the device matrix and clean-machine minimum-game acceptance. |
+| 3 | Authoritative replication, authenticated sessions, 3L lifecycle and 3M demand | Physical/provider certification, scale and public-hosting qualification. |
+| 4 | Studio authoring, language tools, PreRun, plugin worker and local Play | External file synchronization, recovery, multi-client orchestration and distribution trust. |
+| 5 | Gameplay persistence, private managed hosting and standalone lifecycle | Broader provider and query qualification, operations, signing and external-creator trials. |
+| 6 | Terrain, independent spatial domains and water | Evaluate portal traversal, platform expansion and capacity by workload. |
 
 ### Subsystem status
 
@@ -106,30 +77,34 @@ acceptance evidence. Blocked, deferred, and superseded describe planning state.
 
 | Subsystem | Implementation | Qualification | Remaining work / planning state |
 | --- | --- | --- | --- |
-| Studio | Foundation implemented | Not assessed here | Mature first-party UI/tools; multi-client orchestration and plugin/project trust remain. Studio owns UI; EditorHost owns authoritative engine operations. |
+| Studio | Documents, palette, multi-selection, batch properties and PreRun | Source and scoped checks | Extend recovery, runtime inspection and multi-client orchestration. Studio owns UX and EditorHost owns authoritative edits. |
 | Script editing | Foundation implemented | Not assessed here | External two-way file sync, durable mappings and three-way conflict workflow remain. |
-| MCP | Foundation implemented | Not assessed here | Authenticated Studio bridge and bounded revision-aware writes exist; extend capabilities only for concrete workflows. |
+| MCP | Bridge and revision-aware tools on main | Incompatible with the upstream LUI handshake | Review method negotiation and the separately gated creator extension. |
 | Runtime GUI | Partial | Not assessed here | Retained controls, text editing and scrolling exist; broader controls/layout/accessibility remain. |
-| Rendering / assets | Foundation implemented | Not assessed here | Renderer 2C has a scoped SDL decision; PBR shading, rendering performance and residency maturity remain. |
+| Rendering / assets | Imported metallic-roughness shading, normal maps, image-based lighting, local lights and visibility culling | Path-specific evidence | Broader device, latency and resource qualification remains. |
 | Player / physics | Foundation implemented | Not assessed here | Controller/camera and weld baseline exist; mesh collision and broader constraints remain. |
-| Packaging | Windows baseline implemented | Not assessed here | Recorded Windows package smoke evidence is scoped; cross-platform creator distribution and release qualification remain. |
-| Node | Foundation implemented | Not assessed here | Durable storage, public gameplay admission and production operations remain. |
+| Packaging | Standalone Player and Server, direct and application launches | Pinned lifecycle and package tests | Cross-platform creator distribution, signing and rollout remain separate gates. |
+| Node | PostgreSQL storage, private hosting, join proof issuance and redemption | Scoped provider and integration tests | The managed artifact validator accepts format 2 and Player application format 5. Qualify newer packages and public operations separately. |
 | Telemetry | Foundation implemented | Not assessed here | Optional library and host integration exist; ABI/release operations and any new data collection need separate qualification. |
 | Foundations 3G / 3H / 3K | Documented slices implemented | Not reassessed here | Retain each milestone's existing scoped evidence; no blanket current-revision or public-hosting qualification claim. |
-| Foundation 3L | Core implemented on draftPR6 | Core correctness qualified atb420a7fd1; KI-006 CLOSED | Physical Local32/real-TLS Node32, deployment resources/performance and release certification deferred; not merged/released. |
-| Foundation 3M | Planned | Not started or qualified | Separate authorization required. Trusted residency demand policy only. |
+| Foundation 3L | Content lifecycle and bounded admission | [D03 core](../../tests/Foundation3LFinalAcceptance.md) at `b420a7fd1` under `POOLED_CORRECTNESS_V1` | Physical Local32 and real-TLS Node32, deployment performance and release certification remain deferred. |
+| Foundation 3M | Trusted default-space residency demand | [Policy receipt](../Validation/TrustedResidencyDemand3M.md) at `1cacc5ac2` | Measure later startup changes separately. Keep provider and physical deployment gates independent. |
 | ECS semantic migration | Superseded | Not applicable | Retain DataModel/Instance authority and subsystem-owned derived stores. |
 | ScriptSecurity privilege enum | Superseded | Not applicable | Domains remain separate from host-granted capabilities. |
 | Ribbon/plugin-first Studio plan | Superseded | Not applicable | First-party tools use the existing shell/panels; plugin support is additive. |
 
-At the reviewed main HEAD `5ada43a57`, the 3L ledger records successful Native
-and GNS sanitizer CI. Those checks are not universally pending, but their success
-does not close the independent 3L gates or qualify later revisions.
+Studio sends `SupportedMethods` during discovery. The strict MCP decoder at
+`508ea24` rejects that field. [MCP PR #1](https://github.com/GantriaEngine/gargantuan-mcp/pull/1)
+at `cfa1764` checks each advertised method against Studio capabilities and
+local flags. Legacy descriptors without a list retain ordinary capability
+discovery only. An empty list offers no tools.
 
-The September 13 [gameplay qualification](../CurrentArchitecture/ReliableGameplayQualification3L.md)
-selects conservative engine defaults and records scoped runtime results. The
-unchanged combined aggregate stress now passes with recovery after the narrowly
-attributed KI-008 GNS timer correction; it is not a Ready claim.
+The private creator pairing adds `creator.action`. It requires an explicit
+`CreatorAction` offer plus ProjectWrite and CreatorWrite on both sides.
+Removal needs separate destructive permission. After discovery, requests
+must identify the live document and expected revision. Play can run project
+scripts without granting source edits. The private pairing provides no
+qualification for other Studio builds or public distribution.
 
 ### Future architectural tracks
 
@@ -138,17 +113,17 @@ proposal is non-normative design input. Priorities are scoped per track.
 
 - [ ] Architecture 0A–0C: machine-readable dependency extraction, declared allowed/forbidden edges, reporting, then CI enforcement.
 - [ ] **Partial — Architecture 0D/0E:** ~~separate GNS adapter and packaged host targets~~; graph-backed transitive-boundary tightening, neutral protocol/publication extraction, then progressive isolation.
-- [x] Close Foundation3L core under the revised D03 contract. The [current receipt](../../tests/Foundation3LCoreAcceptance20261021.json) records all mandatory core gates PASS; physical/provider certification is deferred. No3M work is authorized by this closure.
-- [ ] Foundation 3M: bounded trusted demand policy with semantic priority, deadlines, deterministic distance/cost ties, hysteresis, bounded lookahead and revision-stamped request/release deltas into 3L.
-- [ ] **P0 before untrusted public hosting:** signed short-lived server/session-bound join grants and bounded admission before Player/Character, relevance/materialization, Remote, pin or gameplay-capability allocation; GSES retains compatibility validation.
+- [x] Close the [3L core correctness gates](../../tests/Foundation3LCoreAcceptance20261021.json) under D03. KI-006 closed within that scope.
+- [x] Implement trusted 3M demand with priority, deadlines, bounded lookahead, hysteresis, stale-work rejection and aggregate request/release deltas into 3L.
+- [ ] **Partial:** ~~Bound pending authenticated admission, verify remote server identity and redeem provider proofs before Player creation~~. Qualify operational rotation, outage handling and public hosting. GSES compatibility remains a separate check.
 - [ ] **Partial:** ~~existing planning/selection/transport budgets~~; finite per-stage service/resource envelopes through discovery, encoding, backend service, client application and cleanup/recovery, including overload and fairness.
 - [ ] Bounded subsystem-owned CPU/allocation/residency attribution with static tags; allocator hooks only if needed. Detailed profiling remains local unless a separate telemetry contract permits it.
 - [ ] Asset 2B residency accounting for canonical/decoded/GPU/physics/animation bytes, consumers/pins, last use and load/eviction counts before normative general eviction policy.
 - [ ] Conditional immutable 3H/3K read epochs and later worker derivation only after measured crossover and Amdahl headroom; neither blocks 3L/3M.
-- [ ] Studio engine-assigned provenance over existing history, scoped plugin grants and revocable project trust; staged atomic external-author transactions only for a demonstrated need.
+- [ ] **Partial:** ~~Team author attribution and project-scoped Studio extension grants~~. Review wider project trust and author leases. Keep staged external transactions conditional on a demonstrated need.
 - [ ] Audit canonical schema coverage for API/tooling metadata; extend the existing registry rather than introduce another.
 - [ ] **P2 after reliable-service stabilization:** bounded semantic anti-entropy over receiver-normalized agreed state; mismatches use normal 3J recovery, never direct `Known` mutation.
-- [ ] Default-space 3M validation, then semantic SpatialRegion, region-local physics/topology and portals with consumer-specific traversal budgets.
+- [ ] **Partial:** ~~Default-space demand and independent SpatialRegion domains~~. Define portal semantics and consumer-specific traversal budgets.
 - [ ] **Partial:** ~~network fuzz harnesses~~; risk-weighted coverage-guided content, snapshot/journal, persistence, artifact/importer, and future admission/topology fuzzing with sanitizer runs and retained corpora.
 
 3L owns content lifecycle, 3E relevance, and 3J accepted materialization. 3M
@@ -156,7 +131,7 @@ owns demand only. Generic prediction extraction waits for a second consumer.
 Do not reintroduce an ECS semantic conversion, second schema/capability registry,
 second history, or duplicate streaming lifecycle as a new foundation.
 
-## Evidence updates
+## Historical milestone evidence
 
 The following entries record cumulative milestone history. A milestone's
 original deferrals may be implemented by a later entry; use the reviewed
@@ -204,7 +179,8 @@ checklists and evidence ledger above for present status.
   identity remains globally visible; remote Character descendants are spatial.
   Foundations 3F/3G subsequently add adaptive desired cadence and bounded actual
   publication; 3H canonicalizes derived SpatialCellAddress and region candidates.
-  Public region APIs, content paging, and portal topology remain future work.
+  Public region APIs and content paging came later. General portal topology
+  remains open.
 - Character / Replication Foundation 3E.1 makes GameSession acquisition and
   teardown transactional, uses generation-scoped CharacterControl callback
   leases, enforces terminal-peer reliable publication, and bounds transport
@@ -256,14 +232,10 @@ checklists and evidence ledger above for present status.
 ### Studio authoring track
 
 The [Studio authoring checkpoint and implementation order](../../docs/src/content/docs/developing/roadmap.mdx#studio-authoring-checkpoint)
-were reconciled on 2026-09-14. The accepted
-[Studio-owned Authoring and UX Architecture](https://github.com/gmoddev/gargantuan-studio/blob/docs/studio-authoring-ux-architecture/devdocs/AcceptedArchitecture/StudioAuthoringAndUXArchitecture.md)
-separates delivered foundations from planned work and architecture gates.
-Its five Studio phases are shell/documents, core authoring UX, gated runtime/
-TestSession/PreRun capabilities, advanced editors, then extensions/optional
-platform. They do not renumber the Engine phases below or change 3L/3M gates.
-First-party tools are internal Studio features; the ribbon/plugin-first plan
-is superseded. PreRun editing remains blocked on Engine contracts.
+now distinguish the Studio implementation from the original five-step plan.
+The private Studio architecture owns editor UX. First-party panels and tools
+share the editor shell. PreRun drafts are validated and saved through EditorHost,
+with activation on reopen. Multi-client orchestration remains a separate gate.
 
 ### Shared priority labels
 
@@ -277,9 +249,8 @@ is superseded. PreRun editing remains blocked on Engine contracts.
 Prerequisite: none beyond an identified supported Windows toolchain and recursive
 submodule checkout. Decision: treat current APIs/formats as pre-alpha and allow
 breaking fixes. Tests: clean-machine build, CLI smoke, malformed input, path/link
-escape, binding misuse, sanitizer regression. Likely blockers: unpinned vendor
-behavior, generated-source coupling, GPU-only initialization, and defects exposed
-when the disabled Vector2 tests are restored.
+escape, binding misuse, sanitizer regression. The remaining risks include
+vendor changes, generated-source coupling and GPU-only initialization.
 
 Deliver:
 
@@ -309,7 +280,7 @@ Deliver:
 - [x] `ObjectId`, generation-checked registry and validated hierarchy/lifecycle with committed publication.
 - [ ] **Partial:** ~~canonical frozen schema for persistence, replication, access, editability and validation~~; broader migration/tooling coverage.
 - [x] Ordered committed change journal and buffered safe-point publication boundaries.
-- [ ] **Partial:** ~~Core/PreRun/Studio/Server/Client domains and host-created capability checks~~; plugin grants/trust/revocation.
+- [ ] **Partial:** ~~Core/PreRun/Studio/Server/Client domains, host capabilities and scoped Studio extension grants~~. Qualify broader project trust and revocation across deployment modes.
 - [ ] **Partial:** ~~source-root sandboxing, checked bindings, ModuleScript resolution and scheduler foundations~~; full abuse/quota/cancellation exit qualification.
 - [ ] **Partial:** ~~versioned project persistence, stable references, bounds, atomic save and SourceMount~~; broader migration contracts.
 - [x] Documented frame phases and neutral physics/immutable render-publication boundaries.
@@ -333,19 +304,12 @@ Deliver:
 
 - [ ] **Partial:** ~~ActionMap, corrected input boundary and default player camera/controller~~; qualify the complete device/focus matrix.
 - [ ] **Partial:** ~~neutral physics synchronization/queries, weld constraints and buffered contacts~~; broader collision-group/constraint acceptance.
-- [ ] **Partial:** ~~immutable render extraction, primitive/imported meshes, basic materials/textures and Lighting/Sky~~; culling/bucketing, local lights and broader device qualification.
+- [x] Immutable render extraction, imported PBR materials, environment lighting, camera culling and bounded local lights.
+- [ ] Qualify rendering cost and presentation on the full device matrix.
 - [x] Content-addressed asset importer/resolver/cache foundations.
-- [ ] Asset Foundation 2B's mesh-collision slice: establish the separate
-  backend-neutral collision boundary, MeshPart binding, physics-backend
-  projection, bounded lifetime/residency behavior, and measured representation
-  policy needed by imported and generated meshes; other 2B priorities remain
-  separately scoped in current architecture;
-- [ ] Geometry Foundation 1A ([research](SolidGeometryCompilerResearch.md)) after
-  that Asset Foundation 2B slice: a bounded, deterministic headless
-  solid-geometry compiler that transactionally emits ordinary canonical Mesh
-  assets and produces collision data only through the established 2B contract;
-  Manifold is the first prototype candidate, not yet a dependency decision, and
-  runtime game-facing CSG remains deferred;
+- [x] [Asset 2B](../CurrentArchitecture/AssetCollisionFoundation2B.md) binds separate static triangle collision assets to anchored MeshParts. Dense contact limits and general residency accounting remain open.
+- [x] [Geometry 1A](../CurrentArchitecture/SolidGeometryFoundation1A.md) compiles bounded solid graphs into mesh and collision candidates. AssetService owns publication. Runtime CSG and the full Studio editor remain separate.
+- [x] [WaterBody](../CurrentArchitecture/WaterSurface.md) supports surface queries, finite beds and native buoyancy. The [Harbor review](../Validation/WaterHarborReview20261217.md) records sample scope.
 - [x] Basic Audio Foundation 1 and transform/tween/Character animation foundations.
 - [x] Retained Screen UI foundation: layout, text, images, TextButtons, clipping, focus/navigation, TextBoxes and scrolling.
 - [ ] **Partial:** ~~structured diagnostics and subsystem benchmark/counter surfaces~~; comprehensive local CPU/allocation/residency attribution.
@@ -360,21 +324,21 @@ schema journal. Decisions: server truth, asynchronous typed messages, local play
 uses the real protocol, network ownership is only a lease, transport is replaceable
 and encrypted. Tests: protocol fuzzing, golden vectors/version negotiation,
 latency/loss/reorder, malicious clients, bandwidth budgets, multi-process soak and
-reconnect/failure. Remaining blockers include broader physics authority, schema
-compatibility, public game-session admission and 3L qualification. Node now owns
-service discovery and identity-provider foundations; those do not by themselves
-authenticate a GameSession peer.
+reconnect/failure. Remaining gates include physics authority,
+broader compatibility and physical deployment. In authenticated sessions the
+server waits for provider approval before creating a Player. The Node adapter
+is optional. DevelopmentLocal provides no authenticated identity.
 
 Deliver:
 
 - [x] Separate packaged Server/Player roles and loopback GameSession orchestration.
-- [x] GSES compatibility handshake, schema compatibility, bounded codecs and replaceable GNS transport; authenticated public join grants remain open.
+- [x] GSES compatibility, bounded codecs, replaceable GNS transport and separate remote server identity checks for authenticated admission.
 - [x] Server-to-client structural replication with baselines, recovery and scheduler-accepted materialization.
 - [x] Players/session lifecycle and semantic GCHR input/action channel.
 - [x] Bounded predicted/reconciled Character controller and remote interpolation.
 - [x] Bounded RemoteEvent/RemoteFunction semantics with deadline/rate policy; these are the implemented names for the earlier NetworkEvent/NetworkRequest intent.
 - [ ] **Partial:** ~~3E/3H relevance index, per-peer budgets, traffic diagnostics and simulated fault injection~~; complete creator-facing traffic profiler.
-- [ ] **Partial:** ~~malformed/adverse-transport and packaged multi-process tests~~; full current-source malicious-client, 3L overload/client/scale and public-hosting qualification.
+- [ ] **Partial:** ~~Malformed inputs, adverse transport, replay, timeout, packaged multi-process tests and 3L core acceptance~~. Retain broader hostile-client, scale and public-hosting qualification.
 
 Exit: two clients complete the sample through one authoritative server under
 simulated adverse network conditions; forged state and resource abuse are
@@ -396,13 +360,14 @@ Deliver:
 - [ ] **Partial:** ~~authenticated EditorHost launch, non-executing open and structured diagnostics~~; persistent revocable project/plugin trust.
 - [x] Studio viewport, virtualized Explorer and schema-driven Properties using versioned EditorHost APIs.
 - [ ] **Partial:** ~~selection/picking, transform gizmos, shared commands/history, dirty state and atomic save~~; broader crash/conflict recovery.
-- [ ] **Partial:** ~~Luau source tabs, syntax diagnostics and revision-checked commits~~; full language services, debugging and source-map integration.
+- [ ] **Partial:** ~~Revision-checked source tabs, language results and diagnostics~~. Extend debugging, source maps and external synchronization.
 - [ ] **Partial:** ~~Assets tool, filtered asset picker and import commands~~; expanded import queue UX and GUI inspector/device emulation.
 - [ ] Geometry Foundation 1B solid-model authoring for union, intersection,
   difference, edit/separate, preview, collision inspection, diagnostics, and
   command-backed undo/redo through the headless compiler;
 - [ ] **Partial:** ~~one isolated local Play/Stop runtime~~; Studio server/multi-client test orchestration.
-- [ ] **Partial:** ~~explicit Studio services and independently authorized MCP bridge writes~~; third-party plugin broker/grants/distribution.
+- [x] Palette, Explorer filtering and multi-selection, batch properties, local PreRun authoring and terrain tools.
+- [ ] **Partial:** ~~Studio extension worker, scoped grants, source edit proposals and opt-in MCP gateway~~. Qualify plugin distribution and broader project trust.
 
 Exit: a creator can construct, script, save, reopen, play-test, diagnose, and
 package the minimum game entirely through Studio-supported workflows.
@@ -422,8 +387,8 @@ Deliver:
 
 - [ ] **Partial:** ~~Linux headless/server evidence~~; verified Linux/macOS creator packages and complete platform matrix.
 - [ ] **Partial:** ~~rigged animation, Character/root-motion runtime, Lighting/Sky and material assets~~; expanded animation tools, advanced rendering and particles.
-- [ ] **Partial:** ~~3L lifecycle and replication/content profiling~~; 3L qualification, 3M trusted demand and creator-facing scalable streaming.
-- [ ] **Partial:** ~~Node deployment configuration, discovery, workload/player authentication, entitlement/content services and memory-backed storage contracts~~; durable storage, gameplay join admission and production secret/admin operations.
+- [ ] **Partial:** ~~3L lifecycle, trusted 3M demand and streaming diagnostics~~. Qualify creator-scale workloads, physical providers and deployment performance.
+- [ ] **Partial:** ~~PostgreSQL storage, Engine persistence adapters, approved deployment and provider-backed admission~~. Qualify indexed queries, production identity operations and public rollout.
 - [ ] Versioned compatibility adapter and migration report for selected Roblox APIs.
 - [ ] **Partial:** ~~documentation and samples~~; sandboxed signed plugin pilot and full tutorial-conformance suite.
 - [ ] **Partial:** ~~documented capability/privacy boundaries and optional telemetry integration~~; release security qualification, signed releases, SBOM/provenance and update/rollback operations.
@@ -439,7 +404,7 @@ budgets, migrations, protocol compatibility, and platform conformance. Likely
 blockers are large-world scale, mobile/VR memory and input constraints, moderation/
 privacy obligations, and service operating cost.
 
-Prioritize from measured creator demand: terrain/large worlds, collaboration,
+Prioritize from measured creator demand: larger terrain workloads, hosted collaboration,
 mobile, VR, deeper rendering, economy/marketplace integrations, voice/social, and
 cloud services. Each new capability requires schemas, budgets, threat modeling,
 cross-platform tests, and a deprecation/versioning story.
