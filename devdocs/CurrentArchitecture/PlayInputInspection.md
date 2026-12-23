@@ -1,9 +1,10 @@
 ---
 status: current
 owner: editor-runtime
-last_verified: 2026-11-03
+last_verified: 2026-12-23
 related_code:
-  - src/editor/EditorHost.cpp
+  - src/editor/EditorPlayCommands.cpp
+  - src/editor/EditorPlayInput.cpp
   - include/gargantuan/editor/PlaySession.hpp
   - src/editor/PlaySession.cpp
   - tests/InputActionTests.cpp
@@ -15,6 +16,12 @@ related_adrs: []
 This additive EditorHost read operation consumes the persistent Input Action
 foundation. It creates no input pipeline, semantic evaluator, authoring mutation,
 subscription, event history or runtime-to-server authority.
+
+[Input handling](../../src/editor/EditorPlayInput.cpp) borrows the host's
+exact session for the request. Sending input validates and constructs one
+platform event before routing it through `PlaySession::ProcessEvent`.
+Inspection reads the existing evaluator through `GetInputForInspection`.
+It neither delivers an event nor expires an unrelated authoring transaction.
 
 `Handshake.Capabilities` advertises `PlayInputInspection`. A client must check
 that capability before calling `GetPlayInputSnapshot` with exactly

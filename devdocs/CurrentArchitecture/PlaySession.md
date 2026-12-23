@@ -1,12 +1,17 @@
 ---
 status: current
 owner: editor-runtime
-last_verified: 2026-11-28
+last_verified: 2026-12-23
 related_code:
+  - src/editor/EditorPlayCommands.cpp
+  - src/editor/EditorPlayInput.cpp
+  - src/editor/EditorPlayLaunch.cpp
+  - src/editor/EditorPlayPersistence.cpp
   - src/editor/PlaySession.cpp
   - src/Engine.cpp
   - src/services/Players.cpp
   - tests/FoundationTests.cpp
+  - tests/StandaloneLifecycleStudio.py
   - tests/PlayerRuntimeTests.cpp
 related_adrs: []
 ---
@@ -28,6 +33,27 @@ avoiding a premature process/game-server protocol. Consequently there is no runt
 child process to orphan or forcibly terminate. Studio bounds Start requests to 15
 seconds and Stop requests to 3 seconds; EOF or host destruction synchronously stops
 and destroys the owned session.
+
+[Play commands](../../src/editor/EditorPlayCommands.cpp) keep the session checks,
+debugger, diagnostic queues and Stop handling together. The scheduled pump and
+synchronous viewport capture share one step path. If a step ends the session,
+both invalidate the old viewport generation and release its renderer. The host
+keeps the session until Stop. The owner loop still decides when a step is due.
+
+[Launch](../../src/editor/EditorPlayLaunch.cpp) captures the project, assets,
+terrain, grid segments and optional script bindings. Application world creation
+can outlive the request, so its factory captures owned launch data. A complete
+world data and generator declaration uses the declared compatibility fingerprint.
+An undeclared Play world retains the three hashes of the captured gameplay
+project, asset catalog and active PreRun source. A partial declaration fails
+launch and leaves the authoring world available.
+
+[Play storage](../../src/editor/EditorPlayPersistence.cpp) checks the local or
+private development binding before launch and keeps record inspection and
+conditional reset outside active Play and Preview. Explicit Stop waits for the
+active application child's writes up to the persistence deadline. A non-OK
+result returns `PlaySaveIncomplete` with the writer and session still owned.
+Only a successful Stop releases the session and restores Edit authority.
 
 ## Protocol and lifecycle
 
@@ -90,9 +116,14 @@ or stale frame. Start and Stop replace the viewport projections, and after Stop
 capture returns the authoring Workspace as `Mode: Edit`. Runtime selection and
 authoring camera mutation are intentionally unavailable during Play.
 
-Input is a closed `HostEvent` subset: focus, bounded key transitions, finite
-pointer movement, and semantic pointer-button transitions. Studio forwards input
-only while the runtime viewport is focused and sends focus release on blur.
+[Input handling](../../src/editor/EditorPlayInput.cpp) validates focus and key
+transitions, pointer motion and buttons, wheel, touch, committed text and IME
+composition. Motion coordinates and deltas must be finite. Touch requires a
+nonzero 32-bit contact ID. Committed UTF-8 text is limited to 63 bytes and
+composition to 4,095 bytes. A rejected request delivers no event. A successful
+reply acknowledges delivery to the session, which may suppress gameplay input.
+Studio forwards input while the runtime viewport is focused and sends focus
+release on blur.
 Key IDs are validated against the complete declared physical and logical key
 vocabularies before narrowing to their 16-bit storage. This admits arrows,
 modifiers, and keypad/function keys while rejecting undefined gaps and high

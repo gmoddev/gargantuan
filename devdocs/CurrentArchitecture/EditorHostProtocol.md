@@ -36,6 +36,8 @@ references may survive the call.
 | [Object mutations](../../src/editor/EditorMutationCommands.cpp) and [authoring authority](../../src/editor/EditorAuthoring.cpp) | Script, property, transform, attribute, structure and tag changes borrow the active world and pass the session and author to the mutation gateway. The same edit classification drives dispatch and Play and terrain restrictions. Team admission has its own allowlist. |
 | [Property batches](../../src/editor/EditorPropertyBatch.cpp) | Preflight validates the live scope, schema and writes. The success reply is reserved before commit. A batch cannot close an unrelated group by expiring it. |
 | [History](../../src/editor/EditorHistoryCommands.cpp) | Begin and commit use the local transaction owner. Team history and undo/redo check the requesting author against the next action. The document owns the history. |
+| [Play sessions](../../src/editor/EditorPlayCommands.cpp), [launch](../../src/editor/EditorPlayLaunch.cpp) and [storage](../../src/editor/EditorPlayPersistence.cpp) | Start captures the authoritative project. Scheduled and capture-driven steps share terminal handling. Stop retains ownership on an incomplete write drain. Debugger and diagnostic commands use the exact owned session. |
+| [Play input and inspection](../../src/editor/EditorPlayInput.cpp) | Input delivery requires viewport control and a validated event. Snapshot reads require read access, a running session and its existing runtime evaluator. They preserve unrelated transaction state. |
 
 ### Optional viewport graphics capture quality v1
 

@@ -96,6 +96,7 @@ namespace gargantuan {
 		struct ProjectCommands;
 		struct ViewportCommands;
 		struct HistoryCommands;
+		struct PlayCommands;
 		struct GuiPreviewState;
 		std::unique_ptr<editor_detail::GridClipboardState> GridClipboard;
 		struct TerrainAuthoringState;

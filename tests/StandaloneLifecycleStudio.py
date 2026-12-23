@@ -4,6 +4,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -39,6 +40,7 @@ def Main():
         Slot = Created.Value
     end
     print("[Lifecycle:StudioSlot] " .. Slot.SaveId)
+    print("[Lifecycle:StudioBaseline] " .. Slot.CompatibilityFingerprint)
     local Previous =""").replace("local Operation = Sessions:StartLocal()", """
         -- MarkPlayed can still own the catalog when the next cycle starts.
         -- Only retry an immediate refusal, never an admitted operation.
@@ -66,13 +68,31 @@ def Main():
             Root = next(Row["Id"] for Row in Authored["Objects"] if Row["ClassName"] == "DataModel")
             Definition = next(Row for Row in Host.Call("GetSchema")["Definitions"] if Row["Kind"] == "Class" and
                               Row["Namespace"] == "Engine" and Row["Name"] == "DataModel")
-            Host.Call("SetProperty", Object=Root, Property="ApplicationEntry", Value={"Type": "String", "Value": EntryId},
-                      ClassSchemaId=Definition["SchemaId"], ClassDefinitionVersion=Definition["DefinitionVersion"],
-                      DeclaringClassSchemaId=Definition["SchemaId"], DeclaringDefinitionVersion=Definition["DefinitionVersion"])
+            def SetRoot(Property, Value):
+                Host.Call("SetProperty", Object=Root, Property=Property, Value={"Type": "String", "Value": Value},
+                          ClassSchemaId=Definition["SchemaId"], ClassDefinitionVersion=Definition["DefinitionVersion"],
+                          DeclaringClassSchemaId=Definition["SchemaId"], DeclaringDefinitionVersion=Definition["DefinitionVersion"])
+
+            SetRoot("ApplicationEntry", EntryId)
             Before = Host.Call("GetSnapshot")["Snapshot"]
             Previous = None
             PersistentSlot = None
-            for Mode in ("Disposable", "Persistent", "Persistent"):
+            for Mode, Declared in (("Disposable", False), ("Persistent", False),
+                                   ("Persistent", False), ("Disposable", True)):
+                if Declared:
+                    assert Host.Call("GetSnapshot")["Snapshot"] == Before
+                    SetRoot("WorldDataVersion", "StudioData1")
+                    try:
+                        Host.Call("StartPlaySession", LaunchMode="Application", PersistenceMode=Mode)
+                    except RuntimeError as Error:
+                        assert "(PlayStartFailed)" in str(Error), Error
+                    else:
+                        raise AssertionError("An incomplete world declaration started Play")
+                    Failed = Host.Call("GetPlaySessionState")
+                    assert Failed["State"] == "Failed" and not Failed["Active"] and Failed["PlaySessionId"] != Previous
+                    Previous = Failed["PlaySessionId"]
+                    SetRoot("WorldGeneratorVersion", "StudioGenerator1")
+                    Before = Host.Call("GetSnapshot")["Snapshot"]
                 Launch = Host.Call("StartPlaySession", LaunchMode="Application", PersistenceMode=Mode)
                 Session = Launch["PlaySessionId"]
                 assert Session != Previous
@@ -92,6 +112,7 @@ def Main():
                 else:
                     raise RuntimeError(f"Application Play did not stop in {Mode}, last state {States[-1:]}: "
                                        + str([Message for Message in Messages if "Gameplay tick" not in Message][-20:]))
+                assert State["Active"], "Quit must leave the terminal session owned until explicit Stop"
                 Host.Call("StopPlaySession", PlaySessionId=Session)
                 Log = "\n".join(Messages)
                 assert "[Lifecycle:Acceptance] Offline cycles complete" in Log, Log[-2200:]
@@ -99,6 +120,10 @@ def Main():
                 Slot = next(Message.split("[Lifecycle:StudioSlot] ")[1].split()[0] for Message in Messages
                             if "[Lifecycle:StudioSlot] " in Message)
                 assert Log.count("[Lifecycle:StudioWorld] " + Slot) == Options.cycles, Log[-2200:]
+                Baseline = next(Message.split("[Lifecycle:StudioBaseline] ")[1].split()[0] for Message in Messages
+                                if "[Lifecycle:StudioBaseline] " in Message)
+                Pattern = r"world-v2/[0-9a-f]{64}" if Declared else r"[0-9a-f]{64}/[0-9a-f]{64}/[0-9a-f]{64}"
+                assert re.fullmatch(Pattern, Baseline), Baseline
                 if Mode == "Persistent":
                     assert PersistentSlot is None or Slot == PersistentSlot
                     PersistentSlot = Slot
@@ -121,7 +146,7 @@ def Main():
             assert Host.Call("GetPlaySessionState")["State"] == "Stopped"
             After = Host.Call("GetSnapshot")["Snapshot"]
             assert Before == After, "Play changed the authoritative authoring snapshot"
-        print("[Lifecycle:Studio] Three full application Play runs and one active Stop restored one authoring revision")
+        print("[Lifecycle:Studio] Legacy and declared worlds, failed launch recovery, Quit and active Stop preserved authoring state")
 
 
 if __name__ == "__main__":

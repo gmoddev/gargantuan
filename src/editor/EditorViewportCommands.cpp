@@ -6,6 +6,7 @@
 #include "editor/EditorViewportCommands.hpp"
 
 #include "editor/EditorHostSchedule.hpp"
+#include "editor/EditorPlayCommands.hpp"
 #include "editor/EditorViewportPresentation.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/render/PlayerEffectsQuality.hpp"
@@ -356,13 +357,8 @@ namespace gargantuan {
 				Host.ConsumePlayRenderPublications(Host.ViewportRenderer.get());
 				if (Host.ViewportRenderer->GetPresentationReadiness().RequiresFullResync)
 					Host.ActivePlaySession->RequestRenderFullResync();
-				Host.ActivePlaySession->Step();
-				if (Host.ActivePlaySession->GetState() != PlaySessionState::Running) {
-					Host.LastPlaySessionState = Host.ActivePlaySession->GetState();
-					Host.AdvanceViewportGeneration();
-					Host.ViewportRenderer.reset();
+				if (!PlayCommands::Step(Host))
 					return Command.Fail("PlaySessionExited", "Runtime exited while capturing the viewport");
-				}
 				Host.ConsumePlayRenderPublications(Host.ViewportRenderer.get());
 				if (!Host.LastViewportPublication)
 					return Command.Fail("PlaySessionFailed", "Runtime produced no render publication");
@@ -420,8 +416,7 @@ namespace gargantuan {
 			Host.LastViewportPublication.reset();
 			Host.ViewportProjection.Clear();
 			if (Host.ActivePlaySession) {
-				Host.ActivePlaySession->Stop();
-				Host.LastPlaySessionState = PlaySessionState::Failed;
+				PlayCommands::AbortCapture(Host);
 				return Command.Fail("PlaySessionExited", error.what());
 			}
 			return Command.Fail("ViewportUnavailable", error.what());
