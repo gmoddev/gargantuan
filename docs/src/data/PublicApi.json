@@ -8042,6 +8042,7 @@
         "HistoryCommands",
         "PackageJob",
         "PendingViewportFrame",
+        "PlayCommands",
         "ProjectCommands",
         "SemanticSpatialResolver",
         "TerrainAuthoringState",

@@ -1056,6 +1056,43 @@ assert(Context.Jump.Enabled == false and #Context.Jump:GetChildren() == 0)
 			Pressed["Result"]["Snapshot"]["Modifiers"] == 5 &&
 			std::ranges::contains(Pressed["Result"]["Snapshot"]["PressedKeys"], Json(static_cast<std::uint16_t>(LogicalKey::S))),
 			"snapshot accurately observes chord action, pressed keys and modifier mask");
+		const auto Input = [&](Json Fields) {
+			Fields["PlaySessionId"] = PlayId;
+			return Call("SendPlayInput", std::move(Fields));
+		};
+		Check(Input({{"Type", "Key"}, {"Physical", 22u}, {"Logical", 115u}, {"State", "Released"},
+				{"Repeat", "false"}}).at("Error").at("Code") == "MalformedRequest",
+			"a malformed release cannot cancel a live chord");
+		Check(Input({{"Type", "Focus"}, {"Focused", 0}}).at("Error").at("Code") == "MalformedRequest",
+			"a malformed focus transition does not release held keys");
+		for (const auto *Type : {"PointerMove", "Wheel", "Touch"}) {
+			Json Motion{{"Type", Type}, {"X", 2}, {"Y", 3}, {"DeltaX", 1e80}, {"DeltaY", -1}};
+			if (Motion["Type"] == "Touch") {
+				Motion["PointerId"] = 7;
+				Motion["Action"] = "Down";
+			}
+			Check(Input(Motion).at("Error").at("Code") == "InvalidPlayInput",
+				"motion rejects numbers that overflow a native coordinate");
+		}
+		Check(Input({{"Type", "Touch"}, {"Action", "Down"}, {"PointerId", 0},
+				{"X", 0}, {"Y", 0}, {"DeltaX", 0}, {"DeltaY", 0}}).at("Error").at("Code") == "InvalidPlayInput",
+			"touch requires a nonzero contact identity");
+		const auto Text = std::string(MAX_TEXT_INPUT_BYTES - 2, 'x') + "\xCF\x89";
+		const auto Composition = std::string(MAX_COMPOSITION_INPUT_BYTES - 3, 'x') + "\xE3\x81\x82";
+		const auto Edit = [&](const std::string &Value, std::int64_t Start, std::int64_t Length) {
+			return Input({{"Type", "TextEditing"}, {"Text", Value}, {"SelectionStart", Start}, {"SelectionLength", Length}});
+		};
+		Check(Input({{"Type", "TextInput"}, {"Text", Text + "!"}}).at("Error").at("Code") == "InvalidPlayInput" &&
+			Edit(Composition + "!", 0, 0).at("Error").at("Code") == "InvalidPlayInput" &&
+			Edit("", -1, 0).at("Error").at("Code") == "InvalidPlayInput" &&
+			Edit("", 0, 2147483648LL).at("Error").at("Code") == "InvalidPlayInput",
+			"Play enforces committed and composition byte limits and signed selection bounds");
+		Check(Inspect().at("Result").at("Snapshot") == Pressed.at("Result").at("Snapshot"),
+			"rejected events leave the runtime input evaluator unchanged");
+		Check(Input({{"Type", "TextInput"}, {"Text", Text}}).at("Result").at("Accepted").get<bool>() &&
+			Edit(Composition, 0, 0).at("Result").at("Accepted").get<bool>() &&
+			Edit("", 0, 0).at("Result").at("Accepted").get<bool>(),
+			"Play accepts complete multibyte sequences at both byte limits and composition cancellation");
 		Pressed["Result"]["Snapshot"]["Actions"] = Json::array();
 		Check(FindSave(Inspect()["Result"]["Snapshot"])["Down"] == true,
 			"mutating a returned DTO cannot change live action state");
@@ -1088,6 +1125,12 @@ assert(Context.Jump.Enabled == false and #Context.Jump:GetChildren() == 0)
 			{"Method", "GetPlayInputSnapshot"}, {"Params", {{"PlaySessionId", "1"}}},
 		}.dump()));
 		Check(DeniedResult["Error"]["Code"] == "Unauthorized", "inspection enforces ReadDataModel at native boundary");
+		const auto DeniedEvent = Json::parse(Denied.HandleRequest(Json{
+			{"Version", EditorHostProtocolVersion}, {"RequestId", "input"}, {"SessionToken", "denied"},
+			{"Method", "SendPlayInput"}, {"Params", {{"PlaySessionId", "1"}, {"Type", "Focus"}, {"Focused", true}}},
+		}.dump()));
+		Check(DeniedEvent.at("Error").at("Code") == "Unauthorized",
+			"input delivery requires ViewportControl before resolving a session");
 	}
 }
 

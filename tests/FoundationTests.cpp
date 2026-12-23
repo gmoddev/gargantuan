@@ -6083,6 +6083,17 @@ namespace {
 					StartPlay["Result"]["LaunchAuthoritativeRevision"] == StateBeforePlay["AuthoritativeRevision"],
 					"Play starts an isolated runtime from the current authoritative in-memory revision");
 				const auto PlayId = StartPlay["Result"]["PlaySessionId"];
+				for (const auto *Method : {"GetPlayRootDebugState", "ResumePlayRootDebug", "GetStreamingDiagnostics",
+						"ConfigureStreamingDiagnostics", "PollPlayDiagnostics"}) {
+					const auto Rejected = call(Method, {{"PlaySessionId", "01"}}, "test-token");
+					Check(Rejected.at("Error").at("Code") == "StalePlaySession",
+						"Play diagnostics require the exact session before inspecting command-specific fields");
+				}
+				Check(call("StopPlaySession", {{"PlaySessionId", "01"}}, "test-token").at("Error").at("Code") ==
+						"MalformedRequest", "Stop distinguishes a malformed identity from an unowned one");
+				for (const auto *Method : {"InspectPlayPersistenceRecord", "ResetPlayPersistenceRecord"})
+					Check(call(Method, Json::object(), "test-token").at("Error").at("Code") == "PlayPersistenceBusy",
+						"Play storage commands cannot compete with the live writer");
 				Check(call("SendPlayInput", {
 					{"PlaySessionId", PlayId}, {"Type", "Focus"}, {"Focused", true}
 				}, "test-token")["Ok"].get<bool>(), "focused viewport input reaches the exact active Play session");
@@ -6208,12 +6219,20 @@ namespace {
 				Check(StopPlay["Ok"].get<bool>() && StopPlay["Result"]["State"] == "Stopped" &&
 					call("GetProjectState", Json::object(), "test-token")["Result"] == StateBeforePlay,
 					"Stop destroys runtime state without changing authoring revision, dirty state, or history");
+				const auto Retired = call("GetPlaySessionState", Json::object(), "test-token").at("Result");
+				Check(Retired.at("PlaySessionId") == PlayId && !Retired.at("Active").get<bool>() &&
+					Retired.at("State") == "Stopped" &&
+					call("StopPlaySession", {{"PlaySessionId", PlayId}}, "test-token").at("Error").at("Code") == "StalePlaySession",
+					"Play retains the last identity for inspection without allowing a second Stop");
 				const auto StaleKey = SendPlayKey(82u, 273u, "Pressed");
 				Check(!StaleKey["Ok"].get<bool>() && StaleKey["Error"]["Code"] == "StalePlaySession",
 					"Play rejects key input after the owned session stops");
 				for (int Cycle = 0; Cycle < 10; ++Cycle) {
 					auto RepeatedStart = call("StartPlaySession", Json::object(), "test-token");
 					Check(RepeatedStart["Ok"].get<bool>(), "repeated Play starts successfully");
+					Check(RepeatedStart.at("Result").at("PlaySessionId") != PlayId &&
+						call("StopPlaySession", {{"PlaySessionId", PlayId}}, "test-token").at("Error").at("Code") == "StalePlaySession",
+						"a retired identity cannot stop a replacement Play session");
 					Check(call("StopPlaySession", {{"PlaySessionId", RepeatedStart["Result"]["PlaySessionId"]}}, "test-token")["Ok"].get<bool>(),
 						"repeated Stop destroys the exact session");
 				}

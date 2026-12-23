@@ -1781,6 +1781,7 @@
         "src/libraries/System.Diagnostics.Process/src/System/Diagnostics/Process.Windows.cs",
         "src/video/...",
         "tests/ClangSanitizerPaths.py",
+        "tests/ControllerTests.py",
         "tests/Foundation3LCoreAcceptance20261021.json",
         "tests/Foundation3LFinalAcceptance.md",
         "tools/classgen",
@@ -1895,11 +1896,11 @@
         "src/editor/EditorHostLoop.cpp",
         "src/editor/EditorMutationCommands.cpp",
         "src/editor/EditorPackaging.cpp",
-        "src/editor/EditorProjectCommands.cpp",
-        "src/editor/EditorProjectTransfer.cpp",
-        "src/editor/EditorPropertyBatch.cpp",
-        "src/editor/EditorSchemaDiscovery.cpp",
-        "src/editor/EditorTerrainAuthoring.cpp"
+        "src/editor/EditorPlayCommands.cpp",
+        "src/editor/EditorPlayInput.cpp",
+        "src/editor/EditorPlayLaunch.cpp",
+        "src/editor/EditorPlayPersistence.cpp",
+        "src/editor/EditorProjectCommands.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -3031,7 +3032,7 @@
       "Path": "devdocs/CurrentArchitecture/PlayInputInspection.md",
       "Purpose": "Play input inspection v1",
       "LastMeaningfulUpdate": {
-        "Date": "2026-11-03",
+        "Date": "2026-12-23",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -3041,7 +3042,8 @@
       },
       "RelevantSourceSubsystem": [
         "include/gargantuan/editor/PlaySession.hpp",
-        "src/editor/EditorHost.cpp",
+        "src/editor/EditorPlayCommands.cpp",
+        "src/editor/EditorPlayInput.cpp",
         "src/editor/PlaySession.cpp",
         "tests/InputActionTests.cpp"
       ],
@@ -3071,7 +3073,7 @@
       "Path": "devdocs/CurrentArchitecture/PlaySession.md",
       "Purpose": "Minimal local Play session",
       "LastMeaningfulUpdate": {
-        "Date": "2026-11-28",
+        "Date": "2026-12-23",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -3081,10 +3083,15 @@
       },
       "RelevantSourceSubsystem": [
         "src/Engine.cpp",
+        "src/editor/EditorPlayCommands.cpp",
+        "src/editor/EditorPlayInput.cpp",
+        "src/editor/EditorPlayLaunch.cpp",
+        "src/editor/EditorPlayPersistence.cpp",
         "src/editor/PlaySession.cpp",
         "src/services/Players.cpp",
         "tests/FoundationTests.cpp",
-        "tests/PlayerRuntimeTests.cpp"
+        "tests/PlayerRuntimeTests.cpp",
+        "tests/StandaloneLifecycleStudio.py"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5881,10 +5888,14 @@
         "tests/Foundation3LCoreAcceptance20261021.json",
         "tests/Foundation3LFinalAcceptance.md",
         "tests/FoundationTests.cpp",
+        "tests/GameSessionTests.cpp",
         "tests/GasAuthoringTests.cpp",
+        "tests/InputActionTests.cpp",
         "tests/PackagingEditorHostTests.cpp",
         "tests/PreparedPropertyTests.cpp",
-        "tests/TeamCreateAuthorityTests.cpp"
+        "tests/SpatialDomainTests.cpp",
+        "tests/SpatialTransferTests.cpp",
+        "tests/StandaloneLifecycleStudio.py"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",

@@ -256,13 +256,15 @@ and [Windows checks](../Validation/EditorViewportAsyncReadback.md#editorhost-sch
 **Implemented candidate · EditorHost command separation.**
 [Private handlers](../CurrentArchitecture/EditorHostProtocol.md#command-ownership)
 cover project lifecycle and transfer, viewport and GUI commands, object edits,
-prepared batches and history, alongside schema discovery, animation and
-character previews, packaging, BlockGrid and terrain. EditorHost still owns
-the session, document and Play lifetimes, Team admission, transaction expiry
-and request ordering. The owner loop and frame producer keep their existing
-scheduling responsibilities.
+prepared batches, history, Play launch, storage, debugging, diagnostics and
+input, alongside schema discovery, animation and character previews, packaging,
+BlockGrid and terrain. EditorHost retains document and Play ownership, Team
+admission, transaction expiry and request ordering. The owner loop and frame
+producer keep their existing scheduling responsibilities.
 
 Keep [project replacement and Play checks](../../tests/FoundationTests.cpp),
+[Application Play lifecycle](../../tests/StandaloneLifecycleStudio.py),
+[Play input and inspection](../../tests/InputActionTests.cpp),
 [Team author isolation](../../tests/TeamCreateAuthorityTests.cpp),
 [post-commit reply checks](../../tests/PreparedPropertyTests.cpp),
 [packaging results](../../tests/PackagingEditorHostTests.cpp) and
