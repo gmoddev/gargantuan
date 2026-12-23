@@ -9,6 +9,65 @@ The current ownership contract is in
 Foundation 6 runtime/evidence remains frozen. All native/GPU jobs are scheduled
 by the Foundation 7 integration owner; this lane does not run a parallel build.
 
+## EditorHost scheduling candidate
+
+The December 22 Windows development comparison below isolates the
+scheduling change. The public integration needs its own qualification.
+See the [owner loop contract](../CurrentArchitecture/EditorViewportPresentation2.md#owner-loop-and-frame-identity).
+The original Foundation 7 measurements below keep their own pins.
+
+### Reproduce the owner checks
+
+Use the Windows x64 worker with a disposable project and Play root. The
+matched builds used Release, MSVC, Ninja, local SQLite on and GNS off.
+Keep work tracing off for comparisons. From a configured build, run
+the `gargantuan_editor_host_schedule` and `gargantuan_foundation` CTests,
+then run the following from the source root with the built Engine and its
+adjacent runtime and shaders. Use a new output name for each run.
+
+```powershell
+python -B tests/EditorHostLoopChecks.py "$Control/gargantuan.exe" Control.json --control
+python -B tests/EditorHostLoopChecks.py "$Candidate/gargantuan.exe" Candidate.json
+& "$Candidate/gargantuan_editor_viewport_smoke.exe"
+& "$Candidate/gargantuan_editor_viewport_smoke.exe" --async-readback
+& "$Candidate/gargantuan_editor_viewport_smoke.exe" --mesh-resync
+& "$Candidate/gargantuan_editor_viewport_smoke.exe" --viewport-workloads
+& "$Candidate/gargantuan_editor_viewport_smoke.exe" --require-hdr
+& "$Candidate/gargantuan_editor_viewport_presentation_benchmark.exe" --async 10 832 468 60
+& "$Candidate/gargantuan_temporal_viewport_lifecycle_tests.exe"
+```
+
+The control flag records the old failure. It must be absent on the
+acceptance run. The probe uses a generated application whose entry script
+calls Quit. It checks exact Play identity through Stop and requires progress
+on both sides of an open-mailbox transition. For the pipe test it adds
+JSON whitespace to a cheap `GetPlaySessionState` request. Time includes
+the local client, both pipe transfers, parsing, dispatch and reply.
+
+| Check | Control | Candidate |
+| --- | ---: | ---: |
+| Retained process CPU in 750 ms, median of three fresh process launches | 750 ms | 0 ms |
+| Process CPU before Play and after explicit Stop, same statistic | 0 ms | 0 ms |
+| New Edit images in one 750 ms retained interval, 640 × 360 at 60 Hz | 46 | 0 |
+| Explicit capture before Stop | Edit | `PlaySessionExited` |
+| Median round trip for 256 bytes, 250 requests | 0.065 ms | 0.059 ms |
+| Median round trip for 64 KiB, 32 requests | 3.52 ms | 0.67 ms |
+| Median round trip at 1 MiB, eight requests | 55.72 ms | 10.43 ms |
+| Median denial at 1 MiB plus one byte, four requests | 51.91 ms | 5.73 ms |
+
+The reader constructs one stream sentry per line. This avoids a tied
+output flush for every byte without raising the request limit. A valid
+request succeeded after every denial series. Both processes returned
+failure on a broken reply pipe while input was still open. The CPU
+counter has finite resolution. A zero sample does not certify zero work.
+The transfer fixture cannot predict whole-project import or save time.
+
+### Scope
+
+The standalone clock test uses supplied times and requires no display.
+The process test exercises retained Play, explicit Stop, pipe limits and
+shutdown. These checks do not measure Studio input-to-screen latency.
+
 ## Focused controls
 
 `gargantuan_editor_viewport_smoke --async-readback` exercises three occupied

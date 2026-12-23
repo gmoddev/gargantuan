@@ -123,7 +123,14 @@ def Run(Engine, Project):
         Fill(Target, [-8, 3, 5], [-7, 4, 6], "Brick")
         Reject(lambda: Call("PasteBlockGridRegion", **Request, Revision=Preview["Revision"]), "RevisionConflict")
         Preview = Call("PreviewBlockGridPaste", **Request)
+        Before = Call("GetProjectState")
+        Reject(lambda: Call("CopyBlockGridRegion", Scope=Scope, Object=Source, Cell=[0, 0, 0],
+                            MaxExclusive=[4097, 1, 1]), "InvalidGridRequest")
+        Reject(lambda: Call("PasteBlockGridRegion", **dict(Request, Object=Source),
+                            Revision=Preview["Revision"]), "RevisionConflict")
+        assert Call("GetProjectState") == Before
         Call("PasteBlockGridRegion", **Request, Revision=Preview["Revision"])
+        Reject(lambda: Call("PasteBlockGridRegion", **Request, Revision=Preview["Revision"]), "RevisionConflict")
         assert Read(Target, [-8, 3, 7])["Definition"] == "project:stair"
         assert Read(Target, [-7, 3, 5])["Definition"] == "project:panel"
         assert Read(Target, [-8, 3, 5])["Definition"] == "Air" and Read(Target, [-8, 3, 7])["Orientation"] != 0
@@ -140,7 +147,12 @@ def Run(Engine, Project):
         Scope = Snapshot["Cursor"]["Scope"]
         assert Read(Target, [-8, 3, 7])["Definition"] == "project:stair"
         assert Read(Source, [6, 0, 0])["Definition"] == "project:faces"
-        Reject(lambda: Call("PreviewBlockGridPaste", **dict(Request, Scope=Scope, Object=Target)), "StaleClipboard")
+        Current = dict(Request, Scope=Scope, Object=Target)
+        Reject(lambda: Call("PreviewBlockGridPaste", **Current), "StaleClipboard")
+        Next = Call("CopyBlockGridRegion", Scope=Scope, Object=Source, Cell=[6, 0, 0], MaxExclusive=[7, 1, 1])
+        assert Next["Clipboard"] != Copy["Clipboard"]
+        Reject(lambda: Call("PreviewBlockGridPaste", **Current), "StaleClipboard")
+        assert Call("PreviewBlockGridPaste", **dict(Current, Clipboard=Next["Clipboard"]))["Occupied"] == 1
     print("[Studio:BlockGrid] Copied air, oriented wedges and pinned mesh/material assets across grids. Preview, undo, redo and reopen passed.")
 
 
@@ -149,4 +161,3 @@ if __name__ == "__main__":
     Parser.add_argument("--engine", type=Path, required=True)
     with tempfile.TemporaryDirectory(prefix="GargantuanGridClipboard-") as Temp:
         Run(Parser.parse_args().engine, Path(Temp) / "Project")
-

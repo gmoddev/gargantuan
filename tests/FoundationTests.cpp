@@ -5494,6 +5494,76 @@ namespace {
 			"failed Unicode root staging preserves the open project");
 	}
 
+	void TestEditorRequestQueue() {
+		using Json = nlohmann::ordered_json;
+		using namespace gargantuan;
+		EditorHost Host("queue-test");
+		// Exceed the reader capacity, include rejected lines and omit the
+		// final newline. EOF must be delivered only after the last response.
+		constexpr int Count = 150;
+		std::string Wire;
+		for (int Index = 0; Index < Count; ++Index) {
+			if (Index) Wire.push_back('\n');
+			if (Index == 23) Wire.append(EditorHostMaximumRequestBytes + 1, 'x');
+			else if (Index == 84) Wire.append("a\0b", 3);
+			else Wire += Json{{"Version", EditorHostProtocolVersion}, {"RequestId", std::to_string(Index)},
+				{"Method", "GetPlaySessionState"}, {"Params", Json::object()}, {"SessionToken", "queue-test"}}.dump();
+		}
+		std::istringstream Input(Wire);
+		std::ostringstream Output;
+		bool Observed = false;
+		Check(Host.Run(Input, Output, [&] {
+			Observed = true;
+			throw std::runtime_error("simulated observer failure");
+		}) == 0 && Observed, "observer failure must not stop the owner loop");
+		std::istringstream Responses(Output.str());
+		std::string Line;
+		for (int Index = 0; Index < Count; ++Index) {
+			Check(std::getline(Responses, Line) && Line.starts_with(EditorHostResponsePrefix), "missing response");
+			const auto Reply = Json::parse(Line.substr(EditorHostResponsePrefix.size()));
+			if (Index == 23 || Index == 84)
+				Check(Reply["Ok"] == false && Reply["Error"]["Code"] == "RequestTooLarge", "bounded line denial");
+			else
+				Check(Reply["Ok"] == true && Reply["RequestId"] == std::to_string(Index), "request order drift");
+		}
+		Check(!std::getline(Responses, Line), "unexpected response after EOF");
+		// Stream exception masks are a caller choice. A final unterminated
+		// request at the exact limit remains legal in either mode.
+		const auto First = Wire.substr(0, Wire.find('\n'));
+		auto Full = First;
+		Full.resize(EditorHostMaximumRequestBytes, ' ');
+		std::istringstream Exact(Full);
+		Exact.exceptions(std::ios::eofbit | std::ios::failbit | std::ios::badbit);
+		struct TiedBuffer final : std::streambuf {
+			int Flushes = 0;
+			int sync() override { ++Flushes; return 0; }
+		} Tied;
+		std::ostream TiedOutput(&Tied);
+		Exact.tie(&TiedOutput);
+		std::ostringstream Single;
+		Check(Host.Run(Exact, Single) == 0 && Exact.eof() &&
+			Json::parse(Single.str().substr(EditorHostResponsePrefix.size()))["Ok"] == true,
+			"exception-enabled EOF discarded the final exact-size request");
+		Check(Tied.Flushes <= 1, "reader flushed the tied output for each byte");
+		Exact.tie(nullptr);
+		std::istringstream Request(First);
+		std::ostream Throwing(&Tied); // Default streambuf denies writes.
+		Throwing.exceptions(std::ios::badbit | std::ios::failbit);
+		Check(Host.Run(Request, Throwing) == 1, "throwing output failed to retire input");
+		struct FailingBuffer final : std::streambuf {
+			int_type underflow() override { throw std::runtime_error("reader lost"); }
+		} Lost;
+		std::istream ThrowingInput(&Lost);
+		Check(Host.Run(ThrowingInput, Output) == 1, "reader failure escaped the worker");
+		std::istringstream BadInput;
+		BadInput.setstate(std::ios::badbit);
+		Check(Host.Run(BadInput, Output) == 1, "broken input is distinct from EOF");
+		std::istringstream Remaining(Wire);
+		std::ostringstream Broken;
+		Broken.setstate(std::ios::badbit);
+		Check(Host.Run(Remaining, Broken) == 1, "output loss retires the reader and releases a blocked producer");
+	}
+
 	void TestEditorHostProtocol() {
 		using Json = nlohmann::ordered_json;
 		using namespace gargantuan;
@@ -5621,6 +5691,17 @@ namespace {
 		auto SaveWithoutProject = call("SaveProject", Json::object(), "test-token");
 		Check(!SaveWithoutProject["Ok"].get<bool>() && SaveWithoutProject["Error"]["Code"] == "NoProjectLoaded",
 			"EditorHost returns a structured error when Save has no loaded project");
+		const auto EmptyPresentation = call("GetViewportPresentationState", Json::object(), "test-token");
+		Check(EmptyPresentation.at("Ok") && !EmptyPresentation.at("Result").at("Active").get<bool>() &&
+			call("StopViewportPresentation", Json::object(), "test-token").at("Ok") &&
+			call("CloseViewportTransport", Json::object(), "test-token").at("Ok") &&
+			call("StartViewportPresentation", {{"FrameRateMode", "60"}}, "test-token").at("Error").at("Code") ==
+				"ViewportTransportRequired",
+			"viewport negotiation and idle queries precede document admission");
+		for (const auto *Method : {"SetViewportCamera", "CaptureViewport", "ConfigureViewport", "PickViewport",
+				"PickPresentedViewportV1", "SetGuiPreview", "GetGuiPreview", "PickGuiPreview"})
+			Check(call(Method, Json::object(), "test-token").at("Error").at("Code") == "ProjectRequired",
+				"edit viewport commands require a document before field validation");
 		EditorHost restrictedHost("restricted-token", {
 			ScriptExecutionDomain::Studio,
 			{ScriptCapability::ReadDataModel},
@@ -5629,6 +5710,8 @@ namespace {
 			"OpenViewportTransport", "CloseViewportTransport", "ConfigureViewport",
 			"SetViewportCamera", "CaptureViewport", "PickViewport", "SetGuiPreview",
 			"GetGuiPreview", "PickGuiPreview",
+			"PickPresentedViewportV1", "GetViewportPresentationState",
+			"StartViewportPresentation", "StopViewportPresentation",
 		}) {
 			Json restrictedRequest{
 				{"Version", EditorHostProtocolVersion},
@@ -5662,6 +5745,13 @@ namespace {
 			auto RestrictedSource = Json::parse(restrictedHost.HandleRequest(RestrictedRequest.dump()));
 			Check(!RestrictedSource["Ok"].get<bool>() && RestrictedSource["Error"]["Code"] == "Unauthorized",
 				"EditorHost script source access requires trusted editor authority");
+		}
+		for (const auto *Method : {"SetPropertyBatch", "BeginTransaction", "CommitTransaction"}) {
+			const Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", Method},
+				{"SessionToken", "restricted-token"}, {"Method", Method}, {"Params", Json::object()}};
+			const auto Response = Json::parse(restrictedHost.HandleRequest(RestrictedRequest.dump()));
+			Check(Response.at("Error").at("Code") == "Unauthorized",
+				"batch and transaction authority checks precede document admission");
 		}
 		{
 			Json RestrictedRequest{{"Version", EditorHostProtocolVersion}, {"RequestId", "StartPlaySession"},
@@ -5856,6 +5946,29 @@ namespace {
 				std::ranges::any_of(SnapshotAfterFailedReplacement["Result"]["Snapshot"]["Objects"],
 					[](const Json &Object) { return Object["Name"] == "First Folder"; }),
 				"failed CreateProject staging preserves the prior active session and removes no user destination");
+
+			// The destination can appear after Save As captures the document. Only
+			// the staging directory belongs to this operation, never the new writer.
+			const auto ContestedCopy = temporaryRoot / "contested-copy";
+			const auto OtherFile = ContestedCopy / "other-writer.txt";
+			host.SetPersistenceCheckpointForTesting([&] {
+				std::filesystem::create_directory(ContestedCopy);
+				std::ofstream(OtherFile) << "owned by another writer";
+			});
+			const auto Contested = call("SaveProjectAs", {{"Destination", ContestedCopy.string()}}, "test-token");
+			host.SetPersistenceCheckpointForTesting({});
+			std::ifstream Preserved(OtherFile);
+			std::string ContestedContents;
+			std::getline(Preserved, ContestedContents);
+			Check(!Contested.at("Ok").get<bool>() && Contested.at("Error").at("Code") == "PersistenceFailure" &&
+				ContestedContents == "owned by another writer" && !std::filesystem::exists(ContestedCopy / ".gargantuan") &&
+				call("GetProjectState", Json::object(), "test-token").at("Result") == StateAfterFailedReplacement.at("Result") &&
+				call("GetSnapshot", Json::object(), "test-token").at("Result").at("Snapshot").at("Cursor").at("Scope") ==
+					SnapshotAfterFailedReplacement.at("Result").at("Snapshot").at("Cursor").at("Scope"),
+				"failed Save As preserves the active project and the competing destination");
+			for (const auto &Entry : std::filesystem::directory_iterator(temporaryRoot))
+				Check(!Entry.path().filename().string().starts_with(".garg-creating-"),
+					"create and Save As failures retire their owned staging directories");
 
 			auto ScriptSnapshot = call("GetSnapshot", Json::object(), "test-token");
 			auto ScriptWorkspace = std::find_if(
@@ -6058,6 +6171,11 @@ namespace {
 				const auto RejectedPlayBatch = call("SetPropertyBatch", Json::object(), "test-token");
 				Check(!RejectedPlayBatch["Ok"].get<bool>() && RejectedPlayBatch["Error"]["Code"] == "PlaySessionActive",
 					"prepared batch authoring is disabled during Play");
+				for (const auto *Method : {"SetProperty", "SetTransform", "SetAttribute", "SetExtensionProperty",
+						"SetCustomProperty", "AddTag", "RemoveTag", "CreateInstance", "DestroyInstance",
+						"DuplicateInstance", "ReparentInstance", "BeginTransaction", "CommitTransaction", "Undo", "Redo"})
+					Check(call(Method, Json::object(), "test-token").at("Error").at("Code") == "PlaySessionActive",
+						"Play blocks object and history edits before command-specific validation");
 				auto PlayDiagnostics = call("PollPlayDiagnostics", {{"PlaySessionId", PlayId}}, "test-token");
 				const auto HasLuauError = [](const Json &Diagnostics) {
 					return std::ranges::any_of(Diagnostics, [](const Json &Diagnostic) {
@@ -7256,6 +7374,17 @@ namespace {
 			{"EffectsQuality", {{"AuthoritativeLighting", true}}}}, "test-token");
 		Check(!UnknownEffectsViewport["Ok"].get<bool>() && UnknownEffectsViewport["Error"]["Code"] == "MalformedRequest",
 			"viewport rejects unknown effect policy fields");
+		const auto BeforeRejectedQuality = call("GetViewportPresentationState", Json::object(), "test-token");
+		for (const auto *Field : {"EffectsQuality", "GraphicsQuality"}) {
+			const auto Rejected = call("ConfigureViewport", {{"Width", 640}, {"Height", 400},
+				{Field, {{"RenderQuality", false}, {"NotASetting", "High"}}}}, "test-token");
+			Check(Rejected.at("Error").at("Code") == "MalformedRequest" &&
+				Rejected.at("Error").at("Message").get<std::string>().starts_with("Unknown viewport"),
+				"unknown quality keys fail before malformed values independently of input order");
+		}
+		Check(call("GetViewportPresentationState", Json::object(), "test-token").at("Result") ==
+			BeforeRejectedQuality.at("Result"),
+			"rejected quality patches leave dimensions, generations and accepted settings alone");
 		const auto LegacyAa = call("ConfigureViewport", {{"Width", 320}, {"Height", 200},
 			{"EffectsQuality", {{"Antialiasing", "FXAA"}}}}, "test-token");
 		Check(!LegacyAa["Ok"].get<bool>() && LegacyAa["Error"]["Code"] == "MalformedRequest",
@@ -7960,6 +8089,17 @@ namespace {
 				!QueuedFrames[0]->Publication->FullResync &&
 				QueuedFrames[0]->Publication->Frame.Camera.Position == glm::vec3(7.0f, 2.0f, 10.0f),
 				"completion admits the newest Edit camera against the retained native delta base");
+			const auto BeforeReplay = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+			const auto Replacement = *QueuedFrames[0];
+			CompleteFrame = HeldEdit;
+			host.PumpViewportPresentationForTesting();
+			Check(call("GetViewportPresentationState", Json::object(), "test-token")["Result"]["ProducedFrames"] ==
+				BeforeReplay["ProducedFrames"], "a replayed ticket cannot publish another slot occupant");
+			CompleteFrame = Replacement;
+			host.PumpViewportPresentationForTesting();
+			const auto AfterReplay = call("GetViewportPresentationState", Json::object(), "test-token")["Result"];
+			Check(AfterReplay["ProducedFrames"] == BeforeReplay["ProducedFrames"].get<std::uint64_t>() + 1 &&
+				AfterReplay["CameraRevision"] == 3000, "a stale ticket cannot consume the replacement witness");
 			(void)call("StopViewportPresentation", Json::object(), "test-token");
 			host.SetViewportAsyncForTesting({}, {}, {});
 			// Exercise the real owner loop, including its input reader and EOF.
@@ -9875,6 +10015,7 @@ int main(int ArgumentCount, char **Arguments) {
 	TestAuthoritativeTransactions();
 	TestProjectRevisionPersistence();
 	TestEditorHostUnicodeProjectRoot();
+	TestEditorRequestQueue();
 	TestEditorHostProtocol();
 	TestEditorHostPropertyBatch();
 	TestLuauExceptionBoundary();

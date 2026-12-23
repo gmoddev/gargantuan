@@ -6,6 +6,8 @@ related_code:
   - include/gargantuan/runtime/MutationGateway.hpp
   - src/runtime/MutationGateway.cpp
   - src/editor/EditorHost.cpp
+  - src/editor/EditorMutationCommands.cpp
+  - src/editor/EditorAuthoring.cpp
   - src/classes/Instance.cpp
 related_adrs: []
 ---

@@ -690,8 +690,10 @@ namespace {
 		std::ofstream(Root / ".gargantuan" / "project.instance.json") <<
 			R"({"Version":0,"Name":"ResponseWorld","ClassName":"DataModel","Properties":{},"Children":[]})";
 		EditorHost Host("response-token");
-		auto Request = [](std::string Method, Json Params) {
-			return Json{{"Version", 1}, {"RequestId", "response\"test"}, {"SessionToken", "response-token"},
+		// Maximum-length ID with every byte escaped in the preallocated reply.
+		const std::string RequestId(128, '"');
+		auto Request = [&](std::string Method, Json Params) {
+			return Json{{"Version", 1}, {"RequestId", RequestId}, {"SessionToken", "response-token"},
 				{"Method", Method}, {"Params", Params}}.dump();
 		};
 		Require(Json::parse(Host.HandleRequest(Request("OpenProject", {{"Root", Root.string()}})))["Ok"].get<bool>(), "response fixture open");
@@ -714,6 +716,7 @@ namespace {
 		RejectAllocations = false;
 		PreparedPropertyCommit::SetQualificationHooks({});
 		const auto Response = Json::parse(EncodedResponse);
+		Require(Response["RequestId"] == RequestId, "batch response damaged an escaped request identity");
 		Require(Response["Ok"].get<bool>() && Response["Result"]["ChangedWriteCount"] == 1 &&
 			PartObject->GetName() == "Committed under allocation denial", "batch success response allocated after commit");
 	}

@@ -6,6 +6,8 @@ related_code:
   - include/gargantuan/classes/DataModel.hpp
   - include/gargantuan/filesystem/Project.hpp
   - src/editor/EditorHost.cpp
+  - src/editor/EditorProjectCommands.cpp
+  - src/editor/EditorProjectTransfer.cpp
   - src/filesystem/Project.cpp
 related_adrs: []
 ---
@@ -61,6 +63,22 @@ If revision N is captured, a later mutation advances the live project to N+1,
 and the write succeeds, the result remains persisted N, authoritative N+1, and
 dirty. Synchronous EditorHost persistence currently runs at its authoritative
 safe point; the snapshot contract preserves this rule if scheduling broadens.
+
+## Document replacement
+
+[Project commands](../../src/editor/EditorProjectCommands.cpp) run on the
+EditorHost owner loop. Open and Create share one retirement path for the
+old world, filesystem, camera, presentation configuration and journal cursors.
+Open can stage a matching-schema world before retirement. A different schema
+requires retirement before bootstrap. A failed load after that point cannot
+restore the old session. Studio uses a candidate process when replacing a
+document. Unadopted candidates are destroyed under journal suppression.
+
+[PreRun and GAS transfer](../../src/editor/EditorProjectTransfer.cpp) use the
+active project and schema. Opening a GAS place replaces the world, clears
+authoring cursors and advances viewport generation, while retaining the
+project destination and viewport configuration. It starts dirty. Importing a
+model goes through the mutation gateway in the existing world.
 
 ## Save and Save As
 

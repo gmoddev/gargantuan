@@ -78,6 +78,11 @@ invalidation and accounting details.
 
 ## Edit image admission and command service
 
+The December 22 [scheduling candidate](EditorViewportPresentation2.md#owner-loop-and-frame-identity)
+keeps the admission policy below. Follow the [request loop](../../src/editor/EditorHostLoop.cpp)
+for turn ordering and the [frame producer](../../src/editor/EditorViewportPresentation.cpp)
+for admission and completion. The original measurements retain their source pins.
+
 The actual Host owner loop services one already queued request before advancing
 Play and capturing another optional image. This bounds command service per turn
 while allowing a queued camera state to reach the next capture. It does not

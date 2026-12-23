@@ -231,6 +231,45 @@ checklists and evidence ledger above for present status.
 
 ### Studio authoring track
 
+**High priority · Implemented candidate · EditorHost scheduling.**
+The [owner loop](../../src/editor/EditorHostLoop.cpp) now coordinates
+one queued command per turn. The [deadline policy](../../src/editor/EditorHostSchedule.hpp)
+chooses when each lane is eligible. [Frame production](../../src/editor/EditorViewportPresentation.cpp)
+owns asynchronous capture and publication. Project authority, validation,
+the wire format, supported rates, Edit coalescing and ordered Play deltas
+stay with the same owners. See the [contract](../CurrentArchitecture/EditorViewportPresentation2.md#owner-loop-and-frame-identity)
+and [Windows checks](../Validation/EditorViewportAsyncReadback.md#editorhost-scheduling-candidate).
+
+- Keep 60 Hz as Studio's ordinary request and wake on the newest complete
+  frame. Independent pickup timing reproduced the earlier roughly 17 ms
+  handoff. A higher production rate alone cannot guarantee earlier pickup.
+- A retained terminal Play session no longer wakes the loop on a past
+  simulation deadline or produces Edit images. Keep explicit Stop as the
+  authority boundary. Include the idle CPU, EOF, frame replay and
+  [process checks](../../tests/EditorHostLoopChecks.py) in future loop changes.
+- **Remaining high priority** is the Studio owner thread during panel work.
+  Correlate real gesture admission, delayed UI work and compositor delivery
+  on representative documents. Preserve the existing data model and pick
+  fences. Require a measured bottleneck before changing default rates,
+  moving rendering to another thread or adopting shared textures.
+
+**Implemented candidate · EditorHost command separation.**
+[Private handlers](../CurrentArchitecture/EditorHostProtocol.md#command-ownership)
+cover project lifecycle and transfer, viewport and GUI commands, object edits,
+prepared batches and history, alongside schema discovery, animation and
+character previews, packaging, BlockGrid and terrain. EditorHost still owns
+the session, document and Play lifetimes, Team admission, transaction expiry
+and request ordering. The owner loop and frame producer keep their existing
+scheduling responsibilities.
+
+Keep [project replacement and Play checks](../../tests/FoundationTests.cpp),
+[Team author isolation](../../tests/TeamCreateAuthorityTests.cpp),
+[post-commit reply checks](../../tests/PreparedPropertyTests.cpp),
+[packaging results](../../tests/PackagingEditorHostTests.cpp) and
+[terrain exclusion](../../tests/GasAuthoringTests.cpp) together when changing
+those boundaries. Future splits should follow independent state ownership.
+The Studio input and presentation measurement above remains the priority.
+
 The [Studio authoring checkpoint and implementation order](../../docs/src/content/docs/developing/roadmap.mdx#studio-authoring-checkpoint)
 now distinguish the Studio implementation from the original five-step plan.
 The private Studio architecture owns editor UX. First-party panels and tools

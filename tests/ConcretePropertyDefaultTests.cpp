@@ -350,7 +350,13 @@ namespace {
 		const auto Legacy = Call("GetSchema", Json::object()).at("Result");
 		Require(Legacy.at("SchemaDiscoveryVersion") == 6, "parameterless discovery supports exact-version older readers");
 		for (const auto &Entry : Legacy.at("Definitions")) Require(!Entry.contains("DefaultOverrides"), "legacy discovery has no effective-default contract");
-		Require(!Call("GetSchema", {{"SchemaDiscoveryVersion", 8}}).at("Ok").get<bool>(), "unknown discovery version fails closed");
+		Require(Call("GetSchema", {{"SchemaDiscoveryVersion", 6}}).at("Result") == Legacy,
+			"omitted and explicit v6 must return the same complete legacy projection");
+		Require(Call("GetSchema", {{"SchemaDiscoveryVersion", 8}}).at("Error").at("Code") == "UnsupportedCapabilityVersion" &&
+			Call("GetSchema", {{"SchemaDiscoveryVersion", "7"}}).at("Error").at("Code") == "UnsupportedCapabilityVersion",
+			"unknown or non-integer discovery versions fail closed");
+		Require(Call("GetSchema", {{"SchemaDiscoveryVersion", 7}, {"Extra", true}}).at("Error").at("Code") == "MalformedRequest",
+			"discovery rejects extra fields before producing schema data");
 		const auto Schema = Call("GetSchema", {{"SchemaDiscoveryVersion", 7}}).at("Result");
 		Require(Schema.at("SchemaDiscoveryVersion") == 7, "explicit v7 enables authoritative effective defaults");
 		const auto &Sides = Schema.at("NativeEnums").at("NormalId");

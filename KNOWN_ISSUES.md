@@ -1,5 +1,44 @@
 # Known issues
 
+## EditorHost / inconsistent package completion
+
+**Fixed on the command separation candidate, pending integration.**
+[PackageBuilder](src/packaging/PackageBuilder.cpp) can announce the end of
+its work before the caller stores the result. The original host exposed that
+phase and read a separate completion flag. A poll could return
+`Phase = Complete` while final diagnostics were still unavailable. On older
+builds, poll until the `Complete` flag is true and check the result's `Ok`
+and `Cancelled` fields.
+
+The [package job](src/editor/EditorPackaging.cpp) now publishes completion
+only after the worker stores the result. A poll reads one phase value.
+[Host tests](tests/PackagingEditorHostTests.cpp) check that terminal fields
+appear together and remain stable across repeated polls, including when
+cancellation races completion. The publication order was verified in source.
+The tests do not force the old interleaving.
+
+## EditorHost / idle CPU after an application quits
+
+**Fixed on the scheduling candidate, pending integration.** A local
+`ApplicationService:Quit()` can stop Play while the session remains available
+for inspection. The old owner loop continued waiting on its expired step
+deadline even though no simulation step could run. On the Windows control
+this used roughly one logical CPU until explicit Stop. For affected builds,
+send `StopPlaySession` with the retained session ID after inspecting it.
+
+The [owner loop](src/editor/EditorHostLoop.cpp) now supplies only runnable
+work to the [deadline policy](src/editor/EditorHostSchedule.hpp). A second
+issue affected the open viewport. The old producer sent Edit images while
+the stopped session still owned the surface. The [producer](src/editor/EditorViewportPresentation.cpp)
+now waits for Stop and explicit capture reports `PlaySessionExited`.
+
+The [process check](tests/EditorHostLoopChecks.py) observed median process
+CPU of 750 ms before and 0 ms after the change in three 750 ms retained-state
+windows per build without a viewport. With an open mailbox, the final
+comparison counted 46 Edit frames on the control and zero frames on the
+candidate during that interval. Both resumed Edit after explicit Stop.
+See the [scheduling contract](devdocs/CurrentArchitecture/EditorViewportPresentation2.md#owner-loop-and-frame-identity).
+
 ## CE-043 / unsupported characters in interface-only projects
 
 Older offline controllers can repeatedly exceed the native movement limit
@@ -1161,7 +1200,7 @@ See the receipt and final-source CI checks before merging; Studio is unchanged.
   `src/classes/ImageLabel.cpp`, `src/classes/TextBox.cpp`,
   `src/classes/TextButton.cpp`, `src/classes/ScrollingFrame.cpp`,
   `src/classes/Instance.cpp::ResetPropertyToDefault`,
-  `src/editor/EditorHost.cpp::GetSchema`.
+  `src/editor/EditorSchemaDiscovery.cpp::GetEditorSchema`.
 - Architecture:
   [Concrete-class property defaults](devdocs/FutureArchitecture/ConcreteClassPropertyDefaults.md).
 

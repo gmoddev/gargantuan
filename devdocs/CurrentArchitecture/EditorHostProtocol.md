@@ -13,6 +13,30 @@ published package. Signing and content keys are native provider inputs.
 
 ## Implemented boundary
 
+### Command ownership
+
+[EditorHost](../../src/editor/EditorHost.cpp) keeps the session token, Team admission,
+transaction and revision context, Play and pending-terrain restrictions, and
+the order of dispatch. Each handler runs synchronously on the existing
+[owner loop](../../src/editor/EditorHostLoop.cpp). The private
+[command view](../../src/editor/EditorCommand.hpp) borrows validated input and
+the Studio security context for that call. The host and handlers use the same
+[bounded response encoder](../../src/editor/EditorCommand.cpp). No request
+references may survive the call.
+
+| Private implementation | Responsibility and limits |
+| --- | --- |
+| [Schema discovery](../../src/editor/EditorSchemaDiscovery.cpp) | Projects the frozen registry before or after project open. The read-only world view excludes protected services from construction. Discovery and `SetPropertyBatch` share the same effective eligibility check. |
+| [Animation and character commands](../../src/editor/EditorAnimationCommands.cpp) | One method predicate governs both dispatch and the exception to transaction expiry. The host retains one disposable preview and the next ID. Only its current ID controls that preview. Project replacement retires it. |
+| [Package commands](../../src/editor/EditorPackaging.cpp) | Policy and payload capture use the live committed authoring revision. The single worker owns its captured inputs. A terminal phase publishes one immutable result. Only the retained job ID can poll or cancel it. |
+| [BlockGrid commands](../../src/editor/EditorBlockGridCommands.cpp) | Copy and preview are scoped to the document. A successful paste consumes its preview. Replacing the document releases captured cells and pins while retaining the handle sequence. Edits use the [same Studio authority](../../src/editor/EditorAuthoring.cpp) as other mutations. |
+| [Terrain authoring](../../src/editor/EditorTerrainAuthoring.cpp) | Validates the selected world or retained ticket scope, bounds brush and region work, and keeps one undo patch. The owner pumps tickets and publishes committed revisions. Pending edits still exclude conflicting project changes, Play and packaging. |
+| [Project lifecycle](../../src/editor/EditorProjectCommands.cpp) and [transfer](../../src/editor/EditorProjectTransfer.cpp) | Open, Create, Save, Save As and state reads share project identity and revision handling. PreRun and GAS keep their own schema and transfer limits. [Replacement rules](ProjectRevisionAndPersistence.md#document-replacement) distinguish a project switch from a place import. |
+| [Viewport commands](../../src/editor/EditorViewportCommands.cpp), [transport](../../src/editor/EditorViewportTransport.cpp) and [Edit and GUI publication](../../src/editor/EditorEditViewport.cpp) | Transport negotiation can run before opening a document. Camera, graphics, capture, picking and GUI preview require an active document. Edit picks and terrain operations share the presented-frame identity check. |
+| [Object mutations](../../src/editor/EditorMutationCommands.cpp) and [authoring authority](../../src/editor/EditorAuthoring.cpp) | Script, property, transform, attribute, structure and tag changes borrow the active world and pass the session and author to the mutation gateway. The same edit classification drives dispatch and Play and terrain restrictions. Team admission has its own allowlist. |
+| [Property batches](../../src/editor/EditorPropertyBatch.cpp) | Preflight validates the live scope, schema and writes. The success reply is reserved before commit. A batch cannot close an unrelated group by expiring it. |
+| [History](../../src/editor/EditorHistoryCommands.cpp) | Begin and commit use the local transaction owner. Team history and undo/redo check the requesting author against the next action. The document owns the history. |
+
 ### Optional viewport graphics capture quality v1
 
 Discover `ViewportGraphicsQualityV1` in the handshake before sending
@@ -215,7 +239,7 @@ UTF-8 bytes with no NUL.
 | `CreateProject` | Creates, initially persists, and adopts a minimum project without accepting serialized state or revision input. |
 | `GetProjectState` | Returns authoritative/persisted revisions, derived dirty state, destination, and bounded history status. |
 | `SaveProject` / `SaveProjectAs` | Optionally compare `ExpectedRevision`, then atomically persist an exact authoritative revision; Save As adopts its validated destination only after success. |
-| `GetSchema` | Returns class compatibility metadata plus schema-discovery v7 definitions, sparse concrete-class default overrides, native property semantics, and registry generation. |
+| `GetSchema` | Returns class compatibility metadata, native property semantics and the registry generation. Defaults to v6. Explicit v7 adds native enum tables and sparse concrete-class default overrides. |
 | `GetSnapshot` | Returns snapshot v6 plus editor-property projection v1 and establishes the session cursor. |
 | `PollChanges` | Returns scoped wire-journal v6 records after that cursor. |
 | `SetProperty` | Applies a schema-identified closed native-property `WireValue` through `MutationGateway`; legacy Name remains compatible. |

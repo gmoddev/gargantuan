@@ -48,6 +48,13 @@ play session is retained. Stop is idempotent at the Studio service boundary and 
 at the host boundary. Natural runtime exit and step exceptions become a controlled
 `PlaySessionExited` path so Studio can perform normal cleanup.
 
+While a stopped or failed session awaits explicit Stop, neither simulation
+nor presentation may schedule work for that session. The owner continues
+servicing commands, draining diagnostics and retiring outstanding fences.
+A negotiated viewport can stay active without producing images. Capture
+reports `PlaySessionExited` until Stop restores Edit authority. See the
+[viewport scheduling contract](EditorViewportPresentation2.md#owner-loop-and-frame-identity).
+
 The native `PlaySession::Step` boundary catches standard and unknown native
 exceptions from the runtime or application step. It marks that session `Failed`,
 records a bounded `Error / Runtime` diagnostic and prevents further steps. It
