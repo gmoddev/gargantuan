@@ -345,9 +345,18 @@ directory.
 
 One EditorHost package job may be active. The UI receives bounded phases:
 Snapshot, Validate, Stage runtime, Stage content, Hash/manifest, Finalize, and
-Complete. Cancellation is cooperative during bounded streaming copy and before
-final commit. Project replacement and EditorHost shutdown request cancellation
-and join the worker, so no job retains torn-down engine state.
+Complete. The [EditorHost job](../../src/editor/EditorPackaging.cpp) publishes
+the terminal phase after storing the full result. Each poll takes one phase
+snapshot. `Complete` and the presence of final diagnostics agree with that
+snapshot, including on failure or cancellation.
+
+The worker receives an immutable capture and its own output paths. Switching
+projects leaves the job and its captured revision intact. The same host can
+still poll or cancel it by ID until the next admitted job replaces it.
+Cancellation is cooperative during bounded streaming copy and before final
+commit. A late request can race a successful commit. Check the terminal result
+to learn the outcome. Host shutdown requests cancellation and joins the worker
+before releasing its storage.
 
 ## Security and resource limits
 

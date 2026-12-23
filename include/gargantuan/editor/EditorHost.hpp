@@ -28,6 +28,12 @@
 #include <string_view>
 
 namespace gargantuan {
+	namespace editor_detail {
+		class EditorHostSchedule;
+		struct AnimationPreviewJob;
+		class PackageJob;
+		struct GridClipboardState;
+	}
 	class SemanticSpatialResolver;
 	class Workspace;
 	inline constexpr std::uint32_t EditorHostProtocolVersion = 1;
@@ -87,14 +93,14 @@ namespace gargantuan {
 		}
 
 	  private:
-		struct PackageJob;
-		struct AnimationPreviewJob;
+		struct ProjectCommands;
+		struct ViewportCommands;
+		struct HistoryCommands;
 		struct GuiPreviewState;
-		struct GridClipboardState;
-		std::unique_ptr<GridClipboardState> GridClipboard;
+		std::unique_ptr<editor_detail::GridClipboardState> GridClipboard;
 		struct TerrainAuthoringState;
 		std::unique_ptr<TerrainAuthoringState> TerrainAuthoring;
-		std::unique_ptr<AnimationPreviewJob> ActiveAnimationPreview;
+		std::unique_ptr<editor_detail::AnimationPreviewJob> ActiveAnimationPreview;
 		std::uint64_t NextAnimationPreviewId = 1;
 		std::string SessionToken;
 		static constexpr std::uint64_t TransactionOwner = 1;
@@ -142,39 +148,16 @@ namespace gargantuan {
 		};
 		EditViewportSource LastEditViewportSource;
 		struct PendingViewportFrame;
-		std::array<std::unique_ptr<PendingViewportFrame>, EditorViewportPresentationSlots> PendingViewportFrames;
-		struct PresentedEditFrame {
-			std::uint64_t Sequence = 0, Generation = 0, CameraRevision = 0;
-			EditViewportSource Source;
-		};
-		// A small history tolerates the normal lag between compositor admission and a pointer press.
-		std::array<PresentedEditFrame, 32> PresentedEditFrames{};
-		std::uint64_t PresentedEditEpoch = 0;
+		struct ViewportPresentation;
+		std::unique_ptr<ViewportPresentation> PresentationState;
+		std::unique_ptr<editor_detail::EditorHostSchedule> Schedule;
 		std::uint64_t ViewportGeneration = 1;
 		std::uint64_t ViewportCameraRevision = 0;
-		std::uint64_t ViewportProducedFrames = 0;
-		std::uint64_t ViewportPresentationFailures = 0;
-		std::uint64_t ViewportResizeCount = 0;
-		std::uint64_t ViewportLastRenderSubmissionUs = 0;
-		std::uint64_t ViewportLastGpuReadbackUs = 0;
-		std::uint64_t ViewportLastCpuExtractionUs = 0;
-		std::uint64_t ViewportLastPlaySessionId = 0;
-		std::uint64_t ViewportLastCameraRevision = 0;
-		std::uint64_t ViewportLastSourceRevision = 0;
-		LatestFrameMailboxLayout::Mode ViewportLastMode = LatestFrameMailboxLayout::Mode::Edit;
-		std::string ViewportLastFailure;
-		std::string ViewportMostRecentFailure;
-		bool ViewportPresentationActive = false;
-		bool ViewportNativeResyncRequested = false;
-		std::uint32_t ViewportEditImageLimit = 1;
-		std::chrono::steady_clock::time_point NextViewportFrame{};
-		std::chrono::steady_clock::time_point NextPlayStep{};
-		std::chrono::microseconds ViewportFrameInterval{6944};
 		std::unique_ptr<PlaySession> ActivePlaySession;
 		PlaySessionId LastPlaySessionId;
 		PlaySessionState LastPlaySessionState = PlaySessionState::Stopped;
 		std::uint64_t NextPlaySessionId = 1;
-		std::unique_ptr<PackageJob> ActivePackageJob;
+		std::unique_ptr<editor_detail::PackageJob> ActivePackageJob;
 		std::uint64_t NextPackageJobId = 1;
 
 		void AdvanceViewportGeneration();
@@ -190,8 +173,16 @@ namespace gargantuan {
 		void RecordGuiPreviewFrame(std::uint64_t FrameNumber);
 		void EnsureViewportRenderer();
 		void ConsumePlayRenderPublications(EditorViewportRenderer *Renderer);
+		[[nodiscard]] std::optional<LatestFrameMailboxLayout::Mode> ViewportMode() const;
+		[[nodiscard]] std::optional<LatestFrameMailboxLayout::Mode> ReadyViewport() const;
+		[[nodiscard]] EditorViewportPresentationReadiness ViewportReadiness() const;
+		[[nodiscard]] bool PrepareViewportFrame(PendingViewportFrame &Pending,
+			const EditorViewportPresentationReadiness &Readiness, bool Playing);
+		void SubmitViewportFrame(PendingViewportFrame Pending);
 		void CompleteViewportPresentation();
 		void PublishViewportPresentation(const EditorViewportCaptureView &Capture, const PendingViewportFrame &Pending);
+		[[nodiscard]] static std::string OversizedRequestResponse();
+		[[nodiscard]] bool HasPendingTerrainWork() const;
 		void PumpTerrainAuthoring();
 		void PumpPlaySession();
 		void PumpViewportPresentation();

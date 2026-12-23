@@ -97,6 +97,8 @@ int main(int ArgumentCount, char **Arguments) {
 		const auto State = Call("GetProjectState", Json::object())["Result"];
 		auto Open = Call("OpenAnimationPreview", {{"Reference", Reference}});
 		Check(Open["Ok"], "Open native-only preview");
+		Check(Open.at("Result").at("Rig") == Call("GetAnimationRig", {{"Reference", Reference}}).at("Result"),
+			"The open response includes the complete current rig");
 		const auto Id = Open["Result"]["PreviewId"];
 		Check(!Call("OpenAnimationPreview", {{"Reference", Reference}})["Ok"], "Only one bounded preview is admitted");
 		const auto Clip = Rig["Result"]["Clips"][0]["Reference"];
@@ -259,6 +261,13 @@ int main(int ArgumentCount, char **Arguments) {
 			"Two-clip preview controls and close do not mutate project state or history");
 		auto Second = Call("OpenAnimationPreview", {{"Reference", Reference}});
 		Check(Second["Ok"] && Second["Result"]["PreviewId"] != Id, "New preview receives fresh identity");
+		const auto NewId = Second.at("Result").at("PreviewId").get<std::string>();
+		for (const auto &Stale : {Id.get<std::string>(), "0" + NewId}) {
+			Check(Call("CloseAnimationPreview", {{"PreviewId", Stale}}).at("Error").at("Code") == "StalePreview",
+				"Stale and noncanonical close requests cannot retire the new preview");
+		}
+		Check(Call("ControlAnimationPreview", {{"PreviewId", NewId}, {"Action", "Clip"}, {"Value", Clip}})["Ok"],
+			"The current preview survives rejected close requests");
 		Check(Call("OpenProject", {{"Root", Root.generic_string()}})["Ok"], "Reopen project");
 		Check(!Call("ControlAnimationPreview", {{"PreviewId", Second["Result"]["PreviewId"]}, {"Action", "Play"}})["Ok"], "Project replacement retires preview");
 		auto Reopened = Call("GetAnimationRig", {{"Reference", Reference}});

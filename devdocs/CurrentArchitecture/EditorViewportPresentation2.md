@@ -7,14 +7,74 @@ keeps its three-slot semantic-delta/recovery policy. The fixed three native slot
 completion ownership, exact captured identities and explicit capture contracts
 below remain; the original three-image routine Edit policy is historical.
 
-Status: implemented and validated on Windows on 2026-08-25.
+## Owner loop and frame identity
+
+The December 22 scheduling candidate keeps one authority thread and the
+same wire protocol. The August 25 measurements below describe the original
+transport. The current code separates four decisions.
+
+| Owner | Responsibility | Regression boundary |
+| --- | --- | --- |
+| [EditorHost](../../src/editor/EditorHost.cpp) and [viewport commands](../../src/editor/EditorViewportCommands.cpp) | The host owns the document, camera, Play session and renderer lifetime. Viewport commands validate inputs and delegate [presentation transport](../../src/editor/EditorViewportTransport.cpp) and [Edit publication](../../src/editor/EditorEditViewport.cpp). | Only an accepted request changes eligibility. A frame cannot authorize a document mutation. |
+| [Request loop](../../src/editor/EditorHostLoop.cpp) | Reads bounded lines, signals the owner and dispatches one FIFO request per service turn. | Only the owner touches project state. It flushes the reply, then services Play, optional frames, terrain and the observer. |
+| [Deadline policy](../../src/editor/EditorHostSchedule.hpp) | Chooses the earliest eligible wake and admits at most one due step per lane from supplied monotonic times. | No renderer, pipe, OS waits or clock reads. [Clock tests](../../tests/EditorHostScheduleTests.cpp) cover the origin, rejected starts, missed periods, bursts and retirement. |
+| [Frame producer](../../src/editor/EditorViewportPresentation.cpp) and [frame records](../../src/editor/EditorViewportPresentation.hpp) | Poll completions, prepare Edit or Play state, submit an image, match its ticket and publish to the current mailbox. | Three fixed records match both native slot and sequence. A replay cannot consume a slot's replacement. Keep 32 Edit pick records and eight GUI layouts. |
+
+The reader can hold one bounded line while waiting for space in the 64-entry
+queue. It drains invalid or oversized lines through their terminator, discards
+their payload and preserves reply order. A clean EOF drains queued requests,
+including a final unterminated line. Read and write failures return failure.
+The process host can exit on a broken output pipe while standard input is
+still open. An embedding caller that supplies a borrowed stream must
+ensure a blocked read can finish. The loop joins that reader before
+returning so it cannot outlive the stream.
+An interruptible Windows timer is used during presentation when available.
+The fallback uses the same predicate and deadline on a condition variable.
+
+Viewport authority has three states. With no Play session the surface is
+Edit. A running session supplies the exact Play identity. A retained session
+that stopped or failed has no renderable surface until explicit Stop.
+`GetViewportPresentationState.Active` can still be true because transport
+negotiation survives the pause. No new images are submitted or accepted,
+and `CaptureViewport` returns `PlaySessionExited`. Existing fences can
+retire. Stop releases the graph and advances the generation before another
+Edit image can appear.
+
+| Work | Next eligibility |
+| --- | --- |
+| Viewport | `Adaptive` and `144` use 6,944 µs, `120` uses 8,333 µs, `60` uses 16,667 µs, `30` uses 33,333 µs and `Uncapped` uses 1,000 µs. These are submission intervals. Display refresh is independent. |
+| Camera or generation change | Eligible immediately while active. Missed intervals advance to the next phase without a catch-up burst. An inadmissible Edit image retries after 1 ms without consuming a semantic delta. |
+| Native readback | Poll after at most 1 ms of scheduled sleep even after Stop while fences are outstanding. Commands can wake the owner sooner. |
+| Play | Only a running session schedules a step, 8,333 µs after its last admission. A retained terminal session awaits explicit cleanup without contributing an expired deadline. |
+| Terrain and observation | Pending terrain limits sleep to 16 ms. Otherwise an idle owner wakes within a scheduled 100 ms. Synchronous work can take longer. |
+
+For a bounded diagnostic build, enable `GARGANTUAN_WORK_TRACE` and set
+`GARGANTUAN_TERRAIN_TRACE_FILE` to an unused file. Use orderly input EOF
+after the last reply to flush the trace. Match `HostRequestRead` and
+`HostRequestDispatch` by input ordinal. Find `HostCameraAccepted` inside
+that dispatch and join its camera revision and viewport generation to
+`HostViewportPrepared`. Join source and camera to `HostViewportSubmitted`,
+then use its native ticket for `ViewportFenceReady` and
+`ViewportExtractReadback`. Join source and generation to
+`HostMailboxPublished` for the mailbox sequence. Ticket and mailbox
+sequences belong to different counters. Repeated cameras can have many
+images. Correlate within the same renderer lifetime, preserving the first
+matching frame and reporting unmatched revisions separately.
+
+On Windows the mailbox timestamp is sampled before the slot copy. The
+publication event follows signaling. Worker receipt, UI pickup, host return
+and physical presentation are separate observations. Clock comparisons use
+the recorded counter frequency and verify that Engine acceptance falls
+inside each client's request interval. No command text or session token is
+added to the trace. Ordinary builds omit this instrumentation.
 
 ## Foundation 7 asynchronous Engine readback (2026-12-03)
 
-The Foundation 7 source candidate replaces the routine synchronous readback
-below with three fixed Engine-owned download/fence slots. Source fixtures are
-provided; native execution and performance qualification remain separate in the
-[asynchronous readback validation plan](../Validation/EditorViewportAsyncReadback.md).
+Foundation 7 replaces routine synchronous readback with three fixed
+Engine-owned download/fence slots. The December scheduling run exercised
+Vulkan rendering and temporal lifecycle on one Windows worker. The wider
+[asynchronous readback validation plan](../Validation/EditorViewportAsyncReadback.md)
+retains its own hardware and performance scope.
 The mailbox layout/version, Studio bitmap leases and wire schema do not change.
 
 EditorHost applies every ordered semantic publication to its CPU viewport
@@ -176,12 +236,10 @@ additional issue exposed by the new independent cadences: `HeadlessRenderer`
 formerly retained only the newest semantic publication. At a faster simulation
 cadence, presentation could skip a required incremental base publication.
 `PlaySession` retains a bounded queue of 32 semantic deltas. EditorHost applies
-every ordered delta to both its CPU projection and the native viewport renderer.
-The mailbox and explicit `CaptureViewport` then read back only the latest applied
-publication. A new renderer waits for a full publication if the CPU projection
-already advanced without a native sink. Queue overflow or a generation change
-that clears the active Play projection requests a full resync. Completed visual
-frames remain replaceable independently of the publication sequence.
+every ordered delta to its CPU projection. When native slots are saturated it
+drains those deltas before requesting a full resync. A new or recovering native
+renderer needs a current-size full publication before consuming further deltas.
+Completed images remain replaceable independently of the semantic chain.
 
 Camera commands carry a monotonic camera revision. Studio coalesces pointer
 updates and EditorHost rejects older revisions. Camera transport is independent
@@ -191,19 +249,18 @@ presentation frequency.
 ## Generation and lifecycle
 
 Generation changes retire frames across resize, project replacement, Play
-start, Play stop, renderer recovery, transport replacement, and shutdown. A
-frame sequence is transport identity, not a project-journal revision. Studio
+start, Play stop and transport replacement. A renderer can also be rebuilt
+within a generation. Its pending records retire before reuse. Studio
 rejects an older sequence, generation, size, Edit/Play mode, or Play session.
 This prevents an Edit frame flashing after Play and a Play frame flashing after
 Stop.
 
-Resize requests are Studio-coalesced for 75 ms. An unchanged size is idempotent;
-a changed size recreates the target once, increments generation, and makes old
-dimensions stale. Presentation-stage faults clear renderer/projection state,
-request a full publication, retain one bounded diagnostic, and recover on the
-next frame. Transport close, EOF, or process death releases OS handles. Renderer
-restart similarly requires a new full publication; no Studio restart is part of
-the contract.
+An unchanged size is idempotent. A changed size advances the generation
+and makes old dimensions stale. Presentation faults retire pending tickets,
+clear renderer and projection state, and request a full publication. The
+host tracks the current failure and most recent failure separately. Recovery
+can take multiple turns. Transport close, EOF or process death releases the
+associated handles.
 
 Explicit `CaptureViewport` remains separate for screenshots, compatibility,
 tests, and unsupported transports. It may synchronously wait for one complete

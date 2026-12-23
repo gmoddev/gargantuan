@@ -823,8 +823,16 @@ namespace {
 			{"Brush", Oversized}}).at("Error").at("Code") == "TerrainBrushLimit",
 			"Brush footprint fails before admission without reducing resolution");
 		const auto FillTicket = Submit("SubmitTerrainBrush", {{"Brush", Fill}});
-		Require(Call("SaveProject", Json::object()).at("Error").at("Code") == "TerrainEditPending",
-			"Pending terrain cannot race scene persistence");
+		for (const auto *Method : {"SaveProject", "StartPlaySession", "StartPackageBuild", "EditBlockGridRegion",
+				"SubmitTerrainBrush", "ExportGasPlace"}) {
+			Require(Call(Method, Json::object()).at("Error").at("Code") == "TerrainEditPending",
+				"Pending terrain must block conflicting work before validating command-specific fields");
+		}
+		Require(Call("SubmitTerrainBrush", {{"ExpectedRevision", 0}}).at("Error").at("Code") == "TerrainEditPending",
+			"the pending gate precedes revision decode");
+		Require(Call("CancelTerrainEdit", {{"Scope", Scope}, {"Ticket", "0" + FillTicket.get<std::string>()}})
+				.at("Error").at("Code") == "MalformedRequest",
+			"an invalid ticket cannot cancel a pending edit");
 		const auto Filled = Await(FillTicket);
 		Require(Filled.at("Status") == "Committed" && Filled.at("TerrainRevision") == "1" &&
 			Filled.at("ProjectState").at("Dirty") == true && Filled.at("CanUndo") == true &&
@@ -900,6 +908,9 @@ namespace {
 		Require(Call("CancelTerrainEdit", {{"Scope", Scope}, {"Ticket", Pending}}).at("Result").at("Status") ==
 			"CancelRequested" && Await(Pending).at("Status") == "Canceled" && ReadState().at("TerrainRevision") == "4",
 			"Cancel ends pending work without changing the field");
+		Require(Call("CancelTerrainEdit", {{"Scope", Scope}, {"Ticket", Pending}}).at("Error").at("Code") ==
+			"TerrainEditUnavailable" && ReadState().at("CanUndo") == true,
+			"a retired ticket cannot cancel again or displace the previous undo entry");
 		const auto Game = std::dynamic_pointer_cast<DataModel>(ObjectRegistry::Get().Lookup(
 			JsonCodec::DecodeObjectId(Scope).value().ToObjectId()));
 		const auto Space = GetWorkspace(*Game);

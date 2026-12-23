@@ -135,11 +135,11 @@
         "src/classes/TextBox.cpp",
         "src/classes/TextButton.cpp",
         "src/classes/TextLabel.cpp",
-        "src/editor/EditorHost.cpp",
-        "src/host/player/StandalonePlayer.cpp",
-        "src/mesh_contact.c",
-        "src/network/ReplicaApplier.cpp",
-        "src/network/ReplicationCoordinator.cpp"
+        "src/editor/EditorHostLoop.cpp",
+        "src/editor/EditorHostSchedule.hpp",
+        "src/editor/EditorPackaging.cpp",
+        "src/editor/EditorSchemaDiscovery.cpp",
+        "src/editor/EditorViewportPresentation.cpp"
       ],
       "Status": "Incomplete",
       "StatusLabel": "Current but incomplete",
@@ -753,6 +753,7 @@
       },
       "RelevantSourceSubsystem": [
         "src/editor/AnimationPreview.cpp",
+        "src/editor/EditorAnimationCommands.cpp",
         "src/editor/EditorHost.cpp",
         "tests/AnimationFoundationTests.cpp",
         "tests/AnimationPreviewEditorHostTests.cpp"
@@ -1149,7 +1150,10 @@
       },
       "RelevantSourceSubsystem": [
         "include/gargantuan/runtime/AuthoritativeTransactions.hpp",
+        "src/editor/EditorHistoryCommands.cpp",
         "src/editor/EditorHost.cpp",
+        "src/editor/EditorMutationCommands.cpp",
+        "src/editor/EditorPropertyBatch.cpp",
         "src/runtime/AuthoritativeTransactions.cpp",
         "src/runtime/MutationGateway.cpp"
       ],
@@ -1880,7 +1884,22 @@
         "Subject": "Add Foundation 4 HDR materials and bounded lighting"
       },
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "src/editor/EditorAnimationCommands.cpp",
+        "src/editor/EditorAuthoring.cpp",
+        "src/editor/EditorBlockGridCommands.cpp",
+        "src/editor/EditorCommand.cpp",
+        "src/editor/EditorCommand.hpp",
+        "src/editor/EditorEditViewport.cpp",
+        "src/editor/EditorHistoryCommands.cpp",
+        "src/editor/EditorHost.cpp",
+        "src/editor/EditorHostLoop.cpp",
+        "src/editor/EditorMutationCommands.cpp",
+        "src/editor/EditorPackaging.cpp",
+        "src/editor/EditorProjectCommands.cpp",
+        "src/editor/EditorProjectTransfer.cpp",
+        "src/editor/EditorPropertyBatch.cpp",
+        "src/editor/EditorSchemaDiscovery.cpp",
+        "src/editor/EditorTerrainAuthoring.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -1902,7 +1921,9 @@
       "RelevantSourceSubsystem": [
         "include/gargantuan/runtime/MutationGateway.hpp",
         "src/classes/Instance.cpp",
+        "src/editor/EditorAuthoring.cpp",
         "src/editor/EditorHost.cpp",
+        "src/editor/EditorMutationCommands.cpp",
         "src/runtime/MutationGateway.cpp"
       ],
       "Status": "Unverified",
@@ -1937,7 +1958,15 @@
         "Subject": "Add Foundation 4 HDR materials and bounded lighting"
       },
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "src/editor/EditorEditViewport.cpp",
+        "src/editor/EditorHost.cpp",
+        "src/editor/EditorHostLoop.cpp",
+        "src/editor/EditorHostSchedule.hpp",
+        "src/editor/EditorViewportCommands.cpp",
+        "src/editor/EditorViewportPresentation.cpp",
+        "src/editor/EditorViewportPresentation.hpp",
+        "src/editor/EditorViewportTransport.cpp",
+        "tests/EditorHostScheduleTests.cpp"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -3289,6 +3318,8 @@
         "Subject": "Record property integration proof, Studio scope and exact-head retirement plan"
       },
       "RelevantSourceSubsystem": [
+        "src/editor/EditorPropertyBatch.cpp",
+        "src/editor/EditorSchemaDiscovery.cpp",
         "src/runtime/PreparedPropertyCommit.",
         "tests/PreparedPropertyTests.cpp",
         "tools/classgen.luau"
@@ -3393,6 +3424,8 @@
         "include/gargantuan/classes/DataModel.hpp",
         "include/gargantuan/filesystem/Project.hpp",
         "src/editor/EditorHost.cpp",
+        "src/editor/EditorProjectCommands.cpp",
+        "src/editor/EditorProjectTransfer.cpp",
         "src/filesystem/Project.cpp"
       ],
       "Status": "Unverified",
@@ -4320,7 +4353,9 @@
       "RelevantSourceSubsystem": [
         "include/gargantuan/render/RenderVisibility.hpp",
         "src/editor/EditorHost.cpp",
+        "src/editor/EditorHostLoop.cpp",
         "src/editor/EditorViewport.cpp",
+        "src/editor/EditorViewportPresentation.cpp",
         "src/render/InstanceGpuCache.cpp",
         "src/render/RenderProjection.cpp",
         "src/render/passes/OpaquePass.cpp"
@@ -5006,7 +5041,7 @@
         "Subject": "Qualify foundation integration and complete renderer distribution contracts"
       },
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "src/editor/EditorPackaging.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5839,8 +5874,17 @@
       },
       "RelevantSourceSubsystem": [
         "src/content/docs/developing/roadmap.mdx",
+        "src/editor/EditorHostLoop.cpp",
+        "src/editor/EditorHostSchedule.hpp",
+        "src/editor/EditorViewportPresentation.cpp",
+        "tests/EditorHostLoopChecks.py",
         "tests/Foundation3LCoreAcceptance20261021.json",
-        "tests/Foundation3LFinalAcceptance.md"
+        "tests/Foundation3LFinalAcceptance.md",
+        "tests/FoundationTests.cpp",
+        "tests/GasAuthoringTests.cpp",
+        "tests/PackagingEditorHostTests.cpp",
+        "tests/PreparedPropertyTests.cpp",
+        "tests/TeamCreateAuthorityTests.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -8402,7 +8446,7 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "tests/EditorHostLoopChecks.py"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",

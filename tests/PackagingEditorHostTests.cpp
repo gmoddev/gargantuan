@@ -87,6 +87,17 @@ int main() {
 			));
 		};
 
+		const auto Poll = [&](const Json &Id) {
+			auto Reply = Call("GetPackageBuildState", {{"JobId", Id}});
+			Require(Reply.at("Ok"), "EditorHost package progress polling failed");
+			const auto &State = Reply.at("Result");
+			const bool Done = State.at("Complete").get<bool>();
+			Require((State.at("Phase") == "Complete") == Done && State.contains("Ok") == Done &&
+				State.contains("Cancelled") == Done && State.contains("Diagnostics") == Done,
+				"Package phase, completion and final result must be one observation");
+			return Reply;
+		};
+
 		auto Handshake = Call("Handshake");
 		Require(
 			Handshake["Ok"] && std::ranges::contains(Handshake["Result"]["Capabilities"], "PackageBuild") &&
@@ -127,6 +138,26 @@ int main() {
 		Require(UnsavedMutation["Ok"], "unsaved authoritative mutation failed before package capture");
 		const auto CapturedRevision = UnsavedMutation["Result"]["AuthoritativeRevision"].get<std::uint64_t>();
 
+		const Json Distribution{{"Version", 1}, {"Target", "OfflinePlayer"}, {"Preset", "Open"}};
+		const Json Inspect{{"ExpectedRevision", CapturedRevision}, {"Configuration", "Release"},
+			{"RuntimeDistribution", Distribution}};
+		const auto PolicyPreview = Call("InspectPackagePolicy", Inspect);
+		Require(PolicyPreview.at("Ok"), "the existing offline policy must be inspectable");
+		const auto &PolicyResult = PolicyPreview.at("Result");
+		Require(PolicyResult.at("CapturedRevision") == CapturedRevision && PolicyResult.at("CapturedUnsavedChanges") &&
+			PolicyResult.at("Rows").size() <= 128 && PolicyResult.at("PolicySha256").get<std::string>().size() == 64,
+			"the policy preview must be bounded and tied to the unsaved revision");
+		for (const auto &Row : PolicyResult.at("Rows"))
+			Require(!Row.contains("Source") && !Row.contains("Code"), "policy previews must omit script content");
+		auto Mismatch = Inspect;
+		auto WrongPolicy = PolicyResult.at("PolicySha256").get<std::string>();
+		WrongPolicy.front() = WrongPolicy.front() == '1' ? '2' : '1';
+		Mismatch["ExpectedPolicySha256"] = WrongPolicy;
+		Mismatch["OutputDirectory"] = (Workspace.Root / "WrongPolicy").generic_string();
+		Require(Call("StartPackageBuild", Mismatch).at("Error").at("Code") == "PolicyChanged" &&
+			!std::filesystem::exists(Workspace.Root / "WrongPolicy"),
+			"a changed policy must fail before scheduling or publishing any output");
+
 		auto Started = Call(
 			"StartPackageBuild",
 			{
@@ -157,8 +188,7 @@ int main() {
 		Json Completed;
 		const auto Deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 		do {
-			Completed = Call("GetPackageBuildState", {{"JobId", JobId}});
-			Require(Completed["Ok"], "EditorHost package progress polling failed");
+			Completed = Poll(JobId);
 			if (Completed["Result"]["Complete"].get<bool>()) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		} while (std::chrono::steady_clock::now() < Deadline);
@@ -210,8 +240,7 @@ int main() {
 		Require(DistributedStarted["Ok"], "Studio did not start a distributed Player build");
 		const auto DistributedDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 		do {
-			Completed = Call("GetPackageBuildState", {{"JobId", DistributedStarted["Result"]["JobId"]}});
-			Require(Completed["Ok"], "Studio distributed package progress polling failed");
+			Completed = Poll(DistributedStarted["Result"]["JobId"]);
 			if (Completed["Result"].value("Complete", false)) break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		} while (std::chrono::steady_clock::now() < DistributedDeadline);
@@ -252,6 +281,33 @@ int main() {
 			Call("StopPlaySession", {{"PlaySessionId", PlaySessionId}})["Ok"], "package fixture could not leave Play"
 		);
 
+		// Jobs belong to the host. Changing the live document must neither retarget
+		// the captured payload nor allow an old ID to cancel its successor.
+		const auto Last = Call("StartPackageBuild", {
+			{"OutputDirectory", (Workspace.Root / "OnSwitch").generic_string()}, {"Configuration", "Release"}
+		});
+		Require(Last.at("Ok"), "could not capture a job before switching projects");
+		const auto LastId = Last.at("Result").at("JobId");
+		Require(Call("CancelPackageBuild", {{"JobId", JobId}}).at("Error").at("Code") == "PackageJobNotFound",
+			"a retired package ID must not cancel the new job");
+		Require(Call("CreateProject", {
+			{"Destination", (Workspace.Root / "Replacement").generic_string()}, {"Name", "Replacement"}
+		}).at("Ok"), "the authoring document must be replaceable after immutable capture");
+		const auto Replacement = Call("GetProjectState").at("Result");
+		Require(Poll(LastId).at("Result").at("CapturedRevision") == Last.at("Result").at("CapturedRevision"),
+			"switching projects must preserve the captured job identity");
+		Require(Call("CancelPackageBuild", {{"JobId", LastId}}).at("Result").at("CancellationRequested"),
+			"the retained job must accept explicit cancellation");
+		const auto Until = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+		auto Terminal = Poll(LastId).at("Result");
+		while (!Terminal.at("Complete").get<bool>() && std::chrono::steady_clock::now() < Until) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(1));
+			Terminal = Poll(LastId).at("Result");
+		}
+		Require(Terminal.at("Complete") && (Terminal.at("Cancelled") || Terminal.at("Ok")) &&
+			Terminal == Poll(LastId).at("Result") && Replacement == Call("GetProjectState").at("Result"),
+			"a cancellation or raced completion must publish one stable result and leave the new document unchanged");
+
 		EditorHost Restricted("restricted-package-host", ScriptSecurityContext::ServerRuntime());
 		auto RestrictedCall = [&](std::string Method, Json Parameters) {
 			return Json::parse(Restricted.HandleRequest(
@@ -274,6 +330,7 @@ int main() {
 		);
 		auto UnauthorizedPoll = RestrictedCall("GetPackageBuildState", {{"JobId", "1"}});
 		Require(
+			RestrictedCall("InspectPackagePolicy", Inspect).at("Error").at("Code") == "Unauthorized" &&
 			!UnauthorizedStart["Ok"].get<bool>() && UnauthorizedStart["Error"]["Code"] == "Unauthorized" &&
 				!UnauthorizedPoll["Ok"].get<bool>() && UnauthorizedPoll["Error"]["Code"] == "Unauthorized",
 			"package job authority was available outside the Studio command capability boundary"

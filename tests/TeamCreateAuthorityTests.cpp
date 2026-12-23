@@ -67,6 +67,14 @@ int main() {
 		Success(Call("GetSnapshot", Json::object()));
 		Rejects(Call("PollChanges", Json::object(), 1), "SnapshotRequired");
 		const auto First = Success(Call("GetSnapshot", Json::object(), 1));
+		// A local cursor and another author's cursor cannot authorize a Team edit.
+		for (const auto *Method : {"SetProperty", "SetPropertyBatch", "SetTransform", "SetAttribute",
+				"SetExtensionProperty", "SetCustomProperty", "SetScriptSource", "AddTag", "RemoveTag",
+				"CreateInstance", "DestroyInstance", "DuplicateInstance", "ReparentInstance", "Undo", "Redo"})
+			Rejects(Call(Method, Json::object(), 2), "SnapshotRequired");
+		for (const auto *Method : {"SetTransform", "CreateInstance", "DestroyInstance", "DuplicateInstance",
+				"ReparentInstance", "Undo", "Redo"})
+			Rejects(Call(Method, Json::object(), 1), "MalformedRequest");
 		Rejects(Call("PollChanges", Json::object(), 2), "SnapshotRequired");
 		Require(Success(Call("GetSnapshot", Json::object(), 2))["Snapshot"] == First["Snapshot"],
 			"Both authors see the same initial snapshot independently");

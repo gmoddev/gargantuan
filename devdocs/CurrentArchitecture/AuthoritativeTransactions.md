@@ -7,6 +7,9 @@ related_code:
   - src/runtime/AuthoritativeTransactions.cpp
   - src/runtime/MutationGateway.cpp
   - src/editor/EditorHost.cpp
+  - src/editor/EditorHistoryCommands.cpp
+  - src/editor/EditorMutationCommands.cpp
+  - src/editor/EditorPropertyBatch.cpp
 related_adrs: []
 ---
 

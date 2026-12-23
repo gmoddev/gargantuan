@@ -130,6 +130,16 @@ It checks the mailbox identity, frame, generation, camera, authoritative world r
 Clients must select an advertised transport, version, and pixel
 format rather than assuming either mapping is available.
 
+With the latest-frame mailbox, use the event to pick up the newest complete
+frame. `StartViewportPresentation` returns the requested submission interval
+in `FrameIntervalUs`. The supported modes are `30`, `60`, `120`, `144`,
+`Adaptive` (currently 6,944 µs) and `Uncapped` (1,000 µs). These intervals
+do not predict display refresh. An accepted camera change makes the next
+image due immediately. Several moves can share a single resulting image.
+Use the camera revision on the displayed frame for picks, never the newest
+command reply. On leaving Play, explicitly stop the session even if the
+application has already quit.
+
 Opening a project does not initialize rendering, execute gameplay scripts, step
 the simulation, or synchronize `FileLink` objects. Unknown protocol versions,
 methods, fields, malformed values, and oversized messages fail closed.

@@ -22,6 +22,11 @@ remain scoped to their original revisions.
 
 ## Implementation ownership
 
+- [EditorPropertyBatch](../../src/editor/EditorPropertyBatch.cpp) validates the
+  wire request and preallocates the response before releasing the parsed
+  message. A committed result fills fixed numeric slots without rebuilding
+  a JSON tree. [EditorSchemaDiscovery](../../src/editor/EditorSchemaDiscovery.cpp)
+  supplies the same property eligibility check used by discovery.
 - `src/runtime/PreparedPropertyCommit.{hpp,cpp}` owns synchronous Main admission,
   preparation, final validation, authoritative commit, and post-commit delivery.
   Its request and qualification hooks are private Engine source interfaces, not

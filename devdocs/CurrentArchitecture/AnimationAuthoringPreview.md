@@ -5,6 +5,7 @@ last_verified: 2026-11-16
 related_code:
   - src/editor/AnimationPreview.cpp
   - src/editor/EditorHost.cpp
+  - src/editor/EditorAnimationCommands.cpp
   - tests/AnimationPreviewEditorHostTests.cpp
   - tests/AnimationFoundationTests.cpp
 ---
