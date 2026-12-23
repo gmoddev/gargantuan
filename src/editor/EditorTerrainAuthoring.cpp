@@ -438,16 +438,15 @@ namespace gargantuan {
 				if (!Input) return Command.Fail("InvalidTerrainBrush", std::string(Input.error()));
 				const auto Count = CountTerrainBrushSamples(Input->Bounds);
 				if (!Count) return Command.Fail("TerrainBrushLimit", "Use a smaller brush or region covering at most 4096 lattice samples");
-				Pending.Patch.emplace();
-				Pending.Patch->Terrain = Owner->GetObjectId();
-				Pending.Patch->Before.reserve(*Count);
-				Pending.Patch->After.resize(*Count);
+				auto &Patch = Pending.Patch.emplace(BrushHistory{.Terrain = Owner->GetObjectId()});
+				Patch.Before.reserve(*Count);
+				Patch.After.resize(*Count);
 				const auto [Min, Max] = Input->Bounds;
 				for (auto Z = Min.Z; Z < Max.Z; ++Z)
 					for (auto Y = Min.Y; Y < Max.Y; ++Y)
 						for (auto X = Min.X; X < Max.X; ++X) {
 							const SamplePoint Point{X, Y, Z};
-							Pending.Patch->Before.push_back({Point, Field.Read(Point).value()});
+							Patch.Before.push_back({Point, Field.Read(Point).value()});
 						}
 				Edit = std::move(Input->Edit);
 			} else {
