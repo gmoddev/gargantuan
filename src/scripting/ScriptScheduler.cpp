@@ -13,29 +13,27 @@
 #include <vector>
 
 namespace gargantuan {
-	namespace {
-		struct TurnScope {
-			bool &Active;
-			explicit TurnScope(bool &Flag) : Active(Flag) { Active = true; }
-			~TurnScope() { Active = false; }
-		};
-	}
-
 	void ThreadEngine::Step() {
+		// Reject nested calls before touching the active Luau registry.
 		if (Stopping || Stepping) return;
 		auto *VM = ScriptEngine::Get(L);
 		if (VM->GetPausedRootLine()) return;
 		[[maybe_unused]] auto KeepAlive = VM->weak_from_this().lock();
-		const TurnScope Turn(Stepping);
-		DispatchReadyTasks();
+		const TurnScope Turn(*this);
+		if (Turn) DispatchReadyTasks(*VM);
 	}
 
 	void ScriptEngine::Step() {
-		if (Stopping || Threads.Stepping) return;
+		if (Stopping) return;
 		// Pin the VM across teardown. Neither scheduler entry point may open a
 		// second allowance while completions, roots or effects are being served.
 		[[maybe_unused]] auto KeepAlive = weak_from_this().lock();
-		const TurnScope Turn(Threads.Stepping);
+		const auto Turn = EnterTurn();
+		if (Turn) DispatchTurn();
+	}
+
+	void ScriptEngine::DispatchTurn() {
+		if (Stopping) return;
 		if (BlockGridHandles) {
 			BlockGridHandles->Prune();
 			if (BlockGridHandles->Handles.empty()) BlockGridHandles.reset();
@@ -45,7 +43,7 @@ namespace gargantuan {
 		if (Stopping) return;
 		if (Compute) Compute->Pump();
 		if (Stopping) return;
-		Threads.DispatchReadyTasks();
+		Threads.DispatchReadyTasks(*this);
 		if (Stopping) return;
 		PruneExpiredManagedScripts();
 		DispatchQueuedScripts();

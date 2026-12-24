@@ -1,3 +1,6 @@
+GargantuanAddCoreTest(engine_frame "tests/EngineFrameTests.cpp"
+	"runtime;lifecycle;renderer;headless" TIMEOUT 60)
+
 GargantuanAddCoreTest(runtime_scheduling "tests/RuntimeSchedulingTests.cpp"
 	"runtime;scripting;lifecycle;headless" TIMEOUT 60)
 

@@ -28,17 +28,19 @@ namespace gargantuan {
 	}
 
 	void ThreadEngine::ResumeThread(lua_State *thread, int threadReference, int argumentCount) {
-		ResumeThreadWithContext(thread, threadReference, argumentCount, GetCurrentScriptSecurityContext());
+		// Immediate task.spawn can run outside a scheduler turn.
+		auto *VM = ScriptEngine::Get(L);
+		[[maybe_unused]] auto KeepAlive = VM->weak_from_this().lock();
+		ResumeThreadWithContext(*VM, thread, threadReference, argumentCount, GetCurrentScriptSecurityContext());
 	}
 
 	void ThreadEngine::ResumeThreadWithContext(
+		ScriptEngine &VM,
 		lua_State *thread,
 		int threadReference,
 		int argumentCount,
 		ScriptSecurityContext securityContext
 	) {
-		auto *VM = ScriptEngine::Get(L);
-		[[maybe_unused]] auto KeepAlive = VM->weak_from_this().lock();
 		if (Stopping) {
 			lua_unref(L, threadReference);
 			return;
@@ -46,7 +48,7 @@ namespace gargantuan {
 		ScriptSecurityScope SecurityScope(std::move(securityContext));
 		const int PreResumeStatus = lua_costatus(L, thread);
 		int status = ResumeGameplay(thread, L, argumentCount);
-		VM->CompleteManagedScriptThreadResume(thread, status, PreResumeStatus);
+		VM.CompleteManagedScriptThreadResume(thread, status, PreResumeStatus);
 		switch (status) {
 		case LUA_OK:
 		case LUA_YIELD:
@@ -58,7 +60,7 @@ namespace gargantuan {
 			std::string Message = "[Runtime:Task] ";
 			Message += Detail ? BoundedDiagnosticText({Detail, Length}, 1024) : "Task failed";
 			LOG_ERROR(Lua, "%s", Message.c_str());
-			VM->EmitRuntimeDiagnostic("Error", std::move(Message));
+			VM.EmitRuntimeDiagnostic("Error", std::move(Message));
 			break;
 		}
 		}
@@ -103,7 +105,7 @@ namespace gargantuan {
 		lua_unref(L, Task.ArgumentReference);
 	}
 
-	bool ThreadEngine::ResumeQueuedTask(TaskEntry Task, std::optional<double> Elapsed) {
+	bool ThreadEngine::ResumeQueuedTask(ScriptEngine &VM, TaskEntry Task, std::optional<double> Elapsed) {
 		if (Stopping || lua_costatus(L, Task.Thread) != LUA_COSUS) {
 			ReleaseTask(Task);
 			return false;
@@ -131,7 +133,7 @@ namespace gargantuan {
 			lua_remove(Task.Thread, Table);
 		}
 		lua_unref(L, Task.ArgumentReference);
-		ResumeThreadWithContext(Task.Thread, Task.ThreadReference, Count, std::move(Task.SecurityContext));
+		ResumeThreadWithContext(VM, Task.Thread, Task.ThreadReference, Count, std::move(Task.SecurityContext));
 		return true;
 	}
 } // namespace gargantuan

@@ -1,5 +1,26 @@
 # Known issues
 
+## Runtime / nested frames and incomplete native shutdown
+
+**Fixed on the runtime scheduling branch, pending integration.** At
+`3045aefcb`, calling [Engine::Step](src/Engine.cpp) from a native
+`PreSimulation` listener ran a second frame inside the first. A host must
+drive frames from its outer loop. Engine now ignores nested frame entry
+and entry during an active task or Script scheduler turn. The same guard
+also blocks early scheduler entry during a frame. Without it, a native
+listener calling both standalone Step methods could run two deferrals
+before draw despite a one-entry turn allowance.
+
+Separately, a native listener stopping Engine during a gameplay property
+write could inherit the caller's restricted context. Workspace retirement
+then threw, leaving the VM retained after shutdown. On affected builds,
+defer native shutdown until the callback returns. Engine now scopes native
+authority to retiring its Workspace after script shutdown. Gameplay cannot
+destroy that Workspace directly.
+
+[Frame tests](tests/EngineFrameTests.cpp) cover both paths, caller context
+restoration, VM release, phase order and recovery after a failed draw.
+
 ## Runtime / linked scripts missed startup activation
 
 **Fixed on the runtime scheduling branch, pending integration.** At `2a9903c11`,

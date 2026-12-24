@@ -8,6 +8,9 @@ related_code:
   - src/datatypes/Signal.cpp
   - src/scripting/ScriptSecurity.cpp
   - src/scripting/ThreadEngine.cpp
+  - src/scripting/TaskScheduler.cpp
+  - src/scripting/ScriptScheduler.cpp
+  - src/Engine.cpp
   - src/services/ProcessService.cpp
 related_adrs: []
 ---
@@ -188,6 +191,15 @@ consumes the existing owner and execution generation. It leaves unrelated
 registrations on the same publisher intact. See `SignalExecutionLifetime`
 and `SignalWaitAndShutdown` in `tests/ReactiveInstanceTests.cpp`.
 
+### Native shutdown from a gameplay callback
+
+A native listener can stop [Engine](../../src/Engine.cpp) while a Script
+is changing a property. Engine shuts down script dispatch first. It scopes
+`CoreTrusted` to its own Workspace destruction and restores the caller's
+context when that scope exits. [Frame tests](../../tests/EngineFrameTests.cpp)
+exercise both server and client Scripts, verify direct Workspace destruction
+is denied and check that the native stop grants no process control to the caller.
+
 ## Host runtime limits
 
 A trusted host supplies [RuntimeLimits](../../include/gargantuan/runtime/Limits.hpp)
@@ -219,13 +231,20 @@ persistent storage settings remain with their owning subsystems.
 
 ## Scheduler turn
 
-[ScriptScheduler](../../src/scripting/ScriptScheduler.cpp) pins the VM and
-prevents nested scheduler entry through both native Step methods. A paused
-root stops normal scheduling. Otherwise persistence and Compute completions
-precede [task dispatch](../../src/scripting/TaskScheduler.cpp), followed by
-managed Script pruning, queued roots and the reactive flush. Shutdown stops
+[ScriptScheduler](../../src/scripting/ScriptScheduler.cpp) and Engine pin
+the VM before acquiring a shared turn guard. An Engine frame reserves its
+turn before mutations and dispatches after draw. A native callback cannot
+start a second frame or run an extra `ScriptEngine::Step` or
+`ThreadEngine::Step` during any of those phases. Standalone calls outside
+a frame still drive their own turns. A paused root stops normal scheduling.
+Otherwise persistence and Compute completions precede
+[task dispatch](../../src/scripting/TaskScheduler.cpp), followed by managed
+Script pruning, queued roots and the reactive flush. Shutdown stops
 admission and releases every pending entry. [ThreadEngine](../../src/scripting/ThreadEngine.cpp)
 retains the coroutine references, private arguments and captured authority.
+Queued resumes borrow the VM pinned by the active turn until the last
+coroutine reference is released. Immediate `task.spawn` acquires its own
+pin because it can run outside a turn.
 
 `Tasks.PerTurn` defaults to 4,096 examined entries per VM turn. A trusted
 host can set it to 1–65,536 independently of pending capacity. Even a stale

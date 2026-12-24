@@ -125,6 +125,9 @@ namespace gargantuan {
 
 	  private:
 		friend class ApplicationPresentation;
+		friend struct Engine;
+		[[nodiscard]] auto EnterTurn() { return ThreadEngine::TurnScope(Threads); }
+		void DispatchTurn();
 		ApplicationPresentation *Application = nullptr;
 		using ManagedScriptIterator = decltype(ManagedScripts)::iterator;
 		std::unordered_map<ObjectId, ManagedScriptIterator> ManagedScriptIds;

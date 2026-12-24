@@ -142,6 +142,14 @@ namespace gargantuan {
 		SignalConnection::Pointer DescendantRemovedConnection;
 		SignalConnection::Pointer DataModelDestroyingConnection;
 
+		void PrepareResidencyPolicy();
+		void StepContent();
+		void StepSimulation(float DeltaTime, ScriptEngine &Runtime);
+		void StepAnimation(float DeltaTime, GuiRuntime *ActiveGui);
+		void AdmitRootMotion();
+		void PreparePresentation(float DeltaTime, GuiRuntime *ActiveGui);
+		void DrawFrame();
+
 		template <typename T>
 			requires std::is_base_of_v<Instance, T>
 		std::shared_ptr<T> GetService() {

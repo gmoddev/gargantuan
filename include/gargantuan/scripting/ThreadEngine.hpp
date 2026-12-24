@@ -12,6 +12,8 @@
 #include <vector>
 
 namespace gargantuan {
+	class ScriptEngine;
+
 	struct TaskTurnMetrics {
 		std::size_t ScheduledExamined = 0;
 		std::size_t DeferredExamined = 0;
@@ -79,7 +81,22 @@ namespace gargantuan {
 
 	  private:
 		friend class ScriptEngine;
-		void DispatchReadyTasks();
+		// A frame and both standalone scheduler entry points share one turn.
+		// Only the owner that acquired it may clear the guard on unwind.
+		struct TurnScope final {
+			explicit TurnScope(ThreadEngine &Queue) : Active(Queue.Stepping ? nullptr : &Queue.Stepping) {
+				if (Active) *Active = true;
+			}
+			TurnScope(const TurnScope &) = delete;
+			TurnScope &operator=(const TurnScope &) = delete;
+			~TurnScope() { if (Active) *Active = false; }
+			explicit operator bool() const { return Active != nullptr; }
+
+		  private:
+			bool *Active;
+		};
+		// The caller pins this VM for the entire turn, including shutdown callbacks.
+		void DispatchReadyTasks(ScriptEngine &VM);
 		lua_State *L;
 		bool Stepping = false;
 		bool PreferDeferred = false;
@@ -109,8 +126,9 @@ namespace gargantuan {
 		TaskEntry CaptureTask(lua_State *Thread, ArgumentRange Arguments);
 		void ReleaseTask(const TaskEntry &Task);
 		bool CancelMatching(const std::function<bool(const TaskEntry &)> &Matches);
-		bool ResumeQueuedTask(TaskEntry Task, std::optional<double> Elapsed = std::nullopt);
+		bool ResumeQueuedTask(ScriptEngine &VM, TaskEntry Task, std::optional<double> Elapsed = std::nullopt);
 		void ResumeThreadWithContext(
+			ScriptEngine &VM,
 			lua_State *thread,
 			int threadReference,
 			int argumentCount,

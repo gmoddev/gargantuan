@@ -10,6 +10,7 @@ related_code:
   - include/gargantuan/content/StreamingDiagnostics.hpp
   - src/content/StreamingDiagnostics.cpp
   - src/Engine.cpp
+  - src/runtime/EngineContent.cpp
   - src/editor/EditorHost.cpp
 ---
 

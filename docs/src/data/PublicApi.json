@@ -9939,10 +9939,12 @@
         "ArgumentRange",
         "CompareWakeTime",
         "ScheduledTask",
+        "ScriptEngine",
         "TaskEntry",
         "TaskQueueMetrics",
         "TaskTurnMetrics",
         "ThreadEngine",
+        "TurnScope",
         "Type"
       ]
     },

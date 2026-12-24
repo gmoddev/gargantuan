@@ -108,7 +108,7 @@ namespace gargantuan {
 		return true;
 	}
 
-	void ThreadEngine::DispatchReadyTasks() {
+	void ThreadEngine::DispatchReadyTasks(ScriptEngine &VM) {
 		++TurnNumber;
 		const auto CurrentTime = Now();
 		auto Remaining = Limits.PerTurn;
@@ -129,7 +129,7 @@ namespace gargantuan {
 			ScheduledQueue.pop_back();
 			const auto Elapsed = Task.type == ScheduledTask::Type::Wait
 				? std::optional<double>(CurrentTime - Task.ScheduledTime) : std::nullopt;
-			if (ResumeQueuedTask(std::move(Task.Entry), Elapsed)) ++Turn.Resumed;
+			if (ResumeQueuedTask(VM, std::move(Task.Entry), Elapsed)) ++Turn.Resumed;
 		}
 
 		// Never detach a batch. Carried tasks remain visible to cancellation,
@@ -143,7 +143,7 @@ namespace gargantuan {
 			++Turn.DeferredExamined;
 			auto Task = std::move(DeferredQueue.front());
 			DeferredQueue.pop_front();
-			if (ResumeQueuedTask(std::move(Task))) ++Turn.Resumed;
+			if (ResumeQueuedTask(VM, std::move(Task))) ++Turn.Resumed;
 		}
 
 		PreferDeferred = Turn.ScheduledExamined != 0 && !DeferredQueue.empty();
