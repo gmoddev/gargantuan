@@ -11,6 +11,8 @@ on:
       - 'tests/FilamentRendererTests.cpp'
       - 'tests/RendererBenchmark.cpp'
       - 'CMakeLists.txt'
+      - 'tests/cmake/RegisterTests.cmake'
+      - 'tests/cmake/registration/**'
   workflow_dispatch:
 
 permissions:

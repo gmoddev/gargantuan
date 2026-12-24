@@ -1,0 +1,42 @@
+add_executable(gargantuan_first_complete_game_tests "tests/FirstCompleteGameTests.cpp")
+target_link_libraries(gargantuan_first_complete_game_tests PRIVATE gargantuan_core nlohmann_json)
+target_compile_definitions(gargantuan_first_complete_game_tests PRIVATE
+	GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+)
+
+add_executable(gargantuan_packaging_tests "tests/PackagingTests.cpp")
+target_link_libraries(gargantuan_packaging_tests PRIVATE gargantuan_core nlohmann_json)
+target_compile_definitions(gargantuan_packaging_tests PRIVATE
+	GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+	GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT="$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
+	GARGANTUAN_SERVER_RUNTIME_DISTRIBUTION_ROOT="$<TARGET_FILE_DIR:gargantuan_server>/ServerRuntimeDistribution"
+	GARGANTUAN_PACKAGE_SOURCE_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+	GARGANTUAN_PACKAGE_BUILD_ROOT="${CMAKE_CURRENT_BINARY_DIR}"
+)
+if(GARGANTUAN_WITH_GNS)
+	target_compile_definitions(gargantuan_packaging_tests PRIVATE
+		GARGANTUAN_PACKAGE_GNS_ROOT="${gamenetworkingsockets_SOURCE_DIR}")
+endif()
+add_dependencies(gargantuan_packaging_tests gargantuan_packager gargantuan_runtime_distribution gargantuan_server_runtime_distribution)
+
+add_executable(gargantuan_blockgrid_persistence_tests "tests/blockgrid/BlockGridPersistenceTests.cpp")
+target_link_libraries(gargantuan_blockgrid_persistence_tests PRIVATE gargantuan_core)
+add_dependencies(gargantuan_blockgrid_persistence_tests gargantuan_runtime_distribution)
+add_test(NAME gargantuan_blockgrid_persistence COMMAND gargantuan_blockgrid_persistence_tests
+	"$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution")
+set_tests_properties(gargantuan_blockgrid_persistence PROPERTIES LABELS "blockgrid;persistence;gas;packaging;editor")
+
+add_executable(gargantuan_packaging_editor_host_tests "tests/PackagingEditorHostTests.cpp")
+target_link_libraries(gargantuan_packaging_editor_host_tests PRIVATE gargantuan_core nlohmann_json)
+target_compile_definitions(gargantuan_packaging_editor_host_tests PRIVATE
+	GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+)
+add_dependencies(gargantuan_packaging_editor_host_tests gargantuan_runtime_distribution)
+
+add_executable(gargantuan_packaging_benchmark "tests/PackagingBenchmark.cpp")
+target_link_libraries(gargantuan_packaging_benchmark PRIVATE gargantuan_core nlohmann_json)
+target_compile_definitions(gargantuan_packaging_benchmark PRIVATE
+	GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
+	GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT="$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
+)
+add_dependencies(gargantuan_packaging_benchmark gargantuan_runtime_distribution)

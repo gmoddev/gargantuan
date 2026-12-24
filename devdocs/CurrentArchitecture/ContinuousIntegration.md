@@ -7,6 +7,8 @@ related_code:
   - .github/workflows/contribution-licensing.yml
   - .github/licensing/Verify.py
   - CMakeLists.txt
+  - tests/cmake/RegisterTests.cmake
+  - tests/cmake/registration/
   - rokit.toml
   - tools/classgen.luau
 related_adrs: []
@@ -219,6 +221,33 @@ reports the recursive submodule command. Missing generated content reports the
 Rokit, `clang-format`, and class-generator commands. Existing shader discovery
 continues to reject a missing, stale, wrongly named, or non-executable `glslc`.
 CMake itself owns missing compiler diagnostics.
+
+## Test registration
+
+The root keeps `include(CTest)` and loads
+[the registration list](../../tests/cmake/RegisterTests.cmake) only under
+`BUILD_TESTING`. The runtime source package omits the test tree and configures
+with testing off. The list includes subsystem modules in the root directory
+scope. This keeps relative sources, default working directories, shader
+generation and shared runtime staging in the same locations.
+
+For a single source linked to `gargantuan_core` with one default invocation,
+use [GargantuanAddCoreTest](../../tests/cmake/registration/CoreTest.cmake).
+The name `gas_document` gives the `gargantuan_gas_document_tests` target and
+`gargantuan_gas_document` case. Supply labels explicitly and specify
+`TIMEOUT` or additional `LIBRARIES` only when needed. See
+[the GAS suites](../../tests/cmake/registration/Gas.cmake) for a second
+invocation with its own arguments. Keep special targets, platform gates,
+negative tests and sanitizer startup behavior explicit. Check
+[Windows runtime staging](../../tests/cmake/registration/WindowsRuntime.cmake)
+when a new target consumes the shared runtime.
+
+Preserve CTest names, ordering, arguments and properties during moves.
+The late case modules keep existing cross-target registrations in discovery
+order. Include each new module once. Compare `ctest --show-only=json-v1` on
+matched configurations, including conditional cases. Missing executables
+can hide command paths in discovery, so also check generated commands or
+build the targets before comparing them.
 
 ## Enforced tests
 

@@ -1,0 +1,101 @@
+add_test(NAME gargantuan_foundation COMMAND gargantuan_foundation_tests)
+set_tests_properties(gargantuan_foundation PROPERTIES
+	LABELS "foundation;runtime;serialization;editorhost;protocol;renderer" TIMEOUT 300
+)
+add_test(NAME gargantuan_asset_foundation COMMAND gargantuan_asset_foundation_tests)
+set_tests_properties(gargantuan_asset_foundation PROPERTIES
+	LABELS "assets;runtime;serialization;editorhost;renderer;headless" TIMEOUT 180
+)
+
+add_test(NAME gargantuan_animation_foundation COMMAND gargantuan_animation_foundation_tests)
+add_test(NAME gargantuan_animation_preview_editorhost COMMAND gargantuan_animation_preview_editorhost_tests)
+add_test(NAME gargantuan_character_composition_inspection COMMAND gargantuan_character_composition_inspection_tests)
+add_test(NAME gargantuan_attachment_mesh COMMAND gargantuan_attachment_mesh_tests)
+add_test(NAME gargantuan_character_authoring_editorhost COMMAND gargantuan_character_authoring_editorhost_tests)
+set_tests_properties(gargantuan_character_composition_inspection gargantuan_character_authoring_editorhost
+	PROPERTIES LABELS "editor;character;animation;authoring" TIMEOUT 120)
+add_test(NAME gargantuan_animation_foundation_benchmark_smoke
+	COMMAND gargantuan_animation_foundation_benchmark --quick)
+
+add_test(NAME gargantuan_audio_foundation COMMAND gargantuan_audio_foundation_tests)
+set_tests_properties(gargantuan_audio_foundation PROPERTIES
+	LABELS "audio;assets;runtime;serialization;headless;lifecycle" TIMEOUT 180
+)
+add_test(NAME gargantuan_audio_foundation_benchmark_smoke COMMAND gargantuan_audio_foundation_benchmark --quick)
+set_tests_properties(gargantuan_audio_foundation_benchmark_smoke PROPERTIES
+	LABELS "audio;assets;runtime;benchmark;headless" TIMEOUT 180
+)
+add_test(NAME gargantuan_renderer_publication COMMAND gargantuan_renderer_publication_tests)
+set_tests_properties(gargantuan_renderer_publication PROPERTIES LABELS "renderer;runtime;headless" TIMEOUT 120)
+add_test(NAME gargantuan_environment_lighting_benchmark_smoke
+	COMMAND gargantuan_environment_lighting_benchmark --quick)
+set_tests_properties(gargantuan_environment_lighting_benchmark_smoke PROPERTIES
+	LABELS "environment;renderer;benchmark;headless" TIMEOUT 120)
+
+add_test(NAME gargantuan_optional_telemetry
+	COMMAND gargantuan_optional_telemetry_tests
+		"$<TARGET_FILE:gargantuan_fake_telemetry>"
+		"$<TARGET_FILE:gargantuan_fake_telemetry_missing_export>"
+)
+set_tests_properties(gargantuan_optional_telemetry PROPERTIES LABELS "telemetry;runtime;fail-open" TIMEOUT 60)
+
+add_test(NAME gargantuan_physics_backend COMMAND gargantuan_physics_backend_tests)
+set_tests_properties(gargantuan_physics_backend PROPERTIES LABELS "physics;runtime" TIMEOUT 120)
+add_test(NAME gargantuan_physics_query_benchmark_smoke COMMAND gargantuan_physics_query_benchmark --quick)
+set_tests_properties(gargantuan_physics_query_benchmark_smoke PROPERTIES
+	LABELS "physics;query;benchmark;headless" TIMEOUT 180
+)
+add_test(NAME gargantuan_soft_body_physics COMMAND gargantuan_soft_body_physics_tests)
+set_tests_properties(gargantuan_soft_body_physics PROPERTIES LABELS "physics;deformable;renderer;serialization;headless" TIMEOUT 180)
+add_test(NAME gargantuan_soft_body_physics_benchmark_smoke COMMAND gargantuan_soft_body_physics_benchmark --quick)
+set_tests_properties(gargantuan_soft_body_physics_benchmark_smoke PROPERTIES LABELS "physics;deformable;benchmark;headless" TIMEOUT 120)
+
+add_test(NAME gargantuan_platform_input_boundary COMMAND gargantuan_platform_input_boundary_tests)
+set_tests_properties(gargantuan_platform_input_boundary PROPERTIES LABELS "platform;input;runtime" TIMEOUT 120)
+add_test(NAME gargantuan_player_runtime COMMAND gargantuan_player_runtime_tests)
+set_tests_properties(gargantuan_player_runtime PROPERTIES LABELS "player;runtime;headless" TIMEOUT 180)
+add_test(NAME gargantuan_input_action COMMAND gargantuan_input_action_tests)
+add_test(NAME gargantuan_script_document_binding COMMAND gargantuan_script_document_binding_tests)
+set_tests_properties(gargantuan_script_document_binding PROPERTIES LABELS "editor;persistence;headless" TIMEOUT 180)
+add_test(NAME gargantuan_root_debug_vm COMMAND gargantuan_root_debug_vm_tests)
+set_tests_properties(gargantuan_root_debug_vm PROPERTIES LABELS "editor;scripting;headless" TIMEOUT 20)
+add_test(NAME gargantuan_input_action_benchmark_smoke COMMAND gargantuan_input_action_benchmark --quick)
+set_tests_properties(gargantuan_input_action gargantuan_input_action_benchmark_smoke PROPERTIES LABELS "input;runtime;headless" TIMEOUT 180)
+add_test(NAME gargantuan_interaction_foundation COMMAND gargantuan_interaction_foundation_tests)
+set_tests_properties(gargantuan_interaction_foundation PROPERTIES
+	LABELS "interaction;player;input;gui;runtime;headless" TIMEOUT 180
+)
+add_test(NAME gargantuan_interaction_foundation_benchmark_smoke
+	COMMAND gargantuan_interaction_foundation_benchmark --quick)
+set_tests_properties(gargantuan_interaction_foundation_benchmark_smoke PROPERTIES
+	LABELS "interaction;benchmark;runtime;headless" TIMEOUT 180
+)
+
+add_test(NAME gargantuan_entitlement_service COMMAND gargantuan_entitlement_service_tests)
+set_tests_properties(gargantuan_entitlement_service PROPERTIES LABELS "entitlements;runtime;security;headless" TIMEOUT 120)
+add_test(NAME gargantuan_persistence_runtime COMMAND gargantuan_persistence_runtime_tests)
+add_test(NAME gargantuan_local_persistence_provider COMMAND gargantuan_local_persistence_provider_tests)
+set_tests_properties(gargantuan_persistence_runtime gargantuan_local_persistence_provider
+	PROPERTIES LABELS "persistence;runtime;headless" TIMEOUT 60)
+add_test(NAME gargantuan_entitlement_provider_benchmark_smoke
+	COMMAND gargantuan_entitlement_provider_benchmark --quick)
+set_tests_properties(gargantuan_entitlement_provider_benchmark_smoke PROPERTIES LABELS "entitlements;benchmark" TIMEOUT 120)
+
+add_test(NAME gargantuan_gui_foundation COMMAND gargantuan_gui_foundation_tests)
+add_test(NAME gargantuan_easing_curves COMMAND gargantuan_easing_curves_tests)
+
+add_test(NAME gargantuan_reactive_graph COMMAND gargantuan_reactive_graph_tests)
+add_test(NAME gargantuan_reactive_foundation COMMAND gargantuan_reactive_foundation_tests)
+add_test(NAME gargantuan_reactive_instances COMMAND gargantuan_reactive_instance_tests)
+add_test(NAME gargantuan_reactive_collections COMMAND gargantuan_reactive_collection_tests)
+add_test(NAME gargantuan_reactive_animation COMMAND gargantuan_reactive_animation_tests)
+set_tests_properties(gargantuan_reactive_animation PROPERTIES LABELS "reactive;animation;runtime;lifecycle;headless" TIMEOUT 120)
+set_tests_properties(gargantuan_reactive_collections PROPERTIES LABELS "reactive;runtime;lifecycle;headless" TIMEOUT 120)
+set_tests_properties(gargantuan_reactive_graph gargantuan_reactive_foundation
+	PROPERTIES LABELS "reactive;runtime;lifecycle;headless" TIMEOUT 120)
+
+add_test(NAME gargantuan_viewport_frame COMMAND gargantuan_viewport_frame_tests)
+add_test(NAME gargantuan_first_complete_game COMMAND gargantuan_first_complete_game_tests)
+set_tests_properties(gargantuan_first_complete_game PROPERTIES
+	LABELS "game;sample;studio;assets;audio;player;physics;gui;interaction;headless" TIMEOUT 180
+)

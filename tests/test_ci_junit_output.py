@@ -96,9 +96,23 @@ class CIJUnitTests(unittest.TestCase):
         self.assertIn('id-token: write', Deploy)
         self.assertEqual(Text.count('uses: actions/deploy-pages@'), 1)
 
+    def test_registration_modules_are_included_once_and_only_for_tests(self):
+        CMake = (ROOT / 'CMakeLists.txt').read_text()
+        Entry = 'tests/cmake/RegisterTests.cmake'
+        self.assertEqual(CMake.count(Entry), 1)
+        self.assertRegex(CMake, r'if\(BUILD_TESTING\)\s+include\(' + re.escape(Entry) + r'\)\s+endif\(\)')
+        # A missing include can silently drop a whole subsystem from a passing CTest run.
+        Modules = [Module.relative_to(ROOT).as_posix() for Module in
+                   (ROOT / 'tests/cmake/registration').glob('*.cmake')]
+        self.assertTrue(Modules)
+        Included = re.findall(r'(?m)^\s*include\((tests/cmake/registration/[^)]+)\)', (ROOT / Entry).read_text())
+        self.assertCountEqual(Included, Modules)
+
     def test_capture_mocks_have_one_ctest_owner_and_reproducer_is_explicit(self):
         Native = (ROOT / '.github/workflows/native-ci.yml').read_text()
-        CMake = (ROOT / 'CMakeLists.txt').read_text()
+        Sources = [ROOT / 'CMakeLists.txt', ROOT / 'tests/cmake/RegisterTests.cmake',
+                   *sorted((ROOT / 'tests/cmake/registration').glob('*.cmake'))]
+        CMake = '\n'.join(Source.read_text() for Source in Sources)
         for Script in ('TestCaptureHooks.ps1', 'TestDumpcapFarm32Capture.ps1'):
             self.assertEqual(CMake.count(Script), 1)
             self.assertNotIn(Script, Native)
