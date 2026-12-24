@@ -1,0 +1,52 @@
+add_executable(gargantuan_platform_input_boundary_tests "tests/PlatformInputBoundaryTests.cpp")
+target_link_libraries(gargantuan_platform_input_boundary_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_player_runtime_tests "tests/PlayerRuntimeTests.cpp")
+target_link_libraries(gargantuan_player_runtime_tests PRIVATE gargantuan_core)
+
+add_executable(gargantuan_input_action_tests "tests/InputActionTests.cpp")
+target_link_libraries(gargantuan_input_action_tests PRIVATE gargantuan_core nlohmann_json)
+add_executable(gargantuan_script_document_binding_tests "tests/ScriptDocumentBindingTests.cpp")
+target_link_libraries(gargantuan_script_document_binding_tests PRIVATE gargantuan_core nlohmann_json)
+add_executable(gargantuan_root_debug_vm_tests "tests/RootScriptDebugVmTests.cpp" "src/scripting/RootScriptDebug.cpp")
+target_include_directories(gargantuan_root_debug_vm_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(gargantuan_root_debug_vm_tests PRIVATE Luau.Compiler Luau.VM)
+add_executable(gargantuan_input_action_benchmark "tests/InputActionBenchmark.cpp" "tests/ActionMapBaseline.cpp")
+target_link_libraries(gargantuan_input_action_benchmark PRIVATE gargantuan_core nlohmann_json)
+
+add_executable(gargantuan_interaction_foundation_tests "tests/InteractionFoundationTests.cpp")
+target_link_libraries(gargantuan_interaction_foundation_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_interaction_foundation_benchmark "tests/InteractionFoundationBenchmark.cpp")
+target_link_libraries(gargantuan_interaction_foundation_benchmark PRIVATE gargantuan_core nlohmann_json)
+
+add_executable(gargantuan_entitlement_service_tests "tests/EntitlementServiceTests.cpp")
+target_link_libraries(gargantuan_entitlement_service_tests PRIVATE gargantuan_core nlohmann_json)
+
+add_executable(gargantuan_persistence_runtime_tests
+	"tests/PersistenceRuntimeTests.cpp" "tests/BenchmarkAllocationProbe.cpp")
+target_link_libraries(gargantuan_persistence_runtime_tests PRIVATE gargantuan_core)
+target_compile_definitions(gargantuan_persistence_runtime_tests PRIVATE
+	GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+add_executable(gargantuan_local_persistence_provider_tests "tests/LocalPersistenceProviderTests.cpp")
+target_link_libraries(gargantuan_local_persistence_provider_tests PRIVATE gargantuan_core)
+
+GargantuanAddCoreTest(world_catalog "tests/WorldCatalogTests.cpp"
+	"lifecycle;persistence;headless" TIMEOUT 30)
+
+GargantuanAddCoreTest(world_migration "tests/WorldMigrationTests.cpp"
+	"lifecycle;persistence;headless" TIMEOUT 30 LIBRARIES nlohmann_json)
+if(GARGANTUAN_WITH_NODE_PERSISTENCE)
+	target_compile_definitions(gargantuan_persistence_runtime_tests PRIVATE GARGANTUAN_WITH_NODE_PERSISTENCE=1)
+	target_include_directories(gargantuan_persistence_runtime_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_persistence_runtime_tests PRIVATE gargantuan_node_persistence_provider)
+	add_executable(gargantuan_node_persistence_provider_tests "tests/NodePersistenceProviderTests.cpp")
+	target_include_directories(gargantuan_node_persistence_provider_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+	target_link_libraries(gargantuan_node_persistence_provider_tests PRIVATE gargantuan_node_persistence_provider)
+	add_test(NAME gargantuan_node_persistence_provider COMMAND gargantuan_node_persistence_provider_tests)
+	set_tests_properties(gargantuan_node_persistence_provider PROPERTIES LABELS "persistence;node;headless" TIMEOUT 30)
+endif()
+
+target_compile_definitions(gargantuan_entitlement_service_tests PRIVATE
+	GARGANTUAN_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+add_executable(gargantuan_entitlement_provider_benchmark "tests/EntitlementProviderBenchmark.cpp")
+target_link_libraries(gargantuan_entitlement_provider_benchmark PRIVATE gargantuan_core nlohmann_json)

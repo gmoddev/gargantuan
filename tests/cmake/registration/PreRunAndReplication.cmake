@@ -1,0 +1,39 @@
+add_executable(gargantuan_gui_foundation_benchmark "tests/GuiFoundationBenchmark.cpp")
+target_link_libraries(gargantuan_gui_foundation_benchmark PRIVATE gargantuan_core)
+
+add_executable(gargantuan_prerun_bootstrap_tests "tests/PreRunBootstrapTests.cpp")
+target_link_libraries(gargantuan_prerun_bootstrap_tests PRIVATE gargantuan_core)
+
+GargantuanAddCoreTest(prerun_editor_host "tests/PreRunEditorHostTests.cpp"
+	"prerun;editorhost;schema;security;headless" TIMEOUT 120 LIBRARIES nlohmann_json)
+
+add_executable(gargantuan_replicated_storage_tests "tests/ReplicatedStorageTests.cpp")
+target_link_libraries(gargantuan_replicated_storage_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_replicated_storage_editor_host_tests "tests/ReplicatedStorageEditorHostTests.cpp")
+target_link_libraries(gargantuan_replicated_storage_editor_host_tests PRIVATE gargantuan_core nlohmann_json)
+add_dependencies(gargantuan_replicated_storage_editor_host_tests gargantuan_runtime_distribution)
+add_test(NAME gargantuan_replicated_storage_editor_host COMMAND gargantuan_replicated_storage_editor_host_tests)
+set_tests_properties(gargantuan_replicated_storage_editor_host PROPERTIES LABELS "replication;editor;packaging;headless" TIMEOUT 120)
+
+GargantuanAddCoreTest(replicated_storage_session "tests/ReplicatedStorageSessionTests.cpp"
+	"replication;runtime;security;headless" TIMEOUT 120)
+GargantuanAddProjectSchemaTest(gargantuan_replicated_storage gargantuan_replicated_storage_tests)
+set_tests_properties(gargantuan_replicated_storage PROPERTIES LABELS "replication;schema;security;headless" TIMEOUT 120)
+
+add_executable(gargantuan_attributes_tags_profile "tests/AttributesTagsProfile.cpp")
+target_link_libraries(gargantuan_attributes_tags_profile PRIVATE gargantuan_core)
+
+add_executable(gargantuan_networking_contract_tests "tests/NetworkingContractsTests.cpp")
+target_link_libraries(gargantuan_networking_contract_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_farm_admission_evidence_tests "tests/FarmAdmissionEvidenceTests.cpp")
+target_include_directories(gargantuan_farm_admission_evidence_tests PRIVATE
+	"${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/include")
+add_executable(gargantuan_simulated_transport_tests "tests/SimulatedTransportTests.cpp")
+target_link_libraries(gargantuan_simulated_transport_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_scheduler_contract_tests "tests/SchedulerContractTests.cpp")
+target_link_libraries(gargantuan_scheduler_contract_tests PRIVATE gargantuan_core)
+
+add_executable(gargantuan_replication_tests "tests/ReplicationTests.cpp")
+target_link_libraries(gargantuan_replication_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_replication_relevance_tests "tests/ReplicationRelevanceTests.cpp")
+target_link_libraries(gargantuan_replication_relevance_tests PRIVATE gargantuan_core)

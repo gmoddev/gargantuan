@@ -1784,11 +1784,12 @@
         "tests/ControllerTests.py",
         "tests/Foundation3LCoreAcceptance20261021.json",
         "tests/Foundation3LFinalAcceptance.md",
-        "tools/classgen",
-        "tools/classgen.luau",
-        "tools/distribution/test_release_compliance.py",
-        "tools/docs/README.md",
-        "tools/tests/DefaultOverrides"
+        "tests/cmake/RegisterTests.cmake",
+        "tests/cmake/registration/",
+        "tests/cmake/registration/CoreTest.cmake",
+        "tests/cmake/registration/Gas.cmake",
+        "tests/cmake/registration/WindowsRuntime.cmake",
+        "tools/classgen"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",

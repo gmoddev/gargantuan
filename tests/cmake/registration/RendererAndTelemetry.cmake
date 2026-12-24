@@ -1,0 +1,70 @@
+add_executable(gargantuan_renderer_publication_tests "tests/RendererPublicationTests.cpp")
+target_link_libraries(gargantuan_renderer_publication_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_renderer_instance_record_tests "tests/RendererInstanceRecordCacheTests.cpp")
+target_include_directories(gargantuan_renderer_instance_record_tests PRIVATE
+	"${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(gargantuan_renderer_instance_record_tests PRIVATE glm::glm)
+add_test(NAME gargantuan_renderer_instance_records COMMAND gargantuan_renderer_instance_record_tests)
+set_tests_properties(gargantuan_renderer_instance_records PROPERTIES LABELS "renderer;runtime;headless" TIMEOUT 30)
+
+add_executable(gargantuan_environment_lighting_benchmark "tests/EnvironmentLightingBenchmark.cpp")
+target_link_libraries(gargantuan_environment_lighting_benchmark PRIVATE gargantuan_core)
+add_executable(gargantuan_ibl_reference_tests "tests/EnvironmentLightingReferenceTests.cpp")
+add_executable(gargantuan_reflection_probe_tests "tests/ReflectionProbeSemanticsTests.cpp")
+target_link_libraries(gargantuan_reflection_probe_tests PRIVATE glm::glm)
+target_include_directories(gargantuan_reflection_probe_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+add_test(NAME gargantuan_reflection_probe_reference COMMAND gargantuan_reflection_probe_tests)
+add_executable(gargantuan_directional_cascade_numerics_tests "tests/DirectionalCascadeNumericsTests.cpp")
+target_link_libraries(gargantuan_directional_cascade_numerics_tests PRIVATE glm::glm)
+target_include_directories(gargantuan_directional_cascade_numerics_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME gargantuan_directional_cascade_numerics COMMAND gargantuan_directional_cascade_numerics_tests)
+add_executable(gargantuan_spot_shadow_atlas_tests "tests/SpotShadowAtlasTests.cpp")
+target_link_libraries(gargantuan_spot_shadow_atlas_tests PRIVATE gargantuan_core)
+target_include_directories(gargantuan_spot_shadow_atlas_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}/vendor/sdl/include")
+add_test(NAME gargantuan_spot_shadow_atlas COMMAND gargantuan_spot_shadow_atlas_tests)
+set_tests_properties(gargantuan_reflection_probe_reference PROPERTIES LABELS "renderer;environment")
+target_link_libraries(gargantuan_ibl_reference_tests PRIVATE glm::glm)
+add_test(NAME gargantuan_ibl_reference COMMAND gargantuan_ibl_reference_tests)
+set_tests_properties(gargantuan_ibl_reference PROPERTIES LABELS "renderer;environment")
+
+add_executable(gargantuan_renderer_material_mip_tests "tests/RendererMaterialMipTests.cpp")
+target_include_directories(gargantuan_renderer_material_mip_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME gargantuan_renderer_material_mips COMMAND gargantuan_renderer_material_mip_tests)
+set_tests_properties(gargantuan_renderer_material_mips PROPERTIES LABELS "renderer;assets")
+
+add_executable(gargantuan_renderer_visibility_index_tests "tests/RendererVisibilityIndexTests.cpp")
+find_package(Threads REQUIRED)
+add_executable(gargantuan_renderer_execution_experiment
+	"tests/RendererExecutionExperiment.cpp" "src/runtime/JobSystem.cpp" "src/runtime/ExecutionDomain.cpp"
+	"src/scripting/ScriptSecurity.cpp")
+target_include_directories(gargantuan_renderer_execution_experiment PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(gargantuan_renderer_execution_experiment PRIVATE glm::glm Threads::Threads)
+target_compile_features(gargantuan_renderer_execution_experiment PRIVATE cxx_std_23)
+add_test(NAME gargantuan_renderer_execution_component COMMAND gargantuan_renderer_execution_experiment --quick --repetitions=1)
+set_tests_properties(gargantuan_renderer_execution_component PROPERTIES LABELS "renderer;execution;experimental" TIMEOUT 60)
+target_include_directories(gargantuan_renderer_visibility_index_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(gargantuan_renderer_visibility_index_tests PRIVATE glm::glm)
+add_test(NAME gargantuan_renderer_visibility_index COMMAND gargantuan_renderer_visibility_index_tests)
+set_tests_properties(gargantuan_renderer_visibility_index PROPERTIES LABELS "renderer;visibility" TIMEOUT 60)
+
+add_executable(gargantuan_renderer_alpha_coverage_mip_tests "tests/RendererAlphaCoverageMipTests.cpp")
+target_include_directories(gargantuan_renderer_alpha_coverage_mip_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+add_test(NAME gargantuan_renderer_alpha_coverage_mips COMMAND gargantuan_renderer_alpha_coverage_mip_tests)
+set_tests_properties(gargantuan_renderer_alpha_coverage_mips PROPERTIES LABELS "renderer;assets" TIMEOUT 30)
+
+GargantuanAddCoreTest(directional_shadow_cache "tests/DirectionalShadowCacheTests.cpp"
+	"renderer;environment")
+
+add_library(gargantuan_fake_telemetry SHARED "tests/telemetry/FakeTelemetryLibrary.cpp")
+target_include_directories(gargantuan_fake_telemetry PRIVATE "src")
+add_library(gargantuan_fake_telemetry_missing_export SHARED "tests/telemetry/FakeTelemetryMissingExport.cpp")
+add_executable(gargantuan_optional_telemetry_tests
+	"tests/OptionalTelemetryTests.cpp"
+	${GARGANTUAN_TELEMETRY_HOST_SOURCES}
+)
+target_include_directories(gargantuan_optional_telemetry_tests PRIVATE "src")
+target_link_libraries(gargantuan_optional_telemetry_tests PRIVATE ${CMAKE_DL_LIBS})
+if(MSVC)
+	target_compile_options(gargantuan_fake_telemetry PRIVATE /EHsc)
+	target_compile_options(gargantuan_optional_telemetry_tests PRIVATE /EHsc)
+endif()

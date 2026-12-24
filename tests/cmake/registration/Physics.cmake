@@ -1,0 +1,73 @@
+add_executable(gargantuan_physics_backend_tests "tests/PhysicsBackendTests.cpp")
+target_link_libraries(gargantuan_physics_backend_tests PRIVATE gargantuan_core)
+
+GargantuanAddCoreTest(fluid_forces "tests/FluidForcesTests.cpp"
+	"physics;fluid;runtime;headless" TIMEOUT 120)
+
+GargantuanAddCoreTest(water_surface "tests/WaterSurfaceTests.cpp"
+	"physics;fluid;runtime;renderer;headless" TIMEOUT 120)
+
+GargantuanAddCoreTest(water_depth "tests/WaterDepthTests.cpp"
+	"physics;fluid;terrain;runtime;renderer;network;headless" TIMEOUT 120 LIBRARIES nlohmann_json)
+
+GargantuanAddCoreTest(physics_quality "tests/PhysicsQualityTests.cpp"
+	"physics;configuration;runtime;headless" TIMEOUT 120)
+
+add_executable(gargantuan_mechanical_vehicle_tests "tests/MechanicalVehicleTests.cpp")
+target_link_libraries(gargantuan_mechanical_vehicle_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_mechanical_vehicle COMMAND gargantuan_mechanical_vehicle_tests
+	"${CMAKE_CURRENT_SOURCE_DIR}/assets/examples/physical-vehicle.luau")
+set_tests_properties(gargantuan_mechanical_vehicle PROPERTIES LABELS "physics;vehicle;runtime;headless" TIMEOUT 180)
+
+GargantuanAddCoreTest(mechanical_replication "tests/MechanicalReplicationTests.cpp"
+	"physics;network;authority;headless" TIMEOUT 180)
+
+add_executable(gargantuan_sample_control_lifecycle_tests "tests/SampleControlLifecycleTests.cpp")
+target_link_libraries(gargantuan_sample_control_lifecycle_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_sample_control_lifecycle COMMAND gargantuan_sample_control_lifecycle_tests
+	"${CMAKE_CURRENT_SOURCE_DIR}/samples/PhysicsMechanicalSystems/Control.luau")
+set_tests_properties(gargantuan_sample_control_lifecycle PROPERTIES LABELS "physics;sample;authority;lifecycle;headless" TIMEOUT 120)
+
+add_executable(gargantuan_articulated_cable_tests "tests/ArticulatedCableTests.cpp")
+target_link_libraries(gargantuan_articulated_cable_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_articulated_cable COMMAND gargantuan_articulated_cable_tests
+	"${CMAKE_CURRENT_SOURCE_DIR}/assets/examples/articulated-cable.luau")
+set_tests_properties(gargantuan_articulated_cable PROPERTIES LABELS "physics;cable;runtime;lifecycle;headless" TIMEOUT 120)
+
+add_executable(gargantuan_runtime6_readback_fault_tests "tests/Runtime6ReadbackFaultTests.cpp")
+target_link_libraries(gargantuan_runtime6_readback_fault_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_runtime6_readback_fault COMMAND gargantuan_runtime6_readback_fault_tests)
+add_executable(gargantuan_runtime6_dirty_insert_fault_tests "tests/Runtime6DirtyInsertFaultTests.cpp")
+target_link_libraries(gargantuan_runtime6_dirty_insert_fault_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_runtime6_dirty_insert_fault COMMAND gargantuan_runtime6_dirty_insert_fault_tests)
+add_executable(gargantuan_runtime6_physics_listener_probe "tests/Runtime6PhysicsListenerProbe.cpp")
+target_link_libraries(gargantuan_runtime6_physics_listener_probe PRIVATE gargantuan_core)
+add_test(NAME gargantuan_runtime6_physics_listener_native
+	COMMAND gargantuan_runtime6_physics_listener_probe --mode=native --count=100 --frames=2)
+add_test(NAME gargantuan_runtime6_physics_listener_native_drain_profiled
+	COMMAND gargantuan_runtime6_physics_listener_probe --mode=native --count=100 --frames=2
+		--drain-physics --profile=on)
+add_test(NAME gargantuan_runtime6_physics_listener_native_drain_unprofiled
+	COMMAND gargantuan_runtime6_physics_listener_probe --mode=native --count=100 --frames=2
+		--drain-physics --profile=off)
+add_test(NAME gargantuan_runtime6_physics_listener_renderer
+	COMMAND gargantuan_runtime6_physics_listener_probe --mode=renderer-only --count=100 --frames=2)
+add_test(NAME gargantuan_runtime6_physics_listener_counterfactual
+	COMMAND gargantuan_runtime6_physics_listener_probe --mode=renderer-only-no-listener --count=100 --frames=2)
+
+add_executable(gargantuan_physics_imported_mesh_tests "tests/PhysicsImportedMeshTests.cpp")
+target_link_libraries(gargantuan_physics_imported_mesh_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_physics_imported_mesh COMMAND gargantuan_physics_imported_mesh_tests)
+add_executable(gargantuan_physics_query_benchmark "tests/PhysicsQueryBenchmark.cpp")
+target_link_libraries(gargantuan_physics_query_benchmark PRIVATE gargantuan_core nlohmann_json)
+add_executable(gargantuan_physics_activation_benchmark "tests/PhysicsActivationBenchmark.cpp")
+target_link_libraries(gargantuan_physics_activation_benchmark PRIVATE gargantuan_core)
+add_executable(gargantuan_physics_foundation_benchmark "tests/PhysicsFoundationBenchmark.cpp")
+target_link_libraries(gargantuan_physics_foundation_benchmark PRIVATE gargantuan_core nlohmann_json)
+add_executable(gargantuan_physics_expansion_benchmark "tests/PhysicsExpansionBenchmark.cpp")
+target_link_libraries(gargantuan_physics_expansion_benchmark PRIVATE gargantuan_core nlohmann_json)
+
+add_executable(gargantuan_soft_body_physics_tests "tests/SoftBodyPhysicsTests.cpp")
+target_link_libraries(gargantuan_soft_body_physics_tests PRIVATE gargantuan_core)
+add_executable(gargantuan_soft_body_physics_benchmark "tests/SoftBodyPhysicsBenchmark.cpp")
+target_link_libraries(gargantuan_soft_body_physics_benchmark PRIVATE gargantuan_core nlohmann_json)
