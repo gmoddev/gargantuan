@@ -9,6 +9,7 @@ related_code:
   - src/animation/AnimationRuntime.cpp
   - src/animation/AnimationTrack.cpp
   - src/Engine.cpp
+  - src/runtime/EngineSimulation.cpp
   - tests/AnimationFoundationTests.cpp
   - tests/AnimationFoundationBenchmark.cpp
 related_adrs: []

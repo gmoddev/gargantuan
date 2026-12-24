@@ -12,6 +12,7 @@ owners when changing these limits, source profiles or simultaneous eligible work
 
 | Owner | Limit or target | Meaning and evidence |
 | --- | --- | --- |
+| Gameplay VM | [Runtime limits](../../include/gargantuan/runtime/Limits.hpp) and [catalog](../../src/runtime/Limits.cpp) | Each VM shares one capacity across timers and deferrals. A full queue rejects admission. An optional warning threshold only reports pressure. A separate 4,096-entry default allowance carries excess ready work into later turns. The outer Luau deadline interrupts at execution safepoints. See [host configuration](../../devdocs/CurrentArchitecture/ScriptSecurity.md#host-runtime-limits). |
 | World visual policy | Resident 1–1024 MiB; prepared 1–192 MiB; Terrain prepared at most 128 MiB | Validated per-world policy ceilings, not default allocations. Defaults remain 32/8 MiB, with explicit Terrain/BlockGrid partitions and at least 1 MiB left for each. `WorldVisualPolicy.hpp`. |
 | Terrain source physical demand | Default 128 regions; maximum selected profile 256; two jobs; 16 MiB preparation | Physical demand unions, retirement and edit-created air remain included. These counts are not visual coverage. `SourceResidency.hpp`. |
 | Terrain visual source | Converted ceiling 512 MiB; optional preparation 128 MiB | Independently validated limits and actual selected partitions still bound admission; canceled/draining owners retain their charges. Source, converted and renderer payloads are distinct. |

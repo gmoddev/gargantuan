@@ -104,6 +104,16 @@ candidate or erase last-known-good content. New Scripts can be queued only after
 the complete candidate has been accepted; the engine does not step script
 execution inside synchronization.
 
+During Engine construction, Main connects descendant addition and removal
+before walking the initial snapshot. It activates ordinary descendants first
+and synchronizes still-attached FileLinks in snapshot order afterwards. This
+keeps imported siblings on the normal addition path, including nested Scripts,
+and allows rollback or replacement to withdraw pending activation. A later
+FileLink uses the same live path. Shutdown and constructor failure disconnect
+both subscriptions. General Instance binding semantics are unchanged.
+[Runtime scheduling tests](../../tests/RuntimeSchedulingTests.cpp) exercise
+startup, late attachment, replacement, failed preflight and project reload.
+
 ## Compatibility and deferred work
 
 Current visible compatibility remains startup-time, directory-to-sibling import

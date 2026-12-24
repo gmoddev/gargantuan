@@ -2,7 +2,6 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 
-#include <algorithm>
 #include <chrono>
 #include <lualib.h>
 
@@ -62,7 +61,7 @@ namespace gargantuan {
 				return LUA_ERRRUN;
 			}
 			if (lua_callbacks(State)->interrupt == BudgetScope::Interrupt) return Call();
-			const auto Configured = std::min(Engine->GameplayExecutionBudget, std::chrono::milliseconds(86'400'000));
+			const auto Configured = EffectiveGameplayDeadline(Engine->GameplayExecutionBudget, Engine->Mode);
 			if (!Retained && Configured.count() <= 0) return Call();
 			const auto Duration = Retained ? Retained->Remaining : Clock::duration(Configured);
 			int Status;

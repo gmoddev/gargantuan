@@ -138,9 +138,17 @@ namespace gargantuan {
 		std::shared_ptr<const PackageContentManifest> ResidencyPolicyManifest;
 		std::uint64_t SimulationTick = 0;
 		CharacterRootMotionMetrics RootMotionMetrics;
-		std::function<void()> UnbindDescendants;
+		SignalConnection::Pointer DescendantAddedConnection;
 		SignalConnection::Pointer DescendantRemovedConnection;
 		SignalConnection::Pointer DataModelDestroyingConnection;
+
+		void PrepareResidencyPolicy();
+		void StepContent();
+		void StepSimulation(float DeltaTime, ScriptEngine &Runtime);
+		void StepAnimation(float DeltaTime, GuiRuntime *ActiveGui);
+		void AdmitRootMotion();
+		void PreparePresentation(float DeltaTime, GuiRuntime *ActiveGui);
+		void DrawFrame();
 
 		template <typename T>
 			requires std::is_base_of_v<Instance, T>

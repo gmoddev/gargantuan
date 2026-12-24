@@ -4,13 +4,10 @@
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
 #include "gargantuan/blockgrid/RuntimeHandles.hpp"
-#include "DiagnosticText.hpp"
-#include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/animation/AnimationTrack.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Instance.hpp"
-#include "gargantuan/classes/PlayerGui.hpp"
 #include "gargantuan/classes/RemoteFunction.hpp"
 #include "gargantuan/classes/Script.hpp"
 #include "gargantuan/classes/Tween.hpp"
@@ -26,25 +23,21 @@
 #include "gargantuan/datatypes/UDim.hpp"
 #include "gargantuan/datatypes/UDim2.hpp"
 #include "gargantuan/datatypes/Vector2.hpp"
-#include "gargantuan/gui/PlayerGuiScope.hpp"
 #include "gargantuan/persistence/PersistenceRuntime.hpp"
 #include "gargantuan/population/PopulationBindings.hpp"
 #include "gargantuan/reactive/ReactiveRuntime.hpp"
 #include "gargantuan/scripting/ThreadEngine.hpp"
-#include "gargantuan/scripting/UserdataTag.hpp"
 #include "gargantuan/services/DataStoreService.hpp"
 #include "gargantuan/services/TweenService.hpp"
 
 #include <Luau/Common.h>
 #include <Luau/Compiler.h>
 #include <SDL3/SDL.h>
-#include <SDL3/SDL_log.h>
 #include <algorithm>
 #include <cstring>
 #include <lua.h>
 #include <luacode.h>
 #include <lualib.h>
-#include <magic_enum/magic_enum.hpp>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
@@ -99,13 +92,20 @@ namespace gargantuan {
 		{"Reactive", OpenLibReactive},
 	};
 
+	static lua_State *CreateGameplayState(const RuntimeLimits &Limits, RuntimeMode Mode) {
+		Limits.Validate(Mode);
+		return luaL_newstate();
+	}
+
 	ScriptEngine::ScriptEngine(
 		std::shared_ptr<gargantuan::DataModel> game,
 		std::function<void(std::string, std::string)> RuntimeDiagnosticValue,
-		RuntimeMode ModeValue
+		RuntimeMode ModeValue,
+		RuntimeLimits Limits
 	)
-		: L(luaL_newstate()), Threads(L), DataModel(game), RuntimeDiagnostic(std::move(RuntimeDiagnosticValue)),
-		  Mode(ModeValue) {
+		: L(CreateGameplayState(Limits, ModeValue)), Threads(L, Limits.Tasks),
+		  GameplayExecutionBudget(Limits.GameplayDeadline), DataModel(game),
+		  RuntimeDiagnostic(std::move(RuntimeDiagnosticValue)), Mode(ModeValue) {
 		if (L == nullptr) {
 			throw std::runtime_error("Failed to instantiate Luau VM");
 		}
@@ -138,56 +138,6 @@ namespace gargantuan {
 			.vectorType = "Vector3",
 			.vectorPrecision = 0,
 		};
-	}
-
-	void ScriptEngine::DumpStack(lua_State *L) {
-		int stackSize = lua_gettop(L);
-
-		SDL_Log("Dumping Lua stack of %d values", stackSize);
-
-		for (int i = stackSize; i >= 1; --i) {
-			int type = lua_type(L, i);
-
-			switch (type) {
-			case LUA_TNIL:
-				SDL_Log("[%d] Nil", i);
-				break;
-			case LUA_TBOOLEAN:
-				SDL_Log("[%d] Boolean: %s", i, lua_toboolean(L, i) ? "true" : "false");
-				break;
-			case LUA_TNUMBER:
-				SDL_Log("[%d] Number: %g", i, lua_tonumber(L, i));
-				break;
-			case LUA_TSTRING:
-				SDL_Log("[%d] String: %s", i, lua_tostring(L, i));
-				break;
-			case LUA_TTABLE:
-				SDL_Log("[%d] Table", i);
-				break;
-			case LUA_TFUNCTION:
-				SDL_Log("[%d] Function", i);
-				break;
-			case LUA_TUSERDATA: {
-				auto tag = lua_userdatatag(L, i);
-				if (tag != -1 || tag != (int)UserdataTag::Invalid) {
-					auto tagName = magic_enum::enum_name((UserdataTag)tag);
-					SDL_Log("[%d] Userdata (%d)%s", i, tag, tagName.data());
-				} else {
-					SDL_Log("[%d] Userdata (Not tagged)", i);
-				}
-				break;
-			}
-			case LUA_TTHREAD:
-				SDL_Log("[%d] Thread", i);
-				break;
-			case LUA_TLIGHTUSERDATA:
-				SDL_Log("[%d] Light Userdata", i);
-				break;
-			default:
-				SDL_Log("[%d] Unknown", i);
-				break;
-			}
-		}
 	}
 
 	ScriptEngine::~ScriptEngine() {
@@ -407,72 +357,6 @@ namespace gargantuan {
 		return engine;
 	}
 
-	void ScriptEngine::EmitRuntimeDiagnostic(std::string Severity, std::string Message) const noexcept {
-		try {
-			if (!RuntimeDiagnostic) return;
-			if (Message.size() > 2'048 || !IsValidProtocolUtf8(Message))
-				Message = BoundedDiagnosticText(Message, 2'048);
-			RuntimeDiagnostic(std::move(Severity), std::move(Message));
-		} catch (...) {
-			LOG_ERROR(Lua, "[Runtime:Diagnostics] Host diagnostic callback failed");
-		}
-	}
-
-	void ScriptEngine::SetScriptFailureObserver(std::function<void(const Script &, int, std::string)> Observer) {
-		ObserveScriptFailure = std::move(Observer);
-	}
-
-	bool ScriptEngine::ArmRootScriptDebug(const std::shared_ptr<Script> &Target) {
-		if (Stopping || RootDebug || Mode != RuntimeMode::Offline || !Target ||
-			!Target->ShouldStep() || !ScriptQueue.contains(Target) || !CanRunScript(*Target) ||
-			GameplayExecutionBudget <= std::chrono::milliseconds::zero()) return false;
-		RootDebug.emplace(RootDebugState{Target,
-			{std::min(GameplayExecutionBudget, std::chrono::milliseconds(86'400'000))}, {}});
-		return true;
-	}
-
-	int ScriptEngine::GetPausedRootLine() const {
-		return RootDebug ? RootDebug->Line : 0;
-	}
-
-	bool ScriptEngine::HasRootDebugBudget() const {
-		return RootDebug && RootDebug->Budget.Remaining > std::chrono::steady_clock::duration::zero();
-	}
-
-	void ScriptEngine::ReportScriptFailure(Script &Failed, int FailureLine) {
-		const auto DiagnosticName = Failed.GetScriptDiagnosticName();
-		LOG_CRITICAL(Lua, "[Runtime:Luau] [%s] %s", DiagnosticName.c_str(), Failed.ErrorMessage.c_str());
-		if (!RuntimeDiagnostic) return;
-		auto Message = "[" + DiagnosticName + "] " + Failed.ErrorMessage;
-		if (FailureLine > 0 && ObserveScriptFailure) {
-			try {
-				if (Message.size() > 2'048 || !IsValidProtocolUtf8(Message))
-					Message = BoundedDiagnosticText(Message, 2'048);
-				ObserveScriptFailure(Failed, FailureLine, Message);
-				return;
-			} catch (...) {
-				LOG_ERROR(Lua, "[Runtime:Diagnostics] Script failure observer failed");
-			}
-		}
-		EmitRuntimeDiagnostic("Error", std::move(Message));
-	}
-
-	void ScriptEngine::ResumeRootScriptDebug(bool Step) {
-		[[maybe_unused]] auto KeepAlive = weak_from_this().lock();
-		if (!GetPausedRootLine() || !HasRootDebugBudget()) throw std::logic_error("[Editor:PlayDebugger] No resumable debug budget");
-		auto Owner = RootDebug->Target.lock();
-		if (!Owner) throw std::logic_error("[Editor:PlayDebugger] Suspended Script retired");
-		// Engine destruction during the Script can clear RootDebug. Keep this turn's
-		// budget and permission values local through the VM unwind.
-		auto Turn = std::move(*RootDebug);
-		RootDebug.reset();
-		int FailureLine = 0;
-		const auto Status = Owner->ResumeDebug(L, Turn.Security, Turn.Budget, Step ? &Turn.Line : nullptr, &FailureLine);
-		if (Stopping) return;
-		if (Status == ScriptStatus::DebugPaused) RootDebug.emplace(std::move(Turn));
-		else if (Status == ScriptStatus::Error) ReportScriptFailure(*Owner, FailureLine);
-	}
-
 	std::shared_ptr<Instance> ScriptEngine::FindRequiredInstanceByPath(const char *rawPath) {
 		LOG_INFO(App, "Attempting to find required instance %s", rawPath);
 
@@ -491,100 +375,5 @@ namespace gargantuan {
 			return Candidate;
 		}
 		return nullptr;
-	}
-
-	void ScriptEngine::Step() {
-		// Engine::Destroy may release its owner from a Lua callback. Keep the
-		// VM and this queue alive through the current step.
-		[[maybe_unused]] auto KeepAlive = weak_from_this().lock();
-		if (BlockGridHandles) {
-			BlockGridHandles->Prune();
-			if (BlockGridHandles->Handles.empty()) BlockGridHandles.reset();
-		}
-		if (Stopping || GetPausedRootLine()) return;
-		if (Persistence) Persistence->Pump();
-		if (Compute) Compute->Pump();
-		Threads.Step();
-		if (Stopping) return;
-		PruneExpiredManagedScripts();
-
-		// Script callbacks may add or remove queue entries, including the running
-		// Script. Snapshot owners for this pass and admit new entries next Step.
-		const std::vector<std::shared_ptr<Script>> Pending(ScriptQueue.begin(), ScriptQueue.end());
-		for (const auto &script : Pending) {
-			if (Stopping) return;
-			if (!ScriptQueue.contains(script)) continue;
-			if (!CanRunScript(*script)) {
-				ScriptQueue.erase(script);
-				continue;
-			}
-			TrackManagedScript(script);
-			int FailureLine = 0;
-			const auto Debug = RootDebug && RootDebug->Target.lock() == script;
-			auto Turn = Debug ? std::move(RootDebug) : std::nullopt;
-			if (Debug) RootDebug.reset();
-			if (Turn) Turn->Security = script->GetRunContext() == Enums::RunContext::Client
-				? ScriptSecurityContext::ClientRuntime() : ScriptSecurityContext::ServerRuntime();
-			auto status = script->Step(L, ObserveScriptFailure && script->WasSourceIdLoaded() ? &FailureLine : nullptr,
-				Turn ? &Turn->Budget : nullptr, Turn ? &Turn->Line : nullptr);
-			if (Stopping) return;
-			if (Turn && status == ScriptStatus::DebugPaused) {
-				RootDebug = std::move(Turn);
-				ScriptQueue.erase(script);
-				return;
-			}
-
-			switch (status) {
-			case ScriptStatus::Error:
-				ReportScriptFailure(*script, FailureLine);
-				[[fallthrough]];
-
-			case ScriptStatus::Finished:
-				if (status == ScriptStatus::Finished && RuntimeDiagnostic)
-					EmitRuntimeDiagnostic("Information", "[" + script->GetScriptDiagnosticName() + "] completed");
-			case ScriptStatus::Disabled:
-			case ScriptStatus::Yielded:
-			case ScriptStatus::Running:
-				ScriptQueue.erase(script);
-				break;
-
-			default:
-				break;
-			}
-		}
-		// Coalesce writes from this scheduler turn before delivering effects. An
-		// unused VM pays only this pointer test and allocates no reactive runtime.
-		if (Reactivity && !Stopping && !GetPausedRootLine()) Reactivity->Flush();
-	}
-
-	bool ScriptEngine::CanRunScript(const Script &ScriptValue) const {
-		if (GetInstanceServicePolicy(ScriptValue) == SchemaServicePolicy::Replicated ||
-			IsStarterGuiTemplate(ScriptValue)) return false;
-		if (const auto Gui = FindPlayerGuiScope(ScriptValue))
-			return Mode != RuntimeMode::NetworkServer && IsLocalPlayerGui(*Gui) &&
-				IsClientPlayerGuiSource(ScriptValue) && ScriptValue.HasExecutableCode();
-		if (Mode == RuntimeMode::Offline) return true;
-		if (Mode == RuntimeMode::NetworkClient) return ScriptValue.GetRunContext() == Enums::RunContext::Client;
-		return ScriptValue.GetRunContext() != Enums::RunContext::Client;
-	}
-
-	void ScriptEngine::RunBootstrapScript(const std::shared_ptr<Script> &ScriptValue) {
-		[[maybe_unused]] auto KeepAlive = weak_from_this().lock();
-		if (Stopping) return;
-		if (!ScriptValue || ScriptValue->GetDestroyed() || ScriptValue->IsDestroying() || !CanRunScript(*ScriptValue))
-			return;
-		TrackManagedScript(ScriptValue);
-		const auto Status = ScriptValue->Step(L);
-		if (Stopping) return;
-		if (Status == ScriptStatus::Error) {
-			const auto DiagnosticName = ScriptValue->GetScriptDiagnosticName();
-			LOG_CRITICAL(
-				Lua, "[Runtime:Luau] [%s] %s", DiagnosticName.c_str(), ScriptValue->ErrorMessage.c_str()
-			);
-			if (RuntimeDiagnostic)
-				EmitRuntimeDiagnostic("Error", "[" + DiagnosticName + "] " + ScriptValue->ErrorMessage);
-		} else if (Status == ScriptStatus::Finished && RuntimeDiagnostic)
-			EmitRuntimeDiagnostic("Information", "[" + ScriptValue->GetFullName() + "] completed");
-		ScriptQueue.erase(ScriptValue);
 	}
 } // namespace gargantuan

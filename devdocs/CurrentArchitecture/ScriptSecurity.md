@@ -8,6 +8,9 @@ related_code:
   - src/datatypes/Signal.cpp
   - src/scripting/ScriptSecurity.cpp
   - src/scripting/ThreadEngine.cpp
+  - src/scripting/TaskScheduler.cpp
+  - src/scripting/ScriptScheduler.cpp
+  - src/Engine.cpp
   - src/services/ProcessService.cpp
 related_adrs: []
 ---
@@ -112,10 +115,11 @@ admit an idle Script again. Removal drops pending admission, and destruction
 prevents a new run. See `ScriptActivationBoundary` in ReactiveInstanceTests.
 These are ordinary queued turns. Direct native bootstrap is a separate path.
 
-The Script activation queue snapshots its members at the start of each
-`ScriptEngine::Step`. A newly queued Script starts no earlier than the next
-step. A Script removed before its turn is skipped unless it has been requeued
-before that turn; destroying it prevents requeueing.
+The Script activation queue snapshots its members after the ready-task pass
+in `ScriptEngine::Step`. A Script added before this snapshot can run in the
+same step. A Script added by another root during dispatch waits until at least
+the next step. Removing a pending Script skips it unless it has been requeued
+before its turn. Destroying it prevents requeueing.
 The engine retains one weak cleanup entry per Script across restarts and
 removes expired entries incrementally during registration and ordinary steps.
 Shutdown cleans the remaining live Scripts in first-registration order before
@@ -187,6 +191,83 @@ consumes the existing owner and execution generation. It leaves unrelated
 registrations on the same publisher intact. See `SignalExecutionLifetime`
 and `SignalWaitAndShutdown` in `tests/ReactiveInstanceTests.cpp`.
 
+### Native shutdown from a gameplay callback
+
+A native listener can stop [Engine](../../src/Engine.cpp) while a Script
+is changing a property. Engine shuts down script dispatch first. It scopes
+`CoreTrusted` to its own Workspace destruction and restores the caller's
+context when that scope exits. [Frame tests](../../tests/EngineFrameTests.cpp)
+exercise both server and client Scripts, verify direct Workspace destruction
+is denied and check that the native stop grants no process control to the caller.
+
+## Host runtime limits
+
+A trusted host supplies [RuntimeLimits](../../include/gargantuan/runtime/Limits.hpp)
+through `EngineProviderConfiguration::Limits` or the final ScriptEngine
+constructor argument. The host profile is checked before the VM opens.
+Invalid settings throw `std::invalid_argument`. Each engine copies its own
+settings. Projects, replicated data and gameplay Luau cannot set them.
+
+```cpp
+EngineProviderConfiguration Config;
+Config.Limits.Tasks.Capacity = 8192;
+Config.Limits.Tasks.WarningAt = 6144;
+Engine Runtime{World, Renderer, {}, Config};
+const auto &VM = *Runtime.Script;
+const auto Catalog = VM.GetRuntimeLimits().Describe(VM.Mode);
+const auto Pressure = VM.Threads.GetQueueMetrics();
+```
+
+The native catalog reports key, owner, unit, scope, action, default, permitted
+range and effective value. Query metrics on Main. Queue and turn settings
+are fixed at construction. The default and hard capacity is 65,536 pending
+entries across `task.delay`, `task.wait` and `task.defer`. At capacity,
+admission fails before retaining another thread or its arguments. Cancellation
+returns space. `WarningAt` defaults to zero (off). A positive threshold up to
+capacity sets `AtWarning` while occupancy reaches or exceeds it. The host can
+also inspect peak occupancy and full-queue rejections without installing a
+callback on the enqueue path. Protocol limits, negotiated network limits and
+persistent storage settings remain with their owning subsystems.
+
+## Scheduler turn
+
+[ScriptScheduler](../../src/scripting/ScriptScheduler.cpp) and Engine pin
+the VM before acquiring a shared turn guard. An Engine frame reserves its
+turn before mutations and dispatches after draw. A native callback cannot
+start a second frame or run an extra `ScriptEngine::Step` or
+`ThreadEngine::Step` during any of those phases. Standalone calls outside
+a frame still drive their own turns. A paused root stops normal scheduling.
+Otherwise persistence and Compute completions precede
+[task dispatch](../../src/scripting/TaskScheduler.cpp), followed by managed
+Script pruning, queued roots and the reactive flush. Shutdown stops
+admission and releases every pending entry. [ThreadEngine](../../src/scripting/ThreadEngine.cpp)
+retains the coroutine references, private arguments and captured authority.
+Queued resumes borrow the VM pinned by the active turn until the last
+coroutine reference is released. Immediate `task.spawn` acquires its own
+pin because it can run outside a turn.
+
+`Tasks.PerTurn` defaults to 4,096 examined entries per VM turn. A trusted
+host can set it to 1–65,536 independently of pending capacity. Even a stale
+thread consumes an examination. The scheduler samples time once, services
+due timers by wake time with enqueue order breaking ties, then drains
+deferrals in FIFO order. At most half of the turn (rounded down) is reserved
+for waiting deferrals. With one slot the queues alternate while both remain
+ready. Timers can use all the slots when no deferral is waiting.
+
+New deferrals can run in the same turn after earlier work. A timer submitted
+during timer service must already be due at the sampled time to run that turn.
+A timer added during deferral service waits for another turn. Carryover keeps
+its original wake time, arguments and ownership. Cancellation and explicit
+owner-generation retirement still see the live queues. `task.spawn` stays
+synchronous. No automatic general Script cancellation is implied.
+
+`GetQueueMetrics()` includes last-turn examinations by queue, attempted
+resumes, limited turns and oldest pending age in scheduler turns (including
+sleeping timers). Age scans the timer heap only when queried. A limit hit
+means ready work was held back. Spending the exact allowance with no other
+ready entry does not increment the counter. [Regression tests](../../tests/RuntimeSchedulingTests.cpp)
+exercise timing, fairness, retirement, shutdown and debugger pause.
+
 ## Ordinary gameplay execution budget
 
 Ordinary Engine-owned gameplay entry points share a native wall-clock budget
@@ -196,6 +277,13 @@ offline debugging. A fresh task, signal, invocation, entitlement completion
 or Script resume starts a new interval. Character policy callbacks use the
 same budget. Module execution inherits the caller's interval.
 
+The construction profile accepts at most 24 hours and permits zero only
+offline. The existing native field can still change between outer entries.
+Values above the ceiling are capped. A nonpositive live override selects
+cooperative execution offline and falls back to the default deadline in
+network modes. Root debugging still requires a positive offline budget and
+retains the remainder across pauses.
+
 The interrupt samples elapsed time at VM execution safepoints, checking the
 clock at the first visit and at most 512 execution safepoints apart after
 that. Expiry remains latched for the current outer entry. If a protected
@@ -204,8 +292,10 @@ The outer entry emits one bounded deadline diagnostic on unwind.
 
 The bound is in VM safepoint visits. Native calls and GC can run until they
 return to an execution safepoint, so wall time can exceed the configured
-deadline. Per-frame aggregate work, allocation quotas, hostile-code isolation
-and retirement of pending script-owned continuations require separate controls.
+deadline. The task allowance bounds queue examinations only. Root activation,
+native completions, effects, signals and other frame work have independent
+costs. Whole-frame time, VM allocation quotas, hostile-code isolation and
+general retirement of pending Script continuations remain separate concerns.
 
 ## Deferred
 

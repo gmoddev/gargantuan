@@ -57,6 +57,8 @@ if(WIN32)
 		gargantuan_physics_activation_benchmark
 		gargantuan_soft_body_physics_tests
 		gargantuan_soft_body_physics_benchmark
+		gargantuan_engine_frame_tests
+		gargantuan_runtime_scheduling_tests
 		gargantuan_platform_input_boundary_tests
 		gargantuan_player_runtime_tests
 		gargantuan_input_action_tests

@@ -1,3 +1,9 @@
+GargantuanAddCoreTest(engine_frame "tests/EngineFrameTests.cpp"
+	"runtime;lifecycle;renderer;headless" TIMEOUT 60)
+
+GargantuanAddCoreTest(runtime_scheduling "tests/RuntimeSchedulingTests.cpp"
+	"runtime;scripting;lifecycle;headless" TIMEOUT 60)
+
 add_executable(gargantuan_platform_input_boundary_tests "tests/PlatformInputBoundaryTests.cpp")
 target_link_libraries(gargantuan_platform_input_boundary_tests PRIVATE gargantuan_core)
 add_executable(gargantuan_player_runtime_tests "tests/PlayerRuntimeTests.cpp")

@@ -1,28 +1,23 @@
 #include "gargantuan/Engine.hpp"
-#include "gargantuan/population/PopulationBindings.hpp"
 #include "gargantuan/classes/SpatialRegion.hpp"
-#include "runtime/PublicationLatencyDiagnostics.hpp"
 #include "runtime/RuntimeWorkDiagnostics.hpp"
 #include "terrain/TerrainMaterialPalette.hpp"
-#include "terrain/SourceResidency.hpp"
 #include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/Profiler.hpp"
 #include "gargantuan/classes/Animator.hpp"
 #include "gargantuan/classes/Attachment.hpp"
-#include "gargantuan/classes/Character.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/FileLink.hpp"
 #include "gargantuan/classes/Instance.hpp"
-#include "gargantuan/classes/KinematicCharacter.hpp"
 #include "gargantuan/classes/Script.hpp"
 #include "gargantuan/classes/Sound.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/filesystem/SourceMount.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
-#include "gargantuan/runtime/PlayerVisualDistance.hpp"
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
 #include "gargantuan/services/AudioMixService.hpp"
 #include "gargantuan/services/UserInputService.hpp"
 #include "gargantuan/services/InputService.hpp"
@@ -30,38 +25,13 @@
 
 #include <chrono>
 #include <filesystem>
-#include <glm/glm.hpp>
 #include <limits>
 #include <lua.h>
 #include <memory>
-#include <optional>
 #include <thread>
+#include <vector>
 
 namespace gargantuan {
-	PlayerVisualDistanceState PlayerVisualDistanceObservation::Observe() const {
-		if (GetCurrentExecutionDomain()!=ExecutionDomain::Main) return {};
-		const auto VM=Runtime.lock(); const auto HostProcess=Process.lock();
-		const auto Space=View.lock(); const auto Target=World.lock(); const auto Default=DefaultWorld.lock();
-		if (!Distance.VisualDistanceAvailable || !VM || VM->IsStopping() || !HostProcess || !HostProcess->Alive ||
-			HostProcess->GetDestroyed() || HostProcess->IsDestroying() || HostProcess->GetDataModel()!=VM->DataModel ||
-			!Space || !Target || !Default || Space->GetDestroyed() || Space->IsDestroying() ||
-			Target->GetDestroyed() || Target->IsDestroying() || !VM->DataModel || VM->DataModel->GetDestroyed() || VM->DataModel->IsDestroying() ||
-			Space->GetDataModel()!=VM->DataModel || ObjectRegistry::Get().Lookup(WorldId)!=Target ||
-			Target->GetSpatialActivation()!=Activation || Target->GetVisualPolicyRevision()!=PolicyRevision) return {};
-		const auto Selected=Space->GetCurrentSpatialRegion();
-		const std::shared_ptr<WorldRoot> Current=Selected?*Selected:Default;
-		if (Current!=Target || (Target!=Default && SpatialRegion::FindAttachedWorld(*Target)!=VM->DataModel)) return {};
-		terrain::trace::Scope ObservationTrace("PlayerVisualDiagnostics");
-		const auto Info=Target->GetTerrainVisualInfo();
-		auto Result=Distance;
-		Result.VisualTerrainDiagnosticsAvailable=Info.Available;
-		Result.VisualCapacityLimited=Info.CapacityLimited; Result.VisualPreparationUnsupported=Info.PreparationUnsupported;
-		Result.VisualTargets=Info.Targets; Result.VisualReadyTargets=Info.Ready;
-		Result.VisualLeaves=Info.Leaves; Result.VisualJobs=Info.Jobs;
-		Result.VisualBytes=Info.Bytes; Result.VisualFailures=Info.Failures;
-		return Result;
-	}
-
 	Engine::Engine(
 		std::shared_ptr<gargantuan::DataModel> game,
 		BaseRenderer *renderer,
@@ -69,7 +39,9 @@ namespace gargantuan {
 		EngineProviderConfiguration ProviderConfiguration
 	)
 		: DataModel(game), Renderer(renderer),
-		  Script(std::make_shared<class ScriptEngine>(game, std::move(RuntimeDiagnostic), ProviderConfiguration.Mode)),
+		  Script(std::make_shared<class ScriptEngine>(
+			  game, std::move(RuntimeDiagnostic), ProviderConfiguration.Mode, ProviderConfiguration.Limits
+		  )),
 		  Workspace(GetService<gargantuan::Workspace>()),
 		  WorldRoot(std::static_pointer_cast<gargantuan::WorldRoot>(Workspace)),
 		  RunService(GetService<gargantuan::RunService>()), ProcessService(GetService<gargantuan::ProcessService>()),
@@ -182,9 +154,11 @@ namespace gargantuan {
 		}
 		if (DataModel->Filesystem) ProjectSources = std::make_unique<SourceMount>(*DataModel->Filesystem);
 
-		UnbindDescendants = DataModel->BindDescendants([this, Mode = ProviderConfiguration.Mode, TerrainVisualDensity,
-			TerrainPalette = std::move(TerrainPalette)](std::shared_ptr<Instance> inst) {
-			if (Destroyed || !Script || Script->IsStopping()) return;
+		const auto Activate = [this, Mode = ProviderConfiguration.Mode, TerrainVisualDensity,
+			TerrainPalette = std::move(TerrainPalette)](
+			const std::shared_ptr<Instance> &inst, std::vector<std::shared_ptr<FileLink>> *PendingLinks = nullptr
+		) {
+			if (Destroyed || !Script || Script->IsStopping() || inst->GetDestroyed() || inst->IsDestroying()) return;
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineActivation);
 			if (const auto Region = std::dynamic_pointer_cast<SpatialRegion>(inst);
 				Region && SpatialRegion::FindAttachedWorld(*Region) == DataModel) {
@@ -198,7 +172,8 @@ namespace gargantuan {
 				Region->BindTerrainSource(Script->GetPersistenceRuntime());
 			}
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
-				this->Script->ScriptQueue.insert(script);
+				// A prior synchronous listener can already have detached this script.
+				if (script->IsDescendantOf(DataModel)) Script->ScriptQueue.insert(script);
 			}
 			if (auto SoundValue = std::dynamic_pointer_cast<gargantuan::Sound>(inst)) Audio->RegisterSound(SoundValue);
 			if (auto AnimatorValue = std::dynamic_pointer_cast<gargantuan::Animator>(inst))
@@ -207,6 +182,11 @@ namespace gargantuan {
 				Spatial->RegisterAttachment(AttachmentValue);
 
 			if (auto link = std::dynamic_pointer_cast<gargantuan::FileLink>(inst)) {
+				if (PendingLinks) {
+					PendingLinks->push_back(std::move(link));
+					return;
+				}
+				if (!link->IsDescendantOf(DataModel)) return;
 				if (!ProjectSources) {
 					LOG_WARN(
 						App,
@@ -224,16 +204,22 @@ namespace gargantuan {
 						Result.error().Format().c_str()
 					);
 			}
-		});
+		};
 
+		// Own both subscriptions before activation can publish or retire descendants.
+		// ConstructionLifetime disconnects them even if activation throws.
+		DescendantAddedConnection = DataModel->DescendantAdded->Connect(Activate);
 		DescendantRemovedConnection = DataModel->DescendantRemoved->Connect([this](std::shared_ptr<Instance> inst) {
 			if (!Script || Script->IsStopping()) return;
-			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst);
-				script && Script->ScriptQueue.contains(script)) {
-				Script->ScriptQueue.erase(script);
-			}
+			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) Script->ScriptQueue.erase(script);
 		});
 		DataModelDestroyingConnection = DataModel->Destroying->Once([this](std::monostate) { Destroy(); });
+		// FileLink imports siblings synchronously. Finish the initial walk first so
+		// replacements leave the queue through removal and imports enter only via add.
+		std::vector<std::shared_ptr<FileLink>> StartupLinks;
+		for (const auto &Child : DataModel->GetDescendants()) Activate(Child, &StartupLinks);
+		for (const auto &Link : StartupLinks) Activate(Link);
+		if (Destroyed) throw std::runtime_error("[Runtime:Activation] DataModel destroyed during startup");
 		PreloadContent = ProviderConfiguration.Content &&
 			ProviderConfiguration.Content->Mode == ContentResidencyMode::FullyResident;
 		StreamingDiagnosticsEnabled = ProviderConfiguration.EnableStreamingDiagnostics;
@@ -287,9 +273,9 @@ namespace gargantuan {
 			DataModelDestroyingConnection->Disconnect();
 			DataModelDestroyingConnection.reset();
 		}
-		if (UnbindDescendants) {
-			UnbindDescendants();
-			UnbindDescendants = {};
+		if (DescendantAddedConnection) {
+			DescendantAddedConnection->Disconnect();
+			DescendantAddedConnection.reset();
 		}
 		if (DescendantRemovedConnection) {
 			DescendantRemovedConnection->Disconnect();
@@ -316,7 +302,12 @@ namespace gargantuan {
 		if (Gui) Gui->ClearTransientState();
 		Gui.reset();
 		if (Renderer) Renderer->Destroy();
-		if (WorldRoot && !WorldRoot->GetDestroyed()) WorldRoot->Destroy();
+		if (WorldRoot && !WorldRoot->GetDestroyed()) {
+			// A native stop may be called by a property listener inside Luau.
+			// The VM is stopped. Only Engine may retire its protected Workspace.
+			ScriptSecurityScope NativeTeardown(ScriptSecurityContext::CoreTrusted());
+			WorldRoot->Destroy();
+		}
 		if (Entitlements && !Entitlements->GetDestroyed()) {
 			Entitlements->DetachAsyncRuntime();
 			Entitlements->ShutdownProviderRuntime();
@@ -377,291 +368,43 @@ namespace gargantuan {
 		return Entitlements && !Entitlements->GetDestroyed() && Entitlements->ConfigureProvider(std::move(Provider));
 	}
 
-	void Engine::SetStreamingDiagnosticsEnabled(bool Enabled) {
-		if (ResidencyPolicy) ResidencyPolicy->SetDiagnosticsEnabled(Enabled);
-		StreamingDiagnosticsEnabled = Enabled;
-		if (!Enabled) LastContentStepNanoseconds = 0;
-	}
-
-	bool Engine::SetPlayerVisualDistance(double Requested) noexcept {
-		if (GetCurrentExecutionDomain()!=ExecutionDomain::Main || Destroyed || !IsValidPlayerVisualDistance(Requested)) return false;
-		RequestedPlayerVisualDistance=Requested;
-		return true;
-	}
-	PlayerVisualDistanceObservation Engine::GetPlayerVisualDistanceObservation() const {
-		if(GetCurrentExecutionDomain()!=ExecutionDomain::Main || Destroyed) return {};
-		return PlayerVisualObservation;
-	}
-
-	StreamingDiagnostics Engine::GetStreamingDiagnostics(ResidencyDiagnosticQuery Query) const {
-		if (Query.MaximumUnits > MaximumResidencyDiagnosticUnits ||
-			Query.MaximumTimingSamples > MaximumResidencyDiagnosticSamples || Query.StartIndex > MaximumPackageContentUnits)
-			throw std::invalid_argument("[Content:StreamingDiagnostics] query exceeds native limits");
-		StreamingDiagnostics Result;
-		Result.Enabled = StreamingDiagnosticsEnabled;
-		if (!StreamingDiagnosticsEnabled) return Result;
-		Result.SimulationTick = SimulationTick;
-		Result.ContentConfigured = Content != nullptr;
-		Result.ManifestAvailable = Content && Content->IsManifestAvailable();
-		Result.LastContentStepNanoseconds = LastContentStepNanoseconds;
-		if (Content) Result.Content = Content->GetDiagnosticCounters();
-		if (Destroyed || Result.Content.Stopped) Result.Status = StreamingDiagnosticStatus::Stopped;
-		else if (ResidencyPreparationFailed) Result.Status = StreamingDiagnosticStatus::PreparationFailed;
-		else if (ResidencyPolicy) Result.Status = StreamingDiagnosticStatus::Active;
-		else if (!ResidencyPolicyEnabled) Result.Status = StreamingDiagnosticStatus::NotConfigured;
-		else if (ResidencyPolicyPreparation.valid()) Result.Status = StreamingDiagnosticStatus::Preparing;
-		else Result.Status = StreamingDiagnosticStatus::AwaitingManifest;
-		if (ResidencyPolicy && Result.Status == StreamingDiagnosticStatus::Active) {
-			Result.Policy = ResidencyPolicy->GetDiagnostics(Query);
-			if (Content) for (auto &Unit : Result.Policy.Units) Unit.AvailabilityState = Content->GetState(Unit.Demand.Key);
-		}
-		return Result;
-	}
-
 	void Engine::Step() {
 		terrain::trace::Scope FrameTrace("EngineStep");
 		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineStep);
 		if (Destroyed || !ProcessService->Alive) return;
-		// A server callback can destroy game during any Luau resume in this
-		// frame. Keep the VM alive until every active callback has unwound.
-		auto ScriptRuntime = Script;
-		auto ActiveGui = Gui;
+		// Pin the VM before reserving its one turn. Earlier callbacks must not
+		// dispatch tasks before draw, even through the standalone Step methods.
+		const auto ScriptRuntime = Script;
+		const auto Frame = ScriptRuntime->EnterTurn();
+		if (!Frame) return;
+		const auto ActiveGui = Gui;
 		Mutations.Drain();
 		if (Destroyed) return;
-		if (Content) {
-			if (ResidencyPolicy && !Content->IsManifestAvailable()) {
-				ResidencyPolicy->Stop(Content.get());
-				ResidencyPolicy.reset();
-				ResidencyPolicyEnabled = false;
-			}
-			if (ResidencyPolicyEnabled && !ResidencyPolicy) {
-				try {
-					if (!ResidencyPolicyPreparation.valid() && Content->GetManifest()) {
-						ResidencyPolicyManifest = Content->GetManifestSnapshot();
-						ResidencyPolicyPreparation = std::async(std::launch::async, [Manifest = ResidencyPolicyManifest] {
-							ExecutionDomainScope Domain(ExecutionDomain::Worker);
-						return std::make_unique<ResidencyDemandPolicy>(std::move(Manifest));
-						});
-					}
-					if (ResidencyPolicyPreparation.valid() &&
-						ResidencyPolicyPreparation.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-						auto PreparedPolicy = ResidencyPolicyPreparation.get();
-						const auto CurrentManifest = Content->GetManifestSnapshot();
-						if (CurrentManifest && ResidencyPolicyManifest &&
-							CurrentManifest.get() == ResidencyPolicyManifest.get() &&
-							!CurrentManifest.owner_before(ResidencyPolicyManifest) &&
-							!ResidencyPolicyManifest.owner_before(CurrentManifest))
-							ResidencyPolicy = std::move(PreparedPolicy);
-						else ResidencyPolicyEnabled = false;
-						ResidencyPolicyManifest.reset();
-						if (ResidencyPolicy && StreamingDiagnosticsEnabled) {
-							try { ResidencyPolicy->SetDiagnosticsEnabled(true); }
-							catch (const std::exception &) {
-								StreamingDiagnosticsEnabled = false;
-								LOG_WARN(App, "[Content:StreamingDiagnostics] collection unavailable");
-							}
-						}
-					}
-				} catch (const std::exception &Error) {
-					ResidencyPolicyEnabled = false;
-					ResidencyPreparationFailed = true;
-					// get() consumes a failed preparation; a launch failure has no future.
-					// Keep any still-running future for Destroy to join off this path.
-					ResidencyPolicyManifest.reset();
-					LOG_WARN(App, "[Content:ResidencyPolicy] preparation failed: %s", Error.what());
-				}
-			}
-			if (ResidencyPolicy)
-				ResidencyPolicy->Step(Content.get(), SimulationTick == std::numeric_limits<std::uint64_t>::max()
-					? SimulationTick : SimulationTick + 1);
-			if (StreamingDiagnosticsEnabled) {
-				const auto ContentStarted = std::chrono::steady_clock::now();
-				Content->Step();
-				LastContentStepNanoseconds = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-					std::chrono::steady_clock::now() - ContentStarted).count());
-			} else Content->Step();
-		}
-
+		StepContent();
 		if (Destroyed) return;
+
 		CurrentTick = DevelopmentClock ? DevelopmentClock() : std::chrono::steady_clock::now();
 		if (LastTick.time_since_epoch().count() == 0) LastTick = CurrentTick;
-		float deltaTime = GetDeltaTime();
+		const float DeltaTime = GetDeltaTime();
 		if (SimulationTick != std::numeric_limits<std::uint64_t>::max()) ++SimulationTick;
 		if (SimulationTick == 0) SimulationTick = 1;
-		if (CharacterControl) CharacterControl->BeginSimulationFrame(SimulationTick, deltaTime);
+		if (CharacterControl) CharacterControl->BeginSimulationFrame(SimulationTick, DeltaTime);
 
 		{
 			G_PROFILE("Main Thread");
 
-			{
-				G_PROFILE("Simulation");
-				ScriptRuntime->StepTweens(deltaTime);
-				StepPopulationBindings(*ScriptRuntime, deltaTime);
-				if (Destroyed) return;
-				if (CharacterControl) CharacterControl->SetPreSimulationActive(true);
-				try {
-					runtime_detail::MeasureWork(runtime_detail::WorkPhase::PreSimulation,
-						[&] { terrain::trace::Scope PhaseTrace("PreSimulation"); RunService->PreSimulation->Fire(deltaTime); });
-				} catch (...) {
-					if (CharacterControl) CharacterControl->SetPreSimulationActive(false);
-					throw;
-				}
-				if (CharacterControl) CharacterControl->SetPreSimulationActive(false);
-				if (Destroyed) return;
-				runtime_detail::MeasureWork(runtime_detail::WorkPhase::Physics, [&] {
-					terrain::trace::Scope PhaseTrace("PhysicsStep");
-					WorldRoot->StepPhysics(deltaTime, std::nullopt);
-					if (Destroyed) return;
-					for (const auto &Region : DataModel->GetSpatialRegions()) {
-						if (SpatialRegion::FindAttachedWorld(*Region) == DataModel)
-							Region->StepPhysics(deltaTime, std::nullopt);
-						if (Destroyed) break;
-					}
-				});
-				if (Destroyed) return;
-				Workspace->GetCurrentCamera()->Step(deltaTime);
-				if (Destroyed) return;
-				RunService->PostSimulation->Fire(deltaTime);
-				if (Destroyed) return;
-			}
-
-			{
-				G_PROFILE("PreRender");
-				RunService->PreRender->Fire(deltaTime);
-				if (Destroyed) return;
-				if (Spatial) Spatial->PrepareAnimationRequirements();
-				if (Animation) {
-					AnimationUpdateContext UpdateContext;
-					const auto Capabilities = Renderer ? Renderer->GetCapabilities()
-													   : RendererCapabilities{false, false};
-					UpdateContext.Environment = Capabilities.Graphical ? AnimationRuntimeEnvironment::Graphical
-																	   : AnimationRuntimeEnvironment::Headless;
-					if (Capabilities.Graphical) {
-						const auto CameraValue = Workspace->GetCurrentCamera();
-						UpdateContext.ViewOrigin = CameraValue->GetCFrame().Position;
-						UpdateContext.HasViewOrigin = true;
-						const auto Visibility = Renderer->GetAnimationVisibilityFeedback();
-						UpdateContext.VisibilityGeneration = Visibility.Generation;
-						UpdateContext.VisibilityPublication = Visibility.Publication;
-						UpdateContext.VisibilityComplete = Visibility.Complete;
-						UpdateContext.VisibleObjects = Visibility.VisibleObjects;
-						if (ActiveGui) UpdateContext.VisiblePresentationObjects =
-							ActiveGui->GetVisibleViewportAnimationObjects();
-					}
-					if (Spatial) {
-						UpdateContext.SemanticRequirementsComplete = Spatial->AreAnimationRequirementsComplete();
-						UpdateContext.SemanticRequiredObjects = Spatial->GetAnimationRequiredRigs();
-					}
-					runtime_detail::MeasureWork(runtime_detail::WorkPhase::Animation,
-						[&] { Animation->Step(deltaTime, UpdateContext); });
-					if (Destroyed) return;
-					for (const auto &Request : Animation->GetRootMotionRequests()) {
-						runtime_detail::WorkScope Work(runtime_detail::WorkPhase::RootMotion);
-						const auto AdmissionStarted = std::chrono::steady_clock::now();
-						runtime_detail::RecordPublicationLatency({.Stage = "RootRequest", .Object = Request.TargetCharacter,
-							.Tick = SimulationTick, .Kind = 301});
-						++RootMotionMetrics.Requests;
-						auto CharacterValue = Request.Target.lock();
-						if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
-							CharacterValue->GetObjectId() != Request.TargetCharacter ||
-							CharacterValue->GetDataModel() != DataModel) {
-							++RootMotionMetrics.Rejected;
-							RootMotionMetrics.AdmissionCpuNanoseconds += static_cast<std::uint64_t>(
-								std::chrono::duration_cast<std::chrono::nanoseconds>(
-									std::chrono::steady_clock::now() - AdmissionStarted
-								)
-									.count()
-							);
-							continue;
-						}
-						const auto Kinematic = std::dynamic_pointer_cast<KinematicCharacter>(CharacterValue);
-						const auto RequestedWorld = CharacterValue->GetCFrame().Rotation * Request.Delta.Translation;
-						auto Result = CharacterValue->AdmitMotion(
-							*WorldRoot,
-							{
-								.Translation = Request.Delta.Translation,
-								.Velocity = Kinematic ? Kinematic->GetVelocity() : glm::vec3(0.0f),
-								.YawRadians = Request.Delta.YawRadians,
-								.Source = CharacterMotionSource::Animation,
-								.LocalSpace = true,
-							}
-						);
-						if (Destroyed) return;
-						RootMotionMetrics.PhysicsCpuNanoseconds += Result.PhysicsCpuNanoseconds;
-						if (!Result.Succeeded())
-							++RootMotionMetrics.Rejected;
-						else {
-							++RootMotionMetrics.Accepted;
-							runtime_detail::RecordPublicationLatency({.Stage = "RootCommit", .Object = Request.TargetCharacter,
-								.Tick = SimulationTick, .Kind = 301});
-							if (glm::length(Result.AppliedTranslation - RequestedWorld) > 1.0e-4f)
-								++RootMotionMetrics.Clipped;
-						}
-						RootMotionMetrics.AdmissionCpuNanoseconds += static_cast<std::uint64_t>(
-							std::chrono::duration_cast<std::chrono::nanoseconds>(
-								std::chrono::steady_clock::now() - AdmissionStarted
-							)
-								.count()
-						);
-					}
-					if (Destroyed) return;
-					RenderPublishing.SetAnimationPoseChanges(Animation->GetPoseUpdates(), Animation->GetPoseRemoves());
-					Animation->ClearChanges();
-				}
-				if (Spatial) Spatial->Step();
-				Interaction->Step(CurrentTick);
-				if (Destroyed) return;
-				if (ActiveGui) {
-					auto MeshChanges = Assets->DrainMeshChanges();
-					if (!MeshChanges.Creates.empty() || !MeshChanges.Removes.empty())
-						RenderPublishing.SetAssetMeshChanges(
-							std::move(MeshChanges.Creates), std::move(MeshChanges.Removes)
-						);
-					(void)ActiveGui->Reconcile(Animation.get());
-					if (Destroyed) return;
-					ActiveGui->Publish(RenderPublishing);
-				}
-				if (Destroyed) return;
-			}
+			StepSimulation(DeltaTime, *ScriptRuntime);
+			if (Destroyed) return;
+			PreparePresentation(DeltaTime, ActiveGui.get());
+			if (Destroyed) return;
 
 			Input->EndFrame();
 			if (Destroyed) return;
 			UserInputService->EndFrame();
 			if (Destroyed) return;
 
-			{
-				G_PROFILE("Draw");
-				const auto [viewportWidth, viewportHeight] = Renderer->GetViewportSize();
-				auto camera = Workspace->GetCurrentCamera();
-				const auto CameraInput = MakeRenderCameraInput(*camera);
-				const auto Selected = Workspace->GetCurrentSpatialRegion();
-				const std::shared_ptr<gargantuan::WorldRoot> ViewWorld = Selected ? *Selected : WorldRoot;
-				const auto ViewActivation=ViewWorld->GetSpatialActivation(), ViewPolicyRevision=ViewWorld->GetVisualPolicyRevision();
-				const auto Distance=ResolvePlayerVisualDistance(RequestedPlayerVisualDistance,CameraInput.FarPlane,ViewWorld->GetVisualPolicy());
-				const auto DemandCamera=MakePlayerVisualDemandCamera(CameraInput,Distance);
-				ViewWorld->UpdateTerrainVisualDensity(DemandCamera, viewportWidth, viewportHeight);
-				RenderPublishing.SetTerrainRenderState(ViewWorld->GetTerrainRenderState(),ViewWorld->GetPhysicalTerrainRenderState());
-				auto Publication = runtime_detail::MeasureWork(runtime_detail::WorkPhase::RenderPublication,
-					[&] { return RenderPublishing.Publish(
-						*ViewWorld, CameraInput, viewportWidth, viewportHeight); });
-				try {
-					terrain::trace::Scope DrawTrace("EngineRendererDraw");
-#if defined(GARGANTUAN_WORK_TRACE)
-					runtime_detail::WorkScope DrawWork(runtime_detail::WorkPhase::RenderDraw);
-#endif
-					Renderer->Draw(std::move(Publication));
-				} catch (...) {
-					RenderPublishing.RequestFullResync();
-					throw;
-				}
-				if (Destroyed) return;
-				PlayerVisualObservation.Distance=Distance;
-				PlayerVisualObservation.World=ViewWorld; PlayerVisualObservation.DefaultWorld=WorldRoot;
-				PlayerVisualObservation.View=Workspace; PlayerVisualObservation.Runtime=Script; PlayerVisualObservation.Process=ProcessService;
-				PlayerVisualObservation.WorldId=ViewWorld->GetObjectId();
-				PlayerVisualObservation.Activation=ViewActivation;
-				PlayerVisualObservation.PolicyRevision=ViewPolicyRevision;
-			}
+			DrawFrame();
+			if (Destroyed) return;
 
 			{
 				G_PROFILE("Scripts");
@@ -669,7 +412,7 @@ namespace gargantuan {
 				if (Destroyed) return;
 				{
 					terrain::trace::Scope ScriptTrace("EngineScriptStep");
-					ScriptRuntime->Step();
+					ScriptRuntime->DispatchTurn();
 				}
 				if (Destroyed) return;
 				if (Audio) {
@@ -683,25 +426,4 @@ namespace gargantuan {
 
 		LastTick = CurrentTick;
 	}
-
-	void Engine::SuspendSourceGeneration() {
-		AssertAuthoritativeMutation("[Terrain:SourcePause]");
-		if (Destroyed || !ProcessService->Alive) return;
-		if (WorldRoot->TerrainSourceValue) WorldRoot->TerrainSourceValue->SuspendSourceGeneration();
-		for (const auto &Region : DataModel->GetSpatialRegions())
-			if (SpatialRegion::FindAttachedWorld(*Region) == DataModel && Region->TerrainSourceValue)
-				Region->TerrainSourceValue->SuspendSourceGeneration();
-	}
-
-	void Engine::PollSourcePreparation() {
-		AssertAuthoritativeMutation("[Terrain:SourcePublication]");
-		if (Destroyed || !ProcessService->Alive) return;
-		// Hosted renderers present outside Engine::Step. Finished work can be
-		// consumed after that interval without waiting for another simulation
-		// tick. Never wait for a worker or rediscover/reset producer demand here.
-		if (WorldRoot->TerrainSourceValue) WorldRoot->PollTerrainWork(false);
-		for (const auto &Region : DataModel->GetSpatialRegions())
-			if (SpatialRegion::FindAttachedWorld(*Region) == DataModel && Region->TerrainSourceValue)
-				Region->PollTerrainWork(false);
-	}
-}
+} // namespace gargantuan

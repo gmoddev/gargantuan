@@ -1,5 +1,40 @@
 # Known issues
 
+## Runtime / nested frames and incomplete native shutdown
+
+**Fixed on the runtime scheduling branch, pending integration.** At
+`3045aefcb`, calling [Engine::Step](src/Engine.cpp) from a native
+`PreSimulation` listener ran a second frame inside the first. A host must
+drive frames from its outer loop. Engine now ignores nested frame entry
+and entry during an active task or Script scheduler turn. The same guard
+also blocks early scheduler entry during a frame. Without it, a native
+listener calling both standalone Step methods could run two deferrals
+before draw despite a one-entry turn allowance.
+
+Separately, a native listener stopping Engine during a gameplay property
+write could inherit the caller's restricted context. Workspace retirement
+then threw, leaving the VM retained after shutdown. On affected builds,
+defer native shutdown until the callback returns. Engine now scopes native
+authority to retiring its Workspace after script shutdown. Gameplay cannot
+destroy that Workspace directly.
+
+[Frame tests](tests/EngineFrameTests.cpp) cover both paths, caller context
+restoration, VM release, phase order and recovery after a failed draw.
+
+## Runtime / linked scripts missed startup activation
+
+**Fixed on the runtime scheduling branch, pending integration.** At `2a9903c11`,
+a FileLink in the initial world could import a Script that never ran. The
+[Engine](src/Engine.cpp) walked a snapshot before subscribing to additions.
+Siblings created during that walk escaped both paths. On affected builds,
+attach the link after Engine construction if the native host controls startup.
+
+Engine now owns both subscriptions before synchronizing initial links.
+[Regression tests](tests/RuntimeSchedulingTests.cpp) cover startup and late
+attachment, nested sources, replacement, removal, failed import and server
+eligibility after project reload. The [mount policy](devdocs/CurrentArchitecture/SourceMount.md)
+and ordinary Script eligibility checks still apply.
+
 ## EditorHost / inconsistent package completion
 
 **Fixed on the command separation candidate, pending integration.**
@@ -837,7 +872,7 @@ observations. These dispositions apply to the 10B development branch.
 | --- | --- |
 | KI-LUAU-001, Instance keys | The development branch interns wrappers. The independent review candidate also makes detached equality side-effect free. Windows Foundation tests cover both, and GameSession tests at `0ea0b4a04` verified the replicated Player as a dictionary key across callbacks. |
 | KI-NET-001, Player addressing | Implemented and covered on the development branch. Player targeting and explicit submission outcomes use the server's current session mapping. The two-client session and real-GNS Relay cases passed at `0ea0b4a04`. |
-| KI-LUAU-002, execution budget | The independent candidate latches expiry through the outer gameplay entry. The configurable deadline still applies at VM execution safepoints. Per-frame aggregate work, native call interruption, VM allocation limits and general continuation retirement remain open. |
+| KI-LUAU-002, execution budget | Outer gameplay expiry stays latched at VM safepoints. On the runtime scheduling branch, [task service](src/scripting/TaskScheduler.cpp) bounds due and deferred queue examinations together. A self-replenishing chain previously ran 70,000 callbacks in one turn with only one entry pending. [Tests](tests/RuntimeSchedulingTests.cpp) cover spillover and progress of roots and effects. Whole-frame work including roots and signals, native interruption, VM allocation limits and general continuation retirement remain open. |
 | Reliable remote callback order | Resolved on the independent 10B candidate at `39b747402`. Per-peer FIFOs keep their ordering across pump exhaustion and the outbound dependency queue preserves same-stream event and request order. Permanent regressions cover reentry, retirement, sustained saturation, simulated delivery and two-client GNS. |
 
 Public multiplayer package confidentiality remains a separate release gate.

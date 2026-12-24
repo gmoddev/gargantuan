@@ -71,6 +71,32 @@ whose construction failed. Ordinary destruction remains idempotent. Hosts and
 fixtures must also keep the borrowed renderer alive until Engine destruction,
 and keep Engine alive until all borrowing GameSessions are destroyed.
 
+### Frame ownership and order
+
+[Engine::Step](../../src/Engine.cpp) runs one frame on Main. A stopped or
+destroyed Engine, a nested frame and entry from an active Script or task
+scheduler turn all return before draining mutations. The frame reserves
+one scheduler turn for its post-draw dispatch. The frame keeps the VM and
+GUI alive across callbacks. Its shared guard resets on early return and
+exception. A callback that destroys Engine stops later phases.
+
+1. Drain host mutations and [step content](../../src/runtime/EngineContent.cpp).
+   Residency policy preparation publishes only against the same manifest.
+2. Sample the clock and advance the simulation tick. [Simulation](../../src/runtime/EngineSimulation.cpp)
+   updates tweens and population bindings before `PreSimulation`, then runs
+   physics, the camera and `PostSimulation`.
+3. [Presentation](../../src/runtime/EnginePresentation.cpp) fires `PreRender`.
+   It prepares animation requirements, steps animation and admits root motion
+   through Character motion policy before spatial, interaction and GUI work.
+4. End input, publish the immutable render state and draw. A failed draw
+   requests a full resync and propagates the error. Visual distance observations
+   update only after a successful draw on a live Engine.
+5. Pump entitlement completions, run the [Script scheduler](ScriptSecurity.md#scheduler-turn)
+   and update audio. Only a completed frame advances the previous clock sample.
+
+[Frame tests](../../tests/EngineFrameTests.cpp) check observable order, clock
+recovery, reentry and shutdown. The host owns pacing between frames.
+
 ## ObjectId semantics
 
 `ObjectId` is a pair of 32-bit values: a registry slot and its generation. It is

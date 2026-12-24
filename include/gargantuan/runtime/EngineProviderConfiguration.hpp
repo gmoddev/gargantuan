@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gargantuan/content/ContentAvailability.hpp"
+#include "gargantuan/runtime/Limits.hpp"
 #include "gargantuan/runtime/RuntimeMode.hpp"
 
 #include <memory>
@@ -31,5 +32,6 @@ namespace gargantuan {
 		std::shared_ptr<IAudioOutput> AudioOutput;
 		bool EnableDefaultInteractionPresentation = false;
 		bool DeferStartup = false;
+		RuntimeLimits Limits;
 	};
 }

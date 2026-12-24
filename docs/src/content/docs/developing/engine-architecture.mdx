@@ -3,8 +3,9 @@ title: Engine architecture
 description: Integrated authority, lifecycle and consumer boundaries.
 ---
 
-This overview is verified against integrated Engine source
-`b5df1e7b1b80da27158ea794626f90a8ebd8a6d2`. Detailed invariants are in
+The original integration baseline for this overview was
+`b5df1e7b1b80da27158ea794626f90a8ebd8a6d2`. The frame description below
+follows the current runtime and its tests. Detailed invariants are in
 [Core](../../../../../docs/invariants/Core.md); the
 [traceability matrix](../../../../../devdocs/DocumentationReconstruction/Traceability.json)
 maps each boundary to implementation and tests.
@@ -44,12 +45,15 @@ hosts select composition and providers. A dedicated Server initializes no
 graphical presentation, input or audio output. Its binary dependencies alone
 do not imply graphical runtime initialization.
 
-`Engine::Step` consumes bounded content work, advances simulation tick, fires
-`PreSimulation`, steps physics and camera, then fires `PostSimulation`.
-`PreRender` precedes animation, semantic/spatial updates and GUI reconciliation.
-Input end-of-frame handling and immutable render publication precede draw;
-the scheduled script step and audio update follow. This is the implemented
-order at the pinned source, not a proposed parallel frame graph.
+[Engine::Step](../../../../../src/Engine.cpp) drains queued mutations and
+steps content before advancing the simulation tick. Tweens and population
+bindings run before `PreSimulation`. Physics and camera work precede
+`PostSimulation`. After `PreRender`, the Engine steps animation, admits root
+motion, resolves spatial state and interaction, then reconciles the GUI.
+Input completion and immutable render publication precede draw. Entitlement
+completions, the Script scheduler and audio follow. Nested frame calls return
+without advancing time. See [frame ownership and order](../../../../../devdocs/CurrentArchitecture/FoundationRuntime.md#frame-ownership-and-order)
+and the [frame tests](../../../../../tests/EngineFrameTests.cpp).
 
 Services are canonical DataModel-owned Instances with declared construction and
 access policy. `GetService` does not give every context access to every service.

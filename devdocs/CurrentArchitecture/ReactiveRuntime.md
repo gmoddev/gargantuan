@@ -5,6 +5,7 @@ related_code:
   - src/reactive/Graph.cpp
   - src/reactive/ReactiveRuntime.cpp
   - src/scripting/ScriptEngine.cpp
+  - src/scripting/ScriptScheduler.cpp
 ---
 
 # Native reactive state

@@ -221,29 +221,29 @@ flowchart TD
 
 ## Application lifecycle
 
-1. `main()` parses three mutually exclusive targets and renderer/logging flags
-   (`src/Main.cpp:104-147`).
-2. It initializes only SDL events in headless mode, otherwise SDL video and an
-   `SDLRenderer` (`src/Main.cpp:150-168`).
-3. A loader constructs the DataModel from a project, a standalone script, or an
-   Instance file (`src/Main.cpp:26-102`).
-4. `Engine` obtains services, creates one SourceMount from the loaded project
-   filesystem, binds DataModel descendants, queues Scripts, and synchronizes
-   FileLinks through that mount (`src/Engine.cpp`).
-5. The loop runs until `ProcessService.Alive` becomes false. Every frame polls
-   events, routes normalized input through UserInputService and GUI before
-   gameplay actions/camera, fires simulation hooks, steps Box3D and the camera,
-   reconciles GUI after `PreRender`, publishes/draws, and then steps scripts
-   (`src/Main.cpp`, `src/Engine.cpp`).
-6. Shutdown destroys renderer resources and the WorldRoot, then exits the process
-   (`src/Engine.cpp:63-67`, `src/Main.cpp:185-187`).
+The [development CLI](../../src/Main.cpp) selects a project, standalone
+script or Instance file. EditorHost uses a separate entry path. The game
+loop uses SDL events and a headless renderer with `--headless`, or SDL
+video and an SDL renderer for graphical play.
 
-Notable ordering: scripts run after rendering, while `PreSimulation`,
-`PostSimulation`, and `PreRender` callbacks run before draw. This means newly
-queued regular Scripts do not run until the end of a frame, while signal callbacks
-can run synchronously in earlier phases. Normal gameplay has no general application
-state machine; EditorHost's minimal Play boundary has only
-Stopped/Starting/Running/Stopping/Failed. Pause, debug, and test states do not exist.
+1. Load the DataModel. [Engine](../../src/Engine.cpp) obtains the services
+   and the project's [SourceMount](SourceMount.md) when available.
+2. Subscribe to additions and removals before activating the initial
+   descendants. Synchronize initial FileLinks after the walk so imported
+   Scripts enter through the same live subscription as later additions.
+3. Poll events while `ProcessService.Alive` is true. Route normalized input
+   through UserInputService and GUI before gameplay actions and camera.
+   [Frame order](FoundationRuntime.md#frame-ownership-and-order) places
+   simulation signals and `PreRender` before draw. The [scheduler](ScriptSecurity.md#scheduler-turn)
+   runs after draw and carries excess ready tasks across turns.
+4. Stop script dispatch and release runtime services before retiring the
+   renderer and Workspace. The host retains the borrowed renderer until
+   Engine destruction.
+
+EditorHost tracks the [Play session](../../include/gargantuan/editor/PlaySession.hpp)
+lifecycle separately from a [root Script debug pause](../../src/editor/EditorPlayCommands.cpp).
+A paused root suspends ordinary scheduler dispatch until it resumes or
+the session ends.
 
 ## Runtime object topology
 
