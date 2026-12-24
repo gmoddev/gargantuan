@@ -12,12 +12,22 @@
 #include <vector>
 
 namespace gargantuan {
+	struct TaskTurnMetrics {
+		std::size_t ScheduledExamined = 0;
+		std::size_t DeferredExamined = 0;
+		std::size_t Resumed = 0;
+		bool Limited = false;
+	};
+
 	struct TaskQueueMetrics {
 		std::size_t Scheduled = 0;
 		std::size_t Deferred = 0;
 		std::size_t PeakPending = 0;
 		std::uint64_t RejectedFull = 0;
 		bool AtWarning = false;
+		std::uint64_t OldestPendingTurns = 0;
+		std::uint64_t LimitedTurns = 0;
+		TaskTurnMetrics LastTurn;
 	};
 
 	class ThreadEngine {
@@ -27,6 +37,7 @@ namespace gargantuan {
 			int ArgumentReference = LUA_NOREF;
 			int ArgumentCount = 0;
 			ScriptSecurityContext SecurityContext;
+			std::uint64_t QueuedTurn = 0;
 		};
 
 	  public:
@@ -48,11 +59,14 @@ namespace gargantuan {
 			TaskEntry Entry;
 			double ScheduledTime = 0;
 			double WakeTime = 0;
+			std::uint64_t Order = 0;
 		};
 
 		ThreadEngine(lua_State *mainState, TaskQueueLimits Limits = {});
 		[[nodiscard]] const TaskQueueLimits &GetLimits() const { return Limits; }
+		// Main only. Reading age scans pending timers, never the ordinary step.
 		[[nodiscard]] TaskQueueMetrics GetQueueMetrics() const;
+		[[nodiscard]] bool IsStepping() const { return Stepping; }
 		int TakeThreadReference(lua_State *thread);
 		void ShutdownRuntime();
 		void Step();
@@ -64,7 +78,15 @@ namespace gargantuan {
 		bool QueueDeferredTask(lua_State *Thread, ArgumentRange Arguments);
 
 	  private:
+		friend class ScriptEngine;
+		void DispatchReadyTasks();
 		lua_State *L;
+		bool Stepping = false;
+		bool PreferDeferred = false;
+		std::uint64_t TurnNumber = 0;
+		std::uint64_t TimerOrder = 0;
+		std::uint64_t LimitedTurns = 0;
+		TaskTurnMetrics LastTurn;
 		const TaskQueueLimits Limits;
 		std::size_t PeakPending = 0;
 		std::uint64_t RejectedFull = 0;
@@ -76,6 +98,7 @@ namespace gargantuan {
 
 		struct CompareWakeTime {
 			bool operator()(const ScheduledTask &Left, const ScheduledTask &Right) const {
+				if (Left.WakeTime == Right.WakeTime) return Left.Order > Right.Order;
 				return Left.WakeTime > Right.WakeTime;
 			};
 		};
@@ -86,7 +109,7 @@ namespace gargantuan {
 		TaskEntry CaptureTask(lua_State *Thread, ArgumentRange Arguments);
 		void ReleaseTask(const TaskEntry &Task);
 		bool CancelMatching(const std::function<bool(const TaskEntry &)> &Matches);
-		void ResumeQueuedTask(TaskEntry Task, std::optional<double> Elapsed = std::nullopt);
+		bool ResumeQueuedTask(TaskEntry Task, std::optional<double> Elapsed = std::nullopt);
 		void ResumeThreadWithContext(
 			lua_State *thread,
 			int threadReference,

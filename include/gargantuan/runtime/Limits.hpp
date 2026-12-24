@@ -11,9 +11,10 @@
 
 namespace gargantuan {
 	inline constexpr std::size_t MaximumQueuedScriptTasks = 65'536;
+	inline constexpr std::size_t MaximumScriptTasksPerTurn = 65'536;
 	inline constexpr std::chrono::milliseconds MaximumGameplayDeadline = std::chrono::hours(24);
 
-	enum class RuntimeLimitAction { Reject, Advise, Interrupt };
+	enum class RuntimeLimitAction { Reject, Advise, Interrupt, Defer };
 
 	struct RuntimeLimitInfo {
 		std::string_view Key;
@@ -30,6 +31,7 @@ namespace gargantuan {
 	struct TaskQueueLimits {
 		std::size_t Capacity = MaximumQueuedScriptTasks;
 		std::size_t WarningAt = 0; // Zero disables the advisory observation.
+		std::size_t PerTurn = 4'096; // Counts examined entries, including stale threads.
 
 		void Validate() const;
 	};
@@ -40,7 +42,7 @@ namespace gargantuan {
 		std::chrono::milliseconds GameplayDeadline{250};
 
 		void Validate(RuntimeMode Mode) const;
-		[[nodiscard]] std::array<RuntimeLimitInfo, 3> Describe(RuntimeMode Mode) const;
+		[[nodiscard]] std::array<RuntimeLimitInfo, 4> Describe(RuntimeMode Mode) const;
 	};
 
 	// Existing native hosts may adjust this field between outer gameplay entries.

@@ -68,6 +68,13 @@ plain**, then send another pulse. Only Peer advances.
 
 `task.spawn`, `task.defer`, `task.delay`, and `task.wait` use the runtime scheduler and retain the originating script security context. Deferred and scheduled work share one pending queue limit per VM. Its default and maximum are 65,536 entries. A native host may lower that limit. A full queue raises a Luau error. A host warning threshold alone never rejects work. `task.delay` and `task.wait` reject NaN durations. `task.wait` can reject a handler context that disallows yielding.
 
+Due timers run before deferred callbacks. Equal wake times keep enqueue order.
+A scheduler turn examines up to 4,096 queue entries by default. Hosts can tune
+this separately from the pending queue limit. Short chains of `task.defer` can
+run within one turn. Excess work stays queued and cancelable. Both timers and
+deferrals get turns under sustained load. `task.spawn` still starts immediately.
+Use a simulation signal when work must wait for a new frame.
+
 `task.cancel(Thread)` returns `true` when it removes a suspended coroutine's pending scheduler entries, including a later deferred callback in the current step. The scheduler releases its references immediately. The call returns `false` for a running, finished, already canceled, or otherwise unowned coroutine. A pending signal wait or RemoteFunction continuation keeps its independent lifetime. Canceling scheduled work leaves the coroutine's Luau state intact.
 
 `task.synchronize` and `task.desynchronize` are unimplemented. Native type errors, invalid values, permission denials, and resource limits are Luau errors. Use `pcall` when an error is expected.

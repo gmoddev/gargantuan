@@ -144,6 +144,7 @@ namespace gargantuan {
 		};
 		std::optional<RootDebugState> RootDebug;
 		ManagedScriptIterator ManagedScriptPruneCursor = ManagedScripts.end();
+		void DispatchQueuedScripts();
 		void TrackManagedScript(const std::shared_ptr<Script> &ScriptValue);
 		void PruneExpiredManagedScripts();
 		void ReportScriptFailure(Script &Failed, int Line);

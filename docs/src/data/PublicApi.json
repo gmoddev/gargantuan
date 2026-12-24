@@ -9941,6 +9941,7 @@
         "ScheduledTask",
         "TaskEntry",
         "TaskQueueMetrics",
+        "TaskTurnMetrics",
         "ThreadEngine",
         "Type"
       ]
