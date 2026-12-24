@@ -8,10 +8,13 @@
 
 #include <SDL3/SDL.h>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace {
 	using namespace gargantuan;
@@ -153,6 +156,75 @@ namespace {
 		Listener->Disconnect();
 		Check(Rejected && World->GetDestroyed(), "destroyed world completed Engine startup");
 	}
+
+	void Run(ScriptEngine &VM, const std::string &Source) {
+		std::size_t Size = 0;
+		std::unique_ptr<char, decltype(&std::free)> Code(
+			luau_compile(Source.data(), Source.size(), &VM.CompileOptions, &Size), std::free);
+		Check(Code && luau_load(VM.L, "SchedulingFixture", Code.get(), Size, 0) == LUA_OK, "fixture load failed");
+		if (CallGameplay(VM.L, 0, 0) != LUA_OK) {
+			const auto *Detail = lua_tostring(VM.L, -1);
+			throw std::runtime_error(Detail ? Detail : "fixture execution failed");
+		}
+	}
+
+	void LimitProfiles() {
+		using namespace std::chrono_literals;
+		const auto Rejected = [](RuntimeLimits Limits, RuntimeMode Mode = RuntimeMode::Offline) {
+			try {
+				ScriptEngine Invalid(std::make_shared<DataModel>(), {}, Mode, Limits);
+			} catch (const std::invalid_argument &) {
+				return true;
+			}
+			return false;
+		};
+		Check(Rejected({.Tasks = {.Capacity = 0}}) &&
+			Rejected({.Tasks = {.Capacity = MaximumQueuedScriptTasks + 1}}) &&
+			Rejected({.Tasks = {.Capacity = 2, .WarningAt = 3}}), "invalid task capacity or warning accepted");
+		Check(Rejected({.GameplayDeadline = -1ms}) && Rejected({.GameplayDeadline = MaximumGameplayDeadline + 1ms}) &&
+			Rejected({.GameplayDeadline = 0ms}, RuntimeMode::NetworkServer) &&
+			Rejected({.GameplayDeadline = 0ms}, RuntimeMode::NetworkClient), "invalid execution deadline accepted");
+
+		RuntimeLimits Profile{.Tasks = {.Capacity = 2, .WarningAt = 1}, .GameplayDeadline = 0ms};
+		auto World = std::make_shared<DataModel>();
+		HeadlessRenderer Renderer{Vector2(800, 600)};
+		Engine Runtime{World, &Renderer, {}, {.Limits = Profile}};
+		auto &VM = *Runtime.Script;
+		Profile.Tasks.Capacity = 8;
+		const auto Catalog = VM.GetRuntimeLimits().Describe(VM.Mode);
+		Check(VM.GameplayExecutionBudget == 0ms && Catalog[0].Action == RuntimeLimitAction::Reject &&
+			Catalog[0].Effective == 2 && Catalog[0].Maximum == MaximumQueuedScriptTasks &&
+			Catalog[1].Action == RuntimeLimitAction::Advise && Catalog[1].Effective == 1 &&
+			Catalog[1].Maximum == 2 && Catalog[2].Action == RuntimeLimitAction::Interrupt &&
+			Catalog[2].Effective == 0, "host policy and reported limits disagree");
+		ScriptEngine Other(std::make_shared<DataModel>());
+		Check(Other.GetRuntimeLimits().Tasks.Capacity == MaximumQueuedScriptTasks &&
+			Other.GameplayExecutionBudget == 250ms, "one VM changed another VM's defaults");
+
+		Run(VM, "Later = task.delay(100, function() error('cancelled') end)");
+		const auto Advisory = VM.Threads.GetQueueMetrics();
+		Check(Advisory.Scheduled == 1 && Advisory.AtWarning && !Advisory.RejectedFull,
+			"advisory threshold rejected work or was invisible");
+		Run(VM, R"(
+			Next = task.defer(function() error("cancelled") end)
+			assert(not pcall(task.defer, function() end))
+			assert(not pcall(task.delay, 0, function() end))
+		)");
+		const auto Full = VM.Threads.GetQueueMetrics();
+		Check(Full.Scheduled == 1 && Full.Deferred == 1 && Full.PeakPending == 2 &&
+			Full.RejectedFull == 2, "queue capacity must be shared across delay and defer");
+		Run(VM, "assert(task.cancel(Later) and task.cancel(Next))");
+		Check(!VM.Threads.GetQueueMetrics().AtWarning && VM.Threads.GetQueueMetrics().PeakPending == 2 &&
+			!Other.Threads.GetQueueMetrics().PeakPending, "cancellation or per-VM accounting changed");
+		Run(VM, "task.defer(function() Recovered = true end)");
+		VM.Step();
+		Run(VM, "assert(Recovered)");
+
+		VM.GameplayExecutionBudget = std::chrono::milliseconds::max();
+		Check(VM.GetRuntimeLimits().GameplayDeadline == MaximumGameplayDeadline &&
+			EffectiveGameplayDeadline(0ms, RuntimeMode::NetworkServer) == 250ms,
+			"native deadline override escaped its protection");
+	}
 } // namespace
 
 int main() {
@@ -162,6 +234,7 @@ int main() {
 		FileLinkActivation(true);
 		ReopenedProjectActivation();
 		InterruptedActivation();
+		LimitProfiles();
 		SDL_Quit();
 		return 0;
 	} catch (const std::exception &Error) {

@@ -21,7 +21,25 @@ namespace gargantuan {
 		DevelopmentClock = std::move(Clock);
 	}
 
-	ThreadEngine::ThreadEngine(lua_State *mainState) : L(mainState) {};
+	ThreadEngine::ThreadEngine(lua_State *mainState, TaskQueueLimits Profile) : L(mainState), Limits(Profile) {
+		Limits.Validate();
+	}
+
+	bool ThreadEngine::CanEnqueue() {
+		if (Stopping) return false;
+		if (ScheduledQueue.size() + DeferredQueue.size() < Limits.Capacity) return true;
+		++RejectedFull;
+		return false;
+	}
+
+	void ThreadEngine::RecordEnqueue() {
+		PeakPending = std::max(PeakPending, ScheduledQueue.size() + DeferredQueue.size());
+	}
+
+	TaskQueueMetrics ThreadEngine::GetQueueMetrics() const {
+		return {ScheduledQueue.size(), DeferredQueue.size(), PeakPending, RejectedFull,
+			Limits.WarningAt != 0 && ScheduledQueue.size() + DeferredQueue.size() >= Limits.WarningAt};
+	}
 
 	int ThreadEngine::TakeThreadReference(lua_State *thread) {
 		if (!lua_checkstack(thread, 1)) throw std::length_error("[Runtime:Task] Cannot retain thread reference");
@@ -203,7 +221,7 @@ namespace gargantuan {
 	bool ThreadEngine::QueueScheduledTask(
 		lua_State *Thread, ScheduledTask::Type Type, double DelaySeconds, ArgumentRange Arguments
 	) {
-		if (Stopping || ScheduledQueue.size() + DeferredQueue.size() >= MaximumQueuedScriptTasks) return false;
+		if (!CanEnqueue()) return false;
 		const auto Scheduled = Now();
 		const auto Entry = CaptureTask(Thread, Arguments);
 		try {
@@ -213,14 +231,16 @@ namespace gargantuan {
 			throw;
 		}
 		std::push_heap(ScheduledQueue.begin(), ScheduledQueue.end(), CompareWakeTime{});
+		RecordEnqueue();
 		return true;
 	}
 
 	bool ThreadEngine::QueueDeferredTask(lua_State *Thread, ArgumentRange Arguments) {
-		if (Stopping || ScheduledQueue.size() + DeferredQueue.size() >= MaximumQueuedScriptTasks) return false;
+		if (!CanEnqueue()) return false;
 		const auto Entry = CaptureTask(Thread, Arguments);
 		try {
 			DeferredQueue.push_back(Entry);
+			RecordEnqueue();
 		} catch (...) {
 			ReleaseTask(Entry);
 			throw;

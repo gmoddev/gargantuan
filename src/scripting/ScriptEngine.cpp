@@ -99,13 +99,20 @@ namespace gargantuan {
 		{"Reactive", OpenLibReactive},
 	};
 
+	static lua_State *CreateGameplayState(const RuntimeLimits &Limits, RuntimeMode Mode) {
+		Limits.Validate(Mode);
+		return luaL_newstate();
+	}
+
 	ScriptEngine::ScriptEngine(
 		std::shared_ptr<gargantuan::DataModel> game,
 		std::function<void(std::string, std::string)> RuntimeDiagnosticValue,
-		RuntimeMode ModeValue
+		RuntimeMode ModeValue,
+		RuntimeLimits Limits
 	)
-		: L(luaL_newstate()), Threads(L), DataModel(game), RuntimeDiagnostic(std::move(RuntimeDiagnosticValue)),
-		  Mode(ModeValue) {
+		: L(CreateGameplayState(Limits, ModeValue)), Threads(L, Limits.Tasks),
+		  GameplayExecutionBudget(Limits.GameplayDeadline), DataModel(game),
+		  RuntimeDiagnostic(std::move(RuntimeDiagnosticValue)), Mode(ModeValue) {
 		if (L == nullptr) {
 			throw std::runtime_error("Failed to instantiate Luau VM");
 		}
@@ -427,7 +434,7 @@ namespace gargantuan {
 			!Target->ShouldStep() || !ScriptQueue.contains(Target) || !CanRunScript(*Target) ||
 			GameplayExecutionBudget <= std::chrono::milliseconds::zero()) return false;
 		RootDebug.emplace(RootDebugState{Target,
-			{std::min(GameplayExecutionBudget, std::chrono::milliseconds(86'400'000))}, {}});
+			{EffectiveGameplayDeadline(GameplayExecutionBudget, Mode)}, {}});
 		return true;
 	}
 

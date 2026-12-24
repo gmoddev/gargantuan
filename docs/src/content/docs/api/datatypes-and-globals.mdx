@@ -66,7 +66,7 @@ plain**, then send another pulse. Only Peer advances.
 
 `require` resolves instance-backed `ModuleScript` source through the requiring Instance path, with the engine's `@game` alias. Missing modules, invalid module targets, compile failures, and module errors raise Luau errors. It does not grant arbitrary filesystem access or a general project alias system. Use `pcall` when an optional module can be absent.
 
-`task.spawn`, `task.defer`, `task.delay`, and `task.wait` use the runtime scheduler and retain the originating script security context. Deferred and scheduled work share a 65,536-entry queue limit. `task.delay` and `task.wait` reject NaN durations. `task.wait` can reject a handler context that disallows yielding.
+`task.spawn`, `task.defer`, `task.delay`, and `task.wait` use the runtime scheduler and retain the originating script security context. Deferred and scheduled work share one pending queue limit per VM. Its default and maximum are 65,536 entries. A native host may lower that limit. A full queue raises a Luau error. A host warning threshold alone never rejects work. `task.delay` and `task.wait` reject NaN durations. `task.wait` can reject a handler context that disallows yielding.
 
 `task.cancel(Thread)` returns `true` when it removes a suspended coroutine's pending scheduler entries, including a later deferred callback in the current step. The scheduler releases its references immediately. The call returns `false` for a running, finished, already canceled, or otherwise unowned coroutine. A pending signal wait or RemoteFunction continuation keeps its independent lifetime. Canceling scheduled work leaves the coroutine's Luau state intact.
 

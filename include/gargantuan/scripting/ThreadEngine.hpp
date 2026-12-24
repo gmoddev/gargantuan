@@ -1,5 +1,6 @@
 #pragma once
 
+#include "gargantuan/runtime/Limits.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
 
 #include <lua.h>
@@ -11,7 +12,13 @@
 #include <vector>
 
 namespace gargantuan {
-	inline constexpr std::size_t MaximumQueuedScriptTasks = 65'536;
+	struct TaskQueueMetrics {
+		std::size_t Scheduled = 0;
+		std::size_t Deferred = 0;
+		std::size_t PeakPending = 0;
+		std::uint64_t RejectedFull = 0;
+		bool AtWarning = false;
+	};
 
 	class ThreadEngine {
 		struct TaskEntry {
@@ -43,7 +50,9 @@ namespace gargantuan {
 			double WakeTime = 0;
 		};
 
-		ThreadEngine(lua_State *mainState);
+		ThreadEngine(lua_State *mainState, TaskQueueLimits Limits = {});
+		[[nodiscard]] const TaskQueueLimits &GetLimits() const { return Limits; }
+		[[nodiscard]] TaskQueueMetrics GetQueueMetrics() const;
 		int TakeThreadReference(lua_State *thread);
 		void ShutdownRuntime();
 		void Step();
@@ -56,6 +65,11 @@ namespace gargantuan {
 
 	  private:
 		lua_State *L;
+		const TaskQueueLimits Limits;
+		std::size_t PeakPending = 0;
+		std::uint64_t RejectedFull = 0;
+		[[nodiscard]] bool CanEnqueue();
+		void RecordEnqueue();
 		bool Stopping = false;
 		std::function<std::chrono::steady_clock::time_point()> DevelopmentClock;
 		[[nodiscard]] double Now() const;

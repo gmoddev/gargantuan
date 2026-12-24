@@ -187,6 +187,35 @@ consumes the existing owner and execution generation. It leaves unrelated
 registrations on the same publisher intact. See `SignalExecutionLifetime`
 and `SignalWaitAndShutdown` in `tests/ReactiveInstanceTests.cpp`.
 
+## Host runtime limits
+
+A trusted host supplies [RuntimeLimits](../../include/gargantuan/runtime/Limits.hpp)
+through `EngineProviderConfiguration::Limits` or the final ScriptEngine
+constructor argument. The host profile is checked before the VM opens.
+Invalid settings throw `std::invalid_argument`. Each engine copies its own
+settings. Projects, replicated data and gameplay Luau cannot set them.
+
+```cpp
+EngineProviderConfiguration Config;
+Config.Limits.Tasks.Capacity = 8192;
+Config.Limits.Tasks.WarningAt = 6144;
+Engine Runtime{World, Renderer, {}, Config};
+const auto &VM = *Runtime.Script;
+const auto Catalog = VM.GetRuntimeLimits().Describe(VM.Mode);
+const auto Pressure = VM.Threads.GetQueueMetrics();
+```
+
+The native catalog reports key, owner, unit, scope, action, default, permitted
+range and effective value. Query metrics on Main. Capacity and warning settings
+are fixed at construction. The default and hard capacity is 65,536 pending
+entries across `task.delay`, `task.wait` and `task.defer`. At capacity,
+admission fails before retaining another thread or its arguments. Cancellation
+returns space. `WarningAt` defaults to zero (off). A positive threshold up to
+capacity sets `AtWarning` while occupancy reaches or exceeds it. The host can
+also inspect peak occupancy and full-queue rejections without installing a
+callback on the enqueue path. Protocol limits, negotiated network limits and
+persistent storage settings remain with their owning subsystems.
+
 ## Ordinary gameplay execution budget
 
 Ordinary Engine-owned gameplay entry points share a native wall-clock budget
@@ -195,6 +224,13 @@ hosts may set `ScriptEngine::GameplayExecutionBudget` to zero for cooperative
 offline debugging. A fresh task, signal, invocation, entitlement completion
 or Script resume starts a new interval. Character policy callbacks use the
 same budget. Module execution inherits the caller's interval.
+
+The construction profile accepts at most 24 hours and permits zero only
+offline. The existing native field can still change between outer entries.
+Values above the ceiling are capped. A nonpositive live override selects
+cooperative execution offline and falls back to the default deadline in
+network modes. Root debugging still requires a positive offline budget and
+retains the remainder across pauses.
 
 The interrupt samples elapsed time at VM execution safepoints, checking the
 clock at the first visit and at most 512 execution safepoints apart after

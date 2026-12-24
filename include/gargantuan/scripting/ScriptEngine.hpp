@@ -67,13 +67,17 @@ namespace gargantuan {
 		ScriptEngine(
 			std::shared_ptr<DataModel> game,
 			std::function<void(std::string, std::string)> RuntimeDiagnostic = {},
-			RuntimeMode Mode = RuntimeMode::Offline
+			RuntimeMode Mode = RuntimeMode::Offline,
+			RuntimeLimits Limits = {}
 		);
 		~ScriptEngine();
 
 		lua_State *L = nullptr;
 		ThreadEngine Threads;
-		std::chrono::milliseconds GameplayExecutionBudget{250};
+		std::chrono::milliseconds GameplayExecutionBudget;
+		[[nodiscard]] RuntimeLimits GetRuntimeLimits() const {
+			return {Threads.GetLimits(), EffectiveGameplayDeadline(GameplayExecutionBudget, Mode)};
+		}
 		lua_CompileOptions CompileOptions;
 		std::unordered_set<std::shared_ptr<Script>> ScriptQueue;
 		std::list<std::pair<ObjectId, std::weak_ptr<Script>>> ManagedScripts;

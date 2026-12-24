@@ -70,7 +70,9 @@ namespace gargantuan {
 		EngineProviderConfiguration ProviderConfiguration
 	)
 		: DataModel(game), Renderer(renderer),
-		  Script(std::make_shared<class ScriptEngine>(game, std::move(RuntimeDiagnostic), ProviderConfiguration.Mode)),
+		  Script(std::make_shared<class ScriptEngine>(
+			  game, std::move(RuntimeDiagnostic), ProviderConfiguration.Mode, ProviderConfiguration.Limits
+		  )),
 		  Workspace(GetService<gargantuan::Workspace>()),
 		  WorldRoot(std::static_pointer_cast<gargantuan::WorldRoot>(Workspace)),
 		  RunService(GetService<gargantuan::RunService>()), ProcessService(GetService<gargantuan::ProcessService>()),
