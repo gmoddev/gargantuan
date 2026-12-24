@@ -138,7 +138,7 @@ namespace gargantuan {
 		std::shared_ptr<const PackageContentManifest> ResidencyPolicyManifest;
 		std::uint64_t SimulationTick = 0;
 		CharacterRootMotionMetrics RootMotionMetrics;
-		std::function<void()> UnbindDescendants;
+		SignalConnection::Pointer DescendantAddedConnection;
 		SignalConnection::Pointer DescendantRemovedConnection;
 		SignalConnection::Pointer DataModelDestroyingConnection;
 

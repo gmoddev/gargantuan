@@ -1,5 +1,19 @@
 # Known issues
 
+## Runtime / linked scripts missed startup activation
+
+**Fixed on the runtime scheduling branch, pending integration.** At `2a9903c11`,
+a FileLink in the initial world could import a Script that never ran. The
+[Engine](src/Engine.cpp) walked a snapshot before subscribing to additions.
+Siblings created during that walk escaped both paths. On affected builds,
+attach the link after Engine construction if the native host controls startup.
+
+Engine now owns both subscriptions before synchronizing initial links.
+[Regression tests](tests/RuntimeSchedulingTests.cpp) cover startup and late
+attachment, nested sources, replacement, removal, failed import and server
+eligibility after project reload. The [mount policy](devdocs/CurrentArchitecture/SourceMount.md)
+and ordinary Script eligibility checks still apply.
+
 ## EditorHost / inconsistent package completion
 
 **Fixed on the command separation candidate, pending integration.**

@@ -36,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <thread>
+#include <vector>
 
 namespace gargantuan {
 	PlayerVisualDistanceState PlayerVisualDistanceObservation::Observe() const {
@@ -182,9 +183,11 @@ namespace gargantuan {
 		}
 		if (DataModel->Filesystem) ProjectSources = std::make_unique<SourceMount>(*DataModel->Filesystem);
 
-		UnbindDescendants = DataModel->BindDescendants([this, Mode = ProviderConfiguration.Mode, TerrainVisualDensity,
-			TerrainPalette = std::move(TerrainPalette)](std::shared_ptr<Instance> inst) {
-			if (Destroyed || !Script || Script->IsStopping()) return;
+		const auto Activate = [this, Mode = ProviderConfiguration.Mode, TerrainVisualDensity,
+			TerrainPalette = std::move(TerrainPalette)](
+			const std::shared_ptr<Instance> &inst, std::vector<std::shared_ptr<FileLink>> *PendingLinks = nullptr
+		) {
+			if (Destroyed || !Script || Script->IsStopping() || inst->GetDestroyed() || inst->IsDestroying()) return;
 			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::EngineActivation);
 			if (const auto Region = std::dynamic_pointer_cast<SpatialRegion>(inst);
 				Region && SpatialRegion::FindAttachedWorld(*Region) == DataModel) {
@@ -198,7 +201,8 @@ namespace gargantuan {
 				Region->BindTerrainSource(Script->GetPersistenceRuntime());
 			}
 			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) {
-				this->Script->ScriptQueue.insert(script);
+				// A prior synchronous listener can already have detached this script.
+				if (script->IsDescendantOf(DataModel)) Script->ScriptQueue.insert(script);
 			}
 			if (auto SoundValue = std::dynamic_pointer_cast<gargantuan::Sound>(inst)) Audio->RegisterSound(SoundValue);
 			if (auto AnimatorValue = std::dynamic_pointer_cast<gargantuan::Animator>(inst))
@@ -207,6 +211,11 @@ namespace gargantuan {
 				Spatial->RegisterAttachment(AttachmentValue);
 
 			if (auto link = std::dynamic_pointer_cast<gargantuan::FileLink>(inst)) {
+				if (PendingLinks) {
+					PendingLinks->push_back(std::move(link));
+					return;
+				}
+				if (!link->IsDescendantOf(DataModel)) return;
 				if (!ProjectSources) {
 					LOG_WARN(
 						App,
@@ -224,16 +233,22 @@ namespace gargantuan {
 						Result.error().Format().c_str()
 					);
 			}
-		});
+		};
 
+		// Own both subscriptions before activation can publish or retire descendants.
+		// ConstructionLifetime disconnects them even if activation throws.
+		DescendantAddedConnection = DataModel->DescendantAdded->Connect(Activate);
 		DescendantRemovedConnection = DataModel->DescendantRemoved->Connect([this](std::shared_ptr<Instance> inst) {
 			if (!Script || Script->IsStopping()) return;
-			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst);
-				script && Script->ScriptQueue.contains(script)) {
-				Script->ScriptQueue.erase(script);
-			}
+			if (auto script = std::dynamic_pointer_cast<gargantuan::Script>(inst)) Script->ScriptQueue.erase(script);
 		});
 		DataModelDestroyingConnection = DataModel->Destroying->Once([this](std::monostate) { Destroy(); });
+		// FileLink imports siblings synchronously. Finish the initial walk first so
+		// replacements leave the queue through removal and imports enter only via add.
+		std::vector<std::shared_ptr<FileLink>> StartupLinks;
+		for (const auto &Child : DataModel->GetDescendants()) Activate(Child, &StartupLinks);
+		for (const auto &Link : StartupLinks) Activate(Link);
+		if (Destroyed) throw std::runtime_error("[Runtime:Activation] DataModel destroyed during startup");
 		PreloadContent = ProviderConfiguration.Content &&
 			ProviderConfiguration.Content->Mode == ContentResidencyMode::FullyResident;
 		StreamingDiagnosticsEnabled = ProviderConfiguration.EnableStreamingDiagnostics;
@@ -287,9 +302,9 @@ namespace gargantuan {
 			DataModelDestroyingConnection->Disconnect();
 			DataModelDestroyingConnection.reset();
 		}
-		if (UnbindDescendants) {
-			UnbindDescendants();
-			UnbindDescendants = {};
+		if (DescendantAddedConnection) {
+			DescendantAddedConnection->Disconnect();
+			DescendantAddedConnection.reset();
 		}
 		if (DescendantRemovedConnection) {
 			DescendantRemovedConnection->Disconnect();
