@@ -6,6 +6,7 @@ void CheckProjectionWorkload(std::size_t Count) {
 	using namespace blockgrid;
 	const auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
 	const TransportEndpoint Endpoint{"127.0.0.1", 36737};
+	const auto Limits = GameSessionConfiguration::DefaultLimits();
 	auto World = std::make_shared<DataModel>();
 	auto PlayersValue = std::dynamic_pointer_cast<Players>(World->GetService("Players"));
 	PlayersValue->SetDefaultControllerEnabled(false);
@@ -21,7 +22,7 @@ void CheckProjectionWorkload(std::size_t Count) {
 		Markers->Writes.push_back({SingleCell(Marker(I)), {Brick, static_cast<std::uint8_t>(I)}});
 	Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), World->GetObjectId(), Markers},
 		ScriptSecurityContext::CoreTrusted()).Succeeded(), "marker admission failed");
-	GameSession Server(Sim->CreateTransport(), {.Role = GameSessionRole::Server, .Endpoint = Endpoint,
+	GameSession Server(Sim->CreateTransport(), {.Role = GameSessionRole::Server, .Endpoint = Endpoint, .Limits = Limits,
 		.SpatialContent = true}, &Runtime);
 	Require(Server.Start().Succeeded(), "projection server");
 	struct Client {
@@ -57,7 +58,7 @@ void CheckProjectionWorkload(std::size_t Count) {
 	for (std::size_t I = 0; I < Count; ++I) {
 		auto &C = Clients[I];
 		C.Session = std::make_unique<GameSession>(Sim->CreateTransport(), GameSessionConfiguration{
-			.Role = GameSessionRole::Client, .Endpoint = Endpoint, .ClientNonce = 100 + I, .SpatialContent = true});
+			.Role = GameSessionRole::Client, .Endpoint = Endpoint, .Limits = Limits, .ClientNonce = 100 + I, .SpatialContent = true});
 		Require(C.Session->Start().Succeeded(), "projection client");
 		Wait([&] { return C.Session->GetStatus() == GameSessionStatus::Accepted; });
 		C.Game = std::make_unique<Engine>(C.Session->GetClientDataModel(), &C.View, nullptr,
