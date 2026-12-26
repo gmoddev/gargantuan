@@ -275,6 +275,10 @@ namespace {
 					[&](const auto &Id) { return Id.Connection == Peer.Server && Id.Ready && Id.Nonce == 100 + Index; });
 			}, "missing service identity or grid");
 			Require(Peer.Local == Value.Session->GetPrimaryConnection(), "client identity mismatch");
+			// Keep both halves of the edited field in the trusted camera interest
+			// even as the controller's separate motion window follows the player.
+			const std::array Focus{glm::vec3(8.5f), glm::vec3(8.5f, 8.5f, 48.5f)};
+			Require(Server.SetTrustedReplicationFocus(Peer.Server, Focus), "service focus rejected");
 		};
 		auto Edit = [&](unsigned Revision) {
 			blockgrid::PackedWrite Patch{.Destination = {{0, 0, 0}, {16, 16, 32}}};
@@ -292,8 +296,10 @@ namespace {
 			Wait([&] {
 				auto Replica = Find(*Clients[Index].Game->DataModel, "ServiceGrid");
 				return Replica && Replica->HasReplicaField() && Link->Peers[Index].Delivered >= Barrier &&
+					Replica->GetField().GetOccupiedCount() == Grid->GetField().GetOccupiedCount() &&
 					blockgrid::Encode(Replica->GetField(), blockgrid::DataProfile::RelevantPeers) == Expected;
 			}, "ordered messages or current grid did not converge");
+			Find(*Clients[Index].Game->DataModel, "ServiceGrid")->RequireReplicaCoverage({{0, 0, 0}, {16, 16, 32}});
 		};
 
 		Join(0);
