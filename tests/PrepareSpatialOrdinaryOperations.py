@@ -8,6 +8,7 @@ from pathlib import Path
 Units = {
     "PlaySession": "src/editor/PlaySession.cpp",
     "Instance": "src/classes/Instance.cpp",
+    "InstanceLuau": "src/classes/InstanceLuau.cpp",
     "RuntimeSchemaLifecycle": "src/reflection/RuntimeSchemaLifecycle.cpp",
     "Character": "src/classes/Character.cpp",
     "SpatialDomainMember": "src/runtime/SpatialDomainMember.cpp",
@@ -85,16 +86,17 @@ def Render(Text):
     return Text[:Begin] + Tail
 
 
-def Generate(Unit, Text):
+def Generate(Unit, Text, SplitUnits=()):
     if Unit == "PlaySession":
         Include = '#include "runtime/RuntimeWorkDiagnostics.hpp"'
         Body = "const runtime_detail::WorkCapture Capture(&Sample);\n\t\t\t\tRuntime.Step();"
         Text = Replace(Text, Include, Include + '\n#include "SpatialOrdinaryOperationsCapture.hpp"')
         return Replace(Text, Body, "ordinary_benchmark::operations::Step(Runtime, Sample);")
-    if Unit == "Instance":
+    if Unit == "InstanceLuau" or (Unit == "Instance" and "InstanceLuau" not in SplitUnits):
         Text = After(Text, "int Instance::LNewIndex(lua_State *L, Instance *self) {", "ScriptWrite")
         if "const auto ClassName = InstanceClassName(self);" in Text:
             Text = After(Text, "const auto ClassName = InstanceClassName(self);", "EagerWriteClassName")
+    if Unit == "Instance":
         Text = Replace(Text, "if (auto Owner = OwningDataModel.lock())",
                        "if (auto Owner = (" + Call("ModelWeakLock") + ", OwningDataModel.lock()))")
         if "while (auto parent = root->ParentReference.lock())" in Text:
@@ -138,7 +140,10 @@ def Main():
     Parser.add_argument("--unit", choices=Units, required=True)
     Parser.add_argument("--output", type=Path, required=True)
     Args = Parser.parse_args()
-    Text = Generate(Args.unit, (Args.source / Units[Args.unit]).read_text(encoding="utf-8"))
+    # Historical inputs keep the Instance probes together. Generate each split unit
+    # separately when present so missing insertion sites still fail the overlay.
+    SplitUnits = {Name for Name in ("InstanceLuau",) if (Args.source / Units[Name]).is_file()}
+    Text = Generate(Args.unit, (Args.source / Units[Args.unit]).read_text(encoding="utf-8"), SplitUnits)
     Args.output.parent.mkdir(parents=True, exist_ok=True)
     with Args.output.open("x", encoding="utf-8", newline="\n") as Output:
         Output.write(Text)
