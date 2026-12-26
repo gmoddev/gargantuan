@@ -6,7 +6,7 @@ related_code:
   - assets/classes/LuaSourceContainer.luau
   - src/classes/LuaSourceContainer.cpp
   - src/assets/InstanceSerialization.cpp
-  - src/classes/Instance.cpp
+  - src/classes/InstanceClone.cpp
   - src/runtime/MutationGateway.cpp
   - src/editor/EditorHost.cpp
   - tests/ScriptDocumentBindingTests.cpp

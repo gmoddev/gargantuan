@@ -28,6 +28,7 @@ Splitting a responsibility does not create a new owner or execution domain.
 | --- | --- |
 | [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, runtime class binding, DataModel resolution, native property observation and retirement. |
 | [InstanceQueries.cpp](../../src/classes/InstanceQueries.cpp) | Read-only ancestry, ordered snapshots, lookups and initial enumeration for child and descendant bindings. |
+| [InstanceClone.cpp](../../src/classes/InstanceClone.cpp) | Bounded semantic copy, reference remapping, script code, terrain and persistence eligibility. |
 
 ## Instance ownership and destruction
 

@@ -9,6 +9,7 @@ related_code:
   - src/editor/EditorMutationCommands.cpp
   - src/editor/EditorAuthoring.cpp
   - src/classes/Instance.cpp
+  - src/classes/InstanceClone.cpp
 related_adrs: []
 ---
 
