@@ -914,6 +914,10 @@ namespace {
 					<< " allocations=" << CountDelta << " allocatedBytes=" << ByteDelta
 					<< " advanceNs=" << std::chrono::duration_cast<std::chrono::nanoseconds>(Elapsed).count()
 					<< " graphNs=" << Graph.Nanoseconds << " applyNs=" << Applied << " callbackNs=" << Probe.Delay
+					<< " serverStepNs=" << ServerWork[static_cast<std::size_t>(runtime_detail::WorkPhase::SessionStep)].Nanoseconds
+					<< " structuralBytes=" << Count(runtime_detail::WorkCounter::StructuralEncodePayloadBytes)
+					<< " journalLag=" << Count(runtime_detail::WorkCounter::JournalLagAfterServiceMaximum)
+					<< " retries=" << Count(runtime_detail::WorkCounter::EncodeRetries)
 					<< " remotes=" << Count(runtime_detail::WorkCounter::GraphRemotes)
 					<< " registry=" << Count(runtime_detail::WorkCounter::RemoteRegistryExamined) << '\n';
 			}
