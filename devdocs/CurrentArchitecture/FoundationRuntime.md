@@ -17,6 +17,18 @@ must hand results back to the authoritative domain before mutating Instances.
 The hierarchy is deliberately not made generally thread-safe with per-object
 locks.
 
+## Instance implementation boundaries
+
+The [Instance declaration](../../include/gargantuan/classes/Instance.hpp)
+and its generated surface own the API. Implementation files under
+[`src/classes`](../../src/classes/) define members of the same class.
+Splitting a responsibility does not create a new owner or execution domain.
+
+| File | Responsibility |
+| --- | --- |
+| [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, runtime class binding, DataModel resolution, native property observation and retirement. |
+| [InstanceQueries.cpp](../../src/classes/InstanceQueries.cpp) | Read-only ancestry, ordered snapshots, lookups and initial enumeration for child and descendant bindings. |
+
 ## Instance ownership and destruction
 
 Parents own children with `shared_ptr`. A child now retains its parent with a
