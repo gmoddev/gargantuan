@@ -55,10 +55,11 @@ void CheckProjectionWorkload(std::size_t Count) {
 		for (int I = 0; I < 160 && !Done(); ++I) (void)Advance();
 		Require(Done(), "projection handshake or teardown timed out");
 	};
-	for (std::size_t I = 0; I < Count; ++I) {
+	auto Join = [&](std::size_t I, std::uint64_t Nonce) {
 		auto &C = Clients[I];
+		C.ServerId = {};
 		C.Session = std::make_unique<GameSession>(Sim->CreateTransport(), GameSessionConfiguration{
-			.Role = GameSessionRole::Client, .Endpoint = Endpoint, .Limits = Limits, .ClientNonce = 100 + I, .SpatialContent = true});
+			.Role = GameSessionRole::Client, .Endpoint = Endpoint, .Limits = Limits, .ClientNonce = Nonce, .SpatialContent = true});
 		Require(C.Session->Start().Succeeded(), "projection client");
 		Wait([&] { return C.Session->GetStatus() == GameSessionStatus::Accepted; });
 		C.Game = std::make_unique<Engine>(C.Session->GetClientDataModel(), &C.View, nullptr,
@@ -67,13 +68,32 @@ void CheckProjectionWorkload(std::size_t Count) {
 		Require(C.Session->AttachClientRuntime(*C.Game), "projection runtime");
 		Wait([&] {
 			for (const auto &Peer : Server.GetPeerIdentities())
-				if (Peer.Nonce == 100 + I && Peer.Ready) C.ServerId = Peer.Connection;
+				if (Peer.Nonce == Nonce && Peer.Ready) C.ServerId = Peer.Connection;
 			return C.ServerId.IsValid();
 		});
-	}
-	unsigned Revision = 0;
+	};
+	for (std::size_t I = 0; I < Count; ++I) Join(I, 100 + I);
+	unsigned Revision = 0, Retired = 0;
 	for (const bool Split : {false, true}) {
 		if (Count == 1 && Split) break;
+		if (Split) {
+			// Retire a recipient after the common offer and before its first
+			// fragment. The other transfers must keep their own live bytes.
+			auto &C = Clients[1];
+			const auto Previous = C.ServerId;
+			const auto Old = Find(*C.Game->DataModel, "FocusGrid");
+			EditServiceGrid(World, Grid, ++Revision);
+			(void)Advance();
+			C.Session->Stop();
+			C.Game->Destroy();
+			++Retired;
+			Wait([&] { return Server.GetMetrics().PlayersRemoved == Retired; });
+			Require(!Old->HasReplicaField() && !Server.GetAcceptedPlayer(Previous), "retired projection survived");
+			C.Session.reset();
+			C.Game.reset();
+			Join(1, 301);
+			Require(C.ServerId != Previous && !Old->HasReplicaField(), "replacement inherited a projection");
+		}
 		for (std::size_t I = 0; I < Count; ++I) {
 			const auto Far = Marker(Split ? I : 0);
 			const std::array Focus{glm::vec3(8.5f, 8.5f, 8.5f), glm::vec3(8.5f, 8.5f, 48.5f),
@@ -81,6 +101,13 @@ void CheckProjectionWorkload(std::size_t Count) {
 			Require(Server.SetTrustedReplicationFocus(Clients[I].ServerId, Focus), "projection camera grant");
 		}
 		for (int I = 0; I < 20; ++I) (void)Advance();
+		if (Split) {
+			for (std::size_t I = 0; I < Count; ++I) {
+				auto Shell = Find(*Clients[I].Game->DataModel, "FocusGrid");
+				Require(Shell && Shell->HasReplicaField() && Shell->GetField().Get({0, 0, 0}) == Grid->GetField().Get({0, 0, 0}),
+					"projection lost during recipient replacement");
+			}
+		}
 		for (int Round = 0; Round < 26; ++Round) {
 			EditServiceGrid(World, Grid, ++Revision);
 			for (int Phase = 0; Phase < 10; ++Phase) {
@@ -106,7 +133,7 @@ void CheckProjectionWorkload(std::size_t Count) {
 	}
 	Require(!Server.GetMetrics().ProtocolRejects && Server.GetPeerIdentities().size() == Count, "projection protocol");
 	for (auto &C : Clients) if (C.Session) C.Session->Stop();
-	Wait([&] { return Server.GetMetrics().PlayersRemoved == Count; });
+	Wait([&] { return Server.GetMetrics().PlayersRemoved == Count + Retired; });
 	Server.Stop();
 	for (auto &C : Clients) if (C.Game) C.Game->Destroy();
 	Runtime.Destroy();
