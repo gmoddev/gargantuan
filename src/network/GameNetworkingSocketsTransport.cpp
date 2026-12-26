@@ -1316,6 +1316,8 @@ namespace gargantuan::network {
 			) == k_EResultOK) {
 			if (Status.m_cbPendingReliable >= 0)
 				Result.QueuedReliableBytes = static_cast<std::size_t>(Status.m_cbPendingReliable);
+			if (Status.m_nSendRateBytesPerSecond > 0)
+				Result.EstimatedSendRateBytesPerSecond = static_cast<std::uint32_t>(Status.m_nSendRateBytesPerSecond);
 			if (Status.m_nPing >= 0)
 				Result.EstimatedRoundTripTime = std::chrono::milliseconds(Status.m_nPing);
 		}

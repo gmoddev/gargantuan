@@ -13,6 +13,10 @@ namespace gargantuan {
 	class BlockGrid;
 }
 namespace gargantuan::network {
+	struct NetworkStatistics;
+	[[nodiscard]] std::size_t GridFragmentBudget(const NetworkStatistics &Native, std::size_t ScheduledBytes,
+		std::uint64_t TicksSinceProgress);
+
 	struct GridInterest {
 		std::array<glm::vec3,4> Centers{};
 		std::size_t Count{};
@@ -58,7 +62,8 @@ namespace gargantuan::network {
 		void Prune(const Resolve &Find);
 		void Receive(const GridStreamMessage &Message, const Resolve &Find, std::uint64_t Tick);
 		void Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest={},
-			GridProjectionBatch *Batch=nullptr);
+			GridProjectionBatch *Batch=nullptr, std::size_t FragmentBudget=MaximumGridStreamFragment);
+		[[nodiscard]] std::optional<std::uint64_t> PendingFragmentTicks(std::uint64_t Tick) const;
 		[[nodiscard]] bool IsInstalled(ObjectId Source, const BlockGrid &Grid) const;
 		[[nodiscard]] std::optional<SpatialAppliedBinding> GetBinding(ObjectId Source, const BlockGrid &Grid, bool Empty) const;
 		[[nodiscard]] std::optional<SpatialAppliedBinding> GetBinding(ObjectId Source,const BlockGrid& Grid,bool Empty,

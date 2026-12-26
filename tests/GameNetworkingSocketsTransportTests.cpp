@@ -468,6 +468,9 @@ int main(int ArgumentCount, char **Arguments) {
 		} Cleanup{ObservedPair};
 		Check(ObservedPair.ServerConnection.IsValid(), "structural diagnostic pair connects");
 		if (ObservedPair.ServerConnection.IsValid()) {
+			const auto Capacity = ObservedPair.Server->GetStatistics(ObservedPair.ServerConnection);
+			Check(Capacity && Capacity->EstimatedSendRateBytesPerSecond == 18 * 1024 * 1024 &&
+				Capacity->QueuedReliableBytes.has_value(), "native pressure and configured link rate are visible together");
 			constexpr std::uint64_t Token = 91;
 			constexpr std::size_t CompleteBytes = 1258;
 			auto Intent = MakeNetworkMessageIntent(ObservedPair.ServerConnection,

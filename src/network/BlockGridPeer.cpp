@@ -3,6 +3,8 @@
 #include "BlockGridPeer.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
+#include "gargantuan/network/ReliableServiceProfile.hpp"
+#include "gargantuan/network/Statistics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -391,8 +393,33 @@ namespace gargantuan::network {
 		return Result;
 	}
 
+	std::optional<std::uint64_t> BlockGridPeer::PendingFragmentTicks(std::uint64_t Tick) const {
+		if (!Server || !Active || !Active->Offered || Active->Cursor == Active->Offer.Size - Active->Offer.Suffix)
+			return std::nullopt;
+		return Tick - Active->ProgressTick;
+	}
+
+	std::size_t GridFragmentBudget(const NetworkStatistics &Native, std::size_t ScheduledBytes,
+		std::uint64_t TicksSinceProgress) {
+		if (!Native.EstimatedSendRateBytesPerSecond || !Native.QueuedReliableBytes) return MaximumGridStreamFragment;
+
+		// Target two 60 Hz intervals of pending reliable work on this connection.
+		// Include earlier submissions this turn and reserve the codec and service headers.
+		constexpr std::size_t Headers = 128 + ReliableServiceEnvelopeBytes;
+		std::size_t Available = *Native.EstimatedSendRateBytesPerSecond / 30;
+		Available -= std::min(Available, *Native.QueuedReliableBytes);
+		Available -= std::min(Available, ScheduledBytes);
+		Available -= std::min(Available, Headers);
+
+		// Avoid tiny frames. Under sustained competing traffic give a stalled
+		// transfer a small opportunity every eight ticks, still subject to all hard caps.
+		constexpr std::size_t MinimumLiteral = 512;
+		if (Available < MinimumLiteral) return TicksSinceProgress >= 8 ? MinimumLiteral : 0;
+		return std::min(Available, MaximumGridStreamFragment);
+	}
+
 	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest,
-		GridProjectionBatch *Batch) {
+		GridProjectionBatch *Batch, std::size_t FragmentBudget) {
 		Prune(Find);
 		if (Active && Tick - Active->ProgressTick > 600)
 			throw std::runtime_error("[BlockGrid:Network] Grid transfer timed out");
@@ -598,11 +625,11 @@ namespace gargantuan::network {
 			return;
 		}
 		const auto End = Transfer.Offer.Size - Transfer.Offer.Suffix;
-		if (Transfer.Cursor == End) return;
+		if (Transfer.Cursor == End || !FragmentBudget) return;
 		auto Fragment = Transfer.Offer;
 		Fragment.Kind = GridStreamKind::Fragment;
 		Fragment.Offset = static_cast<std::uint32_t>(Transfer.Cursor);
-		const auto Count = std::min<std::size_t>(MaximumGridStreamFragment, NextGridLiteral(Transfer.Offer,Transfer.Cursor).second);
+		const auto Count = std::min({MaximumGridStreamFragment, FragmentBudget, NextGridLiteral(Transfer.Offer,Transfer.Cursor).second});
 		Fragment.Fragment = std::span(*Transfer.Content.Bytes).subspan(Transfer.Cursor, Count);
 		if (Queue(Fragment)) {
 			Transfer.Cursor = NextGridLiteral(Transfer.Offer,Transfer.Cursor+Count).first;

@@ -1002,12 +1002,13 @@ namespace gargantuan::network {
 			Slot = TerrainMotionAdmission;
 		}
 
-		bool QueueTerrainFrame(ConnectionId Connection, const Peer &Value, std::vector<std::byte> Frame) {
+		bool QueueTerrainFrame(ConnectionId Connection, const Peer &Value, std::vector<std::byte> Frame,
+			const std::optional<NetworkStatistics> *Sample = nullptr) {
 			if (Frame.empty() || !Scheduler.HasReliableCapacity(Connection, Frame.size())) return false;
 			const auto FrameBytes = Frame.size() + static_cast<std::size_t>(ReliableServiceEnvelopeBytes);
 			const auto NativeBudget = std::min(Value.Limits.MaximumQueuedReliableBytes,
 				std::max(FrameBytes, Value.Limits.MaximumQueuedReliableBytes / 2));
-			const auto Native = Transport->GetStatistics(Connection);
+			const auto Native = Sample ? *Sample : Transport->GetStatistics(Connection);
 			if (FrameBytes > NativeBudget || (Native && Native->QueuedReliableBytes &&
 				*Native->QueuedReliableBytes > NativeBudget - FrameBytes)) return false;
 			auto Intent = MakeNetworkMessageIntent(Connection, DeliveryMode::ReliableOrdered, TrafficClass::Control,
@@ -1075,11 +1076,23 @@ namespace gargantuan::network {
 				const auto PeerValue=FindGridPeer(Connection,Lane,Staged);
 				return PeerValue ? ResolveGrid(Connection,*PeerValue,Id,Staged) : nullptr;
 			};
+			const auto Interest = GetGridInterest(Connection,Value,Staged);
+			std::size_t Budget = MaximumGridStreamFragment;
+			std::optional<NetworkStatistics> Native;
+			if (const auto Idle = Lane->PendingFragmentTicks(TerrainTick)) {
+				// Sample only a pending literal and reuse the same read for the hard queue limit.
+				Native = Transport->GetStatistics(Connection);
+				if (Native && Native->EstimatedSendRateBytesPerSecond) {
+					const auto Local = Scheduler.GetStatistics(Connection);
+					Budget = GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, *Idle);
+				}
+			}
 			const auto Send=[&](const GridStreamMessage &Frame) {
 				auto PeerValue=FindGridPeer(Connection,Lane,Staged);
-				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame));
+				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame),
+					Frame.Kind == GridStreamKind::Fragment ? &Native : nullptr);
 			};
-			Lane->Pump(Find,Send,TerrainTick,GetGridInterest(Connection,Value,Staged),Batch);
+			Lane->Pump(Find,Send,TerrainTick,Interest,Batch,Budget);
 		}
 
 		void PumpGridPass() {

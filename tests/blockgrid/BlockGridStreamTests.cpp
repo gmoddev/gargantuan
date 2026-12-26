@@ -8,6 +8,8 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/network/Statistics.hpp"
+#include <limits>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -57,6 +59,53 @@ namespace {
 		}
 		return {Receiver.Finish(),Literal,Wire,Fragments};
 	}
+	void CheckFragmentBudget(const std::shared_ptr<BlockGrid> &Grid) {
+		NetworkStatistics Status;
+		Status.QueuedReliableBytes = 30000;
+		Check(GridFragmentBudget(Status, 0, 1) == MaximumGridStreamFragment, "unmeasured rate throttled a transport");
+		Status.EstimatedSendRateBytesPerSecond = 256 * 1024;
+		Status.QueuedReliableBytes.reset();
+		Check(GridFragmentBudget(Status, 0, 1) == MaximumGridStreamFragment, "missing backlog was treated as pressure");
+		Status.QueuedReliableBytes = 0;
+		const auto Empty = GridFragmentBudget(Status, 0, 1);
+		Status.QueuedReliableBytes = 2048;
+		Check(Empty > 4096 && Empty < MaximumGridStreamFragment && GridFragmentBudget(Status, 1024, 1) == Empty - 3072,
+			"bulk budget missed earlier native or scheduler bytes");
+		Status.EstimatedSendRateBytesPerSecond = 16 * 1024 * 1024;
+		Check(GridFragmentBudget(Status, 1024, 1) == MaximumGridStreamFragment, "ample headroom reduced the wire maximum");
+		Status.QueuedReliableBytes = std::numeric_limits<std::size_t>::max();
+		Check(!GridFragmentBudget(Status, *Status.QueuedReliableBytes, 7) &&
+			GridFragmentBudget(Status, *Status.QueuedReliableBytes, 8) == 512, "overflow or starvation under sustained pressure");
+
+		BlockGridPeer Peer(true, 31, {});
+		const auto Id = Grid->GetObjectId();
+		auto Find = [&](ObjectId Source) { return Source == Id ? Grid : nullptr; };
+		Peer.Receive({.Kind=GridStreamKind::Request, .Scope={31,Id,{}}, .Subscription=1, .Serial=1}, Find, 1);
+		std::vector<std::byte> Packet;
+		bool Accept = true;
+		auto Send = [&](const GridStreamMessage &M) { Packet = EncodeGridStream(M); return Accept; };
+		Peer.Pump(Find, Send, 2, {}, nullptr, 0);
+		Check(DecodeGridStream(Packet).value().Kind == GridStreamKind::Offer && Peer.PendingFragmentTicks(3) == 1,
+			"literal budget delayed the offer");
+		Packet.clear();
+		Peer.Pump(Find, Send, 3, {}, nullptr, 0);
+		Check(Packet.empty() && Peer.PendingFragmentTicks(4) == 2, "deferred fragment recorded progress");
+		Accept = false;
+		Peer.Pump(Find, Send, 4, {}, nullptr, 7);
+		const auto First = Packet;
+		Check(DecodeGridStream(Packet).value().Fragment.size() == 7 && Peer.PendingFragmentTicks(5) == 3,
+			"rejected fragment consumed its opportunity");
+		Accept = true;
+		Peer.Pump(Find, Send, 5, {}, nullptr, 7);
+		Check(First == Packet && Peer.PendingFragmentTicks(6) == 1, "retry changed the pending literal");
+		Peer.Pump(Find, Send, 6, {}, nullptr, 3);
+		const auto Next = DecodeGridStream(Packet).value();
+		Check(Next.Offset == 7 && Next.Fragment.size() == 3, "cursor advanced beyond the accepted prefix");
+		Grid->SetCanQuery(!Grid->GetCanQuery());
+		Peer.Pump(Find, Send, 7, {}, nullptr, 0);
+		Check(DecodeGridStream(Packet).value().Kind == GridStreamKind::Forget && !Peer.PendingFragmentTicks(8),
+			"pacing delayed revocation");
+	}
 	void CheckBatch() {
 		BootstrapNativeRuntimeSchema();
 		auto World = std::make_shared<DataModel>();
@@ -94,6 +143,7 @@ namespace {
 		Grid->SetParent(Space);
 		Check(View(Whole).Bytes != Configured.Bytes, "native membership did not invalidate");
 
+		CheckFragmentBudget(Grid);
 		const auto Replacement = std::make_shared<DataModel>();
 		const auto A = MakeGrid(Space);
 		const auto PreviousId = A->GetObjectId();
