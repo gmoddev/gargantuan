@@ -123,8 +123,16 @@ The [ServerHost deployment profile](NetworkingReliableDeploymentContract.md)
 owns application reservations and separately funded backend packet/realtime
 headroom; GNS's configured on-wire rate is not measured application throughput.
 GameSession consumes pending reliable bytes as conservative admission feedback.
-This is not a new transport lane, ordering domain or guarantee on an unqualified
-physical link.
+The existing native status read also supplies `EstimatedSendRateBytesPerSecond`
+when `m_nSendRateBytesPerSecond` is positive. A pending BlockGrid literal
+uses that same sample for [fragment sizing](BlockGridStorage.md#grid-fragment-admission)
+and the reliable queue check. No extra GNS query is needed to obtain the
+rate. Pending reliable bytes include retries and exclude sent bytes
+awaiting acknowledgement. The estimate neither proves drain nor grants
+send credit. See [reliable byte ownership](ReliableTransportFeedbackProof3L.md#pinned-source-and-reliable-byte-lifecycle).
+The single transport lane, reliable FIFO, negotiated caps and configured
+rates are unchanged. The [loopback comparison](../FutureArchitecture/NetworkingAndSecurity.md#shared-connection-grid-admission)
+measures the service intervals and remaining limits.
 
 ## Backend selection and build
 

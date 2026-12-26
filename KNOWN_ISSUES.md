@@ -2,7 +2,27 @@
 
 ## Networking / Character state delay when a peer also receives bulk grid edits
 
-**Open performance limitation, reproduced on Windows GNS loopback.**
+**Partially mitigated locally at `c74fc14dc`. Accelerated service remains open.**
+The [combined comparison](devdocs/FutureArchitecture/NetworkingAndSecurity.md#shared-connection-grid-admission)
+includes the separate mapped-controller correction from #42 in both
+builds. Across eight Windows GNS loopback pairs at 60 Hz, sizing literal
+fragments by service capacity reduced shared Character callback p99 from
+83.67 to 33.34 ms. Both clients observed all 24 edits. The moving
+client's median time to see an edit stayed near 134 ms. Median grid
+framing increased by 708 bytes over the shared window and its drain.
+
+During fast catch-up the sender retains 16 KiB fragments. Smaller
+submissions can extend transfers across a change of authorized coverage.
+A final fragment and a subsequent revocation can also arrive in the
+same client poll. The receiver must discard a revoked view. At a 3 ms
+sleep plus work, shared p99 remained 96.84 → 96.61 ms. Intermediate
+edits can still be superseded before display even though the final
+field converges. In two ordinary accelerated series the mover observed
+49/54 → 42/54 edits. Separate traced and pre-drain series measured
+36/48 → 41/48. The independent peer remained responsive. There is no
+general workaround or evidence that this explains PixelGrid.
+
+**Earlier evidence.**
 [The mixed service fixture](tests/blockgrid/BlockGridSessionTests.cpp)
 compares a moving client outside the bulk edit audience with the same
 client receiving the edit. On `08c8c6a12` and the local Stage 2 branch,
@@ -32,11 +52,11 @@ the slow receiver had no identical manifests to reuse. With GNS the
 moving player's shared callback p99 was still 96.117 ms at the original
 cadence and 83.765 ms in the 60 Hz test. No general workaround is established.
 
-For closure, demonstrate repeatably shorter shared-connection tails with
-the [matched workloads](devdocs/FutureArchitecture/NetworkingAndSecurity.md#networking-decoupling-qualification-record).
-Keep byte ceilings, ordered install, motion and reconnect checks intact.
-Evaluate backlog and convergence together before changing admission or
-delivery guarantees. KI-006 retains its own physical qualification requirements.
+For closure, shorten the accelerated shared tail without increasing
+edit starvation, delaying revocation or moving the backlog into a new
+queue. Repeat the same paired tests, including verified bulk completion,
+headroom, slow readers, ordered installation, controller movement,
+hard caps and rejoin. KI-006 retains its own physical requirements.
 
 ## Networking / reentrant replica application
 

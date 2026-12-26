@@ -391,6 +391,36 @@ The receiver publishes a field and its projected motion together. A property cal
 
 The `gargantuan_blockgrid_field`, `gargantuan_blockgrid_regional_stream` and native session CTests exercise a 393,216-cell source, independent focus and late join, page reuse, removal, private state, scope checks and receipt timing. The regional fixture uses a rotated half-unit grid with 120 page addresses around a default capsule. It verifies a sparse installation, denial when 120 pages contain blocks, and exclusion of a distant occupied page. The session fixture drives two grids through alternating cameras and an actual edit to the actor footprint. The regional wire test prints initial, patch and shifted-window bytes.
 
+#### Grid fragment admission
+
+GameSession sizes the next GBGS literal before queueing it. The server
+measures the time between grid passes once per step. With a positive
+transport rate and a measured pending reliable byte count, it offers
+at most one interval of link capacity. Elapsed time is clamped to one
+second. If a pass can carry less than 2 KiB, or either measurement is
+missing, it retains the original 16 KiB limit. This avoids stretching
+a short-lived grant over many small submissions during catch-up.
+The 2 KiB threshold is a local policy choice. At the inherited 256 KiB/s
+rate this boundary is about 7.81 ms and a 60 Hz step offers about 4.27 KiB.
+
+For paced transfers the soft backlog target is one fifteenth of a
+second of link capacity. Subtract the native pending reliable bytes,
+reliable bytes already scheduled on this connection and 160 bytes for
+codec and service framing, saturating at zero. With less than 512 bytes
+left, defer the literal. After eight ticks without progress the sender
+can try up to 512 bytes under the original queue and send limits.
+This gives the transfer an opportunity without guaranteeing a deadline.
+Shorter final ranges remain valid. Current and staged work count earlier
+admissions on the same connection. Permission, membership, controller
+coverage, configuration, pair fences, cancellation and timeout checks
+precede deferral. Only an accepted literal advances the cursor, by the
+submitted prefix plus verified reuse ranges. The [motion challenge](SpatialMovementAdmission.md#ordinary-controlled-motion)
+still follows the final required fragment on reliable control.
+
+The [loopback comparison](../FutureArchitecture/NetworkingAndSecurity.md#shared-connection-grid-admission)
+tracks callback delay alongside intermediate edits, convergence and
+completed throughput. The accelerated workload retains a shared queue tail.
+
 ### Logical source visual variants
 
 `BlockGrid:InvalidateVisualRegion(Min, MaxExclusive)` refreshes an acknowledged
