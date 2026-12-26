@@ -24,6 +24,21 @@
 #include <variant>
 
 namespace gargantuan {
+	namespace {
+		// Only the descriptor checks are common. Native and wire entry points
+		// check object state and service authority in different orders.
+		MutationStatus ValidateWriteAccess(const InstanceProperty &Property, Enums::Permission Permission,
+			const ScriptSecurityContext &SecurityContext) {
+			if (!Property.Write || Property.WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
+			if (!Property.CanWrite(SecurityContext)) return MutationStatus::Unauthorized;
+			if (static_cast<int>(Permission) < static_cast<int>(Property.WritePermission)) return MutationStatus::Unauthorized;
+			if (Property.WriteAuthority == InstanceProperty::Authority::Main &&
+				GetCurrentExecutionDomain() != ExecutionDomain::Main)
+				return MutationStatus::WrongExecutionDomain;
+			return MutationStatus::Success;
+		}
+	}
+
 	void Instance::AssertCanMutate() const {
 		AssertAuthoritativeMutation("Instance property mutation");
 		AssertIsAlive();
@@ -74,12 +89,8 @@ namespace gargantuan {
 		if (dynamic_cast<Terrain *>(this)) return MutationStatus::ProtectedObject;
 		if (securityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
-		if (!property->Write || property->WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
-		if (!property->CanWrite(securityContext)) return MutationStatus::Unauthorized;
-		if (static_cast<int>(permission) < static_cast<int>(property->WritePermission)) return MutationStatus::Unauthorized;
-		if (property->WriteAuthority == InstanceProperty::Authority::Main &&
-			GetCurrentExecutionDomain() != ExecutionDomain::Main)
-			return MutationStatus::WrongExecutionDomain;
+		const auto Access = ValidateWriteAccess(Property, permission, securityContext);
+		if (Access != MutationStatus::Success) return Access;
 		if (!property->IsValueValid(value)) return MutationStatus::ValidationFailed;
 		if (property->WriteObjectReference) {
 			if (!property->DecodeObjectReference) return MutationStatus::ValidationFailed;
@@ -161,12 +172,8 @@ namespace gargantuan {
 		if (dynamic_cast<const Terrain *>(this)) return MutationStatus::ProtectedObject;
 		auto *Property = const_cast<Instance *>(this)->FindProperty(std::string(PropertyName));
 		if (!Property) return MutationStatus::InvalidProperty;
-		if (!Property->Write || Property->WritePermission == Enums::Permission::Never) return MutationStatus::ReadOnly;
-		if (!Property->CanWrite(SecurityContext)) return MutationStatus::Unauthorized;
-		if (static_cast<int>(Permission) < static_cast<int>(Property->WritePermission)) return MutationStatus::Unauthorized;
-		if (Property->WriteAuthority == InstanceProperty::Authority::Main &&
-			GetCurrentExecutionDomain() != ExecutionDomain::Main)
-			return MutationStatus::WrongExecutionDomain;
+		const auto Access = ValidateWriteAccess(*Property, Permission, SecurityContext);
+		if (Access != MutationStatus::Success) return Access;
 
 		if (const auto *EnumValue = std::get_if<WireEnumItem>(&Value)) {
 			if (Property->SemanticType != InstanceProperty::DataType::NativeEnum ||
