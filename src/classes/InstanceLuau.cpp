@@ -45,6 +45,27 @@ namespace gargantuan {
 			return Service ? *Service : nullptr;
 		}
 
+		// The arguments remain rooted on the Luau stack throughout the call.
+		// Keep the length so validation sees embedded nulls.
+		std::string_view ReadName(lua_State *L, int Index) {
+			std::size_t Length = 0;
+			const auto *Text = luaL_checklstring(L, Index, &Length);
+			return {Text, Length};
+		}
+
+		struct ExtensionKey {
+			const SchemaExtensionDefinition &Extension;
+			std::string_view PropertyName;
+		};
+
+		ExtensionKey ReadExtensionKey(lua_State *L) {
+			const auto Name = ReadName(L, 2);
+			const auto PropertyName = ReadName(L, 3);
+			const auto *Extension = GetActiveRuntimeSchemaRegistry().FindExtensionByName(Name);
+			if (!Extension) throw std::invalid_argument("Extension definition does not exist or is ambiguous");
+			return {*Extension, PropertyName};
+		}
+
 		std::optional<WireValue> ReadAttributeWireValue(lua_State *L, int index) {
 			if (lua_isnoneornil(L, index)) return std::nullopt;
 			if (lua_isboolean(L, index)) return WireValue(lua_toboolean(L, index) != 0);
@@ -169,85 +190,62 @@ namespace gargantuan {
 		}
 	);
 
-	int Instance::SetAttribute(lua_State *L, Instance *instance) {
+	int Instance::SetAttribute(lua_State *L, Instance *Object) {
 		if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::MutateDataModel))
 			throw std::runtime_error("Attribute mutation requires MutateDataModel");
-		size_t nameLength = 0;
-		const char *name = luaL_checklstring(L, 2, &nameLength);
-		MutationGateway gateway;
-		auto result = gateway.Apply(UpdateAttributeCommand{
-			instance->GetObjectId(), std::string(name, nameLength), ReadAttributeWireValue(L, 3)
+		const auto Name = ReadName(L, 2);
+		MutationGateway Gateway;
+		const auto Result = Gateway.Apply(UpdateAttributeCommand{
+			Object->GetObjectId(), std::string(Name), ReadAttributeWireValue(L, 3)
 		});
-		if (!result.Succeeded()) throw std::runtime_error(result.Message.empty() ? "Attribute mutation rejected" : result.Message);
+		if (!Result.Succeeded()) throw std::runtime_error(Result.Message.empty() ? "Attribute mutation rejected" : Result.Message);
 		return 0;
 	}
 
-	int Instance::GetAttribute(lua_State *L, Instance *instance) {
-		size_t nameLength = 0;
-		const char *name = luaL_checklstring(L, 2, &nameLength);
-		auto value = instance->GetAttributeValue(std::string_view(name, nameLength));
-		if (!value) {
+	int Instance::GetAttribute(lua_State *L, Instance *Object) {
+		const auto Value = Object->GetAttributeValue(ReadName(L, 2));
+		if (!Value) {
 			lua_pushnil(L);
 			return 1;
 		}
-		return PushAttributeWireValue(L, *value);
+		return PushAttributeWireValue(L, *Value);
 	}
 
-	int Instance::GetAttributes(lua_State *L, Instance *instance) {
-		auto attributes = instance->GetAttributeValues();
-		lua_createtable(L, 0, static_cast<int>(attributes.size()));
-		for (const auto &[name, value] : attributes) {
-			PushAttributeWireValue(L, value);
-			lua_setfield(L, -2, name.c_str());
+	int Instance::GetAttributes(lua_State *L, Instance *Object) {
+		const auto Values = Object->GetAttributeValues();
+		lua_createtable(L, 0, static_cast<int>(Values.size()));
+		for (const auto &[Name, Value] : Values) {
+			PushAttributeWireValue(L, Value);
+			lua_setfield(L, -2, Name.c_str());
 		}
 		return 1;
 	}
 
-	int Instance::GetAttributeChangedSignal(lua_State *L, Instance *instance) {
-		size_t nameLength = 0;
-		const char *name = luaL_checklstring(L, 2, &nameLength);
+	int Instance::GetAttributeChangedSignal(lua_State *L, Instance *Object) {
 		return StackValue<std::shared_ptr<Signal<std::monostate>>>::Push(
-			L, instance->GetAttributeSignal(std::string_view(name, nameLength))
+			L, Object->GetAttributeSignal(ReadName(L, 2))
 		);
 	}
 
-	int Instance::GetExtensionProperty(lua_State *L, Instance *instance) {
-		std::size_t extensionLength = 0;
-		const auto *extensionName = luaL_checklstring(L, 2, &extensionLength);
-		std::size_t propertyLength = 0;
-		const auto *propertyName = luaL_checklstring(L, 3, &propertyLength);
-		auto *extension = GetActiveRuntimeSchemaRegistry().FindExtensionByName(
-			std::string_view(extensionName, extensionLength)
-		);
-		if (!extension) throw std::invalid_argument("Extension definition does not exist or is ambiguous");
-		return PushExtensionWireValue(L, instance->GetExtensionPropertyValue(
-			extension->Id, std::string_view(propertyName, propertyLength)
-		));
+	int Instance::GetExtensionProperty(lua_State *L, Instance *Object) {
+		const auto [Extension, PropertyName] = ReadExtensionKey(L);
+		return PushExtensionWireValue(L, Object->GetExtensionPropertyValue(Extension.Id, PropertyName));
 	}
 
-	int Instance::SetExtensionProperty(lua_State *L, Instance *instance) {
-		std::size_t extensionLength = 0;
-		const auto *extensionName = luaL_checklstring(L, 2, &extensionLength);
-		std::size_t propertyLength = 0;
-		const auto *propertyName = luaL_checklstring(L, 3, &propertyLength);
-		auto *extension = GetActiveRuntimeSchemaRegistry().FindExtensionByName(
-			std::string_view(extensionName, extensionLength)
-		);
-		if (!extension) throw std::invalid_argument("Extension definition does not exist or is ambiguous");
-		auto *property = GetActiveRuntimeSchemaRegistry().FindExtensionProperty(
-			extension->Id, std::string_view(propertyName, propertyLength)
-		);
-		if (!property) throw std::invalid_argument("Extension property does not exist");
-		MutationGateway gateway;
-		auto result = gateway.Apply(UpdateExtensionPropertyCommand{
-			instance->GetObjectId(),
-			extension->Id,
-			extension->DefinitionVersion,
-			std::string(propertyName, propertyLength),
-			ReadExtensionWireValue(L, 4, property->Type),
+	int Instance::SetExtensionProperty(lua_State *L, Instance *Object) {
+		const auto [Extension, PropertyName] = ReadExtensionKey(L);
+		const auto *Property = GetActiveRuntimeSchemaRegistry().FindExtensionProperty(Extension.Id, PropertyName);
+		if (!Property) throw std::invalid_argument("Extension property does not exist");
+		MutationGateway Gateway;
+		const auto Result = Gateway.Apply(UpdateExtensionPropertyCommand{
+			Object->GetObjectId(),
+			Extension.Id,
+			Extension.DefinitionVersion,
+			std::string(PropertyName),
+			ReadExtensionWireValue(L, 4, Property->Type),
 		});
-		if (!result.Succeeded())
-			throw std::runtime_error(result.Message.empty() ? "Extension property mutation rejected" : result.Message);
+		if (!Result.Succeeded())
+			throw std::runtime_error(Result.Message.empty() ? "Extension property mutation rejected" : Result.Message);
 		return 0;
 	}
 
