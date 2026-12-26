@@ -6,6 +6,7 @@
 #include "../src/runtime/PublicationLatencyDiagnostics.hpp"
 #include <steam/isteamnetworkingutils.h>
 #include <steam/steamnetworkingsockets.h>
+#include <steam/steamnetworkingsockets_flat.h>
 #include <stdexcept>
 
 // Included after the existing real-transport pair fixture. Shares its bounded
@@ -23,12 +24,17 @@ struct OwnedPair {
 	PairFixture Pair = StartPair({.MaximumConnections = 1, .SendRate = 16 * 1024 * 1024});
 	~OwnedPair() { StopPair(Pair); }
 };
+// Match the transport adapter's flat calls. Pinned GNS builds without
+// RTTI on Linux, including the utility that injects receive faults.
 struct Impairment {
 	Impairment() = default;
 	~Impairment() {
-		SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0);
-		SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_FakePacketLag_Recv, 0);
-		SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketDup_Recv, 0);
+		SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0);
+		SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLag_Recv, 0);
+		SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketDup_Recv, 0);
 	}
 };
 inline Feedback Sample(PairFixture &Pair) {
@@ -199,7 +205,8 @@ inline bool Run() {
 	});
 	Case("RepeatedRetransmission", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss injection enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss injection enabled");
 		Send(Pair, 16 * 1024);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 5s, [&] {
 			const auto Value = Sample(Pair);
@@ -211,7 +218,8 @@ inline bool Run() {
 			Lost.ReliableStreamBytesRetransmitted >= 2 * Lost.UniqueReliableStreamBytesFirstSent &&
 			Lost.UniqueReliableStreamBytesFirstSent > 16 * 1024,
 			"repeated retry adds physical cost without unique first-send or ACK progress");
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
 		const auto Final = Complete(Pair, 16 * 1024 + 32);
 		Require(Final.UniqueReliableStreamBytesFirstSent == Lost.UniqueReliableStreamBytesFirstSent,
 			"ACK after retry counts the unique range once");
@@ -219,7 +227,8 @@ inline bool Run() {
 	});
 	Case("DelayedAck", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_FakePacketLag_Recv, 200), "delay enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLag_Recv, 200), "delay enabled");
 		Send(Pair, 64 * 1024);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 60ms, [] { return false; });
 		const auto Waiting = Sample(Pair);
@@ -230,7 +239,8 @@ inline bool Run() {
 	});
 	Case("DuplicatePacketsAndAcks", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketDup_Recv, 100), "duplicate packet injection enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketDup_Recv, 100), "duplicate packet injection enabled");
 		Send(Pair, 32 * 1024);
 		const auto Final = Complete(Pair, 32 * 1024 + 32);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 250ms, [] { return false; });
@@ -241,7 +251,8 @@ inline bool Run() {
 	});
 	Case("TeardownAndGenerationReset", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss enabled");
 		Send(Pair, 64 * 1024);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 40ms, [] { return false; });
 		const auto Before = Sample(Pair);
@@ -252,7 +263,8 @@ inline bool Run() {
 		Require(Terminal && Terminal->State == ConnectionState::Closed && !Terminal->ReliablePayloadBytesAcked &&
 			!Terminal->PendingReliableStreamBytes && !Terminal->SentUnackedReliableStreamBytes, "purge has terminal snapshot without false ACK");
 		Monotonic(Before, *Terminal);
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
 		Pair.Client->Stop({DisconnectReason::LocalShutdown, "Replace feedback client"});
 		Pair.Client = std::make_unique<GameNetworkingSocketsTransport>();
 		Pair.ServerEvents.clear(); Pair.ClientEvents.clear();
