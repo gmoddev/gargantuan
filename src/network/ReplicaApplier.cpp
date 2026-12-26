@@ -20,6 +20,7 @@
 #include <chrono>
 #include <optional>
 #include <set>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -335,7 +336,10 @@ namespace gargantuan::network {
 		ReplicaApplier &Target, const ReplicaApplier::BeforePublish &Prepare, bool DeferSignals
 	) const {
 		if (!Frame) return {ReplicaApplyStatus::MalformedFrame, 0, Frame.error().Format()};
-		const auto Commit = [&] { return Target.ApplyValidatedFrame(*Frame, Prepare); };
+		const auto Commit = [&] {
+			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::ClientApply);
+			return Target.ApplyValidatedFrame(*Frame, Prepare);
+		};
 		return DeferSignals ? Target.DispatchAfterCommit(Commit) : Commit();
 	}
 
@@ -344,6 +348,7 @@ namespace gargantuan::network {
 	}
 
 	ReplicaApplyResult ReplicaApplier::ApplyFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
+		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::ClientApply);
 		if (std::ranges::any_of(Frame.Operations, [](const auto &Operation) {
 				return std::holds_alternative<PreparedPublishReplication>(Operation.Intent);
 			})) {
@@ -356,7 +361,6 @@ namespace gargantuan::network {
 	}
 
 	ReplicaApplyResult ReplicaApplier::ApplyValidatedFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
-		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::ClientApply);
 		if (Frame.Kind == ReplicationMessageKind::Baseline) {
 			if (Frame.Sequence.Value() != 1)
 				return {ReplicaApplyStatus::OutOfOrderSequence, 0, "Baseline sequence must begin at one"};

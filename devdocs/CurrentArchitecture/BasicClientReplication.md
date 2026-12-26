@@ -180,26 +180,29 @@ checks and byte application. A public decoded frame is mutable, so direct
 native application and encoding still validate every operation and its epoch.
 All paths enforce stream order, schema compatibility and transactional preflight.
 
-The applier owns the live receiver and committed snapshot. Its private
-`ReplicaTransaction` prepares an isolated candidate, runs native preflight and
-installs semantic state after live application succeeds. The first nonempty
-increment after a baseline or layout change builds a sorted vector of snapshot
-offsets keyed by full source identity. Ordinary changes preserve the offset
-order. Reset, baseline replacement and successful publication or removal
-invalidate it. Failed preparation can populate the lookup for the unchanged
-committed state but cannot publish candidate offsets.
+The applier owns native preflight, the live receiver and the committed
+snapshot. Its private `ReplicaTransaction` prepares the candidate and installs
+semantic state after successful live application. The first nonempty increment
+after a baseline or layout change builds a sorted vector of snapshot offsets
+keyed by full source identity. Ordinary changes preserve the offset order.
+Reset, baseline replacement and successful publication or removal invalidate
+it. Failed preparation can warm the lookup for the unchanged committed state
+but cannot publish candidate offsets. The index retains one offset per object
+at its high-water mark until reset (up to 512 KiB of offsets on x64).
 
-Repeated native assignments reuse both the snapshot and its validation when
-every assignment matches the committed input. Live correction still runs.
-Changed property values still copy and preflight the world. During replica
-load the existing parent validation pass counts siblings. Parents with multiple
-incoming children reserve space once before the ordinary ordered SetParent
-calls. This affects temporary preflight and initial receiver construction.
-Child indexing for removal is
-needed only for frames containing removal. Cyclic removal fails closed.
-Consecutive removals prune destroyed mappings once per run. Lookup rejects
-already destroyed descendants immediately. Reverse lookup checks the stored
-source identity against the current live receiver mapping, generation and scope.
+Repeated native assignments reuse both the snapshot and its validation only
+when every value matches the committed input. A change in floating-point
+representation, including signed zero, takes the full path. Changed properties
+still copy and preflight the world. During replica load, parent validation
+counts siblings so parents with multiple incoming children can reserve space
+before ordered `SetParent` calls. This applies to both temporary preflight
+and baseline construction. Ordinary snapshot loading keeps its existing path.
+
+Only removal frames build a child index. A cycle discovered during removal
+rejects the frame before live mutation. Consecutive removals prune destroyed
+mappings once per run. Lookup rejects already destroyed descendants immediately.
+Reverse lookup checks the stored source identity against the current live
+receiver mapping, generation and scope.
 
 ## Scheduler and transport integration
 

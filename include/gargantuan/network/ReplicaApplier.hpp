@@ -74,8 +74,8 @@ namespace gargantuan::network {
 
 	  private:
 		friend class detail::GameSessionTestAccess;
-		[[nodiscard]] SnapshotLoadResult Preflight(const Snapshot *Candidate);
 		friend class detail::DecodedReplicationFrame;
+		[[nodiscard]] SnapshotLoadResult Preflight(const Snapshot *Candidate);
 		[[nodiscard]] ReplicaApplyResult DispatchAfterCommit(auto Apply);
 		[[nodiscard]] ReplicaApplyResult ApplyValidatedFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 		void CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare);

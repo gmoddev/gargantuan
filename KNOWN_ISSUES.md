@@ -1,5 +1,37 @@
 # Known issues
 
+## Networking / Remote retirement and temporary loss of visibility
+
+**Corrected on `refactor/network-stage-one`, pending integration.** High
+impact, reproduced on `d402e06b0`. Destroying a dynamically published Remote
+could disconnect an otherwise healthy session. Both the Instance and the
+session tried to unregister it. Reparenting could also break delivery or
+leave a binding on a retained client Instance after a move to a private
+service. Existing builds should keep a stable shared Remote and validate
+the intended audience in gameplay code. This is separate from KI-006.
+
+[GameSession](src/network/GameSession.cpp) and
+[RemoteBase](src/classes/RemoteBase.cpp) now share one release path.
+[RemoteManager](src/network/RemoteManager.cpp) retains a bounded publication
+number across Unpublish so a returning Remote cannot reuse a stale lifetime.
+The networking campaign verifies actual delivery, reparenting, destruction
+with and without retained references, and private-service denial and re-entry.
+Branch testing also caught lifetime mismatches on detached reattachment
+and visibility changes during join. The same fix covers those cases, including
+delayed client attachment. See [GameSessionTests](tests/GameSessionTests.cpp) and
+[ReplicatedStorageSessionTests](tests/ReplicatedStorageSessionTests.cpp).
+
+## Networking / cyclic removal during replica preparation
+
+**Corrected on `refactor/network-stage-one`, pending integration.** Code
+inspection of `d402e06b0` found that a cyclic intermediate reparent followed
+by removal could revisit descendants without a termination check before
+snapshot validation. The server is the structural sender. No production
+incident or measured exhaustion is claimed. [ReplicaTransaction](src/network/ReplicaTransaction.cpp)
+rejects a repeated identity before live commit. The bounded
+[layout regression](tests/ReplicationTests.cpp) verifies unchanged identity
+and sequence followed by a valid retry.
+
 ## Runtime / nested frames and incomplete native shutdown
 
 **Fixed on the runtime scheduling branch, pending integration.** At
@@ -3193,7 +3225,9 @@ and all sampled ordinary publications are produced on their due tick. The worst
 Local root sample spans 12 dilated shared-fixture iterations, not scheduler
 rejection. The observer precedes real-client application; it is not a presentation
 guarantee. A 512-operation client callback costs 24.03 ms including 8.89-ms native
-preflight and 9.18-ms live application. No transaction redesign is implemented.
+preflight and 9.18-ms live application. Those figures predate the Stage 1 transaction
+work on `refactor/network-stage-one`. Focused replica and session timings do
+not requalify this workload or close the rate and backlog issues below.
 
 The official reliable service follow-up (2026-09-12) identifies fixed GNS
 capacity plus same-lane FIFO backlog: configured minimum/maximum/effective send

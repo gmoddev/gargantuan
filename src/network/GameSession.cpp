@@ -4,6 +4,7 @@
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 #include "../terrain/EditCoordinator.hpp"
 #include "SessionSendAllowance.hpp"
+#include "SessionInterest.hpp"
 #include "ReliableByteAdmission.hpp"
 #include "PooledReliableServiceFeedback.hpp"
 #include "PooledServiceDiagnostics.hpp"
@@ -355,8 +356,7 @@ namespace gargantuan::network {
 			std::uint64_t AcceptedStructuralSequence = 0;
 			std::map<ObjectId, PoseBinding> PossessionPoses;
 			std::set<ObjectId> MaterializedCharacters;
-			std::set<ObjectId> MaterializedRemotes;
-			std::set<ObjectId> RemoteMaterializedObjects;
+			detail::RemoteInterest Interest;
 			detail::SessionSendAllowance SendAllowance;
 			detail::PooledReliableServiceFeedback ReliableFeedback;
 			std::shared_ptr<detail::OrdinaryServicePolicy> OrdinaryPolicy;
@@ -439,9 +439,9 @@ namespace gargantuan::network {
 		std::unique_ptr<PredictedCharacterNetwork> Prediction;
 		std::set<ObjectId> ServerCharacters;
 		std::set<ObjectId> TransferPoseSubjects;
-		std::set<ObjectId> ServerRemoteObjects;
 		std::set<ObjectId> ClientCharacterObjects;
-		std::set<ObjectId> ClientRemoteObjects;
+		std::set<ObjectId> PendingClientRemotes;
+		std::map<ObjectId, std::weak_ptr<RemoteBase>> BoundClientRemotes;
 		std::set<ObjectId> ClientMaterializedCharacters;
 		std::set<ObjectId> ClientKnownObjects;
 		std::set<ObjectId> PendingClientGuiCode;
@@ -529,13 +529,8 @@ namespace gargantuan::network {
 					ServerCharacters.insert(Id);
 				}
 			}
-			if (auto RemoteValue = std::dynamic_pointer_cast<RemoteBase>(Object)) {
-				const auto Id = RemoteValue->GetObjectId();
-				if (!ServerRemoteObjects.contains(Id)) {
-					if (!RemoteValue->BindRemoteManager(Remotes.get())) return false;
-					ServerRemoteObjects.insert(Id);
-				}
-			}
+			if (auto RemoteValue = std::dynamic_pointer_cast<RemoteBase>(Object))
+				return RemoteValue->BindRemoteManager(Remotes.get());
 			return true;
 		}
 
@@ -561,18 +556,18 @@ namespace gargantuan::network {
 					}
 				}
 			}
-			if (ServerRemoteObjects.erase(Id)) {
-				if (!Remotes->UnregisterRemote(Id)) {
+			// Unparenting preserves the owning DataModel and Remote lifetime.
+			// Accepted audience changes revoke access. Only actual destruction
+			// releases the source if Destroying was deferred.
+			if (Object->GetDestroyed() && Remotes->IsRegistered(Id)) {
+				const auto Remote = std::dynamic_pointer_cast<RemoteBase>(Object);
+				if (!Remote || !Remote->ReleaseRemoteManager(Remotes.get())) {
 					if (!PendingSessionFailure)
 						PendingSessionFailure = DisconnectInfo{
 							DisconnectReason::ResourceExhaustion,
 							"[Remote:Registry] failed to retire an authoritative Remote lifetime",
 						};
 					return;
-				}
-				for (auto &[Connection, PeerValue] : Peers) {
-					(void)Connection;
-					PeerValue.MaterializedRemotes.erase(Id);
 				}
 			}
 		}
@@ -622,10 +617,13 @@ namespace gargantuan::network {
 				Scheduler,
 				[this](ConnectionId Connection, ObjectId Object) {
 					const auto *View = Replication->GetView(Connection);
-					return Configuration.SpatialContent ? Replication->CanDeliverSpatialContent(Connection,Object) : View && View->Knows(Object);
+					return View && CanUseReplica(Connection, *View, Object);
 				},
 				[](ObjectId Object) { return ObjectRegistry::Get().Lookup(Object); }
 			);
+			Remotes->SetLiveAudience([this](ConnectionId Connection, ObjectId Object) {
+				return Relevance->AllowsRemote(Connection, Object);
+			});
 			Remotes->SetPlayerResolvers(
 				[this](const RemotePeerContext &Identity) { return ResolveRemotePlayer(Identity); },
 				[this](const Player &PlayerValue) { return ResolveRemotePeer(PlayerValue); }
@@ -718,6 +716,7 @@ namespace gargantuan::network {
 				PendingPeerFailures.try_emplace(FailedConnection, Information);
 			});
 			if (!Remotes->AddPeer(Connection, PeerValue.Replication, PeerValue.Limits) ||
+				!PeerValue.Interest.Attach(*Remotes, Connection) ||
 				InjectFailure(detail::GameSessionFailurePoint::RemoteManagerPeerCreation))
 				throw std::runtime_error("[Network:Session] Failed to attach client gameplay managers");
 			if (!Prediction->AddPeer(Connection) ||
@@ -769,33 +768,6 @@ namespace gargantuan::network {
 				throw std::runtime_error("[Network:Session] Injected Character-control attachment failure");
 			if (!SynchronizeClientGraph() || InjectFailure(detail::GameSessionFailurePoint::ClientGraphSynchronization))
 				throw std::runtime_error("[Network:Session] Client gameplay graph synchronization failed");
-		}
-
-		bool ApplyServerRemoteMaterialization(ConnectionId Connection, const ReplicationFrame &Frame) {
-			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::RemoteMaterialization);
-			auto Peer = Peers.find(Connection);
-			if (Peer == Peers.end() || Peer->second.Phase != PeerPhase::Ready || !Remotes) return true;
-			for (const auto &Operation : Frame.Operations)
-				if (IsPublishReplication(Operation.Intent)) {
-					const auto Object = ReplicationObject(Operation.Intent);
-					if (!Peer->second.RemoteMaterializedObjects.contains(Object)) {
-						if (!Remotes->MarkMaterialized(Connection, Object)) return false;
-						Peer->second.RemoteMaterializedObjects.insert(Object);
-					}
-				}
-			const auto *View = Replication ? Replication->GetView(Connection) : nullptr;
-			if (!View) return false;
-			for (auto Iterator = Peer->second.RemoteMaterializedObjects.begin();
-				 Iterator != Peer->second.RemoteMaterializedObjects.end();) {
-				runtime_detail::CountWork(runtime_detail::WorkCounter::RemoteRegistryExamined);
-				if (View->Knows(*Iterator)) {
-					++Iterator;
-					continue;
-				}
-				if (!Remotes->MarkUnmaterialized(Connection, *Iterator)) return false;
-				Iterator = Peer->second.RemoteMaterializedObjects.erase(Iterator);
-			}
-			return true;
 		}
 
 		TransportOperationResult Start() {
@@ -897,9 +869,9 @@ namespace gargantuan::network {
 			Relevance.reset();
 			Replica.Reset();
 			ServerCharacters.clear();
-			ServerRemoteObjects.clear();
 			ClientCharacterObjects.clear();
-			ClientRemoteObjects.clear();
+			PendingClientRemotes.clear();
+			BoundClientRemotes.clear();
 			ClientMaterializedCharacters.clear();
 			ClientKnownObjects.clear();
 			PendingClientGuiCode.clear();
@@ -1915,7 +1887,7 @@ namespace gargantuan::network {
 					if (SpatialReplica && std::dynamic_pointer_cast<BlockGrid>(ReplicaObject)) GridMembershipChanged = true;
 					if (std::dynamic_pointer_cast<KinematicCharacter>(ReplicaObject))
 						ClientCharacterObjects.insert(Object);
-					if (std::dynamic_pointer_cast<RemoteBase>(ReplicaObject)) ClientRemoteObjects.insert(Object);
+					if (std::dynamic_pointer_cast<RemoteBase>(ReplicaObject)) PendingClientRemotes.insert(Object);
 					if (Configuration.HydratePlayerGuiCode) {
 						if (const auto Source = std::dynamic_pointer_cast<LuaSourceContainer>(ReplicaObject);
 							Source && !Source->GetGuiTemplateSourceId().empty()) PendingClientGuiCode.insert(Object);
@@ -1936,7 +1908,12 @@ namespace gargantuan::network {
 						if (LocalPeer->second.Staging) LocalPeer->second.Staging->Grids->Forget(Object);
 					}
 					ClientCharacterObjects.erase(Object);
-					ClientRemoteObjects.erase(Object);
+					const bool Unpublished = std::holds_alternative<UnpublishReplication>(Operation.Intent);
+					if (PendingClientRemotes.erase(Object) && !Remotes && Unpublished &&
+						(LocalPeer == Peers.end() || !LocalPeer->second.Interest.RememberLeave(Object))) {
+						FailSession({DisconnectReason::ResourceExhaustion, "Client Remote bootstrap history exhausted"});
+						return;
+					}
 					PendingClientGuiCode.erase(Object);
 					if (Prediction && ClientMaterializedCharacters.erase(Object) &&
 						!Prediction->MarkUnmaterialized(Object)) {
@@ -1946,7 +1923,7 @@ namespace gargantuan::network {
 						});
 						return;
 					}
-					if (Remotes && WasKnown && !Remotes->MarkUnmaterialized(Message.Connection, Object)) {
+					if (Remotes && WasKnown && !RetireClientObject(Message.Connection, Object, Unpublished)) {
 						FailSession({
 							DisconnectReason::ResourceExhaustion,
 							"Client Remote unmaterialization registration failed",
@@ -1971,7 +1948,7 @@ namespace gargantuan::network {
 					++Iterator;
 					continue;
 				}
-				if (Remotes && !Remotes->MarkUnmaterialized(Message.Connection, *Iterator)) {
+				if (Remotes && !RetireClientObject(Message.Connection, *Iterator)) {
 					FailSession({
 						DisconnectReason::ResourceExhaustion,
 						"Client materialization registry diverged from its replica",
@@ -1987,7 +1964,7 @@ namespace gargantuan::network {
 					return;
 				}
 				ClientCharacterObjects.erase(*Iterator);
-				ClientRemoteObjects.erase(*Iterator);
+				PendingClientRemotes.erase(*Iterator);
 				PendingClientGuiCode.erase(*Iterator);
 				Iterator = ClientKnownObjects.erase(Iterator);
 			}
@@ -2122,6 +2099,7 @@ namespace gargantuan::network {
 			}
 			auto &PeerValue = Iterator->second;
 			if (!Remotes->AddPeer(Connection, PeerValue.Replication, PeerValue.Limits) ||
+				!PeerValue.Interest.Attach(*Remotes, Connection) ||
 				!Authority->AddPeer(Connection)) {
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server gameplay manager registration failed");
 				return;
@@ -2132,11 +2110,8 @@ namespace gargantuan::network {
 				return;
 			}
 			if (const auto *View = Replication->GetView(Connection)) {
-				PeerValue.RemoteMaterializedObjects = std::set<ObjectId>(
-					View->KnownObjects.begin(), View->KnownObjects.end()
-				);
-				for (const auto Object : PeerValue.RemoteMaterializedObjects)
-					if (!Remotes->MarkMaterialized(Connection, Object)) {
+				for (const auto Object : View->KnownObjects)
+					if (!PeerValue.Interest.Enter(*Remotes, Connection, Object)) {
 						FailPeer(
 							Connection,
 							DisconnectReason::ResourceExhaustion,
@@ -2370,22 +2345,9 @@ namespace gargantuan::network {
 				const auto *View = Replication->GetView(Connection);
 				if (!View) continue;
 				runtime_detail::CountWork(runtime_detail::WorkCounter::GraphPeers);
-				std::set<ObjectId> DesiredRemotes;
-				for (const auto Remote : ServerRemoteObjects) {
-					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphRemotes);
-					if (CanUseReplica(Connection,*View,Remote)) DesiredRemotes.insert(Remote);
-				}
-				bool PeerHealthy = true;
-				for (const auto Remote : PeerValue.MaterializedRemotes)
-					if (!DesiredRemotes.contains(Remote) && !Remotes->MarkUnmaterialized(Connection, Remote))
-						PeerHealthy = false;
-				for (const auto Remote : DesiredRemotes)
-					if (!PeerValue.MaterializedRemotes.contains(Remote)) {
-						if (!Remotes->MarkMaterialized(Connection, Remote) ||
-							!Remotes->PublishRemote(Connection, Remote, true))
-							PeerHealthy = false;
-					}
-				if (!PeerHealthy) {
+				if (!PeerValue.Interest.Synchronize(
+						*Remotes, Connection, *Replication, Configuration.SpatialContent
+					)) {
 					PendingPeerFailures.try_emplace(
 						Connection,
 						DisconnectInfo{
@@ -2395,22 +2357,14 @@ namespace gargantuan::network {
 					);
 					continue;
 				}
-				PeerValue.MaterializedRemotes = std::move(DesiredRemotes);
-
-				std::set<ObjectId> DesiredCharacters;
-				// Selection is speculative until its structural transaction is accepted.
-				// Retain the previous materialized candidates until committed knowledge
-				// removes their RootPart, otherwise cancelled Leaves advance only the
-				// server's GCHR epoch and permanently stale-drop subsequent client state.
-				auto CharacterCandidates = PeerValue.MaterializedCharacters;
-				const auto SelectedCharacters = Relevance->GetRuntimeCharacterCandidates(Connection);
-				CharacterCandidates.insert(SelectedCharacters.begin(), SelectedCharacters.end());
-				for (const auto Character : CharacterCandidates) {
+				// Re-evaluate live roots even on a quiet structural step. A
+				// speculative selection alone cannot retire an accepted actor.
+				const auto Eligible = [&](ObjectId Character) {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphCharacters);
 					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GraphSynchronization);
 					// The typed list is only an inspection hint. Removal before this
 					// peer's next 3E evaluation cannot restore an old registration.
-					if (!ServerCharacters.contains(Character)) continue;
+					if (!ServerCharacters.contains(Character)) return false;
 					auto CharacterValue = std::dynamic_pointer_cast<KinematicCharacter>(
 						ObjectRegistry::Get().Lookup(Character)
 					);
@@ -2420,27 +2374,23 @@ namespace gargantuan::network {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphKnownChecks);
 					if (!Materialized) runtime_detail::CountWork(runtime_detail::WorkCounter::GraphIrrelevant);
 					runtime_detail::RecordWorkDisposition(runtime_detail::WorkPhase::GraphSynchronization, Materialized);
-					if (Materialized)
-						DesiredCharacters.insert(Character);
-				}
-				for (const auto Character : PeerValue.MaterializedCharacters)
-					if (!DesiredCharacters.contains(Character)) {
-						runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
-						if (!Authority->MarkUnmaterialized(Connection, Character, CurrentTick)) PeerHealthy = false;
-						else if (PeerValue.ControlledCharacter == Character) {
-							// MarkUnmaterialized revokes the native control lease. Clear the
-							// session's mirror so the same Player.Character can rebind when
-							// its RootPart becomes materialized again.
-							PeerValue.ControlledCharacter = {};
-							++Metrics.CharacterControlRevocations;
-						}
+					return Materialized;
+				};
+				const auto Leave = [&](ObjectId Character) {
+					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
+					if (!Authority->MarkUnmaterialized(Connection, Character, CurrentTick)) return false;
+					if (PeerValue.ControlledCharacter == Character) {
+						PeerValue.ControlledCharacter = {};
+						++Metrics.CharacterControlRevocations;
 					}
-				for (const auto Character : DesiredCharacters)
-					if (!PeerValue.MaterializedCharacters.contains(Character)) {
-						runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
-						if (!Authority->MarkMaterialized(Connection, Character, CharacterStateChannel(Character))) PeerHealthy = false;
-					}
-				if (!PeerHealthy) {
+					return true;
+				};
+				const auto Enter = [&](ObjectId Character) {
+					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
+					return Authority->MarkMaterialized(Connection, Character, CharacterStateChannel(Character));
+				};
+				if (!detail::SynchronizeCharacters(PeerValue.MaterializedCharacters,
+						Relevance->GetRuntimeCharacterCandidates(Connection), Eligible, Leave, Enter)) {
 					PendingPeerFailures.try_emplace(
 						Connection,
 						DisconnectInfo{
@@ -2450,7 +2400,6 @@ namespace gargantuan::network {
 					);
 					continue;
 				}
-				PeerValue.MaterializedCharacters = std::move(DesiredCharacters);
 
 				auto CharacterValue = LegacyCharacter(PeerValue.PlayerValue);
 				const auto Desired = CharacterValue && !HasTransfer(PeerValue) ? CharacterValue->GetObjectId() : ObjectId{};
@@ -2757,33 +2706,38 @@ namespace gargantuan::network {
 			}
 		}
 
+		bool RetireClientObject(ConnectionId Connection, ObjectId Object, bool Unpublished = false) {
+			const auto Binding = BoundClientRemotes.extract(Object);
+			if (Binding.empty()) return Remotes->MarkUnmaterialized(Connection, Object);
+			// Destruction can release a Remote before this accepted leave is
+			// observed. A retained client Instance must release the same binding.
+			const auto Remote = Binding.mapped().lock();
+			if (Remote && !Remote->ReleaseRemoteManager(Remotes.get())) return false;
+			return Remotes && Remotes->FinishReplicaRetirement(Connection, Object, Unpublished);
+		}
+
 		bool SynchronizeClientGraph() {
 			if (!Prediction || !Remotes || !PrimaryConnection) return false;
-			std::set<ObjectId> DesiredCharacters;
-			for (const auto Object : ClientCharacterObjects) {
-				auto CharacterValue = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
-				// Replicated-service Characters are shared templates, not runtime
-				// spatial candidates in the authoritative relevance graph. Keep
-				// their structural replica without advancing the peer GCHR epoch.
-				if (CharacterValue && CharacterValue->GetRootPart() &&
-					GetInstanceServicePolicy(*CharacterValue) != SchemaServicePolicy::Replicated)
-					DesiredCharacters.insert(Object);
-			}
-			for (const auto Object : ClientMaterializedCharacters)
-				if (!DesiredCharacters.contains(Object) && !Prediction->MarkUnmaterialized(Object)) return false;
-			for (const auto Object : DesiredCharacters)
-				if (!ClientMaterializedCharacters.contains(Object)) {
-					auto CharacterValue = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
-					if (!CharacterValue || !Prediction->MarkMaterialized(Object, CharacterValue)) return false;
-				}
-			ClientMaterializedCharacters = std::move(DesiredCharacters);
-			for (const auto Object : ClientRemoteObjects) {
+			const auto Eligible = [&](ObjectId Object) {
+				const auto Character = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
+				// Shared templates retain a structural replica without advancing GCHR.
+				return Character && Character->GetRootPart() &&
+					GetInstanceServicePolicy(*Character) != SchemaServicePolicy::Replicated;
+			};
+			const auto Enter = [&](ObjectId Object) {
+				const auto Character = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
+				return Character && Prediction->MarkMaterialized(Object, Character);
+			};
+			if (!detail::SynchronizeCharacters(ClientMaterializedCharacters, ClientCharacterObjects, Eligible,
+					[&](ObjectId Object) { return Prediction->MarkUnmaterialized(Object); }, Enter)) return false;
+			for (const auto Object : PendingClientRemotes) {
 				auto RemoteValue = std::dynamic_pointer_cast<RemoteBase>(Replica.Resolve(Object));
-				if (!RemoteValue) continue;
-				if (!RemoteValue->BindRemoteManager(Remotes.get(), *PrimaryConnection, Object) ||
-					!Remotes->PublishRemote(*PrimaryConnection, Object, true))
+				if (!RemoteValue || !RemoteValue->BindRemoteManager(Remotes.get(), *PrimaryConnection, Object) ||
+					!Remotes->PublishRemote(*PrimaryConnection, Object, true) ||
+					!BoundClientRemotes.emplace(Object, RemoteValue).second)
 					return false;
 			}
+			PendingClientRemotes.clear();
 			return true;
 		}
 
@@ -3046,7 +3000,8 @@ namespace gargantuan::network {
 				BaselineApplied = false;
 				ClientCharacterObjects.clear();
 				ClientMaterializedCharacters.clear();
-				ClientRemoteObjects.clear();
+				PendingClientRemotes.clear();
+				BoundClientRemotes.clear();
 				ClientKnownObjects.clear();
 				PendingClientGuiCode.clear();
 				ClientGuiCharacter = {};
@@ -3464,7 +3419,8 @@ namespace gargantuan::network {
 						if (IsPooled() && Receipt && detail::ActivePooledService && detail::ActivePooledService->AcceptedGrant)
 							detail::ActivePooledService->AcceptedGrant(detail::ActivePooledService->Context,
 								Connection, Receipt->Token, Receipt->Bytes, GrantActivatedAt);
-						auto Committed = Replication->CommitSchedulerAcceptance(Connection, Produced.Frame->Sequence);
+						detail::AcceptedMembership Changes;
+						auto Committed = Changes.Commit(*Replication, Connection, Produced.Frame->Sequence);
 						if (!Committed.Succeeded()) {
 							PendingPeerFailures.try_emplace(
 								Connection,
@@ -3504,7 +3460,7 @@ namespace gargantuan::network {
 										.Stage = "RecipientRetired", .Connection = Connection,
 										.Object = ReplicationObject(Operation.Intent), .Tick = SimulationTick,
 									});
-						if (!ApplyServerRemoteMaterialization(Connection, *Produced.Frame)) {
+						if (Remotes && !PeerValue.Interest.Apply(*Remotes, Connection, Changes, PeerValue.Phase == PeerPhase::Ready)) {
 							PendingPeerFailures.try_emplace(
 								Connection,
 								DisconnectInfo{

@@ -455,6 +455,20 @@ namespace {
 		Check(Replica.ApplyFrame(Changed).Succeeded() && ReplicaPart->GetCFrame().FuzzyEq(PartValue->GetCFrame()) &&
 			Replica.GetMetrics().ValidationLoad.ConstructionNanoseconds > LoadedBefore,
 			"changed property values require fresh full native preflight");
+		// Equal floating-point values can still require a new rollback image.
+		Changed.Sequence = Replica.GetNextSequence();
+		auto &Value = std::get<PropertyReplicationUpdate>(Changed.Operations.front().Intent).Value;
+		auto &Components = std::get<WireCFrame>(Value).Components;
+		const auto Zero = std::ranges::find(Components, 0.0f);
+		if (Zero == Components.end()) throw std::runtime_error("translation must contain a zero rotation component");
+		*Zero = -*Zero;
+		runtime_detail::WorkSample SignedZero{};
+		{
+			runtime_detail::WorkCapture Capture(&SignedZero);
+			Check(Replica.ApplyFrame(Changed).Succeeded(), "signed-zero change is a valid native assignment");
+		}
+		Check(SignedZero.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientPreflightIdentities)] ==
+			Baseline.Frame->Operations.size(), "signed-zero representation changes cannot reuse the old rollback image");
 		Replica.Reset();
 		Check(Replica.ApplyFrame(Repeated).Status == ReplicaApplyStatus::StaleEpoch && !Replica.GetReplicaRoot(),
 			"validation reuse cannot survive replica reset");

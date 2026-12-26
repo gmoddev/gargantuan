@@ -7650,6 +7650,7 @@
     {
       "Path": "include/gargantuan/classes/RemoteBase.hpp",
       "Types": [
+        "GameSession",
         "RemoteBase",
         "RemoteManager",
         "RemoteManagerRole"
@@ -8507,6 +8508,7 @@
         "Implementation",
         "Instance",
         "Player",
+        "RemoteBase",
         "RemoteInvocation",
         "RemoteManager",
         "RemoteManagerRole",
@@ -8548,6 +8550,8 @@
     {
       "Path": "include/gargantuan/network/ReplicaApplier.hpp",
       "Types": [
+        "DecodedReplicationFrame",
+        "GameSessionTestAccess",
         "Instance",
         "ReplicaApplier",
         "ReplicaApplyResult",
@@ -8579,10 +8583,12 @@
     {
       "Path": "include/gargantuan/network/ReplicationCoordinator.hpp",
       "Types": [
+        "AcceptedMembership",
         "AcceptedParentState",
         "CatalogEntry",
         "FrozenJournalQuoteFrame",
         "FrozenJournalQuoteStep",
+        "GameSessionTestAccess",
         "Instance",
         "InstanceProperty",
         "NameBytePreflightCache",
