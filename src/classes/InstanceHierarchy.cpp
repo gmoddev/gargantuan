@@ -42,6 +42,85 @@ namespace gargantuan {
 				dynamic_cast<const Player *>(&Object) || dynamic_cast<const PlayerGui *>(&Object) ||
 				FindPlayerGuiScope(Object);
 		}
+
+		std::size_t GetParentDepth(const std::shared_ptr<Instance> &Self, const std::shared_ptr<Instance> &NewParent) {
+			if (NewParent == Self) throw std::invalid_argument("An Instance cannot be parented to itself");
+			std::size_t ParentDepth = 0;
+			for (auto Ancestor = NewParent; Ancestor; Ancestor = Ancestor->ParentReference.lock()) {
+				if (Ancestor == Self) throw std::invalid_argument("An Instance cannot be parented to its descendant");
+				++ParentDepth;
+			}
+			return ParentDepth;
+		}
+
+		// Reparent notifications consume this exact last-child-first order.
+		// Publication and ancestry callbacks have their own traversal contracts.
+		struct ReparentSubtree {
+			std::vector<std::shared_ptr<Instance>> Nodes;
+			std::size_t Depth;
+		};
+
+		ReparentSubtree CollectSubtree(const std::shared_ptr<Instance> &Self) {
+			std::vector<std::shared_ptr<Instance>> Subtree;
+			Subtree.reserve(Self->Children.size() + 1);
+			std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> Pending = {{Self, 1}};
+			std::size_t SubtreeDepth = 0;
+			while (!Pending.empty()) {
+				auto [Node, Depth] = std::move(Pending.back());
+				Pending.pop_back();
+				SubtreeDepth = std::max(SubtreeDepth, Depth);
+				Subtree.push_back(Node);
+				if (Subtree.size() > MaximumPersistenceObjects)
+					throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
+				if (Node->Children.size() > MaximumPersistenceObjects - Subtree.size() - Pending.size())
+					throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
+				for (const auto &Child : Node->Children) Pending.emplace_back(Child, Depth + 1);
+			}
+			return {std::move(Subtree), SubtreeDepth};
+		}
+
+		void ValidateSpatialReparent(const Instance &Self, const std::shared_ptr<Instance> &NewParent,
+			const std::vector<std::shared_ptr<Instance>> &Subtree, const network::SpatialTransferProtection &Protection) {
+			const auto Destination = NewParent ? WorldRoot::GetEffectiveWorld(*NewParent) : nullptr;
+			std::unordered_map<const Instance *, std::shared_ptr<WorldRoot>> Worlds;
+			for (const auto &Node : Subtree) {
+				auto Next = Node.get() == &Self ? Destination : Worlds.at(Node->ParentReference.lock().get());
+				if (!NewParent || dynamic_cast<ViewportFrame *>(Node.get())) Next.reset();
+				else if (auto Root = std::dynamic_pointer_cast<WorldRoot>(Node)) Next = std::move(Root);
+				else if (const auto *Member = dynamic_cast<const SpatialDomainMember *>(Node.get()); Member && Member->HasAssignedRegion())
+					Next = Member->GetAssignedRegion().value_or(nullptr);
+				if (!Protection.AllowsReparent(*Node, Next.get()))
+					throw std::invalid_argument("[Spatial:Protection] Reparenting would change a protected spatial participant");
+				Worlds.emplace(Node.get(), std::move(Next));
+			}
+		}
+
+		void ValidateAdoptionNode(const std::shared_ptr<Instance> &Node, const std::shared_ptr<DataModel> &NewDataModel,
+			const std::unordered_set<const Instance *> &SubtreeNodes) {
+			if (Node->GetDestroyed() || Node->IsDestroying())
+				throw std::invalid_argument("Cannot adopt a destroyed Instance subtree");
+			if (Node->GetDataModel())
+				throw std::invalid_argument("Cannot adopt a subtree containing a DataModel-owned Instance");
+			auto *Definition = InstanceClassRegistry::GetDefinition(Node.get());
+			if (!Definition)
+				throw std::invalid_argument("Cannot adopt an Instance with missing schema metadata");
+			for (const auto &[PropertyName, Property] : Definition->AllProperties) {
+				if (PropertyName == "Parent" || !Property->ReadObjectReference ||
+					(Property->PersistencePolicy != InstanceProperty::Persistence::Saved &&
+						Property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated)) continue;
+				auto Referenced = Property->ReadObjectReference(Node.get());
+				if (!Referenced) continue;
+				if (Referenced->GetDestroyed() || Referenced->IsDestroying())
+					throw std::invalid_argument("Cannot adopt a subtree containing a stale object reference");
+				auto ReferencedDataModel = Referenced->GetDataModel();
+				if ((ReferencedDataModel && ReferencedDataModel != NewDataModel) ||
+					(!ReferencedDataModel && !SubtreeNodes.contains(Referenced.get())))
+					throw std::invalid_argument(std::format(
+						"Cannot adopt {}: object-reference property {} targets an Instance outside the target DataModel",
+						InstanceSchema::GetDiagnosticClassName(Node.get()), PropertyName
+					));
+			}
+		}
 	}
 
 	void InstanceHierarchy::ValidateGuiDestruction(const Instance &Object) {
@@ -89,27 +168,27 @@ namespace gargantuan {
 		SetParentInternal(std::move(value), nullptr);
 	}
 
-	void Instance::SetParentInternal(std::optional<std::shared_ptr<Instance>> value,
+	void Instance::SetParentInternal(std::optional<std::shared_ptr<Instance>> Value,
 		std::vector<std::shared_ptr<Instance>> *DeferredNotifications) {
 		AssertAuthoritativeMutation("Instance::SetParent");
 		if (!DestroyingState) AssertIsAlive();
 
-		std::shared_ptr<Instance> newParent = value.has_value() ? value.value() : nullptr;
+		std::shared_ptr<Instance> NewParent = Value.has_value() ? Value.value() : nullptr;
 		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
 			(GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated ||
-				(newParent && GetInstanceServicePolicy(*newParent) == SchemaServicePolicy::Replicated)))
+				(NewParent && GetInstanceServicePolicy(*NewParent) == SchemaServicePolicy::Replicated)))
 			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
-		if (DestroyingState && newParent) throw std::runtime_error("A destroying Instance cannot be reparented");
-		if (newParent) newParent->AssertIsAlive();
-		auto oldParent = ParentReference.lock();
-		if (oldParent == newParent) return;
+		if (DestroyingState && NewParent) throw std::runtime_error("A destroying Instance cannot be reparented");
+		if (NewParent) NewParent->AssertIsAlive();
+		auto OldParent = ParentReference.lock();
+		if (OldParent == NewParent) return;
 		const bool IsTerrain = dynamic_cast<Terrain *>(this) != nullptr;
-		if (newParent && dynamic_cast<Terrain *>(newParent.get()))
+		if (NewParent && dynamic_cast<Terrain *>(NewParent.get()))
 			throw std::runtime_error("[Terrain:Ownership] Terrain cannot contain Instances");
 		if (!DestroyingState) {
 			if (IsTerrain) {
-				const auto *Owner = dynamic_cast<WorldRoot *>(newParent.get());
-				if (oldParent || !Owner || Owner->TerrainChild.lock().get() != this)
+				const auto *Owner = dynamic_cast<WorldRoot *>(NewParent.get());
+				if (OldParent || !Owner || Owner->TerrainChild.lock().get() != this)
 					throw std::runtime_error("[Terrain:Ownership] Terrain requires its engine-owned world parent");
 			}
 			if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(this);
@@ -118,167 +197,115 @@ namespace gargantuan {
 		}
 		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client && IsReplicaMaterialization() &&
 			(IsProtectedGuiReplicaHierarchy(*this) ||
-				(newParent && (dynamic_cast<PlayerGui *>(newParent.get()) || FindPlayerGuiScope(*newParent)))))
+				(NewParent && (dynamic_cast<PlayerGui *>(NewParent.get()) || FindPlayerGuiScope(*NewParent)))))
 			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
 		if (dynamic_cast<PlayerGui *>(this) && !DestroyingState) {
-			const auto Owner = std::dynamic_pointer_cast<Player>(newParent);
-			if (!Owner || oldParent || Owner->GetPlayerGui() ||
+			const auto Owner = std::dynamic_pointer_cast<Player>(NewParent);
+			if (!Owner || OldParent || Owner->GetPlayerGui() ||
 				GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core)
 				throw std::runtime_error("[Gui:Ownership] PlayerGui requires a unique engine-owned Player parent");
 		}
-		auto oldDataModel = GetDataModel();
-		auto newDataModel = newParent ? newParent->GetDataModel() : oldDataModel;
-		if (oldDataModel && newParent && !newDataModel)
+		auto OldDataModel = GetDataModel();
+		auto NewDataModel = NewParent ? NewParent->GetDataModel() : OldDataModel;
+		if (OldDataModel && NewParent && !NewDataModel)
 			throw std::invalid_argument("Cannot parent a DataModel-owned Instance beneath a detached Instance");
-		if (oldDataModel && newParent && newDataModel != oldDataModel)
+		if (OldDataModel && NewParent && NewDataModel != OldDataModel)
 			throw std::invalid_argument(std::format(
 				"Cannot parent {} '{}' to {} '{}': target belongs to a different DataModel",
-				GetClassName(), Name, newParent->GetClassName(), newParent->GetName()
+				GetClassName(), Name, NewParent->GetClassName(), NewParent->GetName()
 			));
 		if (!DestroyingState && !IsTerrain) {
-			if (oldDataModel) oldDataModel->EnsureAuthoritativeRevisionAvailable();
-			if (newDataModel && newDataModel != oldDataModel) newDataModel->EnsureAuthoritativeRevisionAvailable();
+			if (OldDataModel) OldDataModel->EnsureAuthoritativeRevisionAvailable();
+			if (NewDataModel && NewDataModel != OldDataModel) NewDataModel->EnsureAuthoritativeRevisionAvailable();
 		}
 
-		std::shared_ptr<Instance> self = shared_from_this();
-		if (newParent == self) throw std::invalid_argument("An Instance cannot be parented to itself");
-		std::size_t ParentDepth = 0;
-		for (auto ancestor = newParent; ancestor; ancestor = ancestor->ParentReference.lock()) {
-			if (ancestor == self) throw std::invalid_argument("An Instance cannot be parented to its descendant");
-			++ParentDepth;
+		std::shared_ptr<Instance> SelfValue = shared_from_this();
+		const auto ParentDepth = GetParentDepth(SelfValue, NewParent);
+		auto [Subtree, SubtreeDepth] = CollectSubtree(SelfValue);
+		if (!DestroyingState && NewDataModel) {
+			if (const auto Protection = NewDataModel->GetSpatialTransferProtection())
+				ValidateSpatialReparent(*this, NewParent, Subtree, *Protection);
 		}
-		std::vector<std::shared_ptr<Instance>> subtree;
-		subtree.reserve(Children.size() + 1);
-		std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> pending = {{self, 1}};
-		std::size_t SubtreeDepth = 0;
-		while (!pending.empty()) {
-			auto [Node, Depth] = std::move(pending.back());
-			pending.pop_back();
-			SubtreeDepth = std::max(SubtreeDepth, Depth);
-			subtree.push_back(Node);
-			if (subtree.size() > MaximumPersistenceObjects)
-				throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
-			if (Node->Children.size() > MaximumPersistenceObjects - subtree.size() - pending.size())
-				throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
-			for (const auto &Child : Node->Children) pending.emplace_back(Child, Depth + 1);
-		}
-		if (!DestroyingState && newDataModel) if (const auto Protection=newDataModel->GetSpatialTransferProtection()) {
-			const auto Destination=newParent?WorldRoot::GetEffectiveWorld(*newParent):nullptr;
-			std::unordered_map<const Instance*,std::shared_ptr<WorldRoot>> Worlds;
-			for (const auto &Node:subtree) {
-				auto Next=Node==self?Destination:Worlds.at(Node->ParentReference.lock().get());
-				if (!newParent || dynamic_cast<ViewportFrame*>(Node.get())) Next.reset();
-				else if (auto Root=std::dynamic_pointer_cast<WorldRoot>(Node)) Next=std::move(Root);
-				else if (const auto *Member=dynamic_cast<const SpatialDomainMember*>(Node.get()); Member && Member->HasAssignedRegion())
-					Next=Member->GetAssignedRegion().value_or(nullptr);
-				if (!Protection->AllowsReparent(*Node,Next.get()))
-					throw std::invalid_argument("[Spatial:Protection] Reparenting would change a protected spatial participant");
-				Worlds.emplace(Node.get(),std::move(Next));
-			}
-		}
-		const auto oldScope = oldDataModel ? oldDataModel->GetObjectId() : ObjectId{};
-		ValidateBlockGridReparent(*this,newParent,subtree);
-		if (newParent && newDataModel && newDataModel->HasDefaultNetworkSpatialProfile())
-			for (const auto &Node : subtree) DataModel::CheckDefaultNetworkSpatialParticipant(*Node, newDataModel->SupportsNetworkSpatialContent());
-		bool FirstAdoption = !oldDataModel && newDataModel;
-		if (newParent && newDataModel && ParentDepth + SubtreeDepth > MaximumProtocolJsonDepth)
+		const auto OldScope = OldDataModel ? OldDataModel->GetObjectId() : ObjectId{};
+		ValidateBlockGridReparent(*this, NewParent, Subtree);
+		if (NewParent && NewDataModel && NewDataModel->HasDefaultNetworkSpatialProfile())
+			for (const auto &Node : Subtree)
+				DataModel::CheckDefaultNetworkSpatialParticipant(*Node, NewDataModel->SupportsNetworkSpatialContent());
+		const bool FirstAdoption = !OldDataModel && NewDataModel;
+		if (NewParent && NewDataModel && ParentDepth + SubtreeDepth > MaximumProtocolJsonDepth)
 			throw std::length_error("Cannot set Parent: hierarchy depth limit would be exceeded");
 		if (FirstAdoption) {
-			if (!newDataModel->CanAdoptInstances(subtree.size()))
+			if (!NewDataModel->CanAdoptInstances(Subtree.size()))
 				throw std::length_error("Cannot set Parent: DataModel object-count limit would be exceeded");
 			std::unordered_set<const Instance *> SubtreeNodes;
-			SubtreeNodes.reserve(subtree.size());
-			for (const auto &Node : subtree) SubtreeNodes.insert(Node.get());
+			SubtreeNodes.reserve(Subtree.size());
+			for (const auto &Node : Subtree) SubtreeNodes.insert(Node.get());
 			std::set<std::string, std::less<>> NewTagNames;
-			for (const auto &Node : subtree) {
-				if (Node->GetDestroyed() || Node->IsDestroying())
-					throw std::invalid_argument("Cannot adopt a destroyed Instance subtree");
-				if (Node->GetDataModel())
-					throw std::invalid_argument("Cannot adopt a subtree containing a DataModel-owned Instance");
-				auto *Definition = InstanceClassRegistry::GetDefinition(Node.get());
-				if (!Definition)
-					throw std::invalid_argument("Cannot adopt an Instance with missing schema metadata");
-				for (const auto &[PropertyName, Property] : Definition->AllProperties) {
-					if (PropertyName == "Parent" || !Property->ReadObjectReference ||
-						(Property->PersistencePolicy != InstanceProperty::Persistence::Saved &&
-							Property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated)) continue;
-					auto Referenced = Property->ReadObjectReference(Node.get());
-					if (!Referenced) continue;
-					if (Referenced->GetDestroyed() || Referenced->IsDestroying())
-						throw std::invalid_argument("Cannot adopt a subtree containing a stale object reference");
-					auto ReferencedDataModel = Referenced->GetDataModel();
-					if ((ReferencedDataModel && ReferencedDataModel != newDataModel) ||
-						(!ReferencedDataModel && !SubtreeNodes.contains(Referenced.get())))
-						throw std::invalid_argument(std::format(
-							"Cannot adopt {}: object-reference property {} targets an Instance outside the target DataModel",
-							InstanceSchema::GetDiagnosticClassName(Node.get()), PropertyName
-						));
-				}
+			for (const auto &Node : Subtree) {
+				ValidateAdoptionNode(Node, NewDataModel, SubtreeNodes);
 				if (Node->DetachedTags.size() > MaximumTagsPerInstance)
 					throw std::length_error("Cannot adopt an Instance with excessive detached tag state");
 				for (const auto &Tag : Node->DetachedTags) {
 					ValidateTagName(Tag);
-					if (newDataModel->Tags.Find(Tag) == InvalidTagId) NewTagNames.insert(Tag);
+					if (NewDataModel->Tags.Find(Tag) == InvalidTagId) NewTagNames.insert(Tag);
 				}
 				(void)Node->GetObjectId();
 			}
-			if (NewTagNames.size() > MaximumDistinctTagsPerDataModel - newDataModel->Tags.NameToId.size())
+			if (NewTagNames.size() > MaximumDistinctTagsPerDataModel - NewDataModel->Tags.NameToId.size())
 				throw std::length_error("Cannot adopt Instance subtree: DataModel distinct tag limit would be exceeded");
 			std::vector<std::pair<ObjectId, std::vector<std::string>>> TagMemberships;
-			TagMemberships.reserve(subtree.size());
-			for (const auto &Node : subtree) if (!Node->DetachedTags.empty())
+			TagMemberships.reserve(Subtree.size());
+			for (const auto &Node : Subtree) if (!Node->DetachedTags.empty())
 				TagMemberships.emplace_back(Node->GetObjectId(), Node->DetachedTags);
-			newParent->Children.reserve(newParent->Children.size() + 1);
-			newDataModel->AdoptInstances(subtree.size());
-			for (const auto &Node : subtree) Node->OwningDataModel = newDataModel;
-			try { newDataModel->Tags.AdoptDetached(newDataModel->GetObjectId(), TagMemberships); }
+			NewParent->Children.reserve(NewParent->Children.size() + 1);
+			NewDataModel->AdoptInstances(Subtree.size());
+			for (const auto &Node : Subtree) Node->OwningDataModel = NewDataModel;
+			try { NewDataModel->Tags.AdoptDetached(NewDataModel->GetObjectId(), TagMemberships); }
 			catch (...) {
-				for (const auto &Node : subtree) Node->OwningDataModel.reset();
-				for (std::size_t Index = 0; Index < subtree.size(); ++Index) newDataModel->ReleaseInstance();
+				for (const auto &Node : Subtree) Node->OwningDataModel.reset();
+				for (std::size_t Index = 0; Index < Subtree.size(); ++Index) NewDataModel->ReleaseInstance();
 				throw;
 			}
-			for (const auto &Node : subtree) Node->DetachedTags.clear();
+			for (const auto &Node : Subtree) Node->DetachedTags.clear();
 		}
-		const auto newScope = newDataModel ? newDataModel->GetObjectId() : ObjectId{};
-		const auto objectId = (oldScope.IsValid() || newScope.IsValid()) ? GetObjectId() : ObjectId{};
-		if (!DestroyingState && oldScope != newScope) {
-			if (oldDataModel) {
-				for (const auto &node : subtree) oldDataModel->Tags.RemoveAll(oldScope, node->GetObjectId());
+		const auto NewScope = NewDataModel ? NewDataModel->GetObjectId() : ObjectId{};
+		const auto MovedId = (OldScope.IsValid() || NewScope.IsValid()) ? GetObjectId() : ObjectId{};
+		if (!DestroyingState && OldScope != NewScope) {
+			if (OldDataModel) {
+				for (const auto &Node : Subtree) OldDataModel->Tags.RemoveAll(OldScope, Node->GetObjectId());
 			}
 		}
 
-		// This whole subtree leaves the old ancestry and joins the new one, so
-		// collect it once up front and reuse it for both sets of signals
-
-		if (oldParent != nullptr) {
-			auto &oldChildren = oldParent->Children;
-			if (auto it = std::find(oldChildren.begin(), oldChildren.end(), self); it != oldChildren.end()) {
-				oldChildren.erase(it);
+		if (OldParent != nullptr) {
+			auto &OldChildren = OldParent->Children;
+			if (auto It = std::find(OldChildren.begin(), OldChildren.end(), SelfValue); It != OldChildren.end()) {
+				OldChildren.erase(It);
 			}
 		}
 
-		ParentReference = newParent;
+		ParentReference = NewParent;
 
-		if (newParent != nullptr) {
-			newParent->Children.push_back(self);
+		if (NewParent != nullptr) {
+			NewParent->Children.push_back(SelfValue);
 		}
 
-		const auto newParentId = newParent ? std::optional(newParent->GetObjectId()) : std::nullopt;
-		// This shell is recreated during Workspace bootstrap in each realm.
+		const auto NewParentId = NewParent ? std::optional(NewParent->GetObjectId()) : std::nullopt;
+		// Terrain shells are recreated during Workspace bootstrap in each realm.
 		if (!DestroyingState && !IsTerrain) {
-			if (oldScope == newScope && newScope.IsValid()) {
-				ChangeJournal::Get().Commit(newScope, objectId, ObjectReparentedChange{newParentId});
+			if (OldScope == NewScope && NewScope.IsValid()) {
+				ChangeJournal::Get().Commit(NewScope, MovedId, ObjectReparentedChange{NewParentId});
 			} else {
-				if (oldScope.IsValid()) ChangeJournal::Get().Commit(oldScope, objectId, ObjectDestroyedChange{});
-				if (newScope.IsValid()) PublishReplicationSubtree(newScope);
+				if (OldScope.IsValid()) ChangeJournal::Get().Commit(OldScope, MovedId, ObjectDestroyedChange{});
+				if (NewScope.IsValid()) PublishReplicationSubtree(NewScope);
 			}
 		}
 
-		if (DeferredNotifications) *DeferredNotifications = std::move(subtree);
-		else NotifyParentChanged(self, oldParent, newParent, subtree);
+		// Both paths consume the same snapshot. A deferred caller owns delivery.
+		if (DeferredNotifications) *DeferredNotifications = std::move(Subtree);
+		else NotifyParentChanged(SelfValue, OldParent, NewParent, Subtree);
 		if (!DestroyingState && !IsTerrain) {
-			if (oldDataModel) oldDataModel->AdvanceAuthoritativeRevision();
-			if (newDataModel && newDataModel != oldDataModel) newDataModel->AdvanceAuthoritativeRevision();
+			if (OldDataModel) OldDataModel->AdvanceAuthoritativeRevision();
+			if (NewDataModel && NewDataModel != OldDataModel) NewDataModel->AdvanceAuthoritativeRevision();
 		}
 	}
 
