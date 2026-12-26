@@ -22,6 +22,42 @@
 
 namespace gargantuan {
 	namespace {
+		using Overrides = std::map<SchemaId, std::map<std::string, WireValue>>;
+
+		const WireValue *FindOverride(const Overrides &Values, SchemaId Owner, std::string_view Name) {
+			const auto Group = Values.find(Owner);
+			if (Group == Values.end()) return nullptr;
+			const auto Value = Group->second.find(std::string(Name));
+			return Value == Group->second.end() ? nullptr : &Value->second;
+		}
+
+		void SetOverride(Overrides &Values, SchemaId Owner, std::string_view Name,
+			const WireValue &Value, const WireValue &Default) {
+			if (Value == Default) {
+				if (auto Group = Values.find(Owner); Group != Values.end()) {
+					Group->second.erase(std::string(Name));
+					if (Group->second.empty()) Values.erase(Group);
+				}
+			} else {
+				Values[Owner][std::string(Name)] = Value;
+			}
+		}
+
+		// Publish only after installing the validated candidate. The caller
+		// owns the old storage through notification and decides which signals fire.
+		template <class State>
+		void CommitState(Instance &Object, State &Current, State &Candidate, const auto &Publish) {
+			if (auto Model = Object.GetDataModel()) Model->EnsureAuthoritativeRevisionAvailable();
+			Current.swap(Candidate);
+			try {
+				Publish();
+			} catch (...) {
+				Current.swap(Candidate);
+				throw;
+			}
+			if (auto Model = Object.GetDataModel()) Model->AdvanceAuthoritativeRevision();
+		}
+
 		const SchemaClassDefinition &GetInstanceSchemaClass(const Instance *instance) {
 			auto *definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(instance));
 			if (!definition) throw std::runtime_error("Instance has no runtime schema class definition");
@@ -136,27 +172,21 @@ namespace gargantuan {
 		ValidateAttributeName(name);
 		if (value) (void)ValidateAttributeValue(*value);
 
-		auto candidate = Attributes;
-		auto found = candidate.find(std::string(name));
+		auto Candidate = Attributes;
+		auto found = Candidate.find(std::string(name));
 		if (value) {
-			if (found != candidate.end() && found->second == *value) return MutationStatus::Success;
-			candidate[std::string(name)] = *value;
+			if (found != Candidate.end() && found->second == *value) return MutationStatus::Success;
+			Candidate[std::string(name)] = *value;
 		} else {
-			if (found == candidate.end()) return MutationStatus::Success;
-			candidate.erase(found);
+			if (found == Candidate.end()) return MutationStatus::Success;
+			Candidate.erase(found);
 		}
-		(void)ValidateAttributeCollection(candidate);
-		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
-		Attributes.swap(candidate);
-		try {
+		(void)ValidateAttributeCollection(Candidate);
+		CommitState(*this, Attributes, Candidate, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), AttributeUpdatedChange{
 				std::string(name), value
 			});
-		} catch (...) {
-			Attributes.swap(candidate);
-			throw;
-		}
-		if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
+		});
 		auto signal = AttributeChangedSignals.find(std::string(name));
 		if (signal != AttributeChangedSignals.end()) signal->second->Fire({});
 		return MutationStatus::Success;
@@ -176,11 +206,7 @@ namespace gargantuan {
 			throw std::invalid_argument("Extension does not apply to the Instance class");
 		auto *property = registry.FindExtensionProperty(extensionId, propertyName);
 		if (!property) throw std::invalid_argument("Extension property does not exist");
-		auto extension = ExtensionValues.find(extensionId);
-		if (extension != ExtensionValues.end()) {
-			auto value = extension->second.find(std::string(propertyName));
-			if (value != extension->second.end()) return value->second;
-		}
+		if (const auto *Value = FindOverride(ExtensionValues, extensionId, propertyName)) return *Value;
 		return property->DefaultValue;
 	}
 
@@ -218,35 +244,18 @@ namespace gargantuan {
 		try { (void)ValidateSchemaExtensionPropertyValue(property->Type, value); }
 		catch (const std::invalid_argument &) { return MutationStatus::ValidationFailed; }
 
-		auto current = property->DefaultValue;
-		if (auto extensionValues = ExtensionValues.find(extensionId); extensionValues != ExtensionValues.end()) {
-			if (auto found = extensionValues->second.find(std::string(propertyName)); found != extensionValues->second.end())
-				current = found->second;
-		}
-		if (current == value) return MutationStatus::Success;
+		auto Current = property->DefaultValue;
+		if (const auto *Stored = FindOverride(ExtensionValues, extensionId, propertyName)) Current = *Stored;
+		if (Current == value) return MutationStatus::Success;
 
-		auto candidate = ExtensionValues;
-		if (value == property->DefaultValue) {
-			auto found = candidate.find(extensionId);
-			if (found != candidate.end()) {
-				found->second.erase(std::string(propertyName));
-				if (found->second.empty()) candidate.erase(found);
-			}
-		} else {
-			candidate[extensionId][std::string(propertyName)] = value;
-		}
-		(void)ValidateExtensionOverrides(this, candidate);
-		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
-		ExtensionValues.swap(candidate);
-		try {
+		auto Candidate = ExtensionValues;
+		SetOverride(Candidate, extensionId, propertyName, value, property->DefaultValue);
+		(void)ValidateExtensionOverrides(this, Candidate);
+		CommitState(*this, ExtensionValues, Candidate, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), ExtensionPropertyUpdatedChange{
 				extensionId, definitionVersion, std::string(propertyName), std::move(value)
 			});
-		} catch (...) {
-			ExtensionValues.swap(candidate);
-			throw;
-		}
-		if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
+		});
 		return MutationStatus::Success;
 	}
 
@@ -264,9 +273,7 @@ namespace gargantuan {
 			throw std::invalid_argument("Custom property does not apply to the Instance class");
 		auto *property = registry.FindCustomClassProperty(declaringClassId, propertyName);
 		if (!property) throw std::invalid_argument("Custom class property does not exist");
-		if (auto owner = CustomPropertyValues.find(declaringClassId); owner != CustomPropertyValues.end())
-			if (auto value = owner->second.find(std::string(propertyName)); value != owner->second.end())
-				return value->second;
+		if (const auto *Value = FindOverride(CustomPropertyValues, declaringClassId, propertyName)) return *Value;
 		return property->DefaultValue;
 	}
 
@@ -303,29 +310,18 @@ namespace gargantuan {
 		try { (void)ValidateSchemaExtensionPropertyValue(property->Type, value); }
 		catch (const std::invalid_argument &) { return MutationStatus::ValidationFailed; }
 
-		auto current = property->DefaultValue;
-		if (auto owner = CustomPropertyValues.find(declaringClassId); owner != CustomPropertyValues.end())
-			if (auto found = owner->second.find(std::string(propertyName)); found != owner->second.end()) current = found->second;
-		if (current == value) return MutationStatus::Success;
-		auto candidate = CustomPropertyValues;
-		if (value == property->DefaultValue) {
-			if (auto owner = candidate.find(declaringClassId); owner != candidate.end()) {
-				owner->second.erase(std::string(propertyName));
-				if (owner->second.empty()) candidate.erase(owner);
-			}
-		} else candidate[declaringClassId][std::string(propertyName)] = value;
-		(void)ValidateCustomPropertyOverrides(this, candidate);
-		if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
-		CustomPropertyValues.swap(candidate);
-		try {
+		auto Current = property->DefaultValue;
+		if (const auto *Stored = FindOverride(CustomPropertyValues, declaringClassId, propertyName)) Current = *Stored;
+		if (Current == value) return MutationStatus::Success;
+
+		auto Candidate = CustomPropertyValues;
+		SetOverride(Candidate, declaringClassId, propertyName, value, property->DefaultValue);
+		(void)ValidateCustomPropertyOverrides(this, Candidate);
+		CommitState(*this, CustomPropertyValues, Candidate, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), PropertyUpdatedChange{
 				std::string(propertyName), value, true, declaringClassId, definitionVersion
 			});
-		} catch (...) {
-			CustomPropertyValues.swap(candidate);
-			throw;
-		}
-		if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
+		});
 		NotifyNativePropertyCommitted(propertyName);
 		GetPropertyChangedSignal(std::string(propertyName))->Fire({});
 		return MutationStatus::Success;
