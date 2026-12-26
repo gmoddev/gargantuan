@@ -10,6 +10,10 @@ deprecated APIs, historical quirks, or exact bug compatibility.
 
 Focused proposals:
 
+- [Engine performance roadmap](PerformanceRoadmap.md) ranks deferred
+  optimizations and links the measurements, experiments and acceptance
+  criteria for each subsystem.
+
 - [PreRun as an Explorer service](PreRunExplorerService.md) describes a
   top-level authoring service with a pinned Default document and ordered,
   named bootstrap scripts.

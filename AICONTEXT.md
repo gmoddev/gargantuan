@@ -61,6 +61,7 @@ Authoritative DataModel / live Instance graph
 | If changing… | Read first |
 | --- | --- |
 | Any architecture-affecting code | `docs/architecture/README.md`, `docs/invariants/Core.md` |
+| Performance reviews and optimization planning | [Engine performance roadmap](devdocs/FutureArchitecture/PerformanceRoadmap.md) for ranked experiments and historical measurements alongside the current subsystem contract |
 | Instances, lifecycle, identity, jobs, changes | `devdocs/CurrentArchitecture/FoundationRuntime.md` |
 | Property writes, commands, journal cursors | `devdocs/CurrentArchitecture/MutationGateway.md` |
 | Schema/reflection/custom enums/class extensions | `docs/src/content/docs/developing/runtime-schema.mdx` |
