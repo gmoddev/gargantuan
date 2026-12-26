@@ -174,6 +174,17 @@ namespace {
 	}
 #include "PairedGridStream.inl"
 #include "ControllerGridStream.inl"
+	void EditServiceGrid(const std::shared_ptr<DataModel> &World, const std::shared_ptr<BlockGrid> &Grid, unsigned Revision) {
+		blockgrid::PackedWrite Patch{.Destination = {{0, 0, 0}, {16, 16, 32}}};
+		for (unsigned I = 0; I < 8192; ++I)
+			Patch.Values.push_back({(I + Revision) % 2 ? blockgrid::Stone : blockgrid::Brick,
+				static_cast<std::uint8_t>((I + Revision) % 24)});
+		auto Change = std::make_shared<blockgrid::EditRequest>();
+		Change->Commands.emplace_back(std::move(Patch));
+		Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), World->GetObjectId(), Change},
+			ScriptSecurityContext::CoreTrusted()).Succeeded(), "service patch rejected");
+	}
+#include "ProjectionWorkload.inl"
 	void CheckService(bool Socket, bool Native, bool Paced) {
 		BootstrapNativeRuntimeSchema();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
@@ -284,16 +295,6 @@ namespace {
 			Require(Peer.Local == Value.Session->GetPrimaryConnection(), "client identity mismatch");
 			if (Index != 0) Require(Server.SetTrustedReplicationFocus(Peer.Server, Focus), "service focus rejected");
 		};
-		auto Edit = [&](unsigned Revision) {
-			blockgrid::PackedWrite Patch{.Destination = {{0, 0, 0}, {16, 16, 32}}};
-			for (unsigned I = 0; I < 8192; ++I)
-				Patch.Values.push_back({(I + Revision) % 2 ? blockgrid::Stone : blockgrid::Brick,
-					static_cast<std::uint8_t>((I + Revision) % 24)});
-			auto Change = std::make_shared<blockgrid::EditRequest>();
-			Change->Commands.emplace_back(std::move(Patch));
-			Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), World->GetObjectId(), Change},
-				ScriptSecurityContext::CoreTrusted()).Succeeded(), "service patch rejected");
-		};
 		auto Converge = [&](std::size_t Index) {
 			const auto Expected = blockgrid::Encode(Grid->GetField(), blockgrid::DataProfile::RelevantPeers);
 			const auto Barrier = Link->Peers[Index].Accepted;
@@ -346,7 +347,7 @@ namespace {
 					Presentation = Local->GetPresentationCFrame().Position;
 					Commands = Access::GetCharacterMetrics(Server).CommandsAccepted;
 				}
-				if (Sample % 32 == 0) Edit(static_cast<unsigned>(Sample) / 32);
+				if (Sample % 32 == 0) EditServiceGrid(World, Grid, static_cast<unsigned>(Sample) / 32);
 				Advance();
 				if (Paced) {
 					const auto End = Clock::now();
@@ -390,7 +391,7 @@ namespace {
 		Require(!Prior->HasReplicaField(), "retired client retained a replica");
 		Join(2);
 		Require(Fresh.Server != Slow.Server && !Server.GetAcceptedPlayer(Slow.Server), "reconnect reused a live identity");
-		Edit(7);
+		EditServiceGrid(World, Grid, 7);
 		Converge(0);
 		Converge(2);
 		Require(!Prior->HasReplicaField() && Clients[1].Session->GetStatus() == GameSessionStatus::Closed,
@@ -677,6 +678,12 @@ int main(int Count, char **Arguments) {
 	SDL_SetLogPriority(LogCategory::App, SDL_LOG_PRIORITY_WARN);
 	try {
 		const auto Mode = Count == 2 ? std::string_view(Arguments[1]) : std::string_view{};
+		if (Mode == "--projection") {
+			BootstrapNativeRuntimeSchema();
+			CheckProjectionWorkload(1);
+			CheckProjectionWorkload(4);
+			return 0;
+		}
 		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns" ||
 			Mode == "--service-paced-gns") {
 			CheckService(Mode != "--service", Mode == "--service-trace-gns", Mode == "--service-paced-gns");
