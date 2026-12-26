@@ -31,6 +31,7 @@ Splitting a responsibility does not create a new owner or execution domain.
 | [InstanceClone.cpp](../../src/classes/InstanceClone.cpp) | Bounded semantic copy, reference remapping, script code, terrain and persistence eligibility. |
 | [InstanceLuau.cpp](../../src/classes/InstanceLuau.cpp) | Userdata, script dispatch and conversions, including the stack callbacks for custom property descriptors. |
 | [InstanceDynamicState.cpp](../../src/classes/InstanceDynamicState.cpp) | Attribute, extension and custom property storage, validation, rollback and notifications. |
+| [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Ordinary property lookup, checked native and wire mutation, signal access and reset. |
 
 ## Instance ownership and destruction
 

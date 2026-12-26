@@ -9,6 +9,7 @@ Units = {
     "PlaySession": "src/editor/PlaySession.cpp",
     "Instance": "src/classes/Instance.cpp",
     "InstanceLuau": "src/classes/InstanceLuau.cpp",
+    "InstanceProperties": "src/classes/InstanceProperties.cpp",
     "RuntimeSchemaLifecycle": "src/reflection/RuntimeSchemaLifecycle.cpp",
     "Character": "src/classes/Character.cpp",
     "SpatialDomainMember": "src/runtime/SpatialDomainMember.cpp",
@@ -105,6 +106,7 @@ def Generate(Unit, Text, SplitUnits=()):
             Text = Replace(Text, "auto Root = ParentReference.lock();",
                            "auto Root = (" + Call("ModelFallbackParentLock") + ", ParentReference.lock());")
             Text = Prefix(Text, "Root->ParentReference.lock()", "ModelFallbackParentLock")
+    if Unit == "InstanceProperties" or (Unit == "Instance" and "InstanceProperties" not in SplitUnits):
         Text = Replace(Text, "if (const auto Realm=OwningDataModel.lock())",
                        "if (const auto Realm=(" + Call("MutationModelWeakLock") + ", OwningDataModel.lock()))")
     elif Unit == "RuntimeSchemaLifecycle":
@@ -142,7 +144,7 @@ def Main():
     Args = Parser.parse_args()
     # Historical inputs keep the Instance probes together. Generate each split unit
     # separately when present so missing insertion sites still fail the overlay.
-    SplitUnits = {Name for Name in ("InstanceLuau",) if (Args.source / Units[Name]).is_file()}
+    SplitUnits = {Name for Name in ("InstanceLuau", "InstanceProperties") if (Args.source / Units[Name]).is_file()}
     Text = Generate(Args.unit, (Args.source / Units[Args.unit]).read_text(encoding="utf-8"), SplitUnits)
     Args.output.parent.mkdir(parents=True, exist_ok=True)
     with Args.output.open("x", encoding="utf-8", newline="\n") as Output:

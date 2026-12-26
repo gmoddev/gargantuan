@@ -1234,7 +1234,7 @@ See the receipt and final-source CI checks before merging; Studio is unchanged.
 - Relevant code: `tools/classgen.luau`, `src/classes/TextLabel.cpp`,
   `src/classes/ImageLabel.cpp`, `src/classes/TextBox.cpp`,
   `src/classes/TextButton.cpp`, `src/classes/ScrollingFrame.cpp`,
-  `src/classes/Instance.cpp::ResetPropertyToDefault`,
+  `src/classes/InstanceProperties.cpp::ResetPropertyToDefault`,
   `src/editor/EditorSchemaDiscovery.cpp::GetEditorSchema`.
 - Architecture:
   [Concrete-class property defaults](devdocs/FutureArchitecture/ConcreteClassPropertyDefaults.md).
