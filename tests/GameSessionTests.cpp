@@ -34,6 +34,7 @@
 #include "gargantuan/network/TerrainSession.hpp"
 #if defined(GARGANTUAN_WITH_GNS)
 #include "gargantuan/network/GameNetworkingSocketsTransport.hpp"
+#include "GnsPollFixture.hpp"
 #include "../src/terrain/PhysicsStage.hpp"
 #include "../src/terrain/RenderStage.hpp"
 #endif
@@ -77,6 +78,9 @@ void *operator new(std::size_t Size) {
 	if (auto *Value = std::malloc(std::max(Size, std::size_t{1}))) {
 		gargantuan::runtime_detail::AddWorkCounter(GameplayWorkloadAllocatedBytes, Size);
 		gargantuan::runtime_detail::AddWorkCounter(GameplayWorkloadAllocations, 1);
+#if defined(GARGANTUAN_WITH_GNS)
+		if (Size && Size == gargantuan::test_detail::PollPayloadSize) ++gargantuan::test_detail::PollPayloadAllocations;
+#endif
 		return Value;
 	}
 	throw std::bad_alloc();
@@ -4898,6 +4902,13 @@ int main(int ArgumentCount, char **Arguments) {
 			TestRemoteInterestBoundaries();
 			return Failures == 0 ? 0 : 1;
 		}
+#if defined(GARGANTUAN_WITH_GNS)
+		if (ArgumentCount == 2 && (std::string_view(Arguments[1]) == "--gns-poll-profile" ||
+			std::string_view(Arguments[1]) == "--gns-poll-control")) {
+			gargantuan::test_detail::MeasureGnsPoll(std::string_view(Arguments[1]) == "--gns-poll-profile");
+			return 0;
+		}
+#endif
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--replica-graph") {
 			MeasureReplicaGraph();
 			return Failures == 0 ? 0 : 1;
