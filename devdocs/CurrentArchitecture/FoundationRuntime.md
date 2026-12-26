@@ -33,6 +33,16 @@ Splitting a responsibility does not create a new owner or execution domain.
 | [InstanceDynamicState.cpp](../../src/classes/InstanceDynamicState.cpp) | Attribute, extension and custom property storage, validation, rollback and notifications. |
 | [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Ordinary property lookup, checked native and wire mutation, signal access and reset. |
 | [InstancePublication.cpp](../../src/classes/InstancePublication.cpp) | Committed property encoding, ordinary notification and ordered subtree journal batches. |
+| [InstanceHierarchy.cpp](../../src/classes/InstanceHierarchy.cpp) | Parenting, first adoption, GUI hierarchy policy, deferred and immediate notifications, and clearing children. |
+
+For an ordinary move, the new edge and journal entry are visible in the
+first removal callback. Child and descendant events use the subtree
+captured before the move, with the last sibling visited first. Ancestry
+notifications walk children in insertion order and recheck the live edges
+after callbacks. A nested reparent can therefore supersede ancestry
+delivery while the outer child and descendant events still complete.
+The mutation gateway and prepared grid transfers own delivery when they
+request deferred notifications. See [Instance tests](../../tests/InstanceTests.cpp).
 
 ## Instance ownership and destruction
 

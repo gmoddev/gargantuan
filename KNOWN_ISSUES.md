@@ -1324,7 +1324,7 @@ repository's subsystem-oriented logging convention rather than copied verbatim.
 - Relevant code:
   - `assets/classes/Instance.luau`
   - `include/gargantuan/classes/generated/Instance.hpp`
-  - `src/classes/Instance.cpp`
+  - `src/classes/InstanceHierarchy.cpp`
 
 The current hierarchy API exposes `DescendantRemoved` after removal, but no
 `DescendantRemoving` signal for observers that need to inspect the prior
