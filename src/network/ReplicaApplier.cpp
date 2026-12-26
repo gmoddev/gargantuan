@@ -158,17 +158,18 @@ namespace gargantuan::network {
 
 		void RemoveReplicaObjects(SnapshotLoadResult &Receiver, std::span<const ReplicationOperation> Removals) {
 			runtime_detail::WorkScope Retirement(runtime_detail::WorkPhase::ReplicaRetirement);
-			bool Changed = false;
+			bool NeedsPrune = false;
 			for (const auto &Operation : Removals) {
-				// Resolve rejects descendants already destroyed by an earlier
-				// removal or relationship setter, even before the map is pruned.
-				const auto Id = GetReplicationObject(Operation.Intent);
-				if (auto Target = Receiver.Resolve(WireObjectId::FromObjectId(Id))) {
-					Target->Destroy();
-					Changed = true;
-				}
+				// Resolve hides destroyed objects. A relationship setter may have
+				// retired the target earlier, leaving its mapping to prune here.
+				const auto Id = WireObjectId::FromObjectId(GetReplicationObject(Operation.Intent));
+				const auto Found = Receiver.Objects.find(Id);
+				if (Found == Receiver.Objects.end() || !Found->second) continue;
+				NeedsPrune = true;
+				const auto Target = Found->second;
+				if (!Target->GetDestroyed()) Target->Destroy();
 			}
-			if (Changed)
+			if (NeedsPrune)
 				std::erase_if(Receiver.Objects, [](const auto &Entry) {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::ClientRemovalVisits);
 					return Entry.second && Entry.second->GetDestroyed();

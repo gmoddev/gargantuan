@@ -534,6 +534,17 @@ namespace {
 		Check(Replica.ApplyFrame(Cycle).Status == ReplicaApplyStatus::SemanticRejection &&
 			Replica.GetNextSequence() == Sequence && Replica.Resolve(Id) == Original,
 			"cyclic removal rejects before live commit and cannot walk indefinitely");
+		// Model a relationship setter retiring a live replica before its
+		// structural Leave. The receiver must still clear the occupied slot.
+		const auto Other = Sibling->GetObjectId();
+		const auto Retired = Replica.Resolve(Other);
+		const auto *Publish = FindPreparedPublish(*Baseline.Frame, Other);
+		if (!Retired || !Publish) throw std::runtime_error("Missing prepared sibling for retirement");
+		Retired->Destroy();
+		Check(Replica.ApplyFrame(Frame({UnpublishReplication{Other}})).Succeeded() &&
+			Replica.ApplyFrame(Frame({*Publish})).Succeeded() && Replica.Resolve(Other) &&
+			Replica.Resolve(Other) != Retired && !Replica.GetSourceObject(*Retired),
+			"an already destroyed replica releases its mapping before same-identity re-entry");
 		const auto Batch = Frame({ReparentReplication{Id, Root}, UnpublishReplication{Parent->GetObjectId()},
 			DestroyReplication{Sibling->GetObjectId()}, Rename});
 		Sample = {};

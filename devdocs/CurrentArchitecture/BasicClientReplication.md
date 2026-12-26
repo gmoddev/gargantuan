@@ -200,7 +200,9 @@ and baseline construction. Ordinary snapshot loading keeps its existing path.
 
 Only removal frames build a child index. A cycle discovered during removal
 rejects the frame before live mutation. Consecutive removals prune destroyed
-mappings once per run. Lookup rejects already destroyed descendants immediately.
+mappings once per run. Resolution hides destroyed descendants immediately.
+A later Leave must still prune a mapping if a relationship setter already
+destroyed its target. Otherwise a returning source could find its slot occupied.
 Reverse lookup checks the stored source identity against the current live
 receiver mapping, generation and scope.
 
