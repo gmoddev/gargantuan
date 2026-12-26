@@ -15,7 +15,7 @@ namespace gargantuan {
 namespace gargantuan::network {
 	struct NetworkStatistics;
 	[[nodiscard]] std::size_t GridFragmentBudget(const NetworkStatistics &Native, std::size_t ScheduledBytes,
-		std::uint64_t TicksSinceProgress);
+		std::uint64_t TicksSinceProgress, std::uint64_t IntervalMicroseconds);
 
 	struct GridInterest {
 		std::array<glm::vec3,4> Centers{};

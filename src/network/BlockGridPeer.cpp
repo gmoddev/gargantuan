@@ -400,15 +400,20 @@ namespace gargantuan::network {
 	}
 
 	std::size_t GridFragmentBudget(const NetworkStatistics &Native, std::size_t ScheduledBytes,
-		std::uint64_t TicksSinceProgress) {
+		std::uint64_t TicksSinceProgress, std::uint64_t IntervalMicroseconds) {
 		if (!Native.EstimatedSendRateBytesPerSecond || !Native.QueuedReliableBytes) return MaximumGridStreamFragment;
 
-		// Offer up to one 60 Hz interval per turn. Leave room for a short
-		// burst of four intervals before changing coverage can revoke a transfer.
+		// Offer one observed service interval of link capacity. During rapid
+		// catch-up, tiny slices can outlive the grant and be canceled unpublished.
+		// Preserve the original fragment size below one eighth of a full fragment.
+		const auto Rate = *Native.EstimatedSendRateBytesPerSecond;
+		const auto Elapsed = std::min<std::uint64_t>(IntervalMicroseconds, 1'000'000);
+		const auto Slice = static_cast<std::size_t>(Rate * Elapsed / 1'000'000);
+		if (Slice < MaximumGridStreamFragment / 8) return MaximumGridStreamFragment;
+
+		// Account for previous reliable work and reserve codec and service headers.
 		constexpr std::size_t Headers = 128 + ReliableServiceEnvelopeBytes;
 		constexpr std::size_t MinimumLiteral = 512;
-		const std::size_t Rate = *Native.EstimatedSendRateBytesPerSecond;
-		const auto Slice = std::max(MinimumLiteral, Rate / 60);
 		std::size_t Available = Rate / 15;
 		Available -= std::min(Available, *Native.QueuedReliableBytes);
 		Available -= std::min(Available, ScheduledBytes);

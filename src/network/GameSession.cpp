@@ -422,6 +422,7 @@ namespace gargantuan::network {
 		GameSessionMetrics Metrics;
 		std::uint64_t CurrentTick = 0;
 		std::uint64_t TerrainTick = 0;
+		std::uint64_t LastGridServiceUs = 0, GridIntervalUs = 0;
 		std::uint64_t NextSessionEpoch = 1;
 		std::uint64_t NextReplicationEpoch = 1;
 		std::map<ConnectionId, Peer> Peers;
@@ -1084,7 +1085,7 @@ namespace gargantuan::network {
 				Native = Transport->GetStatistics(Connection);
 				if (Native && Native->EstimatedSendRateBytesPerSecond) {
 					const auto Local = Scheduler.GetStatistics(Connection);
-					Budget = GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, *Idle);
+					Budget = GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, *Idle, GridIntervalUs);
 				}
 			}
 			const auto Send=[&](const GridStreamMessage &Frame) {
@@ -1096,6 +1097,11 @@ namespace gargantuan::network {
 		}
 
 		void PumpGridPass() {
+			if (Configuration.Role == GameSessionRole::Server) {
+				const auto Now = ServiceTime();
+				GridIntervalUs = LastGridServiceUs && Now > LastGridServiceUs ? Now - LastGridServiceUs : 0;
+				LastGridServiceUs = Now;
+			}
 			GridProjectionBatch Prepared;
 			auto *Batch = Configuration.Role == GameSessionRole::Server && Peers.size() > 1 ? &Prepared : nullptr;
 			// Grid service can retire a peer. Reacquire the next connection after each call.

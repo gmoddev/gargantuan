@@ -62,22 +62,27 @@ namespace {
 	void CheckFragmentBudget(const std::shared_ptr<BlockGrid> &Grid) {
 		NetworkStatistics Status;
 		Status.QueuedReliableBytes = 30000;
-		Check(GridFragmentBudget(Status, 0, 1) == MaximumGridStreamFragment, "unmeasured rate throttled a transport");
+		Check(GridFragmentBudget(Status, 0, 1, 16'667) == MaximumGridStreamFragment, "unmeasured rate throttled a transport");
 		Status.EstimatedSendRateBytesPerSecond = 256 * 1024;
 		Status.QueuedReliableBytes.reset();
-		Check(GridFragmentBudget(Status, 0, 1) == MaximumGridStreamFragment, "missing backlog was treated as pressure");
+		Check(GridFragmentBudget(Status, 0, 1, 16'667) == MaximumGridStreamFragment, "missing backlog was treated as pressure");
 		Status.QueuedReliableBytes = 0;
-		const auto Empty = GridFragmentBudget(Status, 0, 1);
+		const auto Empty = GridFragmentBudget(Status, 0, 1, 16'667);
 		Check(Empty == *Status.EstimatedSendRateBytesPerSecond / 60, "idle link missed its measured slice");
+		Check(GridFragmentBudget(Status, 0, 1, 0) == MaximumGridStreamFragment &&
+			GridFragmentBudget(Status, 0, 1, 4'000) == MaximumGridStreamFragment &&
+			GridFragmentBudget(Status, 0, 1, 33'334) == 2 * Empty &&
+			GridFragmentBudget(Status, 0, 1, std::numeric_limits<std::uint64_t>::max()) == MaximumGridStreamFragment,
+			"catch-up, slower service or a long pause produced an invalid allowance");
 		Status.QueuedReliableBytes = 14000;
-		const auto Remaining = GridFragmentBudget(Status, 0, 1);
-		Check(Remaining > 1024 && Remaining < Empty && GridFragmentBudget(Status, 1024, 1) == Remaining - 1024,
+		const auto Remaining = GridFragmentBudget(Status, 0, 1, 16'667);
+		Check(Remaining > 1024 && Remaining < Empty && GridFragmentBudget(Status, 1024, 1, 16'667) == Remaining - 1024,
 			"bulk budget missed earlier native or scheduler bytes");
 		Status.EstimatedSendRateBytesPerSecond = 16 * 1024 * 1024;
-		Check(GridFragmentBudget(Status, 1024, 1) == MaximumGridStreamFragment, "ample headroom reduced the wire maximum");
+		Check(GridFragmentBudget(Status, 1024, 1, 16'667) == MaximumGridStreamFragment, "ample headroom reduced the wire maximum");
 		Status.QueuedReliableBytes = std::numeric_limits<std::size_t>::max();
-		Check(!GridFragmentBudget(Status, *Status.QueuedReliableBytes, 7) &&
-			GridFragmentBudget(Status, *Status.QueuedReliableBytes, 8) == 512, "overflow or starvation under sustained pressure");
+		Check(!GridFragmentBudget(Status, *Status.QueuedReliableBytes, 7, 16'667) &&
+			GridFragmentBudget(Status, *Status.QueuedReliableBytes, 8, 16'667) == 512, "overflow or starvation under sustained pressure");
 
 		BlockGridPeer Peer(true, 31, {});
 		const auto Id = Grid->GetObjectId();
