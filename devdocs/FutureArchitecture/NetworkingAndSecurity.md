@@ -164,18 +164,21 @@ UI, using one validated gameplay event/request, reconnecting or failing cleanly,
 and rejecting a malicious-client corpus without crashes, unbounded work, or
 unauthorized state changes.
 
-## Temporary networking decoupling roadmap
+## Networking decoupling qualification record
 
 Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
 `cfb67363d`, measured against main `d402e06b0`. Stage 1.5 is frozen on
 `refactor/network-preflight` at `08c8c6a12`. Items 4–6 and checkpoint B
-passed their functional checks on `refactor/network-stage-two`. Item 7
-has not started. These are local branch results. The multiplayer Player
-distribution gate remains in place. MovementRecovery owns collision proof
-invalidation and retry timing.
-A distant edit delayed movement even with zero grid payload in the four-controller
-study. Keep that case separate from queue contention and coordinate before
-changing shared motion or grid paths.
+passed on `refactor/network-stage-two` at `b881acb4c`. Item 7 is stacked
+on that tip on `refactor/network-stage-three`. The results below retire
+the temporary plan. They describe local branches. Public multiplayer
+Player distribution remains gated.
+
+A distant edit could delay movement even with zero grid payload in the
+four-controller study. Main separately took the mapped controller and
+replacement proof fix in `37ff62945` (#42). These measurements exclude
+that change. Its receipt lifetime and retry behavior must survive
+integration. The shared-connection delay below has a separate reproducer.
 
 ### Stage 1 — Reduce repeated replica and membership work
 
@@ -465,15 +468,15 @@ claim follows from this run.
 
 ### Stage 2 — Separate production, scheduling and transport
 
-4. **GameSession orchestration.** Extract preparation, submission and acceptance
-   while preserving tick order, cancellation ownership and shared send allowance.
-5. **Scheduling.** Compare proposed service decisions in shadow mode first.
-   Test critical acknowledgements, eligible motion, lifecycle dependencies and
-   bulk fragments together. Check unused dispatch capacity with uneven peer
-   queues. Preserve reliable ordering and frozen callback eligibility.
-6. **Transport.** Measure GNS lock duration, messages drained per poll, copies
-   and event age. Bound aggregate work where justified while preserving receive
-   lifetime, disconnect processing and per-peer progress.
+4. **GameSession orchestration.** Separated structural preparation,
+   submission and acceptance while preserving tick order, cancellation
+   ownership and the shared send allowance.
+5. **Scheduling.** Compared alternative service decisions in shadow
+   mode. Kept ordered dependencies, callback eligibility and per-peer
+   limits after the mixed traffic and uneven queue controls.
+6. **Transport.** Measured GNS lock duration, receive volume, copies
+   and event age. Bounded native reads by available output space and
+   removed a payload copy.
 
 #### Item 4 — GameSession structural service
 
@@ -685,28 +688,397 @@ transport and trace add 173 and CTest registration adds two.
 Across Stage 2, changed production files total 6,115 → 6,208 lines and
 C++ tests and fixtures 9,326 → 10,128.
 
-Keep the [shared connection delay](../../KNOWN_ISSUES.md) open. The
-measured interval starts after server acceptance. Separate native send,
-receive and client handling before choosing any delivery policy change.
-The two-peer exercise does not qualify scale, a release or the cause of
-a PixelGrid stall. Preserve these controls and resolve any reproducible
-regression before sharing projection state.
+The [shared connection delay](../../KNOWN_ISSUES.md) remained open.
+The checkpoint measured from successful server handoff to callback.
+Stage 3 separated the phases before considering any policy change.
+This two-peer exercise gives no scale or release guarantee.
 
 ### Stage 3 — Share equivalent projection preparation
 
-7. **Grid and collision projections.** Count repeated page selection, encoding
-   and hashing across peers. Share immutable preparation only for proven equal
-   inputs. Keep grants, installation receipts and movement admission per peer.
-   Bound retained bytes and test eviction, changed coverage, world replacement
-   and disconnect. Skip caching if reuse fails to justify memory cost.
+**Item 7. A server pass can reuse one immutable public grid manifest
+across equal views.** This saved work for observers with the same view.
+In the checkpoint B simulation, the moving player and the slow receiver
+had no matching requests to reuse. The shared-connection delay remains
+[open](../../KNOWN_ISSUES.md).
+
+#### Where the shared connection waits
+
+Before changing production, `972e61b72` and `981d593ac` added two modes to
+`gargantuan_blockgrid_session_tests`. Eight pairs on Stage 2 production
+alternated `--service-gns` with `--service-trace-gns`. The trace uses
+the existing private GNS observer on the moving connection. It checks
+native message number, connection generation, exact accepted payload,
+callback entry and handling completion. The status queries take locks.
+The plain run provides a control at the original 3 ms sleep cadence.
+
+| Character state, ms | Independent p99 | Shared p50 | Shared p95 | Shared p99 | Shared max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Server send returned to client callback, plain | 10.951 | 61.845 | 93.134 | 95.486 | 96.724 |
+| Same interval, traced | 10.888 | 63.049 | 93.812 | 96.461 | 97.403 |
+| Send returned to estimated native receive | 6.925 | 59.801 | 90.958 | 93.917 | 95.086 |
+| Received message age through decode | 5.592 | 3.006 | 5.530 | 5.974 | 6.141 |
+| Post-decode observation to callback | 0.069 | 0.022 | 0.343 | 0.459 | 0.459 |
+| Callback to handled, additional | 0.007 | 0.002 | 0.004 | 0.007 | 0.025 |
+
+Subtracting GNS message age from the post-decode clock estimates when
+the complete message became available natively. The first interval
+includes sender service and transfer. There are no UDP timestamps.
+Percentiles of separate phases cannot be added. Of 525 traced states,
+256 were independent and 183 shared a connection with the grid.
+The rest preceded the mixed phases.
+
+The effective rate and both bounds read 262,144 B/s. The post-send
+queue estimate tracked the shared pre-receive interval (Pearson
+`r = 0.992`). All ten slowest shared callbacks had at least 21,643
+pending reliable bytes, at least 90.24 ms before estimated receive
+and at most 5.09 ms from there to callback. This points to service
+behind bulk traffic. It cannot establish the contribution of each
+transport phase or explain a separate PixelGrid stall. Delivery policy,
+rate, wire format and scheduler order are unchanged.
+
+#### What the server can reuse
+
+`0ceb80079` preserves [per-peer window selection](../CurrentArchitecture/BlockGridStorage.md#multiplayer-cell-coverage).
+It shares only the digest and immutable bytes, page ranges and coverage
+after an exact match on live grid identity, membership, configuration,
+public revision and complete coverage. Each recipient still resolves
+its own grants and derives its own transfer and installation state.
+Any asset binding takes the existing recipient-specific schema and pin
+path. The one entry holds up to 65,536 bytes of vector capacity plus
+fixed overhead. Larger valid windows bypass retention. It expires at
+the end of the spatial pass. No receipt, placement or movement check
+is shared.
+
+[The projection fixture](../../tests/blockgrid/ProjectionWorkload.inl)
+uses one or four simulated observers without controllers. Each edit
+changes a dense 8,192-cell volume. Trusted camera origins select a
+common or distinct distant marker. Each client verifies its marker,
+public channel, occupied count, edited cells and installed coverage.
+A client leaves after a common offer and before its first fragment.
+Its replacement needs a new identity and fresh coverage.
+[Regional tests](../../tests/blockgrid/BlockGridStreamTests.cpp)
+also check public mutation, certified air, eviction, configuration,
+reparenting, replacement in another world, expiry, a valid oversized
+view, denied coverage and missing or stale asset pins.
+
+Temporary counters on both builds measured the first server step of
+24 edits after two warmups. Each pass counted its own repeated inputs.
+With four equal views, 192 geometric selections included 144 repeats
+across recipients. Coverage selection stays local because each controller,
+camera and staged destination can change it. Most of the time was spent
+on encoding and hashing. Manifest captures and hashes
+fell from 96 to 24, occupied page records from 1,728 to 432 and
+bytes hashed from 2,488,032 to 622,008. Mean time in µs per edit step
+was 29.34 → 28.23 for geometric selection, 13.85 → 5.03 for page and
+schema selection, 226.12 → 69.57 for encoding and 342.13 → 90.22 for
+hashing. Main-thread scalar allocation requests averaged 459.3 → 291.3
+and requested bytes 641,837 → 191,735. The largest prepared buffers
+used 28,662 bytes. Neither the single observer nor the four different
+views eliminated a capture. Their request counts and bytes matched.
+
+A second temporary probe mirrored the rotated controller stream on
+two independent subscriptions with separate replica worlds and epochs.
+The control and first implementation each made 875 binding lookups and
+44 exact footprint captures in 80 ticks across two grids. Four server
+captures covered 42 page records and 62,404 bytes, with only two exact
+cross-recipient repeats. Both controllers retained 75 continuous ticks
+with no camera cancellation. Total captures including ordinary public
+manifests fell from 84 to 64. Keep the existing per-recipient receipt
+memoization. Adding a shared collision proof cache for two repeats
+would also need separate invalidation evidence against #42.
+
+#### Matched projection timing
+
+Windows x64 Release, MSVC 19.51, Ninja, GNS enabled and Tracy disabled.
+The control used `b881acb4c` production with the same timed fixtures
+from `46778cc73`. The retained build was `0344763fe`. Counter probes were
+absent. Launch order alternated. The exclusion criteria were competing
+work, mean host use at or above 11.5% or VM use at or above 0.25 core.
+All measured pairs passed. All in-run outliers remain in the data. The
+following tables show baseline → candidate, pooled median and
+nearest-rank upper percentiles unless stated otherwise.
+
+| Server Step immediately after edit, ms | p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Four equal views | 0.6793 → 0.2514 | 0.7743 → 0.3432 | 0.8233 → 0.3914 | 1.2399 → 0.4502 |
+| Four distinct views | 0.6970 → 0.6987 | 0.7891 → 0.7700 | 0.8747 → 0.8035 | 1.0872 → 1.2231 |
+| One observer | 0.1945 → 0.1973 | 0.2693 → 0.2695 | 0.2968 → 0.2949 | 0.3138 → 0.3085 |
+
+Run `gargantuan_blockgrid_session_tests --projection`. The 12 pairs
+and eight reversed confirmation pairs gave 480 edit steps per case
+per build. Four equal views were faster in 20/20 paired medians
+and saved a mean 0.417 ms over each ten-step edit cycle. Their
+steady step median moved from 23.8 to 24.6 µs. The extracted pass
+was slower on 19 of 20 steady-step medians for equal views. Distinct
+and single edit steps improved in only seven and six pairs. Those
+ten-step cycles cost an extra 2.37 and 6.38 µs on average. Median
+process peak working set was 38.97 → 39.27 MiB and peak commit
+34.39 → 34.29 MiB. Accept this small overhead for the common-view
+win. No improvement is established for differing views.
 
 ### Final qualification
 
-Repeat the matched workloads on the remote worker, including the serial
-40-peer control and separately paced mixed traffic. Report p50/p95/p99/max,
-longest loss of movement, missed intervals, allocation and memory changes.
-Distinguish input consumption, authoritative displacement and presentation.
-Require equivalent authority, lifecycle, rollback and delivery behavior under
-loss, slow consumers and teardown. Check the [scheduler contract](../CurrentArchitecture/NetworkSchedulerContract.md)
-and [reliable service envelope](../CurrentArchitecture/NetworkingReliableServiceEnvelope.md)
-before requesting review. Retire this temporary plan after recording results.
+#### Checkpoint B replay and paced movement
+
+We repeated `--service` and `--service-gns` for 12 pairs each and
+`--service-paced-gns` for eight. In the latter, only the two mixed
+windows use cumulative 16.667 ms deadlines for 96 ticks each. The
+slow peer still polls every fourth tick. The moving peer holds W.
+Independent means only the slow peer gets bulk edits. Shared means
+the moving peer also gets them. The grid is noncolliding.
+
+| Server send returned to Character callback, ms | p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation, independent | 0.069 → 0.070 | 1.749 → 1.754 | 3.375 → 3.481 | 3.705 → 3.566 |
+| Simulation, shared | 0.068 → 0.069 | 1.764 → 1.762 | 1.900 → 1.858 | 1.946 → 1.942 |
+| GNS, independent | 8.015 → 8.000 | 10.113 → 10.017 | 11.710 → 10.887 | 12.697 → 12.627 |
+| GNS, shared | 61.063 → 62.402 | 93.454 → 94.054 | 95.531 → 96.117 | 96.737 → 96.820 |
+| Paced GNS, independent | 16.585 → 16.595 | 17.830 → 18.248 | 20.904 → 21.117 | 21.723 → 21.290 |
+| Paced GNS, shared | 16.626 → 16.611 | 67.308 → 67.752 | 83.728 → 83.765 | 84.009 → 84.893 |
+
+Each simulated run held the grid head through four refusals, serviced
+it after a median 2.072 → 2.025 ms and delivered 124 ordered messages
+and 74 measured states. Maximum accepted per-peer work was 16,854
+bytes and three messages within the 24,576-byte and 16-message limits.
+Every GNS run recorded one rejection after Stop. No live rejection,
+stale callback, missing measured state or order failure occurred.
+Clients converged and the replacement rejoined. GNS traffic varies
+with progress. The moving peer received 81,476 grid bytes in the
+shared paced window on all eight controls and six of eight retained
+runs. The other two received 130,805 and 155,271. Both still converged.
+In the simulated independent and shared windows the two peers made
+14 and 12 manifest captures respectively, with no cross-peer repeats.
+The preparation win requires a common view.
+
+Neither build missed a pre-wait deadline or ran past the next target
+over 1,536 paced mixed ticks per build. Shared server Step p99 was
+0.447 → 0.411 ms. Maximum start lateness was 2.66 → 2.78 ms.
+The sessions accepted 2,970 → 2,968 Character commands across both
+peers. This is separate from fresh input consumption by an individual
+controller.
+
+| Longest run without horizontal change | Independent ticks | Shared ticks | Longest shared gap between changes, ms |
+| --- | ---: | ---: | ---: |
+| Authoritative Character | 1 → 1 | 1 → 3 | 34.84 → 66.16 |
+| Client simulation transform | 2 → 2 | 7 → 6 | 132.68 → 118.82 |
+| Client presentation transform | 3 → 3 | 7 → 6 | 132.68 → 118.82 |
+
+A change requires at least 0.00001 units within one tick. Gaps compare
+the end times of changing ticks within the same window. The moving
+Character advanced at least 23.4 units authoritatively in each window.
+The retained run with the largest grid volume had three unchanged
+server ticks (209–211). Each accepted one command across the session
+and no grid bytes for the mover. Presentation still advanced on all
+three. An earlier control also had a three-tick pause. These maxima
+do not establish a motion fix or a new repeated failure. The samples
+exclude physical display latency.
+
+#### Serial 40-peer control
+
+The [possession fixture](../Validation/GameplayFoundation7.md#extended-possession-scaling)
+runs a server and 40 headless clients in one process. Each run has
+180 warmup and 3,000 measured frames. Spatial streaming is disabled.
+These figures measure a serial harness. They exclude independent client
+machines, WAN transit and display latency.
+
+The first implementation (`e5586ed8f`) retained the repeated-view
+benefit but raised deadline GameSession p99 from 1.072 to 1.164 ms
+in four preliminary pairs. We made one adjustment. `0344763fe`
+moved ordered connection traversal and the manifest lifetime from
+`Step` into `PumpGridPass`. The session still reacquires each peer
+after a call that could retire it. We compared Stage 2, the first
+implementation and the extracted pass in all six launch orders under
+each GNS pacing mode. The original slowdown varied across runs.
+Deadline GameSession p99 was 1.133, 1.097 and 1.080 ms respectively.
+Relative p99 was 1.180, 1.305 and 1.123 ms. The extracted pass beat
+Stage 2 on this metric in 11 of 12 comparisons. Keep the narrower
+lifetime. The inactive grid path and varying maxima make a general
+network speedup claim unwarranted.
+
+Run `gargantuan_gameplay_allocation_workload --generic-possession-scale`
+with `sim 40 3000 off`, `gns 40 3000 on deadline` and
+`gns 40 3000 on relative`. The simulation used two pairs. The GNS
+rows use all 18,000 frames per build and mode, except the first interval
+in each run. Packet timing samples every 32nd sequence. Each GNS mode per build
+joins 22,560 client scheduler admissions to fresh authoritative input
+consumption and 118,128 pose handoffs to client transform application.
+The latter measures simulation state. The paced grid fixture above
+measures presentation separately.
+
+| Server or end-to-end interval, ms | p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation Engine | 0.210 → 0.211 | 0.238 → 0.237 | 0.355 → 0.342 | 0.606 → 0.630 |
+| Simulation GameSession | 0.312 → 0.312 | 0.536 → 0.536 | 0.582 → 0.579 | 4.591 → 4.611 |
+| Deadline Engine | 0.295 → 0.296 | 0.432 → 0.415 | 0.574 → 0.570 | 0.785 → 0.773 |
+| Deadline GameSession | 0.469 → 0.465 | 0.835 → 0.802 | 1.133 → 1.080 | 7.697 → 5.295 |
+| Deadline input → consumption | 15.854 → 15.776 | 17.300 → 17.188 | 17.723 → 17.623 | 18.479 → 18.264 |
+| Deadline pose → application | 16.820 → 16.939 | 18.548 → 18.631 | 19.251 → 19.471 | 21.982 → 20.507 |
+| Deadline frame interval | 16.603 → 16.611 | 18.470 → 18.426 | 20.086 → 20.013 | 66.751 → 66.276 |
+| Relative Engine | 0.298 → 0.299 | 0.453 → 0.432 | 0.587 → 0.579 | 1.627 → 0.725 |
+| Relative GameSession | 0.461 → 0.461 | 0.842 → 0.819 | 1.180 → 1.123 | 5.250 → 7.776 |
+| Relative input → consumption | 18.888 → 18.890 | 20.369 → 20.393 | 21.821 → 21.663 | 23.852 → 23.788 |
+| Relative pose → application | 20.095 → 20.158 | 22.302 → 22.751 | 24.018 → 24.034 | 25.322 → 25.302 |
+| Relative frame interval | 19.706 → 19.662 | 22.062 → 21.803 | 23.547 → 23.482 | 77.519 → 99.862 |
+
+All GNS runs admitted 120,000 inputs, committed 120,000 motion
+updates and applied 628,660 poses. Every authoritative entity moved
+independently. Relative pacing consumed every input. With cumulative
+deadlines, work reached the wait late 19 → 18 times. Both builds
+coalesced 120 inputs per run and consumed 119,880 fresh inputs, with
+at most three consecutive ticks without a fresh consumption across the
+cohort. Held input can still drive motion. No sampled events overflowed
+and no malformed, unauthorized, stale or expired inputs were reported.
+
+In every GNS run the worst server session step was frame index 732.
+Client structural application peaked at index 733, followed by the
+longest interval at 734. Relative maximum aggregate apply across the
+serial clients rose from 53.88 to 72.62 ms. The largest individual
+apply rose from 2.16 to 2.81 ms. Keep this outlier and the higher
+relative session maximum visible. The first implementation reached
+91.39 ms aggregate and a 118.75 ms frame. No per-client stall of that
+length was measured.
+
+| Process and server allocation metrics | Scalar requests per step, mean | Requested bytes per step, mean | Median peak working set, MiB | Median peak commit, MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation | 3,446.9 → 3,446.9 | 180,598 → 180,598 | 146.68 → 147.40 | 158.31 → 158.51 |
+| Deadline | 3,299.7 → 3,299.8 | 178,117 → 178,128 | 173.00 → 172.95 | 188.87 → 188.50 |
+| Relative | 3,305.2 → 3,305.2 | 178,595 → 178,594 | 172.35 → 172.52 | 188.57 → 188.66 |
+
+Request counts cover scalar C++ allocation on server Main phases.
+Process peaks include the headless clients and, in GNS mode, the
+diagnostic buffers. The two pacing modes have different wait rules.
+
+#### Previous regression controls
+
+The six `--replica-graph` scenarios ran for eight pairs each in
+`gargantuan_game_session_tests` and `gargantuan_gameplay_allocation_workload`.
+Structural bytes, journal lag, retries, Remote counts, registrations and
+scalar allocations matched tick for tick, with no stale delivery.
+The following intervals run from the structural callback to the later
+Character callback in the same poll.
+
+| Callback interval, ms | p50 | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: |
+| Bulk only | 0.757 → 0.749 | 0.818 → 0.785 | 0.837 → 0.805 | 1.030 → 0.822 |
+| Mixed | 0.752 → 0.748 | 0.785 → 0.786 | 0.802 → 0.804 | 0.829 → 0.827 |
+| Bulk, allocation tracking | 0.761 → 0.761 | 0.809 → 0.816 | 0.903 → 0.837 | 0.980 → 0.942 |
+| Mixed, allocation tracking | 0.758 → 0.758 | 0.805 → 0.786 | 0.824 → 0.809 | 1.122 → 1.096 |
+
+Bulk p99 fell in seven of eight ordinary pairs and three of eight
+allocation pairs. Mixed p99 fell in four and five respectively.
+Across the earlier control and first implementation, ordinary bulk
+p99 had risen from 0.867 to 1.017 ms and its maximum from 0.988 to
+1.290 ms. Keep those outliers in the record. There was no consistent
+change across both harnesses.
+
+Four pairs of `--gns-poll-control` and `--gns-poll-profile` retained
+the 8/128 event bounds. Both peers were serviced by the second poll.
+The allocation control counted one payload allocation per delivery
+(4,660 each). In the eight-slot case the latest first service across
+the peers took 2.050 → 1.541 ms plain and 2.077 → 1.536 ms observed.
+Wall times include the fixture's between-poll wait.
+
+Four paired repetitions of the property, transaction, incremental,
+full baseline and journal workloads matched all 876 work records.
+For 1,025 objects, one changed Part property took 9.397 → 9.330 ms
+median. With 8,193 objects, the first reparent took 31.26 → 27.77 ms
+and removal of 32 took 32.83 → 29.96 ms. These small samples still
+expose the whole-world preflight cost. Stage 3 leaves it in place.
+
+#### Scope and final review
+
+| Changed lines in Stage 3, physical source | Before | After |
+| --- | ---: | ---: |
+| `BlockGridPeer.cpp` | 522 | 550 |
+| `BlockGridPeer.hpp` | 87 | 99 |
+| `GameSession.cpp` | 4,026 | 4,033 |
+| Main session `Step` within that file | 219 | 213 |
+| Production total, three files | 4,635 | 4,682 |
+| `BlockGridServiceTrace.hpp` | 173 | 272 |
+| `BlockGridSessionTests.cpp` | 653 | 699 |
+| `BlockGridStreamTests.cpp` | 140 | 226 |
+| `ProjectionWorkload.inl` | 0 | 140 |
+| Grid instrumentation and tests, four files | 966 | 1,337 |
+| `GnsAckCycleFixture.hpp` | 473 | 479 |
+| `ReliableServiceFeedbackFixture.hpp` | 750 | 765 |
+| Test total, six files | 2,189 | 2,581 |
+
+Across all stages from `d402e06b0`, the 23 changed C++ production
+files total 15,374 → 16,039 lines and the 16 changed C++ test
+and fixture files 18,426 → 20,465. These counts exclude documentation,
+CMake and temporary profiling probes.
+
+Windows Release passed 44/44 selected CTests on the pre-change production
+tree and on `0344763fe`. All 289 registered cases kept their commands,
+properties and order. The 11 directed checks on the retained build also
+passed. These covered byte admission, late handoff, Remote retirement,
+relevance, Character retirement, replica graph, two reliable profiles,
+native timing, equal and differing projections and paced service.
+The pooled profile retired all 8,714 created bytes with zero terminal
+or outstanding bytes. Test setup initially omitted explicit session
+limits, and the new regional test had an ambiguous `Write`. Both harness
+errors were corrected before acceptance.
+
+The [Character loss test](../../tests/CharacterNetworkingTests.cpp)
+uses seeded loss, duplication and reorder and verifies convergence
+and teardown. The simulator tests preserve reliable order under
+unreliable loss. Authentication, grant checks, replica rollback,
+reentrancy, removal and callback retirement ran in separate tests.
+The exact-payload shared-connection trace assumes lossless delivery.
+
+Linux x86-64 used Clang 19.1.1, ASan with leak detection and UBSan
+in a loopback-only container. With `0344763fe`, 37 of 39 CTests passed.
+`gargantuan_real_transport` and `gargantuan_gns_failed_send_retry_safety`
+stopped on UBSan virtual pointer checks while enabling simulated packet
+loss. Both failures reproduced on `b881acb4c` at the same two fixture
+lines. The pinned GNS library builds without RTTI. The test executable
+retains RTTI and full sanitizer instrumentation.
+
+`80b3b0dda` switched all 14 fault settings and cleanup calls in the
+[feedback](../../tests/ReliableServiceFeedbackFixture.hpp) and [ACK
+cycle](../../tests/GnsAckCycleFixture.hpp) fixtures to the adapter's
+[flat GNS API](../CurrentArchitecture/RealGameTransport.md). Retry passed.
+The feedback test then reached another virtual call across the same
+boundary when opening its native socket pair. `3a52235ac` switched that
+fixture's 12 socket calls to the equivalent flat operations. Arguments,
+fault levels, assertions, runtime and sanitizer settings stayed unchanged.
+
+The corrected Linux run passed 39/39 selected CTests, three more
+transport cases (packet tail, four-grant safety and mixed traffic)
+and the projection, ordinary GNS, traced GNS and paced GNS scenarios.
+No sanitizer finding remained in these runs. The repository's
+`GARGANTUAN_GNS_UPSTREAM_UBSAN_COMPAT` settings stayed confined to
+the pinned dependency. Linux results cover correctness only.
+
+Windows Release passed all 11 CTests linked to the rebuilt transport
+executable after each fixture change. Three were part of the original
+44. Across the 52 distinct Windows cases, these were the only 11
+affected by the final two test commits. The timed production sources
+and grid workloads are unchanged from `0344763fe`.
+
+**Retire the temporary plan with the following limits.**
+
+- Keep application validation and rollback, membership retirement,
+  structural acceptance boundaries, demand-limited receive and bounded
+  identical-view preparation. The [scheduler contract](../CurrentArchitecture/NetworkSchedulerContract.md)
+  still distinguishes local admission, transport acceptance and peer
+  installation. No authority, callback eligibility, public API, wire
+  format or delivery guarantee changed in item 7.
+- Keep collision proofs, grant checks, ordered service and per-peer
+  limits independent. A separate shared-connection investigation
+  should measure pending reliable bytes, Character delay and time to
+  complete the edit together. Follow the [reliable service envelope](../CurrentArchitecture/NetworkingReliableServiceEnvelope.md)
+  decision on supported rate and oversized groups before changing
+  service policy. The data do not justify a new lane or a higher rate.
+- Keep whole-world preflight and serial-client spikes visible. Any
+  narrower preflight needs the same live setters, observer ordering,
+  identity, rollback and recovery proofs.
+- Integration with main `516bcad13` still needs review where #42
+  changes grid transfer continuation and ordinary movement admission.
+  Keep the motion challenge after the last grid fragment, after
+  reacquiring the live peer. Preserve the old source revision when a
+  supplemental transfer finishes against an unchanged controller
+  rectangle. Revoke changed footprints and require both live proofs.
+  Repeat controller, spatial transfer, replacement, mixed traffic and
+  motion checks on the combined source. No combined, physical multi-host
+  or public multiplayer Player qualification is claimed.

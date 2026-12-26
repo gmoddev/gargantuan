@@ -17,16 +17,26 @@ establish Internet latency.
 second payload copy and limits reads to available output slots on
 `refactor/network-stage-two`. Those changes helped a quiet peer behind
 a burst on a different connection. They did not remove the delay on the
-connection receiving the bulk data. The service test locates it after
-server handoff. Native queueing, transfer, client polling and dispatch
-remain to be separated. No general workaround is established.
+connection receiving the bulk data. On `refactor/network-stage-three`, eight
+paired runs traced 183 shared-connection states. The p99 from accepted
+send to estimated native receive was 93.917 ms, compared with 6.925 ms
+outside the bulk audience. In the ten slowest shared callbacks the sender
+reported at least 21,643 pending reliable bytes. At most 5.09 ms elapsed
+from estimated native receive through callback entry. The earlier interval
+includes sender service and transfer time. Packet transit was not timed
+separately.
 
-For closure, account for the delay through those phases and demonstrate
-repeatably shorter shared-connection tails under the
-[Stage 2 comparison](devdocs/FutureArchitecture/NetworkingAndSecurity.md#temporary-networking-decoupling-roadmap).
+Sharing identical grid manifests reduced server work in a separate
+four-observer fixture. In the mixed simulation the moving player and
+the slow receiver had no identical manifests to reuse. With GNS the
+moving player's shared callback p99 was still 96.117 ms at the original
+cadence and 83.765 ms in the 60 Hz test. No general workaround is established.
+
+For closure, demonstrate repeatably shorter shared-connection tails with
+the [matched workloads](devdocs/FutureArchitecture/NetworkingAndSecurity.md#networking-decoupling-qualification-record).
 Keep byte ceilings, ordered install, motion and reconnect checks intact.
-Do not change delivery guarantees on this evidence alone. KI-006 retains
-its own physical qualification requirements.
+Evaluate backlog and convergence together before changing admission or
+delivery guarantees. KI-006 retains its own physical qualification requirements.
 
 ## Networking / reentrant replica application
 
@@ -46,7 +56,7 @@ now rejects a nested increment on the dispatching root and guards both
 commit and recovery against receiver replacement. Post-commit observers
 can still apply the next frame. [ReplicationTests](tests/ReplicationTests.cpp)
 covers both failures, late rollback, retry and post-commit delivery. The
-[networking roadmap](devdocs/FutureArchitecture/NetworkingAndSecurity.md#temporary-networking-decoupling-roadmap)
+[networking qualification](devdocs/FutureArchitecture/NetworkingAndSecurity.md#networking-decoupling-qualification-record)
 records the branch qualification and the remaining whole-world cost.
 
 ## Networking / Remote retirement and temporary loss of visibility
