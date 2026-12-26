@@ -1,5 +1,22 @@
 # Known issues
 
+## Multiplayer / movement stalls during BlockGrid edits
+
+**Fixed for mapped controller coverage.** At
+`d402e06b0`, a movement attempt before grid service could discard a valid
+controller receipt after an unrelated edit. When cells really changed,
+the host could wait several more ticks after installation before issuing
+the motion challenge. Repeated edits could interrupt every recovery.
+
+The host now checks the exact installed rectangle and can queue a motion
+challenge behind an eligible replacement. Both receipts and the live
+collision check remain mandatory. A missing collider, changed grant or
+unconfirmed installation can still delay movement. The
+[controller stream](tests/blockgrid/ControllerGridStream.inl) and
+[session transfer](tests/SpatialSessionTransferTests.cpp) regressions
+cover unrelated edits and recovery before the next change. Recovery
+time on a wide-area network still depends on delivery and service.
+
 ## Runtime / nested frames and incomplete native shutdown
 
 **Fixed on the runtime scheduling branch, pending integration.** At
