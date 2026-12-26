@@ -26,13 +26,14 @@ Splitting a responsibility does not create a new owner or execution domain.
 
 | File | Responsibility |
 | --- | --- |
-| [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, DataModel resolution, native property observation and retirement. |
+| [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, DataModel resolution and retirement. |
+| [InstanceSignals.cpp](../../src/classes/InstanceSignals.cpp) | Optional native observers, one-shot retirement registration and public property signal access. |
 | [InstanceSchema.cpp](../../src/classes/InstanceSchema.cpp) | Class binding, property and method lookup, live and diagnostic names, native custom property descriptors and scalar conversions. |
 | [InstanceQueries.cpp](../../src/classes/InstanceQueries.cpp) | Read-only ancestry, ordered snapshots, lookups and initial enumeration for child and descendant bindings. |
 | [InstanceClone.cpp](../../src/classes/InstanceClone.cpp) | Bounded semantic copy, reference remapping, script code, terrain and persistence eligibility. |
 | [InstanceLuau.cpp](../../src/classes/InstanceLuau.cpp) | Userdata, script dispatch and conversions, including the stack callbacks for custom property descriptors. |
 | [InstanceDynamicState.cpp](../../src/classes/InstanceDynamicState.cpp) | Attribute, extension and custom property storage, validation, rollback and notifications. |
-| [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Checked native and wire mutation, signal access and reset. |
+| [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Checked native and wire mutation and reset. |
 | [InstancePublication.cpp](../../src/classes/InstancePublication.cpp) | Creation and committed property encoding, ordinary notification and ordered subtree journal batches. |
 | [InstanceHierarchy.cpp](../../src/classes/InstanceHierarchy.cpp) | Bounded subtree capture, parenting, first adoption, deferred and immediate notifications, and clearing children. |
 | [InstanceHierarchyPolicy.cpp](../../src/classes/InstanceHierarchyPolicy.cpp) | Service, GUI, spatial and destruction checks used by hierarchy and lifetime operations. |
@@ -43,6 +44,13 @@ and subtree adoption use the same creation payload. The Luau adapter
 finishes each custom descriptor with its stack callbacks before registration.
 Searches borrow the frozen definition only for the current call. Recursive
 queries visit each child before its descendants, in insertion order.
+
+The [private signal state](../../src/classes/InstanceSignals.hpp) completes
+an existing optional type at the sites that create, reset and destroy it.
+Each Instance still owns its own subscribers. Native invalidation runs
+before public property callbacks. A caller that fires a public signal
+holds a strong reference through dispatch because a listener can destroy
+its receiver and erase the signal from the map.
 
 The [hierarchy checks](../../src/classes/InstanceHierarchy.hpp) borrow
 their inputs for the duration of the call. Service policy and target

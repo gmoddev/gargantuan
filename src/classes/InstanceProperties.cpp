@@ -233,17 +233,6 @@ namespace gargantuan {
 		// return property->Read(this) != property->Unmodified;
 	};
 
-	std::shared_ptr<Signal<std::monostate>> Instance::GetPropertyChangedSignal(std::string propertyName) {
-		if (PropertyChangedSignals.contains(propertyName)) return PropertyChangedSignals[propertyName];
-
-		auto signal = std::make_shared<Signal<std::monostate>>();
-		auto property = FindProperty(propertyName);
-
-		if (!property) throw std::runtime_error("Property does not exist");
-		PropertyChangedSignals.emplace(propertyName, signal);
-		return signal;
-	};
-
 	void Instance::ResetPropertyToDefault(std::string propertyName) {
 		RequireFrozenRuntimeSchema("ResetPropertyToDefault");
 		const auto *Class = InstanceClassRegistry::GetDefinition(this);
