@@ -15,6 +15,7 @@
 #include "../runtime/PreparedPropertyCommit.hpp"
 
 #include <any>
+#include <cmath>
 #include <exception>
 #include <memory>
 #include <optional>
@@ -37,6 +38,24 @@ namespace gargantuan {
 				return MutationStatus::WrongExecutionDomain;
 			return MutationStatus::Success;
 		}
+	}
+
+	WireValue InstanceSchema::CustomAnyToWireValue(SchemaExtensionPropertyType Type, const std::any &Value) {
+		switch (Type) {
+			case SchemaExtensionPropertyType::Boolean:
+				if (const auto *Typed = std::any_cast<bool>(&Value)) return *Typed;
+				break;
+			case SchemaExtensionPropertyType::Integer:
+				if (const auto *Typed = std::any_cast<int>(&Value)) return *Typed;
+				break;
+			case SchemaExtensionPropertyType::Number:
+				if (const auto *Typed = std::any_cast<double>(&Value); Typed && std::isfinite(*Typed)) return *Typed;
+				break;
+			case SchemaExtensionPropertyType::String:
+				if (const auto *Typed = std::any_cast<std::string>(&Value)) return *Typed;
+				break;
+		}
+		throw std::invalid_argument("Custom class property value has the wrong native type");
 	}
 
 	void Instance::AssertCanMutate() const {

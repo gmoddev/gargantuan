@@ -1,5 +1,6 @@
 #include "gargantuan/classes/Instance.hpp"
 #include "InstanceHierarchy.hpp"
+#include "InstanceSchema.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
@@ -105,12 +106,7 @@ namespace gargantuan {
 			Id = ObjectRegistry::Get().Register(self);
 			auto definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(this));
 			const auto scope = IsNativeDataModelDefinition(definition) ? Id : GetReplicationScopeId();
-			if (scope.IsValid()) ChangeJournal::Get().Commit(scope, Id, ObjectCreatedChange{
-				definition ? (definition->ConstructionKind == SchemaClassConstructionKind::CustomData
-					? definition->CanonicalName : definition->ClassName) : "Instance",
-				definition ? definition->Id : SchemaId{},
-				definition ? definition->DefinitionVersion : 0,
-			});
+			if (scope.IsValid()) ChangeJournal::Get().Commit(scope, Id, InstanceSchema::EncodeCreation(definition));
 		}
 		return Id;
 	}
@@ -226,10 +222,15 @@ namespace gargantuan {
 		return std::dynamic_pointer_cast<DataModel>(Root);
 	}
 
+	// Diagnostics can describe a retired receiver. Public reads require a live object.
+	std::string InstanceSchema::GetDiagnosticClassName(const Instance *Object) {
+		const auto *Definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(Object));
+		return Definition ? GetClassName(*Definition) : "Instance";
+	}
+
 	std::string Instance::GetClassName() const {
 		AssertIsAlive();
-		const InstanceClassDefinition *definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(this));
-		return definition->ConstructionKind == SchemaClassConstructionKind::CustomData
-			? definition->CanonicalName : definition->ClassName;
+		const auto *Definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(this));
+		return InstanceSchema::GetClassName(*Definition);
 	}
 }

@@ -1,4 +1,5 @@
 #include "gargantuan/classes/Instance.hpp"
+#include "InstanceSchema.hpp"
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/reflection/Enums.hpp"
@@ -42,6 +43,11 @@ namespace gargantuan {
 		}
 	}
 
+	ObjectCreatedChange InstanceSchema::EncodeCreation(const SchemaClassDefinition *Definition) {
+		if (!Definition) return {"Instance", SchemaId{}, 0};
+		return {GetClassName(*Definition), Definition->Id, Definition->DefinitionVersion};
+	}
+
 	void Instance::NotifyPropertyCommitted(std::string_view propertyName) {
 		AssertAuthoritativeMutation("Instance property mutation");
 		auto *property = FindProperty(std::string(propertyName));
@@ -77,12 +83,7 @@ namespace gargantuan {
 			auto *definition = InstanceClassRegistry::GetDefinition(Current);
 			if (!definition) throw std::runtime_error("Replicated object has no class definition");
 			const auto objectId = Current->GetObjectId();
-			Changes.emplace_back(objectId, ObjectCreatedChange{
-				definition->ConstructionKind == SchemaClassConstructionKind::CustomData
-					? definition->CanonicalName : definition->ClassName,
-				definition->Id,
-				definition->DefinitionVersion,
-			});
+			Changes.emplace_back(objectId, InstanceSchema::EncodeCreation(definition));
 			for (const auto &[name, property] : definition->AllProperties) {
 				if (property->CustomSchemaPropertyType) continue;
 				if (property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated ||
