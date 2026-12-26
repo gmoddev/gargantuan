@@ -838,6 +838,16 @@ namespace {
 
 	void MeasureReplicaGraph() {
 		AdmissionFixture Fixture(600);
+		auto Ground = std::make_shared<Part>();
+		Ground->SetAnchored(true);
+		Ground->SetSize({1024, 1, 1024});
+		Ground->SetParent(Fixture.ServerRuntime.Workspace);
+		auto Npc = std::make_shared<KinematicCharacter>();
+		auto Root = std::make_shared<Part>();
+		Root->SetAnchored(true);
+		Root->SetParent(Npc);
+		Npc->SetRootPart(Root);
+		Npc->SetParent(Fixture.ServerRuntime.Workspace);
 		auto Target = std::make_shared<Folder>();
 		Target->SetParent(Fixture.ServerWorld);
 		for (int Index = 0; Index < 128; ++Index) {
@@ -882,11 +892,15 @@ namespace {
 					return ServerWork.Counters[static_cast<std::size_t>(Counter)];
 				};
 				std::cout << "[Replication:Graph] mode=" << Mode << " tick=" << Index
-					<< " allocations=" << CountDelta << " graphNs=" << Graph.Nanoseconds << " applyNs=" << Applied << " callbackNs=" << Probe.Delay
+					<< " allocations=" << CountDelta
+					<< " graphNs=" << Graph.Nanoseconds << " applyNs=" << Applied << " callbackNs=" << Probe.Delay
 					<< " remotes=" << Count(runtime_detail::WorkCounter::GraphRemotes)
 					<< " registry=" << Count(runtime_detail::WorkCounter::RemoteRegistryExamined) << '\n';
 			}
 		}
+		std::cout << "[Replication:Pairs] callbacks=" << Paired << " handled=" << Client.GetMetrics().ClientCharacterMessagesHandled
+			<< " stale=" << Client.GetMetrics().ClientCharacterStaleStatesDropped - Stale
+			<< " actors=" << Fixture.Server.GetMetrics().MaterializedCharacters << '\n';
 		Check(Paired && Client.GetStatus() == GameSessionStatus::Ready && Fixture.Server.GetMetrics().ReadyPeers == 1 &&
 			Client.GetMetrics().ClientCharacterStaleStatesDropped == Stale,
 			"mixed structural and Character callbacks preserve materialization and session health");
