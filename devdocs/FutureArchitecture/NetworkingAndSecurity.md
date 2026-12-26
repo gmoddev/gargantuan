@@ -166,10 +166,11 @@ unauthorized state changes.
 
 ## Temporary networking decoupling roadmap
 
-Stage 1 and checkpoint A passed on the local branch `refactor/network-stage-one`
-at `cfb67363d`, measured against main `d402e06b0`. Items 4–7 and checkpoint B
-are pending. This checkpoint leaves the multiplayer Player distribution gate
-in place. MovementRecovery owns collision proof invalidation and retry timing.
+Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
+`cfb67363d`, measured against main `d402e06b0`. Stage 1.5 follows on
+`refactor/network-preflight` from `0c1e68602`. Both are local branch results.
+Items 4–7 and checkpoint B remain pending. The multiplayer Player distribution
+gate remains in place. MovementRecovery owns collision proof invalidation and retry timing.
 A distant edit delayed movement even with zero grid payload in the four-controller
 study. Keep that case separate from queue contention and coordinate before
 changing shared motion or grid paths.
@@ -180,8 +181,9 @@ changing shared motion or grid paths.
    owns preflight and live commit. The transaction prepares private state
    and reuses validated offsets across stable layouts. Repeats still run
    live setters. Consecutive removals share a receiver scan. The later
-   sizing pass reserves sibling storage before ordered adoption. One changed
-   value still copies and preflights the complete semantic world.
+   sizing pass reserves sibling storage before ordered adoption. At this checkpoint,
+   one changed value still copied and preflighted the complete semantic world.
+   Stage 1.5 below narrows the copy.
 2. **Validation** (`2d5f6df46`). Decoded bytes carry immutable, validated
    operations through session policy. Direct native frames remain subject
    to complete validation, including when a caller edits decoded data.
@@ -316,13 +318,148 @@ same identity can return. See the original double retirement and delivery
 failures in [known issues](../../KNOWN_ISSUES.md).
 
 Reproduce the probes with `gargantuan_replication_benchmark` modes
-`--transaction-scaling`, `--incremental-scaling` and `--full`. Run
+`--transaction-scaling`, `--incremental-scaling` and `--full`. Stage 1.5 adds
+`--property-preflight` for Part updates at two widths and world sizes. Run
 `--replica-graph` on `gargantuan_game_session_tests` for timing and
 `gargantuan_gameplay_allocation_workload` for allocation counts. Use
 `gargantuan_character_networking_tests` for the six-case replay.
 Keep the same probes on each production revision. Retain further changes
 only with measured benefit, matching behavior and no repeatable regression
 outside baseline variation.
+
+### Stage 1.5 — Changed properties and whole-world preflight
+
+**Local candidate `3540b09ce` on `refactor/network-preflight`.** The Stage 1
+regression suite and checkpoint A passed again. The first structural
+operations below still have measurable costs. The zero-regression goal
+remains open. No scheduling, transport or publication change is included.
+
+#### What changed
+
+A frame of native property updates now copies one map per written identity.
+Static and native validation read the same staged values. The temporary world
+still includes every surviving object. A load reuses frozen class definitions,
+reserves its identity map and avoids a redundant policy lookup for ordinary
+values on the matching class. Every live setter still runs in wire order.
+See [transaction semantics](../CurrentArchitecture/BasicClientReplication.md#application-and-transaction-semantics)
+and [the two callback failures](../../KNOWN_ISSUES.md#networking--reentrant-replica-application).
+Mixed frames and structural changes still copy a full candidate.
+
+The control at `660d3fe12` adds matching probes and a rollback test to
+`0c1e68602` without changing production code. Across the same six production
+files, lines went from 1,767 to 1,883. The two test files went from 1,849
+to 2,046. The extra private receiver field requires a native rebuild.
+
+#### Retained measurements
+
+Windows x64, MSVC 19.51, Ninja Release, GNS on, Tracy off. Each direct
+and simulated-session comparison used 100 matched process pairs with
+alternating order. Exclude and repeat the entire pair on detected competing
+work or mean system utilization above 9%. Retain all elapsed-time outliers.
+Times below are pooled observations. The session has one authenticated
+simulated peer, two Characters and 128 global RemoteEvents. The callback
+gap measures a structural callback to a following Character state callback
+in the same client poll. It excludes presentation and physical input.
+
+| Time in ms, Stage 1 → 1.5 | Samples per build | Median | p95 | p99 | Max |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Name, 8,192 Folders | 1,000 | 29.42305 → 25.9502 | 32.5345 → 30.151 | 35.4273 → 32.3853 | 38.0041 → 34.478 |
+| Prepare that update | 1,000 | 1.1374 → 0.005 | 1.3988 → 0.1001 | 1.647 → 0.2109 | 1.8864 → 0.2451 |
+| Full preflight | 1,000 | 21.67225 → 20.6395 | 23.0646 → 22.7662 | 24.9139 → 24.7115 | 27.1171 → 26.2096 |
+| Release temporary world | 1,000 | 5.96105 → 5.17145 | 7.4087 → 7.2708 | 8.9757 → 8.63 | 9.475 → 9.8158 |
+| Transparency, 1 of 1,024 Parts | 1,000 | 13.19965 → 9.66545 | 14.1966 → 10.6638 | 15.8947 → 11.7332 | 19.0629 → 13.1676 |
+| Transparency, 128 of 1,024 Parts | 1,000 | 12.8514 → 10.0131 | 14.0829 → 10.8333 | 15.6514 → 12.0488 | 19.3079 → 12.9148 |
+| Transparency, 128 of 128 Parts | 1,000 | 1.5604 → 1.4191 | 1.6373 → 1.5074 | 1.7714 → 1.7312 | 2.0946 → 2.0209 |
+| Repeated Name, 8,192 Folders | 1,000 | 0.0016 → 0.0016 | 0.0067 → 0.0063 | 0.0092 → 0.0089 | 0.0277 → 0.0244 |
+| 512 repeated writes | 1,100 | 0.2604 → 0.25725 | 0.2968 → 0.2954 | 0.3072 → 0.3121 | 0.3856 → 0.3721 |
+| Reparent, 8,192 Folders | 100 | 29.29035 → 28.40585 | 33.4158 → 35.0142 | 35.0672 → 35.8983 | 35.9184 → 37.0324 |
+| 32 destroys, 8,192 Folders | 100 | 30.79525 → 30.1909 | 34.4729 → 34.3283 | 37.5505 → 35.8731 | 38.4972 → 37.5266 |
+| Baseline apply, 10,000 Folders | 100 | 30.99115 → 30.2652 | 32.5838 → 32.4451 | 34.151 → 33.9071 | 37.1109 → 34.6646 |
+| Single change, session | 12,000 | 0.6333 → 0.5933 | 0.8833 → 0.6572 | 0.9993 → 0.8596 | 1.6418 → 1.485 |
+| Bulk-only Advance | 12,000 | 1.1301 → 1.0876 | 1.2124 → 1.1506 | 1.3688 → 1.202 | 2.3004 → 2.032 |
+| Bulk-only callback gap | 4,100 | 0.7982 → 0.7568 | 0.8702 → 0.8057 | 0.9802 → 0.8461 | 1.6398 → 1.4733 |
+| Movement + bulk Advance | 12,000 | 1.1281 → 1.0909 | 1.2033 → 1.153 | 1.3698 → 1.2895 | 2.0835 → 2.0254 |
+| Movement + bulk gap | 4,100 | 0.79205 → 0.7545 | 0.8486 → 0.8007 | 0.9747 → 0.9039 | 1.4871 → 1.4268 |
+
+All 100 process pairs improved the median single Folder and both 1,024-Part
+probes. The mixed callback median improved in 99. One Name update copied
+8,193 records before and one property map after, with 8,193 identities
+preflighted in both. In 16 additional instrumented pairs, 119 delivery
+ticks per launch and mode preflighted 150 identities. Copies fell from 150
+to one for a single edit and to 128 for bulk and mixed. The first tick
+pumps the preceding mode. Wire bytes, indexing, pruning, 129 callback pairs,
+313 handled Character messages, zero stale drops and 32 units of mixed
+displacement matched.
+
+For a Name change, static validation rose from 1.423 to 1.641 ms and
+construction fell from 11.919 to 10.788 ms. Preflight and temporary world
+release still took 20.640 and 5.171 ms respectively. The median component
+times are independent. This remains a whole-world operation.
+
+| Median resource use | Stage 1 | Stage 1.5 |
+| --- | ---: | ---: |
+| One Name allocation requests | 213,055 | 196,661 |
+| One Name requested MiB | 22.187 | 18.38 |
+| One Part allocation requests | 55,354 | 27,723 |
+| One Part requested MiB | 6.694 | 3.11 |
+| Mixed requests per tick | 9,403 | 9,019 |
+| Mixed bytes per tick | 1,356,339 | 1,279,412 |
+| Transaction process peak MiB | 94.09 | 92.779 |
+| Part process peak MiB | 42.119 | 39.414 |
+| Session process peak MiB | 30.67 | 30.52 |
+| Transaction process CPU ms | 750 | 718.75 |
+| Part process CPU ms | 375 | 296.875 |
+| Session process CPU ms | 453.125 | 437.5 |
+
+The direct allocation probes used four pairs and the session allocation
+workload used twelve. Bytes are cumulative allocation requests. Peak working
+sets and CPU times cover the complete processes. Timings from the extra
+allocation and client instrumentation are excluded from the primary results.
+
+#### Remaining costs and stopping point
+
+| First structural operation after property updates | Median ms, Stage 1 → 1.5 | p99 ms | Faster pairs |
+| --- | ---: | ---: | ---: |
+| Reparent, 513 identities | 1.29585 → 1.36350 | 1.5519 → 1.4837 | 17/100 |
+| Remove, 65 identities | 0.15640 → 0.17310 | 0.2030 → 0.2129 | 25/100 |
+| Remove, 513 identities | 1.39225 → 1.45100 | 1.6573 → 1.6274 | 17/100 |
+
+The additional 17–68 µs mostly appeared in temporary construction. At 513
+identities reparent construction rose from 0.5535 to 0.6337 ms even as
+preparation fell from 0.0496 to 0.0304 ms. In 18 separate paired launches,
+the first reparent with shared names took 1.37955 → 1.43145 ms. The next
+eleven per launch took 1.35505 → 1.32250 ms. Distinct longer names also
+showed a slower first move and faster later moves. The underlying allocation
+cause is unproven. Also retain the higher pooled p99 for the 512 repeats
+and the largest reparent above.
+
+Bulk-only Advance exceeded 2 ms twice on the control and once on this
+candidate, across 12,000 ticks each. The 2.032 ms candidate tick spent
+1.3691 ms in structural apply and 0.0017 ms in graph synchronization.
+Its callback gap was 1.4733 ms. Mixed Advance also went from two to one
+such ticks. Timers overlap and include any preemption. The three earlier
+Stage 1 outliers belong to the separate comparison above.
+
+A later twelve-round experiment projected surviving records and staged
+whole records on first write. Its simplest version reduced the 513-identity
+first reparent from 1.4024 to 1.2200 ms versus this candidate in those
+rounds. Mixed callback median rose from 0.75455 to 0.76655 ms and requested
+bytes per mixed tick rose from 1,279,412 to 1,313,507. It passed six focused
+tests and the replay. The experiment is outside this branch and lacks the
+full qualification and tail series. Retain the simpler property-only change
+pending a separate decision on structural costs.
+
+#### Checkpoint A repeated
+
+Both endpoints passed all 31 Stage 1 CTests, including real GNS cases,
+and five session guards each. The isolated property, malformed, denied,
+reparent, destroy and visibility replay preserved next sequences
+`3, 3, 3, 4, 5, 6`, signals `N, N, N, NP, NPD, NPDU`, Character X values
+1 through 6 and removal visits `0, 0, 0, 0, 5, 4`. Additional tests cover
+a masked invalid intermediate write, rollback, reset and replacement at
+the same cursor, nested application and a permitted post-commit successor.
+No Linux, multi-peer load, PixelGrid latency or public multiplayer release
+claim follows from this run.
 
 ### Stage 2 — Separate production, scheduling and transport
 

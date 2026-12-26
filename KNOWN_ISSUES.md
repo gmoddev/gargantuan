@@ -1,5 +1,26 @@
 # Known issues
 
+## Networking / reentrant replica application
+
+**Corrected locally in `3540b09ce` on `refactor/network-preflight`, pending
+integration.** High impact, reproduced against `0c1e68602` in native callbacks. A synchronous
+property observer could apply a second incremental at the same reliable
+sequence. Both returned success for sequence 2 and the cursor reached 3.
+After a later failed write, rollback lost the accepted inner Transparency
+value (0.5 became 0). A second reproduction reset and reinstalled the
+baseline inside the observer. The obsolete outer frame advanced the new
+cursor from 2 to 3 without applying its value to the replacement. These
+were isolated native reproductions. No production incident is established.
+
+Until integration, queue follow-up frames and resets until the current
+application returns. [ReplicaApplier](src/network/ReplicaApplier.cpp)
+now rejects a nested increment on the dispatching root and guards both
+commit and recovery against receiver replacement. Post-commit observers
+can still apply the next frame. [ReplicationTests](tests/ReplicationTests.cpp)
+covers both failures, late rollback, retry and post-commit delivery. The
+[networking roadmap](devdocs/FutureArchitecture/NetworkingAndSecurity.md#temporary-networking-decoupling-roadmap)
+records the branch qualification and the remaining whole-world cost.
+
 ## Networking / Remote retirement and temporary loss of visibility
 
 **Corrected on `refactor/network-stage-one`, pending integration.** High
