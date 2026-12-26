@@ -169,7 +169,8 @@ unauthorized state changes.
 Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
 `cfb67363d`, measured against main `d402e06b0`. Stage 1.5 follows on
 `refactor/network-preflight` from `0c1e68602`. Both are local branch results.
-Items 5–7 and checkpoint B remain pending. The multiplayer Player distribution
+Items 4 and 5 passed on `refactor/network-stage-two`. Items 6–7 and
+checkpoint B remain pending. The multiplayer Player distribution
 gate remains in place. MovementRecovery owns collision proof invalidation and retry timing.
 A distant edit delayed movement even with zero grid payload in the four-controller
 study. Keep that case separate from queue contention and coordinate before
@@ -519,6 +520,30 @@ All graph runs agreed on encoded bytes, zero retries and post-service lag,
 Median peak working set was 30.60 → 30.50 MiB in the unpinned comparison.
 Four separate allocation pairs matched exactly per tick. One busy pair
 was excluded and replaced before analysis.
+
+#### Item 5 — Service and dispatch shadows
+
+Keep the current policy. In `a0bdcfa25` a 96-byte step first blocks and
+the other peer still sends. On recovery two 64-byte control fragments,
+an 8-byte Ready acknowledgement, 48 bytes of lifecycle and two 24-byte
+motion offers leave on ticks **1, 2, 2, 3, 3, 3**. Only the fixture knows
+the first motion subject is already materialized. With that extra fact the
+shadow can move it to tick 1 while leaving every other decision intact.
+Traffic class alone cannot prove this dependency. Do not skip an ordered
+prefix or promote arbitrary control packets on the strength of that result.
+
+With seven queued events on one peer and one on another, a six-callback
+Remote pump dispatches four. Giving away the two spare slots would violate
+the busy peer's three-callback allowance. An arrival inside a handler waited
+for the next pump. Keep the [per-peer contract](../CurrentArchitecture/LuauRemotes.md)
+and frozen eligibility. Revisit only with explicit dependency information or
+a separate decision to change that allowance.
+
+Windows Release passed nine selected CTests. The scheduler and Remote
+executables took 0.07 s and 0.03 s respectively both before and after at
+CTest display precision. These are checks of service order, not latency
+benchmarks. `Scheduler.cpp` and `RemoteManager.cpp` stayed at 464 and
+1,560 lines. Their tests grew from 994 to 1,063 and 1,840 to 1,878.
 
 #### Minor validation B — Before Stage 3
 
