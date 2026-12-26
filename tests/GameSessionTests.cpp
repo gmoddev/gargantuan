@@ -28,6 +28,7 @@
 #include "gargantuan/network/CharacterNetwork.hpp"
 #include "gargantuan/network/GameSession.hpp"
 #include "gargantuan/network/GameSessionProtocol.hpp"
+#include "gargantuan/network/RemoteManager.hpp"
 #include "gargantuan/network/SimulatedTransport.hpp"
 #include "gargantuan/network/TerrainSession.hpp"
 #if defined(GARGANTUAN_WITH_GNS)
@@ -811,6 +812,116 @@ namespace {
 		}
 		Client.Step(Tick);
 		(void)Network->Advance(20ms);
+	}
+
+	// Primary client only. Time a real state callback behind GRPL in the same
+	// Poll, without decoding the payload a second time in the diagnostic tap.
+	struct ReplicaCallbackProbe {
+		std::uint64_t Start = 0, Delay = 0;
+		runtime_detail::PublicationLatencySink Sink{
+			this,
+			[](void *, ConnectionId) noexcept { return true; },
+			[](void *, runtime_detail::PublicationLatencyRecord) noexcept {},
+			[](void *Context, const char *Stage, ConnectionId, std::span<const std::byte> Bytes,
+				std::uint64_t Now) noexcept {
+				if (std::string_view(Stage) != "ClientCallback" || Bytes.size() < 7) return;
+				auto &Self = *static_cast<ReplicaCallbackProbe *>(Context);
+				if (!Self.Start && std::memcmp(Bytes.data(), "GRPL", 4) == 0) Self.Start = Now;
+				if (Self.Start && !Self.Delay && std::memcmp(Bytes.data(), "GCHR", 4) == 0 &&
+					static_cast<CharacterMessageKind>(Bytes[6]) == CharacterMessageKind::StateFrame)
+					Self.Delay = Now - Self.Start;
+			}};
+		runtime_detail::PublicationLatencySink *Previous = runtime_detail::ActivePublicationLatency;
+		ReplicaCallbackProbe() { runtime_detail::ActivePublicationLatency = &Sink; }
+		~ReplicaCallbackProbe() { runtime_detail::ActivePublicationLatency = Previous; }
+	};
+
+	void MeasureReplicaGraph() {
+		AdmissionFixture Fixture(600);
+		auto Target = std::make_shared<Folder>();
+		Target->SetParent(Fixture.ServerWorld);
+		for (int Index = 0; Index < 128; ++Index) {
+			auto Remote = std::make_shared<RemoteEvent>();
+			Remote->SetName("Global" + std::to_string(Index));
+			Remote->SetParent(Fixture.ServerWorld);
+		}
+		Fixture.AwaitRequest();
+		Fixture.Provider->Complete(0, PlayerIdentity{"test-provider", "replica-graph"});
+		for (int Index = 0; Index < 180; ++Index) Fixture.AdvanceTick(true);
+		if (!Fixture.ClientRuntime || Fixture.Server.GetMetrics().ReadyPeers != 1)
+			throw std::runtime_error("Replica graph fixture failed to reach Ready");
+		auto &Client = Fixture.Client;
+		const auto Stale = Client.GetMetrics().ClientCharacterStaleStatesDropped;
+		std::shared_ptr<Folder> Transient;
+		unsigned Paired = 0;
+		for (const std::string_view Mode : {"steady", "property", "churn"}) {
+			for (int Index = 0; Index < 120; ++Index) {
+				if (Mode == "property") Target->SetName(Index % 2 ? "First" : "Other");
+				if (Mode == "churn" && Index % 10 == 0) {
+					if (Transient) {
+						Transient->Destroy();
+						Transient.reset();
+					} else {
+						Transient = std::make_shared<Folder>();
+						Transient->SetName("Transient");
+						Transient->SetParent(Fixture.ServerWorld);
+					}
+				}
+				runtime_detail::WorkSample ServerWork{};
+				ReplicaCallbackProbe Probe;
+				const auto Before = Client.GetMetrics().ClientStructuralApplyNanoseconds;
+				const auto Allocations = GameplayWorkloadAllocationCount();
+				Advance(Fixture.Network, Fixture.Server, Client, Fixture.Tick++, &ServerWork);
+				const auto CountDelta = GameplayWorkloadAllocationCount() - Allocations;
+				const auto Applied = Client.GetMetrics().ClientStructuralApplyNanoseconds - Before;
+				Fixture.ClientRuntime->Step();
+				Fixture.ServerRuntime.Step();
+				const auto &Graph = ServerWork[static_cast<std::size_t>(runtime_detail::WorkPhase::GraphSynchronization)];
+				if (Probe.Delay) ++Paired;
+				auto Count = [&](runtime_detail::WorkCounter Counter) {
+					return ServerWork.Counters[static_cast<std::size_t>(Counter)];
+				};
+				std::cout << "[Replication:Graph] mode=" << Mode << " tick=" << Index
+					<< " allocations=" << CountDelta << " graphNs=" << Graph.Nanoseconds << " applyNs=" << Applied << " callbackNs=" << Probe.Delay
+					<< " remotes=" << Count(runtime_detail::WorkCounter::GraphRemotes)
+					<< " registry=" << Count(runtime_detail::WorkCounter::RemoteRegistryExamined) << '\n';
+			}
+		}
+		Check(Paired && Client.GetStatus() == GameSessionStatus::Ready && Fixture.Server.GetMetrics().ReadyPeers == 1 &&
+			Client.GetMetrics().ClientCharacterStaleStatesDropped == Stale,
+			"mixed structural and Character callbacks preserve materialization and session health");
+	}
+
+	void TestAcceptedRemoteRetirement() {
+		AdmissionFixture Fixture;
+		Fixture.AwaitRequest();
+		Fixture.Provider->Complete(0, PlayerIdentity{"test-provider", "remote-lifetime"});
+		for (int Index = 0; Index < 100; ++Index) Fixture.AdvanceTick(true);
+		const auto Peers = Fixture.Server.GetPeerIdentities();
+		if (!Fixture.ClientRuntime || Peers.size() != 1)
+			throw std::runtime_error("Remote lifecycle fixture failed to reach Ready");
+		auto World = Fixture.Client.GetClientDataModel();
+		for (int Generation = 0; Generation < 2; ++Generation) {
+			auto Remote = std::make_shared<RemoteEvent>();
+			Remote->SetName("DynamicEvent");
+			Remote->SetParent(Fixture.ServerWorld);
+			for (int Index = 0; Index < 30; ++Index) Fixture.AdvanceTick(true);
+			auto Received = std::dynamic_pointer_cast<RemoteEvent>(World->FindFirstChild("DynamicEvent", false));
+			Check(Received && Received->GetNetworkObjectId() == Remote->GetObjectId() && Remote->GetRemoteManager() &&
+				Remote->GetRemoteManager()->SendEvent(Peers.front().Connection, Remote->GetObjectId(), {}).Accepted(),
+				"accepted publication binds the exact Remote lifetime");
+			for (int Index = 0; Index < 5; ++Index) Fixture.AdvanceTick(true);
+			Remote->Destroy();
+			for (int Index = 0; Index < 30; ++Index) Fixture.AdvanceTick(true);
+			if (Fixture.Server.GetMetrics().ReadyPeers != 1 || Fixture.Client.GetStatus() != GameSessionStatus::Ready) {
+				std::cerr << "[Replication:Retirement] server=" << Fixture.Server.GetFailure()
+					<< " client=" << Fixture.Client.GetFailure() << '\n';
+				Check(false, "retiring a Remote must not disconnect its peer");
+				return;
+			}
+			Check(Received && Received->GetDestroyed() && !World->FindFirstChild("DynamicEvent", false),
+				"accepted Remote retirement removes the old client object exactly once");
+		}
 	}
 
 	void TestProtocolBounds() {
@@ -4588,6 +4699,14 @@ end)
 int main(int ArgumentCount, char **Arguments) {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--remote-retirement") {
+			TestAcceptedRemoteRetirement();
+			return Failures == 0 ? 0 : 1;
+		}
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--replica-graph") {
+			MeasureReplicaGraph();
+			return Failures == 0 ? 0 : 1;
+		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
 			TestGenericPossessionRuntime();
 			return Failures == 0 ? 0 : 1;

@@ -12,6 +12,7 @@
 #include <chrono>
 #include <iostream>
 #include <span>
+#include <vector>
 
 namespace {
 	using namespace gargantuan;
@@ -72,7 +73,8 @@ namespace {
 		return true;
 	}
 
-	bool RunIncrementalScaling(std::size_t Count) {
+	bool RunIncrementalScaling(std::size_t Count, bool Transactions) {
+		std::vector<ObjectId> Leaves;
 		auto World = std::make_shared<DataModel>();
 		std::shared_ptr<Folder> Target;
 		for (std::size_t Index = 0; Index < Count; ++Index) {
@@ -80,31 +82,57 @@ namespace {
 			Object->SetName("FixedWidthName");
 			Object->SetParent(World);
 			Target = Object;
+			if (Transactions) Leaves.push_back(Object->GetObjectId());
 		}
 		ReplicationCoordinator Coordinator(World);
 		auto Baseline = Coordinator.AddPeer({1, 1}, ReplicationEpoch(1));
 		ReplicaApplier Applier;
 		if (!Baseline.Succeeded() || !Applier.ApplyFrame(*Baseline.Frame).Succeeded()) return false;
-		for (std::size_t Trial = 0; Trial <= 10; ++Trial) {
+		const auto Id = Target->GetObjectId();
+		const auto Epoch = Applier.GetEpoch();
+		for (std::size_t Trial = 0; Trial <= (Transactions ? 32u : 10u); ++Trial) {
 			ReplicationFrame Frame{ReplicationProtocolVersion, ReplicationMessageKind::Incremental,
-				Applier.GetEpoch(), Applier.GetNextSequence()};
-			if (Trial == 10) Frame.Operations.push_back({Frame.Epoch, DestroyReplication{Target->GetObjectId()}});
-			else Frame.Operations.push_back({Frame.Epoch, PropertyReplicationUpdate{Target->GetObjectId(), "Name",
-				std::string(Trial % 2 == 0 ? "ChangedNameAA" : "ChangedNameBB")}});
+				Epoch, Applier.GetNextSequence()};
+			const char *Shape = "change";
+			if (!Transactions && Trial == 10) {
+				Shape = "remove";
+				Frame.Operations.push_back({Epoch, DestroyReplication{Id}});
+			} else if (Transactions && Trial == 32) {
+				Shape = "batch-remove";
+				for (std::size_t Index = 0; Index < 32; ++Index)
+					Frame.Operations.push_back({Epoch, DestroyReplication{Leaves[Index]}});
+			} else if (Transactions && Trial == 31) {
+				Shape = "reparent";
+				Frame.Operations.push_back({Epoch, ReparentReplication{Id, Leaves[Count - 2]}});
+			} else {
+				const bool Repeat = Trial >= 10;
+				const bool Batch = Trial >= 20;
+				if (Repeat) Shape = Batch ? "repeat-batch" : "repeat";
+				const std::string Name = !Repeat && Trial % 2 == 0 ? "ChangedNameAA" : "ChangedNameBB";
+				Frame.Operations.assign(Batch ? 512 : 1, {Epoch, PropertyReplicationUpdate{Id, "Name", Name}});
+			}
+			std::vector<std::byte> Bytes;
+			if (Transactions) {
+				auto Encoded = EncodeReplicationFrame(Frame);
+				if (!Encoded) return false;
+				Bytes = std::move(*Encoded);
+			}
 			const auto Before = Applier.GetMetrics();
 			runtime_detail::WorkSample Sample{};
 			const auto Started = std::chrono::steady_clock::now();
 			ReplicaApplyResult Applied;
 			{
 				runtime_detail::WorkCapture Capture(&Sample);
-				Applied = Applier.ApplyFrame(Frame);
+				Applied = Transactions ? Applier.ApplyBytes(Bytes) : Applier.ApplyFrame(Frame);
 			}
 			const auto Ended = std::chrono::steady_clock::now();
 			if (!Applied.Succeeded()) { std::cerr << Applied.Message << '\n'; return false; }
 			const auto &After = Applier.GetMetrics();
 			auto Counter = [&](runtime_detail::WorkCounter Value) { return Sample.Counters[static_cast<std::size_t>(Value)]; };
-			std::cout << "[Replication:IncrementalScaling] objects=" << Count + 1 << " trial=" << Trial
-				<< " removal=" << (Trial == 10) << " operations=1 totalMs=" << Milliseconds(Started, Ended)
+			std::cout << (Transactions ? "[Replication:Transaction]" : "[Replication:IncrementalScaling]")
+				<< " objects=" << Count + 1 << " trial=" << Trial
+				<< " removal=" << (Transactions ? Trial == 32 : Trial == 10)
+				<< " operations=" << Frame.Operations.size() << " totalMs=" << Milliseconds(Started, Ended)
 				<< " copyMs=" << (After.CandidateCopyNanoseconds - Before.CandidateCopyNanoseconds) / 1e6
 				<< " semanticMs=" << (After.SemanticValidationNanoseconds - Before.SemanticValidationNanoseconds) / 1e6
 				<< " preflightMs=" << (After.ValidationLoadNanoseconds - Before.ValidationLoadNanoseconds) / 1e6
@@ -113,7 +141,11 @@ namespace {
 				<< " indexed=" << Counter(runtime_detail::WorkCounter::ClientIndexedIdentities)
 				<< " preflightObjects=" << Counter(runtime_detail::WorkCounter::ClientPreflightIdentities)
 				<< " receiverVisits=" << Counter(runtime_detail::WorkCounter::ClientReceiverVisits)
-				<< " removalVisits=" << Counter(runtime_detail::WorkCounter::ClientRemovalVisits) << '\n';
+				<< " removalVisits=" << Counter(runtime_detail::WorkCounter::ClientRemovalVisits);
+			if (Transactions)
+				std::cout << " shape=" << Shape << " bytes=" << Bytes.size()
+					<< " decodeMs=" << Sample[static_cast<std::size_t>(runtime_detail::WorkPhase::ClientDecode)].Nanoseconds / 1e6;
+			std::cout << '\n';
 		}
 		Applier.Reset();
 		World->Destroy();
@@ -185,8 +217,9 @@ int main(int ArgumentCount, char **Arguments) {
 	}
 	std::cout << "Workload,Objects,Bytes,GenerateMs,EncodeMs,DecodeMs,SchedulerTransportMs,ApplyMs\n";
 	if (ArgumentCount > 1 && std::string_view(Arguments[1]) == "--journal-read") return RunJournalRead() ? 0 : 1;
-	if (ArgumentCount > 1 && std::string_view(Arguments[1]) == "--incremental-scaling") {
-		for (const auto Count : {64u, 512u, 2048u, 8192u}) if (!RunIncrementalScaling(Count)) return 1;
+	const bool Transactions = ArgumentCount == 2 && std::string_view(Arguments[1]) == "--transaction-scaling";
+	if (Transactions || (ArgumentCount > 1 && std::string_view(Arguments[1]) == "--incremental-scaling")) {
+		for (const auto Count : {64u, 512u, 2048u, 8192u}) if (!RunIncrementalScaling(Count, Transactions)) return 1;
 		return 0;
 	}
 	if (!Run(1000)) return 1;
