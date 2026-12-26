@@ -1081,6 +1081,19 @@ namespace gargantuan::network {
 			Lane->Pump(Find,Send,TerrainTick,GetGridInterest(Connection,Value,Staged),Batch);
 		}
 
+		void PumpGridPass() {
+			GridProjectionBatch Prepared;
+			auto *Batch = Configuration.Role == GameSessionRole::Server && Peers.size() > 1 ? &Prepared : nullptr;
+			// Grid service can retire a peer. Reacquire the next connection after each call.
+			std::optional<ConnectionId> Previous;
+			for (;;) {
+				const auto Next = Previous ? Peers.upper_bound(*Previous) : Peers.begin();
+				if (Next == Peers.end()) break;
+				Previous = Next->first;
+				if (Next->second.Grids) PumpGrids(*Previous, Batch);
+			}
+		}
+
 		void PumpGrids(ConnectionId Connection, GridProjectionBatch *Batch) {
 			const auto It=Peers.find(Connection);
 			if (It==Peers.end()) return;
@@ -3211,15 +3224,7 @@ namespace gargantuan::network {
 			}
 			if (Configuration.Role == GameSessionRole::Server && Configuration.TerrainBootstrap) PumpServerTerrain();
 			if (Configuration.SpatialContent) {
-				GridProjectionBatch Prepared;
-				auto *Batch = Configuration.Role == GameSessionRole::Server && Peers.size() > 1 ? &Prepared : nullptr;
-				std::optional<ConnectionId> Previous;
-				for (;;) {
-					const auto Next=Previous ? Peers.upper_bound(*Previous) : Peers.begin();
-					if (Next==Peers.end()) break;
-					Previous=Next->first;
-					if (Next->second.Grids) PumpGrids(*Previous,Batch);
-				}
+				PumpGridPass();
 				if (Status==GameSessionStatus::Closing || Status==GameSessionStatus::Closed) return;
 			}
 			if (Status == GameSessionStatus::Failed) return;
