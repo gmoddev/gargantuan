@@ -29,8 +29,8 @@ namespace gargantuan::blockgrid::test {
 		std::array<Latency, 1024> Motion{};
 		std::list<Flight> Reliable, Unreliable;
 		ConnectionId Server, Local;
-		bool Closed = false, Invalid = false, Blocked = false;
-		unsigned BlocksLeft = 0, Blocks = 0, Recovered = 0;
+		bool Stopping = false, Closed = false, Invalid = false, Blocked = false;
+		unsigned BlocksLeft = 0, Blocks = 0, Recovered = 0, RejectedAfterStop = 0;
 		std::vector<std::byte> Held;
 		std::uint64_t HeldAt = 0, RecoveryNs = 0, Tick = 0;
 		std::size_t Bytes = 0, Messages = 0, GridBytes = 0, MotionCount = 0;
@@ -86,7 +86,7 @@ namespace gargantuan::blockgrid::test {
 
 		void Receive(ConnectionId Id, std::span<const std::byte> Payload, std::uint64_t At) noexcept {
 			if (!Local.IsValid()) Local = Id;
-			if (Closed || Local != Id) { Invalid = true; return; }
+			if (Stopping || Closed || Local != Id) { Invalid = true; return; }
 			const auto Match = [&](const Flight &Item) { return std::ranges::equal(Payload, Item.Bytes); };
 			const bool Ordered = !Reliable.empty() && Match(Reliable.front());
 			auto &Queue = Ordered ? Reliable : Unreliable;
@@ -141,6 +141,9 @@ namespace gargantuan::blockgrid::test {
 				Peer.Accept(Message, runtime_detail::PublicationLatencyNow());
 				if (Peer.Bytes > Limits.MaximumSendBytesPerTick || Peer.Messages > Limits.MaximumMessagesPerTick)
 					throw std::runtime_error("server exceeded one peer's negotiated step allowance");
+			} else if (Result.Status != TransportOperationStatus::WouldBlock) {
+				if (!Peer.Stopping) throw std::runtime_error("transport rejected live service traffic");
+				++Peer.RejectedAfterStop;
 			}
 			return Result;
 		}

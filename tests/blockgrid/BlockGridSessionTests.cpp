@@ -194,6 +194,7 @@ namespace {
 		Ground->SetParent(Space);
 		auto Grid = Seed(Space, "ServiceGrid", blockgrid::Stone);
 		Grid->SetCanCollide(false);
+		Grid->SetCFrame(CFrame(256, 0, 0));
 		HeadlessRenderer ServerView(Vector2(64, 64));
 		Engine Runtime(World, &ServerView, nullptr, {.Mode = RuntimeMode::NetworkServer, .AdmitSpatialContent = true});
 		Runtime.ProcessService->Alive = true;
@@ -257,6 +258,9 @@ namespace {
 			for (int I = 0; I < 500 && !Done(); ++I) Advance();
 			Require(Done(), Reason);
 		};
+		// A server-owned camera grant makes all edited pages relevant, independent
+		// of the controller's separate motion window around the origin.
+		const std::array Focus{glm::vec3(264.5f, 8.5f, 8.5f), glm::vec3(264.5f, 8.5f, 48.5f)};
 		auto Join = [&](std::size_t Index) {
 			auto &Value = Clients[Index];
 			auto &Peer = Link->Peers[Index];
@@ -275,10 +279,7 @@ namespace {
 					[&](const auto &Id) { return Id.Connection == Peer.Server && Id.Ready && Id.Nonce == 100 + Index; });
 			}, "missing service identity or grid");
 			Require(Peer.Local == Value.Session->GetPrimaryConnection(), "client identity mismatch");
-			// Keep both halves of the edited field in the trusted camera interest
-			// even as the controller's separate motion window follows the player.
-			const std::array Focus{glm::vec3(8.5f), glm::vec3(8.5f, 8.5f, 48.5f)};
-			Require(Server.SetTrustedReplicationFocus(Peer.Server, Focus), "service focus rejected");
+			if (Index != 0) Require(Server.SetTrustedReplicationFocus(Peer.Server, Focus), "service focus rejected");
 		};
 		auto Edit = [&](unsigned Revision) {
 			blockgrid::PackedWrite Patch{.Destination = {{0, 0, 0}, {16, 16, 32}}};
@@ -315,29 +316,45 @@ namespace {
 		Move(ButtonState::Pressed);
 		for (int I = 0; I < 12; ++I) Advance();
 		for (Sample = 0; Sample < Ordinary; ++Sample) Advance();
-		const auto From = Owner->GetPosition();
+		auto Exercise = [&](int First) {
+			const auto From = Owner->GetPosition();
+			const auto Sent = Fast.MotionSent;
+			std::size_t FastPeak = 0, SlowPeak = 0;
+			for (Sample = First; Sample < First + Mixed; ++Sample) {
+				if (Sample % 32 == 0) Edit(static_cast<unsigned>(Sample) / 32);
+				Advance();
+				FastPeak = std::max(FastPeak, Fast.GridBytes);
+				SlowPeak = std::max(SlowPeak, Slow.GridBytes);
+			}
+			Sample = -1;
+			const auto Delta = Owner->GetPosition() - From;
+			const auto Distance = glm::length(glm::vec2(Delta.x, Delta.z));
+			Require(Distance > .25f && Fast.MotionSent > Sent, "movement or state publication stalled");
+			Require(SlowPeak >= MaximumGridStreamFragment &&
+				(FastPeak >= MaximumGridStreamFragment) == (First != Ordinary), "bulk audience mismatch");
+			Wait([&] { return Fast.MotionCount == Fast.MotionSent; }, "missing unaffected state callback");
+			return Distance;
+		};
 		Slow.BlocksLeft = Socket ? 0 : 4;
-		for (; Sample < Ordinary + Mixed; ++Sample) {
-			if (Sample % 32 == 0) Edit(static_cast<unsigned>(Sample) / 32);
-			Advance();
-		}
-		Sample = -1;
-		Move(ButtonState::Released);
-		const auto Delta = Owner->GetPosition() - From;
-		const auto Distance = glm::length(glm::vec2(Delta.x, Delta.z));
-		Require(Distance > .25f && Fast.MotionSent && Slow.MotionSent, "movement or state publication stalled");
+		const auto Independent = Exercise(Ordinary);
 		Require(Slow.Blocks == (Socket ? 0u : 4u) && Slow.Recovered == (Socket ? 0u : 1u),
 			"blocked grid was not retried exactly once per step and recovered");
+		Converge(1);
+		Require(Server.SetTrustedReplicationFocus(Fast.Server, Focus), "shared service focus rejected");
+		Converge(0);
+		const auto Shared = Exercise(Ordinary + Mixed);
+		Move(ButtonState::Released);
 		Converge(0);
 		Converge(1);
 		const auto Prior = Find(*Clients[1].Game->DataModel, "ServiceGrid");
+		Slow.Stopping = true;
 		Clients[1].Session->Stop();
 		Clients[1].Game->Destroy();
 		Wait([&] { return Slow.Closed && !Server.GetAcceptedPlayer(Slow.Server); }, "old peer remained live");
 		Require(!Prior->HasReplicaField(), "retired client retained a replica");
 		Join(2);
 		Require(Fresh.Server != Slow.Server && !Server.GetAcceptedPlayer(Slow.Server), "reconnect reused a live identity");
-		Edit(4);
+		Edit(7);
 		Converge(0);
 		Converge(2);
 		Require(!Prior->HasReplicaField() && Clients[1].Session->GetStatus() == GameSessionStatus::Closed,
@@ -350,16 +367,19 @@ namespace {
 			const auto &Motion = Fast.Motion[I];
 			std::cout << "[Network:ServiceMotion] i=" << Motion.Sample << " ticks=" << Motion.Ticks << " ns=" << Motion.Ns << '\n';
 		}
-		std::cout << "[Network:ServiceGate] gns=" << Socket << " bytes=" << Limits.MaximumSendBytesPerTick
-			<< " count=" << Limits.MaximumMessagesPerTick << " blocks=" << Slow.Blocks << " recoveryNs=" << Slow.RecoveryNs
-			<< " motion=" << Fast.MotionCount << " distance=" << Distance << " fastGrids=" << Fast.Grids
-			<< " slowGrids=" << Slow.Grids << " newGrids=" << Fresh.Grids << " reliable="
-			<< Fast.Delivered + Slow.Delivered + Fresh.Delivered << " stale="
-			<< Clients[0].Session->GetMetrics().ClientCharacterStaleStatesDropped << '\n';
+		const auto Stale = Clients[0].Session->GetMetrics().ClientCharacterStaleStatesDropped;
+		Fast.Stopping = Fresh.Stopping = true;
 		Clients[0].Session->Stop();
 		Clients[2].Session->Stop();
 		Wait([&] { return Server.GetPeerIdentities().empty() && Server.GetMetrics().PlayersRemoved == 3; },
 			"incomplete final peer teardown");
+		std::cout << "[Network:ServiceGate] gns=" << Socket << " bytes=" << Limits.MaximumSendBytesPerTick
+			<< " count=" << Limits.MaximumMessagesPerTick << " blocks=" << Slow.Blocks << " recoveryNs=" << Slow.RecoveryNs
+			<< " motion=" << Fast.MotionCount << " independent=" << Independent << " shared=" << Shared
+			<< " fastGrids=" << Fast.Grids
+			<< " slowGrids=" << Slow.Grids << " newGrids=" << Fresh.Grids << " reliable="
+			<< Fast.Delivered + Slow.Delivered + Fresh.Delivered << " stale=" << Stale
+			<< " afterStops=" << Fast.RejectedAfterStop + Slow.RejectedAfterStop + Fresh.RejectedAfterStop << '\n';
 		Server.Stop();
 		Clients[0].Game->Destroy();
 		Clients[2].Game->Destroy();
