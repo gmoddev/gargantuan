@@ -157,7 +157,7 @@ namespace gargantuan {
 		}
 
 		auto Native = DecodeNativeWireValue(Value);
-		return ApplyPropertyMutation(PropertyName, *Native, Permission, SecurityContext);
+		return ApplyResolvedPropertyMutation(*Property, *Native, Permission, SecurityContext);
 	}
 
 	MutationStatus Instance::ValidatePropertyWireMutation(

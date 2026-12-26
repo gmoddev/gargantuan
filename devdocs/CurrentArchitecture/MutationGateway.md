@@ -57,14 +57,17 @@ parents, and creates outside it. Authority metadata is not part of the decoded
 command payload and cannot be manufactured from names, hierarchy, or schema
 metadata.
 
-Named property writes enter `Instance::ApplyPropertyMutation`, which resolves
-the property and delegates to `ApplyResolvedPropertyMutation`. Luau already
-resolves the property on the receiver to check stack types and enum identity.
-It passes that same frozen descriptor to the shared mutation body for this
-call only, using ordinary permission and the current caller after conversion.
-The adapter caches neither the descriptor nor the access decision. The common body
-checks receiver lifecycle, service authority, write permission, capability,
-execution domain, values and reference scope before committing the write.
+Native writes by name enter `Instance::ApplyPropertyMutation`, which resolves
+the property and delegates to `ApplyResolvedPropertyMutation`. Luau resolves
+the property on the receiver to check stack types and enum identity. After
+conversion it passes that descriptor with ordinary permission and the current
+caller. Wire writes keep their separate validation step. They use their
+resolved descriptor and original caller for values decoded to native types.
+Enums and object references keep their specialized wire paths.
+
+Neither adapter caches a descriptor or access decision across calls.
+The shared mutation body checks receiver lifecycle, service authority, write
+permission, capability, execution domain, values and reference scope.
 Reset, deserialization and queued property commands retain their checked
 entry points. Generated setters also validate schema values.
 Failure results retain a narrow `MutationStatus`; one bounded formatter converts
