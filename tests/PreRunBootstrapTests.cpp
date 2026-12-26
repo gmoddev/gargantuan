@@ -3,6 +3,7 @@
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/runtime/ChangeJournal.hpp"
 
 #include <chrono>
 #include <algorithm>
@@ -11,6 +12,8 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <string_view>
+#include <variant>
 
 int main() {
 	using namespace gargantuan;
@@ -157,6 +160,34 @@ int main() {
 		if (!spoofedDataModel || spoofedDataModel->GetDataModel() ||
 			spoofedDataModel->GetReplicationScopeId().IsValid()) {
 			std::cerr << "Project class short name granted native DataModel lifecycle semantics\n";
+			return 1;
+		}
+
+		// The DataModel publishes its own identity. The other three creations
+		// arrive in a subtree batch, with two ambiguous short names.
+		const auto Scope = world->GetObjectId();
+		collidingName->SetParent(QueryRoot);
+		spoofedDataModel->SetParent(QueryRoot);
+		QueryRoot->SetParent(world);
+		const auto Initial = ChangeJournal::Get().Read({Scope, 1});
+		const auto PublishedAs = [&](const Instance &Object, std::string_view Canonical, std::string_view Name) {
+			const auto Id = Object.GetObjectId();
+			const auto *Definition = Active.FindClassByName(Canonical);
+			const ObjectCreatedChange *Creation = nullptr;
+			for (const auto &Record : Initial.Records) {
+				if (Record.Object != Id) continue;
+				if (const auto *Payload = std::get_if<ObjectCreatedChange>(&Record.Payload)) {
+					if (Creation) return false;
+					Creation = Payload;
+				}
+			}
+			return Definition && Creation && Object.GetClassName() == Name && Creation->ClassName == Name &&
+				Creation->ClassSchemaId == Definition->Id && Creation->DefinitionVersion == Definition->DefinitionVersion;
+		};
+		if (!PublishedAs(*world, "Engine.DataModel", "DataModel") || !PublishedAs(*QueryRoot, "Engine.Folder", "Folder") ||
+			!PublishedAs(*collidingName, "Game.Folder", "Game.Folder") ||
+			!PublishedAs(*spoofedDataModel, "Game.DataModel", "Game.DataModel")) {
+			std::cerr << "[Instance:Publication] Creation lost schema identity or used the wrong class name\n";
 			return 1;
 		}
 

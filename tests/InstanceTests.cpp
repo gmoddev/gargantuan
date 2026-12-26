@@ -144,6 +144,43 @@ namespace {
 			"superseding a move preserves both commits but stops the outer ancestry walk");
 	}
 
+	void ReentrantParentSignal() {
+		auto World = std::make_shared<DataModel>();
+		auto Destination = Named("Destination", World);
+		auto Outside = Named("Outside", World);
+		auto Root = Named("Root", World);
+		auto Branch = Named("Branch", Root);
+		auto Leaf = Named("Leaf", Branch);
+		auto Sibling = Named("Sibling", Root);
+		auto Tail = Named("Tail", Root);
+		Node Late;
+		std::vector<std::string> Trace;
+		const auto Watch = [&](const Node &Receiver) {
+			Receiver->AncestryChanged->Connect([&, Name = Receiver->GetName()](const auto &Event) {
+				Trace.push_back(Name + "/" + std::get<0>(Event)->GetName());
+			});
+		};
+		Watch(Leaf);
+		Watch(Sibling);
+		Watch(Tail);
+		auto Redirect = Branch->GetPropertyChangedSignal("Parent")->Connect([&](auto) {
+			if (Branch->GetParent() != Root) return;
+			Trace.emplace_back("redirect");
+			Branch->SetParent(Outside);
+			Sibling->SetParent(Outside);
+			Late = Named("Late", Root);
+			Watch(Late);
+		});
+
+		Root->SetParent(Destination);
+		Redirect->Disconnect();
+		// Root's edge stays put. The branch changes its own edge during
+		// the Parent callback and a different child leaves the old snapshot.
+		Check(Trace == std::vector<std::string>{"redirect", "Leaf/Branch", "Sibling/Sibling", "Tail/Root"} &&
+			Root->GetChildren() == Nodes{Tail, Late} && Outside->GetChildren() == Nodes{Branch, Sibling},
+			"ancestry must recheck local edges and visit only surviving children from the snapshot");
+	}
+
 	void ReentrantRemoval() {
 		auto World = std::make_shared<DataModel>();
 		auto Old = Named("Old", World);
@@ -418,6 +455,7 @@ int main() {
 		QueryOrder();
 		ReparentOrder();
 		ReentrantAncestry();
+		ReentrantParentSignal();
 		ReentrantRemoval();
 		AdoptionAndClone();
 		RejectedChanges();
