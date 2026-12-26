@@ -48,8 +48,10 @@ queries visit each child before its descendants, in insertion order.
 The [private signal state](../../src/classes/InstanceSignals.hpp) completes
 an existing optional type at the sites that create, reset and destroy it.
 Each Instance still owns its own subscribers. Native invalidation runs
-before public property callbacks. A caller that fires a public signal
-uses a non-creating lookup and holds a strong reference through dispatch.
+before public property callbacks. Ordinary property commits, Parent
+and Destroyed look up existing signals without creating them. Custom
+schema properties retain the creating accessor. Both paths hold a
+strong signal reference through dispatch.
 A listener can destroy its receiver and erase the signal from the map.
 Retirement disconnects reflected signals first and property signals second,
 after detachment and before publishing the final destruction record.

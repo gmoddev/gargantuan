@@ -1,5 +1,5 @@
 ---
-status: planned
+status: implemented
 authority: non-normative
 owner: runtime
 source_base: d402e06b034a817c7d552829cb9b68a4f16eb565
@@ -7,14 +7,46 @@ source_base: d402e06b034a817c7d552829cb9b68a4f16eb565
 
 # Instance decoupling roadmap
 
-This branch separates implementation responsibilities in the 1,887-line
-[Instance.cpp](../../src/classes/Instance.cpp). The handwritten
+The starting [Instance.cpp](../../src/classes/Instance.cpp) had 1,887 lines.
+This branch separates its implementation responsibilities. The handwritten
 [public header](../../include/gargantuan/classes/Instance.hpp), generated
 [declarations](../../assets/classes/Instance.luau), ownership model and
 ordinary synchronous mutation contract stay fixed. The
 [runtime contract](../CurrentArchitecture/FoundationRuntime.md),
 [mutation gateway](../CurrentArchitecture/MutationGateway.md) and
 [core invariants](../../docs/invariants/Core.md) govern each stage.
+
+## Result on this branch
+
+The [validation record](../Validation/InstanceDecoupling.md) links the
+characterization suite, paired measurements, tradeoffs and outstanding
+verification. The [implementation map](../CurrentArchitecture/FoundationRuntime.md#instance-implementation-boundaries)
+describes the current files. This roadmap records the sequence and the
+scope decisions on `refactor/instance-decoupling`.
+
+The file moves came first. Helper extractions and optimization trials were
+tested independently. Further separation put native descriptor construction
+outside the Luau adapter, and moved GUI, service and spatial hierarchy
+checks behind a source-private interface. Signal registration and
+observation now have a separate implementation. The lifetime unit keeps
+construction, identity, DataModel lookup and retirement. It separates
+first publication from subsequent ID reads under one mutex and still
+decides when to release observers.
+
+One guarded regression test distinguished an attribute listener holding
+a signal through retirement from a listener releasing its last external
+handle during dispatch. Both the original engine and the extracted
+implementation required that external owner. A separate correction now
+holds the firing signal for the duration of delivery. The receiver still
+retires synchronously and the active callbacks finish in the same order.
+
+A follow-up after measuring changed attributes put validation and
+candidate construction beside the existing attribute limits. The
+private candidate owns only temporary data. Instance remains responsible
+for the lifetime of the old map, the journal transaction, revision and
+callbacks. The subsequent optimization reuses one size already measured
+during input validation. The standalone collection validator still checks
+every value.
 
 ## Dependency audit at the base
 
@@ -68,3 +100,21 @@ comparisons. A noisy timing is inconclusive. Do not use a timing threshold as
 a correctness test. No new registries, public hooks, ownership paths,
 pre-removal events (KI-005), protocol edits or changes to the compatibility
 stub for IsPropertyModified are in scope.
+
+## Remaining boundaries
+
+- The optional native observer state stays complete at construction,
+  reset and destruction via a source-private header. Keep its ownership
+  with the Instance. Public signals can reenter, disconnect or retire
+  the receiver. Native callbacks may only invalidate reactive state.
+- Keep edge installation, DataModel charges, tag rollback and deferred
+  notification handoff in the existing member. The world-owned terrain
+  edge depends on private access. Avoid extending friendship just to
+  shorten this method.
+- The public declaration and generated base still pull in reflection,
+  scripting, identity and journal definitions. Reducing those common
+  headers is a separate compatibility and generator task.
+- Preserve the independent walks for query preorder, saved clone nodes,
+  descendant events, live ancestry delivery and publication. Any future
+  shared implementation must preserve each walk's lifetime, bounds,
+  order, callback and failure behavior.
