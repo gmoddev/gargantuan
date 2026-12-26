@@ -54,6 +54,14 @@ A listener can destroy its receiver and erase the signal from the map.
 Retirement disconnects reflected signals first and property signals second,
 after detachment and before publishing the final destruction record.
 
+[Attribute delivery](../../src/classes/InstanceDynamicState.cpp) looks up
+an existing signal only after committing a change. It keeps the signal
+alive through dispatch. A listener can retire the receiver, which clears
+its attribute signal map. Clearing that map leaves the active snapshot
+intact. Subscribers still connected to the attribute signal can finish
+the current dispatch. The temporary handle is released on return or
+exception. It gives the signal no ownership of the receiver.
+
 The [hierarchy checks](../../src/classes/InstanceHierarchy.hpp) borrow
 their inputs for the duration of the call. Service policy and target
 liveness are checked even for a same-parent assignment. The terrain

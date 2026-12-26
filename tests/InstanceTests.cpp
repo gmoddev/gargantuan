@@ -645,6 +645,9 @@ namespace {
 			Check(Child->GetAttributeValue("Count") == WireValue(1), "attribute was not visible at dispatch");
 			Trace.emplace_back("changed");
 			Child->Destroy();
+			// On an unpinned build keep the last owner until Fire returns.
+			// This lets the regression fail safely after dispatch.
+			if (External.use_count() > 1) External.reset();
 			Trace.emplace_back("returned");
 		});
 		External->Connect([&](auto) {
@@ -661,8 +664,7 @@ namespace {
 			std::get<AttributeUpdatedChange>(Records[0].Payload).AttributeName == "Count" &&
 			std::get<PropertyUpdatedChange>(Records[1].Payload).PropertyName == "Destroyed" &&
 			std::holds_alternative<ObjectDestroyedChange>(Records[2].Payload), "attribute retirement order changed");
-		External.reset();
-		Check(Firing.expired(), "retired receiver retained the attribute signal after dispatch");
+		Check(!External && Firing.expired(), "attribute dispatch required an external signal owner");
 	}
 
 	void ClearSnapshot() {

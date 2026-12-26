@@ -189,8 +189,11 @@ namespace gargantuan {
 				Key, Value
 			});
 		});
-		auto Signal = AttributeChangedSignals.find(Key);
-		if (Signal != AttributeChangedSignals.end()) Signal->second->Fire({});
+		if (const auto FoundSignal = AttributeChangedSignals.find(Key); FoundSignal != AttributeChangedSignals.end()) {
+			// Destroy can erase this entry while Fire is still using its snapshot.
+			auto Signal = FoundSignal->second;
+			Signal->Fire({});
+		}
 		return MutationStatus::Success;
 	}
 
