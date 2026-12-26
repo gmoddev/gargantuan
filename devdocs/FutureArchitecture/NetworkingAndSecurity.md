@@ -163,3 +163,78 @@ moving independently under latency/loss simulation, seeing replicated parts and
 UI, using one validated gameplay event/request, reconnecting or failing cleanly,
 and rejecting a malicious-client corpus without crashes, unbounded work, or
 unauthorized state changes.
+
+## Temporary networking decoupling roadmap
+
+Planning only, based on main `d402e06b0`. All seven items and both checkpoints
+are pending. Keep this section on the campaign branch until results replace it.
+MovementRecovery owns collision proof invalidation and retry timing. A distant
+edit delayed movement even with zero grid payload in the four-controller study.
+Track that case separately from queue contention and coordinate before changing
+shared motion or grid paths.
+
+Before development, capture matched remote Release baselines for idle, movement,
+bulk edits and mixed traffic. Record source, fixture, peer count, cadence and
+build settings. For each item, separate extraction from optimization and record
+before/after file sizes, work counts, CPU, peak memory and delay to the next
+unrelated movement callback. Retain optimizations only with measured benefit.
+Stop on behavioral changes or repeatable regressions outside baseline variation.
+
+### Stage 1 — Reduce repeated replica and membership work
+
+1. **Replica transactions.** Separate candidate preparation, indexing, native
+   preflight and live commit in `ReplicaApplier.cpp`. Measure one changed or
+   identical property at 64 through 8,192 replicas. Compare against full
+   validation before narrowing work. Count receiver visits during batch removal.
+2. **Validation.** Trace operation checks through decode, frame validation and
+   application. Reuse results only for immutable validated input. Keep direct
+   native entry points and untrusted input fully checked.
+3. **Interest management.** Isolate peer membership updates from GameSession.
+   Compare incremental changes against full scans during idle and churn. Advance
+   membership only on acceptance and invalidate on audience or generation changes.
+
+#### Minor validation A — Before Stage 2
+
+Replay a property change, malformed frame, failed preflight, reparent, destroy
+and visibility change with a following character sample. Compare identities,
+rollback, signal order and accepted membership against baseline. Record visits
+and callback delay. Proceed only with matching outcomes and no stale visibility.
+
+### Stage 2 — Separate production, scheduling and transport
+
+4. **GameSession orchestration.** Extract preparation, submission and acceptance
+   while preserving tick order, cancellation ownership and shared send allowance.
+5. **Scheduling.** Compare proposed service decisions in shadow mode first.
+   Test critical acknowledgements, eligible motion, lifecycle dependencies and
+   bulk fragments together. Check unused dispatch capacity with uneven peer
+   queues. Preserve reliable ordering and frozen callback eligibility.
+6. **Transport.** Measure GNS lock duration, messages drained per poll, copies
+   and event age. Bound aggregate work where justified while preserving receive
+   lifetime, disconnect processing and per-peer progress.
+
+#### Minor validation B — Before Stage 3
+
+Run a short simulated backpressure case and GNS loopback smoke with one slow
+peer, grid traffic, movement and reconnect. Force a blocked send in simulation.
+Verify byte ceilings, ordered delivery, no stale callbacks and eventual
+convergence. Compare oldest eligible message age and unaffected peer latency.
+Resolve any regression before sharing projection state.
+
+### Stage 3 — Share equivalent projection preparation
+
+7. **Grid and collision projections.** Count repeated page selection, encoding
+   and hashing across peers. Share immutable preparation only for proven equal
+   inputs. Keep grants, installation receipts and movement admission per peer.
+   Bound retained bytes and test eviction, changed coverage, world replacement
+   and disconnect. Skip caching if reuse fails to justify memory cost.
+
+### Final qualification
+
+Repeat the matched workloads on the remote worker, including the serial
+40-peer control and separately paced mixed traffic. Report p50/p95/p99/max,
+longest loss of movement, missed intervals, allocation and memory changes.
+Distinguish input consumption, authoritative displacement and presentation.
+Require equivalent authority, lifecycle, rollback and delivery behavior under
+loss, slow consumers and teardown. Check the [scheduler contract](../CurrentArchitecture/NetworkSchedulerContract.md)
+and [reliable service envelope](../CurrentArchitecture/NetworkingReliableServiceEnvelope.md)
+before requesting review. Retire this temporary plan after recording results.
