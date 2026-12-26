@@ -29,6 +29,7 @@
 #include <array>
 #include <chrono>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 using namespace gargantuan;
@@ -225,9 +226,10 @@ namespace {
 		}
 	};
 	void CheckService(std::string_view Mode) {
-		const bool Socket = Mode != "--service", Native = Mode == "--service-trace-gns";
-		const bool Paced = Mode == "--service-paced-gns", FastRate = Mode == "--service-headroom-gns";
-		const bool Drain = FastRate || Mode == "--service-drain-gns";
+		const bool Steady = Mode == "--service-steady-gns";
+		const bool Socket = Mode != "--service", Native = Steady || Mode == "--service-trace-gns";
+		const bool Paced = Steady || Mode == "--service-paced-gns", FastRate = Mode == "--service-headroom-gns";
+		const bool Drain = Steady || FastRate || Mode == "--service-drain-gns";
 		BootstrapNativeRuntimeSchema();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
 		auto Transport = [&]() -> std::shared_ptr<IGameTransport> {
@@ -278,7 +280,11 @@ namespace {
 			EditServiceGrid(World, Grid, Revision);
 			Delivery.Changed(Revision, *Grid, Tick);
 		};
+		using Clock = std::chrono::steady_clock;
+		constexpr auto Interval = 16'666'667ns;
+		std::optional<Clock::time_point> DrainDeadline;
 		auto Advance = [&] {
+			if (DrainDeadline) std::this_thread::sleep_until(*DrainDeadline += Interval);
 			++Tick;
 			for (auto &Peer : Link->Peers) Peer.Begin(Tick, Sample);
 			if (!Socket) {
@@ -318,7 +324,7 @@ namespace {
 					<< " slowCount=" << Slow.Messages << " fastGrid=" << Fast.GridBytes << " slowGrid=" << Slow.GridBytes
 					<< " blocked=" << Slow.Blocked << " queued=" << Server.GetMetrics().SchedulerQueuedReliableBytes << '\n';
 			}
-			if (Socket && (!Paced || Sample < Ordinary)) std::this_thread::sleep_for(3ms);
+			if (Socket && !DrainDeadline && (!Paced || Sample < Ordinary)) std::this_thread::sleep_for(3ms);
 		};
 		auto Wait = [&](auto Done, const char *Reason) {
 			for (int I = 0; I < 500 && !Done(); ++I) Advance();
@@ -388,11 +394,9 @@ namespace {
 			const auto From = Owner->GetPosition();
 			const auto Sent = Fast.MotionSent;
 			std::size_t FastPeak = 0, SlowPeak = 0;
-			using Clock = std::chrono::steady_clock;
 			using Access = network::detail::GameSessionTestAccess;
 			const auto Local = Paced ? Clients[0].Game->Players->GetLocalPlayer().value()->GetCharacter().value() : nullptr;
 			const auto Horizontal = [](glm::vec3 Delta) { return glm::length(glm::vec2(Delta.x, Delta.z)); };
-			constexpr auto Interval = 16'666'667ns;
 			auto Due = Paced ? Clock::now() : Clock::time_point{};
 			for (Sample = First; Sample < First + Mixed; ++Sample) {
 				glm::vec3 Authority{}, Replica{}, Presentation{};
@@ -455,6 +459,8 @@ namespace {
 		EndTraffic("shared", TogetherStart);
 		if (Drain) {
 			// Admit the next edit only after both clients have verified the previous one.
+			// Keep the traced steady run at 60 Hz throughout the eight barriers.
+			if (Steady) DrainDeadline = Clock::now();
 			const auto Start = StartTraffic();
 			for (unsigned Revision = 7; Revision < 15; ++Revision) {
 				Change(Revision);
@@ -463,6 +469,7 @@ namespace {
 				Require(Delivery.Edits[Revision].Delay[0] && Delivery.Edits[Revision].Delay[1], "grid delivery starved");
 			}
 			EndTraffic("drain", Start);
+			DrainDeadline.reset();
 		}
 		const auto Prior = Find(*Clients[1].Game->DataModel, "ServiceGrid");
 		Delivery.Replicas[1].reset();
@@ -769,7 +776,8 @@ int main(int Count, char **Arguments) {
 			return 0;
 		}
 		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns" ||
-			Mode == "--service-paced-gns" || Mode == "--service-drain-gns" || Mode == "--service-headroom-gns") {
+			Mode == "--service-paced-gns" || Mode == "--service-steady-gns" ||
+			Mode == "--service-drain-gns" || Mode == "--service-headroom-gns") {
 			CheckService(Mode);
 			return 0;
 		}
