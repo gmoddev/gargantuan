@@ -502,6 +502,19 @@ namespace {
 			!Count(runtime_detail::WorkCounter::ClientIndexedIdentities) &&
 			!Count(runtime_detail::WorkCounter::ClientPreflightIdentities),
 			"warm identical writes correct live state without world copy, reindex or reload");
+		auto Repeated = Frame({Rename});
+		auto Bytes = EncodeReplicationFrame(Repeated);
+		if (Bytes) {
+			// Property names must be valid UTF-8, even on the repeat path.
+			const std::string Name = "Name";
+			const auto Found = std::search(Bytes->begin(), Bytes->end(), Name.begin(), Name.end(),
+				[](std::byte Byte, char Letter) { return Byte == static_cast<std::byte>(Letter); });
+			if (Found == Bytes->end()) throw std::runtime_error("Missing native property name in encoded frame");
+			*Found = std::byte{0xff};
+			Check(Replica.ApplyBytes(*Bytes).Status == ReplicaApplyStatus::MalformedFrame &&
+				Replica.GetNextSequence() == Repeated.Sequence && Replica.Resolve(Id) == Original,
+				"malformed property bytes cannot reuse a previously validated value");
+		} else Check(false, "repeated native frame encodes");
 		const auto Sequence = Replica.GetNextSequence();
 		const auto Cycle = Frame({ReparentReplication{Parent->GetObjectId(), Id}, DestroyReplication{Id}});
 		Check(Replica.ApplyFrame(Cycle).Status == ReplicaApplyStatus::SemanticRejection &&
@@ -1295,6 +1308,25 @@ int main() {
 	std::vector<std::byte> OversizedFrame(MaximumReplicationFrameBytes + 1);
 	Check(!DecodeReplicationFrame(OversizedFrame), "oversized replication frames fail before structural parsing");
 	if (BaselineBytes) {
+		ReplicaApplier Direct;
+		auto Mutable = DecodeReplicationFrame(*BaselineBytes);
+		if (Mutable && !Mutable->Operations.empty()) {
+			Mutable->Operations.front().Epoch = ReplicationEpoch(9);
+			Check(Direct.ApplyFrame(*Mutable).Status == ReplicaApplyStatus::MalformedFrame &&
+				Direct.ApplyFrameWithDeferredSignals(*Mutable, {}).Status == ReplicaApplyStatus::MalformedFrame &&
+				!Direct.GetReplicaRoot(), "mutable native frames never inherit the decoder's validation");
+		}
+		if (Baseline.Frame->Schema.size() > 1) {
+			auto Duplicate = *BaselineBytes;
+			constexpr auto Header = 36, Entry = 21;
+			std::copy_n(Duplicate.begin() + Header, Entry, Duplicate.begin() + Header + Entry);
+			Check(Direct.ApplyBytes(Duplicate).Status == ReplicaApplyStatus::MalformedFrame &&
+				!Direct.GetReplicaRoot(), "byte application rejects duplicate schema identities");
+		}
+		auto InvalidSequence = *BaselineBytes;
+		std::fill_n(InvalidSequence.begin() + 16, 8, std::byte{0});
+		Check(Direct.ApplyBytes(InvalidSequence).Status == ReplicaApplyStatus::MalformedFrame &&
+			!Direct.GetReplicaRoot(), "validated handoff requires a nonzero sequence");
 		auto Truncated = std::span<const std::byte>(*BaselineBytes).first(BaselineBytes->size() - 1);
 		Check(!DecodeReplicationFrame(Truncated), "truncated replication frames fail closed");
 		auto ForgedLength = *BaselineBytes;

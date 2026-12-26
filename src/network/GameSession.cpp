@@ -1,3 +1,4 @@
+#include "DecodedReplicationFrame.hpp"
 #include "gargantuan/network/GameSession.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
@@ -1811,7 +1812,8 @@ namespace gargantuan::network {
 
 		void ApplyReplication(const ReceivedMessageEvent &Message) {
 			const auto DecodeStarted = std::chrono::steady_clock::now();
-			auto Frame = DecodeReplicationFrame(Message.Payload);
+			const detail::DecodedReplicationFrame Decoded(Message.Payload);
+			const auto &Frame = Decoded.Result();
 			const auto ApplyStarted = std::chrono::steady_clock::now();
 			Metrics.ClientStructuralBytesReceived += Message.Payload.size();
 			Metrics.ClientStructuralDecodeNanoseconds += static_cast<std::uint64_t>(
@@ -1863,7 +1865,7 @@ namespace gargantuan::network {
 			// Configuration callbacks may stop the session. Dispatch only after the applier
 			// has published its receiver, semantic snapshot and next sequence together.
 			const bool DeferSignals=Configuration.SpatialContent && ClientRuntimeAttached && Frame->Kind==ReplicationMessageKind::Incremental;
-			auto Result=DeferSignals ? Replica.ApplyFrameWithDeferredSignals(*Frame,Prepare) : Replica.ApplyFrame(*Frame,Prepare);
+			auto Result = Decoded.Apply(Replica, Prepare, DeferSignals);
 			if (DeferSignals && !Peers.contains(Message.Connection)) return;
 			Metrics.ClientStructuralApplyNanoseconds += static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ApplyStarted).count());

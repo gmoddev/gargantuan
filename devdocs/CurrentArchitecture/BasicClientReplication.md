@@ -172,6 +172,14 @@ failure occurs after preflight, the prior validated semantic state is
 rematerialized before rejection. Baselines replace the replica only after a
 complete successful load. A failed group, schema mismatch, malformed frame,
 stale epoch, or sequence error leaves no partial candidate state published.
+
+The decoder validates each operation while reading it and checks the complete
+envelope, including manifest uniqueness and exact payload consumption. An
+immutable, decoder-owned result carries that proof through GameSession policy
+checks and byte application. A public decoded frame is mutable, so direct
+native application and encoding still validate every operation and its epoch.
+All paths enforce stream order, schema compatibility and transactional preflight.
+
 The applier owns the live receiver and committed snapshot. Its private
 `ReplicaTransaction` prepares an isolated candidate, runs native preflight and
 installs semantic state after live application succeeds. The first nonempty

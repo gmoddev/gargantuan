@@ -12,7 +12,10 @@ namespace gargantuan {
 }
 
 namespace gargantuan::network {
-	namespace detail { class GameSessionTestAccess; }
+	namespace detail {
+		class GameSessionTestAccess;
+		class DecodedReplicationFrame;
+	}
 	enum class ReplicaApplyStatus : std::uint8_t {
 		Applied,
 		MalformedFrame,
@@ -72,6 +75,9 @@ namespace gargantuan::network {
 	  private:
 		friend class detail::GameSessionTestAccess;
 		[[nodiscard]] SnapshotLoadResult Preflight(const Snapshot *Candidate);
+		friend class detail::DecodedReplicationFrame;
+		[[nodiscard]] ReplicaApplyResult DispatchAfterCommit(auto Apply);
+		[[nodiscard]] ReplicaApplyResult ApplyValidatedFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 		void CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 
 		Snapshot SemanticState;

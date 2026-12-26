@@ -2,6 +2,7 @@
 #include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "ReplicaNotifications.hpp"
 #include "ReplicaTransaction.hpp"
+#include "DecodedReplicationFrame.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 #include "../runtime/SnapshotValidation.hpp"
 
@@ -319,24 +320,43 @@ namespace gargantuan::network {
 			[&] { DeferNotifications.Commit(); });
 	}
 
+	ReplicaApplyResult ReplicaApplier::DispatchAfterCommit(auto Apply) {
+		ScopedSignalDeferral Signals;
+		auto Result = Apply();
+		if (!Result.Succeeded()) return Result;
+		const auto &Root = Receiver.Root;
+		ScopedChangeJournalSuppression SuppressReplicaJournal(Root ? Root->GetObjectId() : ObjectId{});
+		if (!detail::DispatchReplicaNotifications(Signals, "structural publication"))
+			return {ReplicaApplyStatus::CommittedObserverFailure, Result.AppliedOperations, detail::CommittedObserverFailureMessage};
+		return Result;
+	}
+
+	ReplicaApplyResult detail::DecodedReplicationFrame::Apply(
+		ReplicaApplier &Target, const ReplicaApplier::BeforePublish &Prepare, bool DeferSignals
+	) const {
+		if (!Frame) return {ReplicaApplyStatus::MalformedFrame, 0, Frame.error().Format()};
+		const auto Commit = [&] { return Target.ApplyValidatedFrame(*Frame, Prepare); };
+		return DeferSignals ? Target.DispatchAfterCommit(Commit) : Commit();
+	}
+
 	ReplicaApplyResult ReplicaApplier::ApplyBytes(std::span<const std::byte> Bytes) {
-		auto Decoded = DecodeReplicationFrame(Bytes);
-		if (!Decoded) return {ReplicaApplyStatus::MalformedFrame, 0, Decoded.error().Format()};
-		return ApplyFrame(*Decoded);
+		return detail::DecodedReplicationFrame(Bytes).Apply(*this);
 	}
 
 	ReplicaApplyResult ReplicaApplier::ApplyFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
-		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::ClientApply);
 		if (std::ranges::any_of(Frame.Operations, [](const auto &Operation) {
 				return std::holds_alternative<PreparedPublishReplication>(Operation.Intent);
 			})) {
 			auto Encoded = EncodeReplicationFrame(Frame);
 			if (!Encoded) return {ReplicaApplyStatus::MalformedFrame, 0, Encoded.error().Format()};
-			auto Decoded = DecodeReplicationFrame(*Encoded);
-			if (!Decoded) return {ReplicaApplyStatus::MalformedFrame, 0, Decoded.error().Format()};
-			return ApplyFrame(*Decoded, Prepare);
+			return detail::DecodedReplicationFrame(*Encoded).Apply(*this, Prepare);
 		}
 		if (!Frame.IsValid()) return {ReplicaApplyStatus::MalformedFrame, 0, "Replication frame is invalid"};
+		return ApplyValidatedFrame(Frame, Prepare);
+	}
+
+	ReplicaApplyResult ReplicaApplier::ApplyValidatedFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
+		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::ClientApply);
 		if (Frame.Kind == ReplicationMessageKind::Baseline) {
 			if (Frame.Sequence.Value() != 1)
 				return {ReplicaApplyStatus::OutOfOrderSequence, 0, "Baseline sequence must begin at one"};
@@ -414,15 +434,10 @@ namespace gargantuan::network {
 		}
 	}
 
-	ReplicaApplyResult ReplicaApplier::ApplyFrameWithDeferredSignals(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
-		ScopedSignalDeferral Signals;
-		auto Result = ApplyFrame(Frame, Prepare);
-		if (!Result.Succeeded()) return Result;
-
-		ScopedChangeJournalSuppression SuppressReplicaJournal(Receiver.Root ? Receiver.Root->GetObjectId() : ObjectId{});
-		if (!detail::DispatchReplicaNotifications(Signals, "structural publication"))
-			return {ReplicaApplyStatus::CommittedObserverFailure, Result.AppliedOperations, detail::CommittedObserverFailureMessage};
-		return Result;
+	ReplicaApplyResult ReplicaApplier::ApplyFrameWithDeferredSignals(
+		const ReplicationFrame &Frame, const BeforePublish &Prepare
+	) {
+		return DispatchAfterCommit([&] { return ApplyFrame(Frame, Prepare); });
 	}
 
 	void ReplicaApplier::Reset() {
