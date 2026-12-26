@@ -19,6 +19,8 @@ if(WIN32)
 		gargantuan_renderer_prepared_texture_codectests
 		gargantuan_spatial_construction_integration_tests
 		gargantuan_foundation_tests
+		gargantuan_instance_tests
+		gargantuan_instance_benchmark
 		gargantuan_runtime_package_crypto_tests
 		gargantuan_gas_document_tests
 		gargantuan_gas_authoring_tests

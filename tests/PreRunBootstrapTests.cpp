@@ -126,6 +126,23 @@ int main() {
 			std::cerr << "Namespaced short-name collision class was not constructible\n";
 			return 1;
 		}
+		const auto QueryRoot = InstanceClassRegistry::ConstructByName("Engine.Folder");
+		if (!QueryRoot) return 1;
+		collidingName->SetParent(QueryRoot);
+		custom->SetParent(collidingName);
+		if (QueryRoot->FindFirstDescendantOfClass("Folder") || QueryRoot->FindFirstDescendantWhichIsA("Folder") ||
+			QueryRoot->FindFirstDescendantOfClass("Engine.Folder") ||
+			QueryRoot->FindFirstChildOfClass("Game.Folder", false) != collidingName ||
+			QueryRoot->FindFirstDescendantWhichIsA("Engine.Folder") != collidingName ||
+			QueryRoot->FindFirstDescendantWhichIsA("Game.ZParent") != custom ||
+			QueryRoot->FindFirstDescendantOfClass("AChild") != custom ||
+			custom->FindFirstAncestorOfClass("Engine.Folder") != QueryRoot || custom->FindFirstAncestorWhichIsA("Folder") ||
+			custom->FindFirstAncestorWhichIsA("Engine.Folder") != collidingName) {
+			std::cerr << "[Instance:Query] Class queries lost schema identity or short-name ambiguity\n";
+			return 1;
+		}
+		custom->SetParent(nullptr);
+		collidingName->SetParent(nullptr);
 		std::shared_ptr<Instance> serializableCollision = collidingName;
 		const auto serializedCollision = InstanceSerialization::Serialize(
 			InstanceSerialization::InstanceFormat::Json, serializableCollision

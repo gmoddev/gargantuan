@@ -3,6 +3,10 @@ target_include_directories(gargantuan_editor_host_schedule_tests PRIVATE "src")
 add_test(NAME gargantuan_editor_host_schedule COMMAND gargantuan_editor_host_schedule_tests)
 set_tests_properties(gargantuan_editor_host_schedule PROPERTIES LABELS "editorhost;headless" TIMEOUT 10)
 
+GargantuanAddCoreTest(instance "tests/InstanceTests.cpp" "runtime;hierarchy;journal;headless" TIMEOUT 60)
+add_executable(gargantuan_instance_benchmark EXCLUDE_FROM_ALL "tests/InstanceBenchmark.cpp")
+target_link_libraries(gargantuan_instance_benchmark PRIVATE gargantuan_core)
+
 add_executable(gargantuan_foundation_tests "tests/FoundationTests.cpp")
 target_link_libraries(gargantuan_foundation_tests PRIVATE gargantuan_core nlohmann_json)
 if(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE)
