@@ -10,7 +10,6 @@
 #include "gargantuan/datatypes/UDim2.hpp"
 #include "gargantuan/datatypes/Vector2.hpp"
 #include "gargantuan/datatypes/Vector3.hpp"
-#include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchema.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
@@ -123,15 +122,6 @@ namespace gargantuan {
 			throw std::invalid_argument("Unknown extension property type");
 		}
 
-		std::any CustomWireValueToAny(const WireValue &value) {
-			return std::visit([](const auto &typed) -> std::any {
-				using Value = std::decay_t<decltype(typed)>;
-				if constexpr (std::is_same_v<Value, bool> || std::is_same_v<Value, int> ||
-					std::is_same_v<Value, double> || std::is_same_v<Value, std::string>) return typed;
-				else throw std::invalid_argument("Custom class property has an unsupported stored value type");
-			}, value);
-		}
-
 		int PushExtensionWireValue(lua_State *L, const WireValue &value) {
 			return std::visit([L](const auto &typed) -> int {
 				using Value = std::decay_t<decltype(typed)>;
@@ -144,57 +134,27 @@ namespace gargantuan {
 	}
 
 	InstanceProperty MakeCustomClassInstanceProperty(
-		SchemaId declaringClassId,
-		std::uint32_t definitionVersion,
-		const SchemaClassProperty &property
+		SchemaId DeclaringClassId,
+		std::uint32_t DefinitionVersion,
+		const SchemaClassProperty &Property
 	) {
-		InstanceProperty result(property.Name);
-		result.ReflectedTypedef = property.Type == SchemaExtensionPropertyType::Boolean ? "boolean" :
-			property.Type == SchemaExtensionPropertyType::String ? "string" : "number";
-		result.SemanticType = property.Type == SchemaExtensionPropertyType::Boolean ? InstanceProperty::DataType::Bool :
-			property.Type == SchemaExtensionPropertyType::Integer ? InstanceProperty::DataType::Integer :
-			property.Type == SchemaExtensionPropertyType::Number ? InstanceProperty::DataType::Number :
-			InstanceProperty::DataType::String;
-		result.WireType = property.Type == SchemaExtensionPropertyType::Boolean ? "Bool" :
-			property.Type == SchemaExtensionPropertyType::Integer ? "Int" :
-			property.Type == SchemaExtensionPropertyType::Number ? "Double" : "String";
-		result.Category = "Data";
-		result.Unmodified = CustomWireValueToAny(property.DefaultValue);
-		result.PersistencePolicy = InstanceProperty::Persistence::Saved;
-		result.ReplicationPolicy = InstanceProperty::Replication::FutureReplicated;
-		result.WriteAuthority = InstanceProperty::Authority::Main;
-		result.Editable = property.Editable;
-		result.DeclaringSchemaId = declaringClassId;
-		result.DeclaringDefinitionVersion = definitionVersion;
-		result.CustomSchemaPropertyType = static_cast<std::uint8_t>(property.Type);
-		result.CustomSchemaDefaultValue = property.DefaultValue;
-		const auto name = property.Name;
-		result.Read = [declaringClassId, name](Instance *self) {
-			return CustomWireValueToAny(self->GetCustomClassPropertyValue(declaringClassId, name));
-		};
-		result.Write = [](Instance *, std::any) {};
-		result.Validate = [type = property.Type](const std::any &value) {
-			try {
-				(void)ValidateSchemaExtensionPropertyValue(type, InstanceSchema::CustomAnyToWireValue(type, value));
-				return true;
-			} catch (const std::invalid_argument &) { return false; }
-		};
-		result.PushStack = [](lua_State *L, std::any value) {
-			if (auto *typed = std::any_cast<bool>(&value)) return StackValue<bool>::Push(L, *typed);
-			if (auto *typed = std::any_cast<int>(&value)) return StackValue<int>::Push(L, *typed);
-			if (auto *typed = std::any_cast<double>(&value)) return StackValue<double>::Push(L, *typed);
-			if (auto *typed = std::any_cast<std::string>(&value)) return StackValue<std::string>::Push(L, *typed);
+		auto Result = InstanceSchema::GetCustomPropertyDescriptor(DeclaringClassId, DefinitionVersion, Property);
+		Result.PushStack = [](lua_State *L, std::any Value) {
+			if (auto *Typed = std::any_cast<bool>(&Value)) return StackValue<bool>::Push(L, *Typed);
+			if (auto *Typed = std::any_cast<int>(&Value)) return StackValue<int>::Push(L, *Typed);
+			if (auto *Typed = std::any_cast<double>(&Value)) return StackValue<double>::Push(L, *Typed);
+			if (auto *Typed = std::any_cast<std::string>(&Value)) return StackValue<std::string>::Push(L, *Typed);
 			throw std::invalid_argument("Custom class property cannot be pushed to Luau");
 		};
-		result.IsStack = [type = property.Type](lua_State *L, int index) {
-			return type == SchemaExtensionPropertyType::Boolean ? lua_type(L, index) == LUA_TBOOLEAN :
-				type == SchemaExtensionPropertyType::String ? lua_type(L, index) == LUA_TSTRING :
-				lua_type(L, index) == LUA_TNUMBER;
+		Result.IsStack = [Type = Property.Type](lua_State *L, int Index) {
+			return Type == SchemaExtensionPropertyType::Boolean ? lua_type(L, Index) == LUA_TBOOLEAN :
+				Type == SchemaExtensionPropertyType::String ? lua_type(L, Index) == LUA_TSTRING :
+				lua_type(L, Index) == LUA_TNUMBER;
 		};
-		result.FromStack = [type = property.Type](lua_State *L, int index) {
-			return CustomWireValueToAny(ReadExtensionWireValue(L, index, type));
+		Result.FromStack = [Type = Property.Type](lua_State *L, int Index) {
+			return InstanceSchema::CustomWireValueToAny(ReadExtensionWireValue(L, Index, Type));
 		};
-		return result;
+		return Result;
 	}
 
 	G_USERDATA_IMPL(
@@ -289,14 +249,6 @@ namespace gargantuan {
 		if (!result.Succeeded())
 			throw std::runtime_error(result.Message.empty() ? "Extension property mutation rejected" : result.Message);
 		return 0;
-	}
-
-	const Instance::Self::Method *Instance::FindMethod(std::string name) {
-		const InstanceClassDefinition *definition = InstanceClassRegistry::GetDefinition(this);
-		if (!definition) return nullptr;
-
-		auto it = definition->AllMethods.find(name);
-		return it != definition->AllMethods.end() ? it->second : nullptr;
 	}
 
 	int Instance::LIndex(lua_State *L, Instance *self) {

@@ -4,6 +4,7 @@
 #include "gargantuan/runtime/WireValue.hpp"
 
 #include <any>
+#include <cstdint>
 #include <string>
 
 namespace gargantuan {
@@ -20,6 +21,11 @@ namespace gargantuan {
 
 		std::string GetDiagnosticClassName(const Instance *Object);
 		ObjectCreatedChange EncodeCreation(const SchemaClassDefinition *Definition);
+
+		// The Luau adapter adds stack operations before registration.
+		InstanceProperty GetCustomPropertyDescriptor(SchemaId DeclaringClassId, std::uint32_t DefinitionVersion,
+			const SchemaClassProperty &Property);
+		std::any CustomWireValueToAny(const WireValue &Value);
 		WireValue CustomAnyToWireValue(SchemaExtensionPropertyType Type, const std::any &Value);
 	}
 }

@@ -24,7 +24,6 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <typeindex>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -80,17 +79,6 @@ namespace gargantuan {
 	}
 
 	Instance::Instance() { RequireFrozenRuntimeSchema("Instance construction"); }
-
-	void Instance::BindRuntimeSchemaClass(SchemaId classId) {
-		if (RuntimeSchemaClassId.IsValid()) throw std::logic_error("Instance runtime schema class is already bound");
-		auto *definition = GetActiveRuntimeSchemaRegistry().FindClassById(classId);
-		auto *nativeHost = InstanceClassRegistry::GetDefinitionByType(std::type_index(typeid(*this)));
-		if (!definition || definition->ConstructionKind != SchemaClassConstructionKind::CustomData ||
-			!nativeHost || definition->NativeHostClassId != nativeHost->Id)
-			throw std::invalid_argument("Custom class cannot bind to this native host type");
-		RuntimeSchemaClassId = classId;
-		Name = definition->CanonicalName;
-	}
 
 	Instance::~Instance() {
 		if (auto DataModelValue = OwningDataModel.lock(); DataModelValue && !Destroyed)
@@ -220,17 +208,5 @@ namespace gargantuan {
 		}
 		while (auto Parent = Root->ParentReference.lock()) Root = std::move(Parent);
 		return std::dynamic_pointer_cast<DataModel>(Root);
-	}
-
-	// Diagnostics can describe a retired receiver. Public reads require a live object.
-	std::string InstanceSchema::GetDiagnosticClassName(const Instance *Object) {
-		const auto *Definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(Object));
-		return Definition ? GetClassName(*Definition) : "Instance";
-	}
-
-	std::string Instance::GetClassName() const {
-		AssertIsAlive();
-		const auto *Definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(this));
-		return InstanceSchema::GetClassName(*Definition);
 	}
 }
