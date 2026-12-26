@@ -144,6 +144,8 @@ namespace {
 				<< " removalVisits=" << Counter(runtime_detail::WorkCounter::ClientRemovalVisits);
 			if (Transactions)
 				std::cout << " shape=" << Shape << " bytes=" << Bytes.size()
+					<< " parentingMs=" << (After.ValidationLoad.ParentingNanoseconds -
+						Before.ValidationLoad.ParentingNanoseconds) / 1e6
 					<< " decodeMs=" << Sample[static_cast<std::size_t>(runtime_detail::WorkPhase::ClientDecode)].Nanoseconds / 1e6;
 			std::cout << '\n';
 		}

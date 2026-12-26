@@ -191,7 +191,11 @@ committed state but cannot publish candidate offsets.
 
 Repeated native assignments reuse both the snapshot and its validation when
 every assignment matches the committed input. Live correction still runs.
-Changed property values still copy and preflight the world. Child indexing is
+Changed property values still copy and preflight the world. During replica
+load the existing parent validation pass counts siblings. Parents with multiple
+incoming children reserve space once before the ordinary ordered SetParent
+calls. This affects temporary preflight and initial receiver construction.
+Child indexing for removal is
 needed only for frames containing removal. Cyclic removal fails closed.
 Consecutive removals prune destroyed mappings once per run. Lookup rejects
 already destroyed descendants immediately. Reverse lookup checks the stored

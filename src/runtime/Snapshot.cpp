@@ -79,7 +79,9 @@ namespace gargantuan {
 			for (const auto &child : instance->Children) CollectObjects(child, objects, visited, Audience);
 		}
 
-		void ValidateSnapshotForLoad(const Snapshot &SnapshotValue) {
+		using ReplicaChildCounts = std::vector<std::pair<WireObjectId, std::uint32_t>>;
+
+		void ValidateSnapshotForLoad(const Snapshot &SnapshotValue, ReplicaChildCounts *ChildCounts = nullptr) {
 			if (SnapshotValue.Version != SnapshotFormatVersion || !SnapshotValue.Cursor.Scope.IsValid() ||
 				SnapshotValue.Cursor.NextSequence == 0 || SnapshotValue.Objects.empty() ||
 				SnapshotValue.Objects.size() > MaximumSnapshotObjects)
@@ -89,6 +91,7 @@ namespace gargantuan {
 			struct ValidationNode {
 				const SnapshotObject *Object;
 				VisitState State = VisitState::Unvisited;
+				std::uint32_t Children = 0;
 			};
 			std::unordered_map<WireObjectId, ValidationNode> Objects;
 			Objects.reserve(SnapshotValue.Objects.size());
@@ -111,8 +114,12 @@ namespace gargantuan {
 				if (!Definition || Definition->DefinitionVersion != Object.ClassDefinitionVersion ||
 					!InstanceClassRegistry::IsConstructible(*Definition) || Object.ClassName != ExpectedName)
 					throw std::invalid_argument("Snapshot class identity/version is incompatible");
-				if (Object.Parent && !Objects.contains(*Object.Parent))
-					throw std::invalid_argument("Snapshot parent is outside the receiving scope");
+				if (Object.Parent) {
+					const auto Parent = Objects.find(*Object.Parent);
+					if (Parent == Objects.end())
+						throw std::invalid_argument("Snapshot parent is outside the receiving scope");
+					if (ChildCounts) ++Parent->second.Children;
+				}
 				if (Object.Properties.size() > MaximumSnapshotPropertiesPerObject)
 					throw std::invalid_argument("Snapshot property count exceeds its limit");
 
@@ -217,6 +224,7 @@ namespace gargantuan {
 			// index and path scratch for the complete, non-recursive cycle check.
 			std::vector<ValidationNode *> Path;
 			for (auto &[Id, Start] : Objects) {
+				if (ChildCounts && Start.Children > 1) ChildCounts->emplace_back(Id, Start.Children);
 				if (Start.State == VisitState::Finished) continue;
 				Path.clear();
 				auto *Current = &Start;
@@ -708,8 +716,9 @@ namespace gargantuan {
 			PhaseStarted = Now;
 		};
 		SnapshotLoadResult result;
+		ReplicaChildCounts ChildCounts;
 		try {
-			ValidateSnapshotForLoad(snapshot);
+			ValidateSnapshotForLoad(snapshot, ReplicaProjection ? &ChildCounts : nullptr);
 		} catch (const std::exception &Error) {
 			result.Errors.push_back(Error.what());
 			return result;
@@ -753,6 +762,13 @@ namespace gargantuan {
 		FinishPhase(&SnapshotLoadProfile::ConstructionNanoseconds, runtime_detail::WorkPhase::SnapshotConstruction);
 		std::size_t rootCount = 0;
 		try {
+			// SetParent reserves one slot before adoption. For a wide replica
+			// that would reallocate the same vector once per sibling. Reserve
+			// once from validated edges and keep all ordered adoptions intact.
+			for (const auto &[Id, Count] : ChildCounts) {
+				auto &Children = result.Objects.at(Id)->Children;
+				Children.reserve(Children.size() + Count);
+			}
 			for (const auto &object : snapshot.Objects) {
 				auto instance = result.Resolve(object.Id);
 				if (!object.Parent) {
