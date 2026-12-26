@@ -475,6 +475,82 @@ namespace {
 		World->Destroy();
 	}
 
+	void TestChangedReplicaPreflight() {
+		auto World = std::make_shared<DataModel>();
+		auto A = std::make_shared<Part>();
+		auto B = std::make_shared<Part>();
+		A->SetName("First");
+		B->SetName("Second");
+		A->SetParent(World);
+		for (int Index = 0; Index < 32; ++Index) std::make_shared<Folder>()->SetParent(World);
+		B->SetParent(World);
+		const auto First = A->GetObjectId(), Second = B->GetObjectId();
+		const auto Epoch = ReplicationEpoch(13);
+		ReplicationCoordinator Coordinator(World);
+		ReplicaApplier Replica;
+		const auto Baseline = Coordinator.AddPeer({705, 1}, Epoch);
+		if (!Baseline.Succeeded() || !Replica.ApplyFrame(*Baseline.Frame).Succeeded()) {
+			Check(false, "changed properties require a validated replica");
+			return;
+		}
+		const auto Root = Replica.GetReplicaRoot();
+		const auto Left = std::dynamic_pointer_cast<Part>(Replica.Resolve(First));
+		const auto Right = std::dynamic_pointer_cast<Part>(Replica.Resolve(Second));
+		if (!Root || !Left || !Right) throw std::runtime_error("Missing preflight targets");
+		const auto Frame = [&](std::initializer_list<PropertyReplicationUpdate> Updates) {
+			ReplicationFrame Result{ReplicationProtocolVersion, ReplicationMessageKind::Incremental,
+				Epoch, Replica.GetNextSequence()};
+			for (const auto &Update : Updates) Result.Operations.push_back({Epoch, Update});
+			return Result;
+		};
+		std::string Events;
+		const auto NameSignal = Right->GetPropertyChangedSignal("Name")->Connect(
+			[&](std::monostate) { Events += 'N'; });
+		const auto ValueSignal = Left->GetPropertyChangedSignal("Transparency")->Connect(
+			[&](std::monostate) { Events += 'T'; });
+		const auto FirstSequence = Replica.GetNextSequence();
+		const auto Invalid = Frame({{Second, "Name", std::string("Denied")}, {First, "Transparency", WireFloat{2.0f}}});
+		Check(Replica.ApplyFrame(Invalid).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == FirstSequence && Replica.GetReplicaRoot() == Root &&
+			Replica.Resolve(First) == Left && Replica.Resolve(Second) == Right &&
+			Right->GetName() == "Second" && Left->GetTransparency() == 0.0f && Events.empty(),
+			"a native range rejection preserves both untouched identities and the valid prefix");
+
+		const auto Batch = Frame({{Second, "Name", std::string("Intermediate")},
+			{First, "Transparency", WireFloat{0.25f}}, {Second, "Name", std::string("Committed")}});
+		const auto Bytes = EncodeReplicationFrame(Batch);
+		runtime_detail::WorkSample Work{};
+		{
+			runtime_detail::WorkCapture Capture(&Work);
+			Check(Bytes && Replica.ApplyBytes(*Bytes).Succeeded(), "valid retry can update a target twice");
+		}
+		Check(Work.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientPreflightIdentities)] ==
+			Baseline.Frame->Operations.size() && Events == "NTN" && Replica.Resolve(First) == Left &&
+			Replica.Resolve(Second) == Right && Right->GetName() == "Committed" && Left->GetTransparency() == 0.25f,
+			"changed values preflight every identity and live setters keep wire order");
+		const auto Next = Replica.GetNextSequence();
+		Events.clear();
+		// The final value is valid at preflight. An invalid intermediate
+		// operation still reaches the live setter in its original position.
+		const auto Abort = Frame({{Second, "Name", std::string("Never published")},
+			{First, "Transparency", std::string("wrong type")}, {First, "Transparency", WireFloat{0.75f}}});
+		const auto Result = Replica.ApplyFrame(Abort);
+		const auto Restored = std::dynamic_pointer_cast<Part>(Replica.Resolve(First));
+		const auto Other = Replica.Resolve(Second);
+		Check(Result.Status == ReplicaApplyStatus::SemanticRejection && Result.AppliedOperations == 0 &&
+			Replica.GetNextSequence() == Next && Events.empty() && Restored && Other &&
+			Restored->GetTransparency() == 0.25f && Other->GetName() == "Committed" &&
+			Replica.GetSourceObject(*Restored) == First && Replica.GetSourceObject(*Other) == Second,
+			"late failure restores the last accepted maps, cancels queued notifications and leaves a retry");
+		NameSignal->Disconnect();
+		ValueSignal->Disconnect();
+		Check(Replica.ApplyFrame(Frame({{First, "Transparency", WireFloat{0.75f}}})).Succeeded() &&
+			Restored && Restored->GetTransparency() == 0.75f && Replica.Resolve(Second) == Other,
+			"rollback preserves the next valid update and unrelated bindings");
+		Replica.Reset();
+		World->Destroy();
+	}
+
 	void TestReplicaTransactionLayout() {
 		auto World = std::make_shared<DataModel>();
 		auto Parent = std::make_shared<Folder>();
@@ -1255,6 +1331,7 @@ int main() {
 	Check(test::RunFarmRecoveryObservationTests(), "farm recovery stage comes from the replicated DataModel");
 	TestReplicaRenderDirtiness();
 	TestRepeatedReplicaPropertyPreflight();
+	TestChangedReplicaPreflight();
 	TestReplicaTransactionLayout();
 	TestDeferredReplicaObserverFailure();
 	TestReplicaCharacterTransferWithPendingPossessionRelease();
