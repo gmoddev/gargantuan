@@ -5,7 +5,7 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <unordered_map>
+#include <vector>
 
 namespace gargantuan {
 	class Instance;
@@ -71,7 +71,12 @@ namespace gargantuan::network {
 
 	  private:
 		friend class detail::GameSessionTestAccess;
+		[[nodiscard]] SnapshotLoadResult Preflight(const Snapshot *Candidate);
+		void CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare);
+
 		Snapshot SemanticState;
+		// Sorted offsets into SemanticState only. Invalidated on layout change and Reset.
+		std::vector<std::size_t> SemanticOrder;
 		SnapshotLoadResult Receiver;
 		ReplicationEpoch Epoch;
 		ReliableReplicationSequence NextSequence;

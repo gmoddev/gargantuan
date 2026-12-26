@@ -13,6 +13,7 @@ related_code:
   - src/network/ReplicationCoordinator.cpp
   - src/network/ReplicationTransport.cpp
   - src/network/ReplicaApplier.cpp
+  - src/network/ReplicaTransaction.cpp
   - src/network/Scheduler.cpp
   - tests/ReplicationTests.cpp
   - tests/ReplicationBenchmark.cpp
@@ -171,14 +172,22 @@ failure occurs after preflight, the prior validated semantic state is
 rematerialized before rejection. Baselines replace the replica only after a
 complete successful load. A failed group, schema mismatch, malformed frame,
 stale epoch, or sequence error leaves no partial candidate state published.
-Candidate lookup and hierarchy closure use explicit identity/child indexes.
-This does not bound the full apply path by changed operations: changed native
-values still copy/index/preflight the candidate world, the receiver reverse map
-is rebuilt, and `RemoveReplicaObject` scans the receiver mapping after each
-removal to prune destroyed descendants. Multiple removals can therefore incur
-operation-count times receiver-count work. Foundation 3L.3's fixed-increment
-scaling probe confirms the whole-world preflight cost; local transaction
-validation needs a separate correctness design before that work can be removed.
+The applier owns the live receiver and committed snapshot. Its private
+`ReplicaTransaction` prepares an isolated candidate, runs native preflight and
+installs semantic state after live application succeeds. The first nonempty
+increment after a baseline or layout change builds a sorted vector of snapshot
+offsets keyed by full source identity. Ordinary changes preserve the offset
+order. Reset, baseline replacement and successful publication or removal
+invalidate it. Failed preparation can populate the lookup for the unchanged
+committed state but cannot publish candidate offsets.
+
+Repeated native assignments reuse both the snapshot and its validation when
+every assignment matches the committed input. Live correction still runs.
+Changed property values still copy and preflight the world. Child indexing is
+needed only for frames containing removal. Cyclic removal fails closed.
+Consecutive removals prune destroyed mappings once per run. Lookup rejects
+already destroyed descendants immediately. Reverse lookup checks the stored
+source identity against the current live receiver mapping, generation and scope.
 
 ## Scheduler and transport integration
 

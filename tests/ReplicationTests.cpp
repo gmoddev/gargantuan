@@ -14,6 +14,7 @@
 #include "gargantuan/network/ReplicationTransport.hpp"
 #include "gargantuan/network/SimulatedTransport.hpp"
 #include "../src/network/GameSessionTestAccess.hpp"
+#include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 #include "../src/network/ReliableByteAdmission.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
@@ -457,6 +458,72 @@ namespace {
 		Replica.Reset();
 		Check(Replica.ApplyFrame(Repeated).Status == ReplicaApplyStatus::StaleEpoch && !Replica.GetReplicaRoot(),
 			"validation reuse cannot survive replica reset");
+		World->Destroy();
+	}
+
+	void TestReplicaTransactionLayout() {
+		auto World = std::make_shared<DataModel>();
+		auto Parent = std::make_shared<Folder>();
+		auto Sibling = std::make_shared<Folder>();
+		auto Child = std::make_shared<Folder>();
+		Parent->SetParent(World);
+		Sibling->SetParent(World);
+		Child->SetParent(Parent);
+		const auto Id = Child->GetObjectId();
+		const auto Root = World->GetObjectId();
+		const auto Epoch = ReplicationEpoch(12);
+		ReplicationCoordinator Coordinator(World);
+		ReplicaApplier Replica;
+		const auto Baseline = Coordinator.AddPeer({704, 1}, Epoch);
+		if (!Baseline.Succeeded() || !Replica.ApplyFrame(*Baseline.Frame).Succeeded()) {
+			Check(false, "layout transaction establishes its baseline");
+			return;
+		}
+		const auto Original = Replica.Resolve(Id);
+		const auto Frame = [&](std::initializer_list<ReplicationIntent> Intents) {
+			ReplicationFrame Result{ReplicationProtocolVersion, ReplicationMessageKind::Incremental,
+				Epoch, Replica.GetNextSequence()};
+			for (const auto &Intent : Intents) Result.Operations.push_back({Epoch, Intent});
+			return Result;
+		};
+		const auto Rename = PropertyReplicationUpdate{Id, "Name", std::string("Edited")};
+		Check(Original && Replica.ApplyFrame(Frame({Rename})).Succeeded(), "first write establishes semantic value");
+		if (!Original) return;
+		Original->SetName("Local");
+		runtime_detail::WorkSample Sample{};
+		const auto Count = [&](runtime_detail::WorkCounter Counter) {
+			return Sample.Counters[static_cast<std::size_t>(Counter)];
+		};
+		{
+			runtime_detail::WorkCapture Capture(&Sample);
+			Check(Replica.ApplyFrame(Frame({Rename, Rename})).Succeeded(), "repeated native frame succeeds");
+		}
+		Check(Original->GetName() == "Edited" && !Count(runtime_detail::WorkCounter::ClientCopiedIdentities) &&
+			!Count(runtime_detail::WorkCounter::ClientIndexedIdentities) &&
+			!Count(runtime_detail::WorkCounter::ClientPreflightIdentities),
+			"warm identical writes correct live state without world copy, reindex or reload");
+		const auto Sequence = Replica.GetNextSequence();
+		const auto Cycle = Frame({ReparentReplication{Parent->GetObjectId(), Id}, DestroyReplication{Id}});
+		Check(Replica.ApplyFrame(Cycle).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == Sequence && Replica.Resolve(Id) == Original,
+			"cyclic removal rejects before live commit and cannot walk indefinitely");
+		const auto Batch = Frame({ReparentReplication{Id, Root}, UnpublishReplication{Parent->GetObjectId()},
+			DestroyReplication{Sibling->GetObjectId()}, Rename});
+		Sample = {};
+		{
+			runtime_detail::WorkCapture Capture(&Sample);
+			Check(Replica.ApplyFrame(Batch).Succeeded(), "reparent preserves the survivor through contiguous removals");
+		}
+		Check(Count(runtime_detail::WorkCounter::ClientRemovalVisits) == Baseline.Frame->Operations.size() &&
+			!Replica.Resolve(Parent->GetObjectId()) && !Replica.Resolve(Sibling->GetObjectId()) &&
+			Replica.Resolve(Id) == Original && Original->GetParent().value_or(nullptr) == Replica.GetReplicaRoot(),
+			"two distinct removals visit each receiver mapping once");
+		auto Stale = Rename;
+		++Stale.Object.Generation;
+		Check(Replica.ApplyFrame(Frame({Rename, Stale})).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.ApplyFrame(Frame({Rename})).Succeeded() && Replica.Resolve(Id) == Original,
+			"compaction rebuilds lookup by full identity and a stale suffix cannot poison retry");
+		Replica.Reset();
 		World->Destroy();
 	}
 
@@ -1150,6 +1217,7 @@ int main() {
 	Check(test::RunFarmRecoveryObservationTests(), "farm recovery stage comes from the replicated DataModel");
 	TestReplicaRenderDirtiness();
 	TestRepeatedReplicaPropertyPreflight();
+	TestReplicaTransactionLayout();
 	TestDeferredReplicaObserverFailure();
 	TestReplicaCharacterTransferWithPendingPossessionRelease();
 	TestClientReplicaIdentityObservations();
