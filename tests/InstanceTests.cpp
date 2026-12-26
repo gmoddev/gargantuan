@@ -523,6 +523,44 @@ namespace {
 		Check(Trace == std::vector<std::string>{"cleanup", "detach"}, "disconnected callbacks do not revive");
 	}
 
+	void RetireInParentSignal() {
+		auto World = std::make_shared<DataModel>();
+		auto Destination = Named("Target", World);
+		auto Child = Named("Child", World);
+		const auto Initial = World->GetOwnedInstanceCount();
+		const auto Id = Child->GetObjectId();
+		Reject<std::runtime_error>([&] { Child->GetPropertyChangedSignal("Missing"); }, "unknown property accepted");
+		Check(Child->PropertyChangedSignals.empty(), "failed lookup installed a public signal");
+
+		// No external owner keeps the signal alive. Destroy clears its map
+		// entry while the outer dispatch still has work to do.
+		std::weak_ptr<Signal<std::monostate>> Parent = Child->GetPropertyChangedSignal("Parent");
+		std::vector<std::string> Trace;
+		auto First = Child->GetPropertyChangedSignal("Parent")->Connect([&](auto) {
+			if (Child->GetDestroyed()) {
+				Check(!Child->GetParent(), "nested retirement did not detach the edge");
+				Trace.emplace_back("detached");
+				return;
+			}
+			Check(Child->GetParent() == Destination, "outer parent was not installed");
+			Trace.emplace_back("entered");
+			Child->Destroy();
+			Check(!Parent.expired() && Child->PropertyChangedSignals.empty(),
+				"retiring in a callback must pin the firing signal beyond map removal");
+			Trace.emplace_back("returned");
+		});
+		auto Second = Child->GetPropertyChangedSignal("Parent")->Connect([&](auto) { Trace.emplace_back("second"); });
+		auto Destroyed = Child->GetPropertyChangedSignal("Destroyed")->Connect([&](auto) { Trace.emplace_back("retired"); });
+		auto Destroying = Child->Destroying->Connect([&](auto) { Trace.emplace_back("destroying"); });
+
+		Child->SetParent(Destination);
+		Check(Trace == std::vector<std::string>{"entered", "retired", "destroying", "detached", "second", "returned"} &&
+			Parent.expired() && !First->Connected && !Second->Connected && !Destroyed->Connected && !Destroying->Connected &&
+			!ObjectRegistry::Get().Lookup(Id) && Destination->GetChildren().empty() &&
+			World->GetOwnedInstanceCount() == Initial - 1,
+			"outer dispatch revived a disconnected callback, signal, edge or adoption charge");
+	}
+
 	void ClearSnapshot() {
 		auto Root = Named("Root");
 		auto First = Named("First", Root);
@@ -553,6 +591,7 @@ int main() {
 		AttributeFailureBoundaries();
 		OwnershipEdges();
 		RetirementOrder();
+		RetireInParentSignal();
 		ClearSnapshot();
 		SubtreeLimit();
 		std::cout << "[Instance:Contract] Passed\n";
