@@ -82,27 +82,27 @@ struct NativePair {
 	HSteamNetConnection Receiver = k_HSteamNetConnection_Invalid;
 	NativePair() {
 		Require(Sockets != nullptr, "native GNS interface available");
-		Require(Sockets->CreateSocketPair(&Sender, &Receiver, true, nullptr, nullptr),
+		Require(SteamAPI_ISteamNetworkingSockets_CreateSocketPair(Sockets, &Sender, &Receiver, true, nullptr, nullptr),
 			"native network-loopback socket pair created");
 		const auto Deadline = std::chrono::steady_clock::now() + 2s;
 		bool Connected = false;
 		while (std::chrono::steady_clock::now() < Deadline) {
 			SteamNetConnectionInfo_t SenderInfo{}, ReceiverInfo{};
-			Connected = Sockets->GetConnectionInfo(Sender, &SenderInfo) &&
-				Sockets->GetConnectionInfo(Receiver, &ReceiverInfo) &&
+			Connected = SteamAPI_ISteamNetworkingSockets_GetConnectionInfo(Sockets, Sender, &SenderInfo) &&
+				SteamAPI_ISteamNetworkingSockets_GetConnectionInfo(Sockets, Receiver, &ReceiverInfo) &&
 				SenderInfo.m_eState == k_ESteamNetworkingConnectionState_Connected &&
 				ReceiverInfo.m_eState == k_ESteamNetworkingConnectionState_Connected;
 			if (Connected) break;
-			Sockets->RunCallbacks();
+			SteamAPI_ISteamNetworkingSockets_RunCallbacks(Sockets);
 			std::this_thread::sleep_for(1ms);
 		}
 		Require(Connected, "native sender and receiver connected before service activation");
 	}
 	~NativePair() {
 		if (Sockets && Sender != k_HSteamNetConnection_Invalid)
-			(void)Sockets->CloseConnection(Sender, 0, "attribution test cleanup", false);
+			(void)SteamAPI_ISteamNetworkingSockets_CloseConnection(Sockets, Sender, 0, "attribution test cleanup", false);
 		if (Sockets && Receiver != k_HSteamNetConnection_Invalid)
-			(void)Sockets->CloseConnection(Receiver, 0, "attribution test cleanup", false);
+			(void)SteamAPI_ISteamNetworkingSockets_CloseConnection(Sockets, Receiver, 0, "attribution test cleanup", false);
 	}
 };
 
@@ -118,7 +118,7 @@ inline std::int64_t NativeSend(NativePair &Pair, std::size_t Bytes, std::uint64_
 	if (Token) Require(SteamNetworkingSocketsLib::GargantuanBeginReliableRetirementAttribution(Token),
 		"attribution scope begins");
 	int64 MessageNumber = -1; // GNS's output-pointer type differs from std::int64_t on Linux.
-	const auto Result = Pair.Sockets->SendMessageToConnection(
+	const auto Result = SteamAPI_ISteamNetworkingSockets_SendMessageToConnection(Pair.Sockets,
 		Pair.Sender, Payload.data(), static_cast<std::uint32_t>(Payload.size()),
 		k_nSteamNetworkingSend_Reliable, &MessageNumber);
 	if (Token) SteamNetworkingSocketsLib::GargantuanEndReliableRetirementAttribution();
@@ -130,10 +130,11 @@ inline GargantuanReliableServiceSnapshot WaitNativeRetirement(NativePair &Pair, 
 	GargantuanReliableServiceSnapshot Current;
 	const auto Deadline = std::chrono::steady_clock::now() + 8s;
 	while (std::chrono::steady_clock::now() < Deadline) {
-		Pair.Sockets->RunCallbacks();
+		SteamAPI_ISteamNetworkingSockets_RunCallbacks(Pair.Sockets);
 		for (;;) {
 			SteamNetworkingMessage_t *MessageValue = nullptr;
-			const auto Count = Pair.Sockets->ReceiveMessagesOnConnection(Pair.Receiver, &MessageValue, 1);
+			const auto Count = SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(
+				Pair.Sockets, Pair.Receiver, &MessageValue, 1);
 			if (Count <= 0) break;
 			if (MessageValue) MessageValue->Release();
 		}
@@ -375,9 +376,11 @@ inline bool Run() {
 		const auto Deadline = std::chrono::steady_clock::now() + 2s;
 		GargantuanReliableServiceSnapshot After = Retired;
 		while (std::chrono::steady_clock::now() < Deadline) {
-			Pair.Sockets->RunCallbacks();
+			SteamAPI_ISteamNetworkingSockets_RunCallbacks(Pair.Sockets);
 			SteamNetworkingMessage_t *MessageValue = nullptr;
-			if (Pair.Sockets->ReceiveMessagesOnConnection(Pair.Receiver, &MessageValue, 1) > 0 && MessageValue) MessageValue->Release();
+			if (SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(
+				Pair.Sockets, Pair.Receiver, &MessageValue, 1) > 0 && MessageValue)
+				MessageValue->Release();
 			After = NativeSample(Pair);
 			if (!After.PendingReliableStreamBytes && !After.SentUnackedReliableStreamBytes) break;
 			std::this_thread::sleep_for(1ms);
@@ -705,8 +708,8 @@ inline bool Run() {
 		std::array<char, 115> Payload{};
 		const auto Accepted = GargantuanReliableServiceClock();
 		Require(GargantuanBeginReliableSubmissionMetadata(false, 1, 1, Accepted), "native ordinary submission metadata begins");
-		const auto Submitted = Pair.Sockets->SendMessageToConnection(Pair.Sender, Payload.data(),
-			static_cast<std::uint32_t>(Payload.size()), k_nSteamNetworkingSend_Reliable, nullptr);
+		const auto Submitted = SteamAPI_ISteamNetworkingSockets_SendMessageToConnection(Pair.Sockets,
+			Pair.Sender, Payload.data(), static_cast<std::uint32_t>(Payload.size()), k_nSteamNetworkingSend_Reliable, nullptr);
 		GargantuanEndReliableRetirementAttribution();
 		Require(Submitted == k_EResultOK, "real UDP ordinary message accepted");
 		GargantuanReliableServiceSnapshot Snapshot;
