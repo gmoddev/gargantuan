@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "../../src/network/BlockGridPeer.hpp"
 #include "RegionalGridFixture.hpp"
+#include "gargantuan/assets/AssetTypes.hpp"
+#include "gargantuan/blockgrid/Edit.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -51,8 +57,88 @@ namespace {
 		}
 		return {Receiver.Finish(),Literal,Wire,Fragments};
 	}
+	void CheckBatch() {
+		BootstrapNativeRuntimeSchema();
+		auto World = std::make_shared<DataModel>();
+		const auto Space = World->GetService("Workspace");
+		auto MakeGrid = [](const std::shared_ptr<Instance> &Parent) {
+			auto Grid = std::make_shared<BlockGrid>();
+			Grid->SetParent(Parent);
+			return Grid;
+		};
+		const auto Grid = MakeGrid(Space);
+		const ReplicaCoverage Whole{.Whole = true}, Air{.Origins = {{64, 0, 0}}};
+		GridProjectionBatch Batch;
+		auto View = [&](const ReplicaCoverage &Window) {
+			return PrepareGridReplica(*Grid, Window, nullptr, &Batch).value();
+		};
+		const auto First = View(Whole);
+		const auto Hit = View(Whole);
+		Check(Hit.Bytes == First.Bytes && Hit.Records == First.Records && Hit.Coverage == First.Coverage,
+			"equal public view was copied");
+		const auto OtherWindow = View(Air);
+		Check(OtherWindow.Bytes != First.Bytes && *OtherWindow.Coverage == Air && View(Whole).Bytes != First.Bytes,
+			"changed air coverage reused an old grant or failed to evict");
+		const auto Prior = View(Whole);
+		auto Patch = std::make_shared<EditRequest>();
+		Patch->Writes.push_back({SingleCell({0, 0, 0}), {Brick, 7}});
+		Check(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), World->GetObjectId(), Patch},
+			ScriptSecurityContext::CoreTrusted()).Succeeded(), "batch edit rejected");
+		const auto New = View(Whole);
+		Check(New.Bytes != Prior.Bytes && New.Digest != Prior.Digest && New.Digest == CaptureGridReplica(Grid->GetField()).Digest &&
+			AssetContentId::Hash(*Prior.Bytes) == Prior.Digest, "batch mutated or reused an old snapshot");
+		Grid->SetCanCollide(!Grid->GetCanCollide());
+		const auto Configured = View(Whole);
+		Check(Configured.Bytes != New.Bytes && *Configured.Bytes == *New.Bytes, "configuration did not invalidate");
+		Grid->SetParent(nullptr);
+		Grid->SetParent(Space);
+		Check(View(Whole).Bytes != Configured.Bytes, "native membership did not invalidate");
+
+		const auto Replacement = std::make_shared<DataModel>();
+		const auto A = MakeGrid(Space);
+		const auto PreviousId = A->GetObjectId();
+		const auto Old = PrepareGridReplica(*A, Whole, nullptr, &Batch).value();
+		A->Destroy();
+		const auto B = MakeGrid(Replacement->GetService("Workspace"));
+		const auto Fresh = PrepareGridReplica(*B, Whole, nullptr, &Batch).value();
+		Check(PreviousId != B->GetObjectId() && Fresh.Bytes != Old.Bytes && Fresh.Digest == Old.Digest, "equal revisions crossed worlds");
+		std::weak_ptr<const std::vector<std::uint8_t>> Held;
+		{
+			GridProjectionBatch Temporary;
+			Held = PrepareGridReplica(*B, Whole, nullptr, &Temporary)->Bytes;
+			Check(!Held.expired(), "small projection was not retained");
+		}
+		Check(Held.expired(), "projection survived its service pass");
+
+		auto Large = std::make_shared<BlockGrid>();
+		Large->RestoreField(test::LargePublicField());
+		const ReplicaCoverage Wide{.Rectangle = Region{{0, 0, 0}, {40, 40, 16}}};
+		const auto Big = PrepareGridReplica(*Large, Wide, nullptr, &Batch).value();
+		Check(Big.Bytes->size() > GridProjectionBatch::MaximumBufferBytes && !Batch.View.Bytes &&
+			Big.Digest == CaptureGridReplica(Large->GetField(), Wide, {})->Digest,
+			"large projection was dropped, cached or changed");
+		const ReplicaCoverage Denied{.Rectangle = Region{{0, 0, 0}, {40, 48, 32}}};
+		Check(!PrepareGridReplica(*Large, Denied, nullptr, &Batch) && !Batch.View.Bytes,
+			"overfull footprint was cached or admitted");
+
+		auto Binding = std::make_shared<AssetBinding>();
+		const std::string Key(32, '1'), Digest(64, 'a');
+		Binding->Material = Key;
+		Binding->Pins = {{Key, Digest, static_cast<std::uint8_t>(AssetKind::Material)}};
+		Definition Spec{"project:material"};
+		Spec.Assets = Binding;
+		Field Catalog;
+		Check(Catalog.Define(Spec) && Catalog.Apply(std::array{Write{SingleCell({0, 0, 0}), {3, 0}}}), "asset fixture");
+		auto Pinned = std::make_shared<BlockGrid>();
+		Pinned->RestoreField(std::move(Catalog));
+		SharedAssetPins Allowed{{Key, Digest}}, Stale{{Key, std::string(64, 'b')}};
+		Check(PrepareGridReplica(*Pinned, Whole, &Allowed, &Batch) && !Batch.View.Bytes &&
+			!PrepareGridReplica(*Pinned, Whole, nullptr, &Batch) && !PrepareGridReplica(*Pinned, Whole, &Stale, &Batch) &&
+			PrepareGridReplica(*Pinned, Air, nullptr, &Batch), "asset admission crossed recipients or windows");
+	}
 }
 int main() try {
+	CheckBatch();
 	auto Grid=test::LargePublicField();const auto Canonical=Encode(Grid,DataProfile::RelevantPeers);
 	CFrame Pose;
 	Pose.Position={400,50,-200};
