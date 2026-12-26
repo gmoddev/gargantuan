@@ -167,11 +167,12 @@ unauthorized state changes.
 ## Temporary networking decoupling roadmap
 
 Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
-`cfb67363d`, measured against main `d402e06b0`. Stage 1.5 follows on
-`refactor/network-preflight` from `0c1e68602`. Both are local branch results.
-Items 4–6 passed their focused gates on `refactor/network-stage-two`.
-Checkpoint B and item 7 remain pending. The multiplayer Player distribution
-gate remains in place. MovementRecovery owns collision proof invalidation and retry timing.
+`cfb67363d`, measured against main `d402e06b0`. Stage 1.5 is frozen on
+`refactor/network-preflight` at `08c8c6a12`. Items 4–6 and checkpoint B
+passed their functional checks on `refactor/network-stage-two`. Item 7
+has not started. These are local branch results. The multiplayer Player
+distribution gate remains in place. MovementRecovery owns collision proof
+invalidation and retry timing.
 A distant edit delayed movement even with zero grid payload in the four-controller
 study. Keep that case separate from queue contention and coordinate before
 changing shared motion or grid paths.
@@ -541,9 +542,9 @@ a separate decision to change that allowance.
 
 Windows Release passed nine selected CTests. The scheduler and Remote
 executables took 0.07 s and 0.03 s respectively both before and after at
-CTest display precision. These are checks of service order, not latency
-benchmarks. `Scheduler.cpp` and `RemoteManager.cpp` stayed at 464 and
-1,560 lines. Their tests grew from 994 to 1,063 and 1,840 to 1,878.
+CTest display precision. Use the service ticks to compare order.
+`Scheduler.cpp` and `RemoteManager.cpp` stayed at 464 and 1,560 lines.
+Their tests grew from 994 to 1,063 and 1,840 to 1,878.
 
 #### Item 6 — GNS receive work
 
@@ -605,11 +606,91 @@ rows report zero-based dequeue poll, prior depth, ready µs and residence ns.
 
 #### Minor validation B — Before Stage 3
 
-Run a short simulated backpressure case and GNS loopback smoke with one slow
-peer, grid traffic, movement and reconnect. Force a blocked send in simulation.
-Verify byte ceilings, ordered delivery, no stale callbacks and eventual
-convergence. Compare oldest eligible message age and unaffected peer latency.
-Resolve any regression before sharing projection state.
+**Functional checks passed. Performance tradeoffs remain.** Windows x64
+Release compared the frozen `08c8c6a12` production tree with `2c9cdc39f`
+using identical tests from `d62a3dfb9`. Sixteen simulated pairs and 12 GNS
+loopback pairs reversed launch order equally. The existing 288 CTest
+registrations retained their order, commands and properties. The new
+`gargantuan_blockgrid_service` runs the simulation. Run
+`gargantuan_blockgrid_session_tests --service-gns` separately on a quiet
+host. All 39 selected CTests passed on the final build. Both direct GNS
+profiles passed, with 8,714 pooled bytes retired and zero outstanding.
+
+One player holds W. After 32 ordinary ticks the other client polls every
+fourth tick. Each 96-tick phase changes 8,192 noncolliding cells three
+times. In the independent phase only the slow client receives full-size
+fragments. In the shared phase both do. The first draft incorrectly
+compared a moving regional window with the entire field. The final
+fixture grants both halves by trusted camera focus and verifies full
+edited coverage and exact public bytes when each client is entitled to
+them. It then retires the slow peer, checks a new server generation and
+verifies a fresh edit on both surviving clients.
+
+Each simulated run refused the slow peer's first grid message of the
+independent phase on four successive steps. There was one attempt per
+step. The same head succeeded four ticks after first refusal. The 25,375
+queued reliable bytes drained in two steps of 16,854 and 8,521 bytes.
+Peak accepted payload per peer per step was 16,854 bytes in simulation
+and 16,625 on GNS. Both stayed at or below three messages, within the
+24,576-byte and 16-message limits. Simulated runs matched work, including 124
+ordered deliveries and 74 measured Character state callbacks apiece. Each
+GNS run recorded one send rejection after client Stop, including on the
+control. No live peer rejection, out-of-order reliable callback, stale
+generation callback, dropped stale state on the moving client or missing
+measured state occurred. All three Players were removed at teardown.
+
+Times below run from successful server handoff to the first line of client
+message handling for each GCHR state frame on the moving client. They
+include the fixture's observation and polling costs. They do not measure
+input consumption or presentation. Simulated time advances by 16 ms
+without sleeping. GNS sleeps 3 ms per exchange. Interpret tick counts
+using those fixture schedules.
+
+| Callback ms, control → Stage 2 | Samples per build | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Simulation, independent | 512 | 0.0705 → 0.0695 | 1.792 → 1.738 | 3.576 → 3.573 | 3.639 → 3.835 |
+| Simulation, shared | 512 | 0.0694 → 0.0678 | 1.802 → 1.781 | 1.916 → 1.898 | 2.144 → 2.025 |
+| GNS, independent | 384 | 8.037 → 8.040 | 9.992 → 10.044 | 11.560 → 11.510 | 11.899 → 12.875 |
+| GNS, shared | 279 | 63.456 → 62.577 | 93.725 → 93.521 | 95.901 → 96.050 | 96.295 → 97.474 |
+
+GNS p99 stayed at two ticks independent and 22 shared. Independent
+maximum stayed at three ticks. The largest gap between consecutive
+callbacks within that phase rose from four to five ticks. Shared gaps
+reached 25 ticks on both builds. Maximum simulated lag stayed at one
+and two ticks respectively. The server Character moved horizontally in
+every phase. GNS mean displacement was 21.96 → 21.84 independent and
+15.36 → 15.64 shared, with 24 throughout simulation.
+
+For each step with a timed service, take the largest producer age from
+scheduler enqueue through successful service. This includes earlier
+blocked time and excludes work that has not yet reached service.
+The blocked grid head is also timed from first refusal until acceptance.
+Its simulated median was 2.057 → 2.053 ms.
+
+| Oldest serviced message, ms | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Simulation, independent | 0.0150 → 0.0154 | 0.1692 → 0.1693 | 2.0555 → 2.0536 | 2.1726 → 2.1295 |
+| Simulation, shared | 0.0175 → 0.0179 | 0.1597 → 0.1552 | 0.3186 → 0.3177 | 0.4053 → 0.3478 |
+| GNS, independent | 0.0222 → 0.0227 | 0.0429 → 0.0470 | 0.1961 → 0.1956 | 0.2380 → 0.2103 |
+| GNS, shared | 0.0179 → 0.0188 | 0.1723 → 0.1698 | 0.3401 → 0.3300 | 0.4228 → 0.3468 |
+
+Ordinary mean server Step rose 0.52 µs in simulation and 2.30 µs on GNS.
+The independent and shared GNS mean deltas changed sign on the reversed
+repeat. Combined independent Step averaged 99.40 → 99.34 µs and shared
+104.35 → 105.32 µs. GNS Step p99 was 0.306 → 0.300 ms independent and
+0.411 → 0.421 ms shared. Median process peak working set was
+32.58 → 32.82 MiB simulated and 34.68 → 34.37 MiB on GNS.
+`BlockGridSessionTests.cpp` grew from 429 to 653 lines. The test-only
+transport and trace add 173 and CTest registration adds two.
+Across Stage 2, changed production files total 6,115 → 6,208 lines and
+C++ tests and fixtures 9,326 → 10,128.
+
+Keep the [shared connection delay](../../KNOWN_ISSUES.md) open. The
+measured interval starts after server acceptance. Separate native send,
+receive and client handling before choosing any delivery policy change.
+The two-peer exercise does not qualify scale, a release or the cause of
+a PixelGrid stall. Preserve these controls and resolve any reproducible
+regression before sharing projection state.
 
 ### Stage 3 — Share equivalent projection preparation
 

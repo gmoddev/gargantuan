@@ -1,5 +1,33 @@
 # Known issues
 
+## Networking / Character state delay when a peer also receives bulk grid edits
+
+**Open performance limitation, reproduced on Windows GNS loopback.**
+[The mixed service fixture](tests/blockgrid/BlockGridSessionTests.cpp)
+compares a moving client outside the bulk edit audience with the same
+client receiving the edit. On `08c8c6a12` and the local Stage 2 branch,
+server transport acceptance to that client's Character state callback
+reached 22 test ticks with bulk fragments, versus at most three without.
+Across 12 matched pairs, shared p99 was 95.90 → 96.05 ms. The workload
+uses local pacing and a second client that polls every fourth tick.
+These measurements do not identify the cause of a PixelGrid stall or
+establish Internet latency.
+
+[The adapter](src/network/GameNetworkingSocketsTransport.cpp) now avoids a
+second payload copy and limits reads to available output slots on
+`refactor/network-stage-two`. Those changes helped a quiet peer behind
+a burst on a different connection. They did not remove the delay on the
+connection receiving the bulk data. The service test locates it after
+server handoff. Native queueing, transfer, client polling and dispatch
+remain to be separated. No general workaround is established.
+
+For closure, account for the delay through those phases and demonstrate
+repeatably shorter shared-connection tails under the
+[Stage 2 comparison](devdocs/FutureArchitecture/NetworkingAndSecurity.md#temporary-networking-decoupling-roadmap).
+Keep byte ceilings, ordered install, motion and reconnect checks intact.
+Do not change delivery guarantees on this evidence alone. KI-006 retains
+its own physical qualification requirements.
+
 ## Networking / reentrant replica application
 
 **Corrected locally in `3540b09ce` on `refactor/network-preflight`, pending
