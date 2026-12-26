@@ -449,6 +449,30 @@ namespace {
 			"the exact subtree bound must be accepted and delivered in full");
 	}
 
+	void IdentityPublication() {
+		auto Value = std::make_shared<Folder>();
+		Check(!Value->Id.IsValid(), "construction published a detached identity");
+		{
+			ExecutionDomainScope Worker(ExecutionDomain::Worker);
+			Reject<std::logic_error>([&] { (void)Value->GetObjectId(); }, "worker published an identity");
+		}
+		Check(!Value->Id.IsValid(), "failed publication left a partial identity");
+		const auto Id = Value->GetObjectId();
+		Check(Id.IsValid() && ObjectRegistry::Get().Lookup(Id) == Value, "Main did not publish a live identity");
+		auto World = std::make_shared<DataModel>();
+		Value->SetParent(World);
+		const auto Cursor = ChangeJournal::Get().CreateCursor(World->GetObjectId());
+		{
+			ExecutionDomainScope Worker(ExecutionDomain::Worker);
+			Check(Value->GetObjectId() == Id, "an already published ID cannot require mutation authority");
+		}
+		Check(Value->GetObjectId() == Id && ChangeJournal::Get().Read(Cursor).Records.empty(),
+			"reading an ID after adoption published a second creation");
+		Value->Destroy();
+		Check(Value->GetObjectId() == Id && !ObjectRegistry::Get().Lookup(Id),
+			"reading a retired ID must not publish a replacement generation");
+	}
+
 	void OwnershipEdges() {
 		auto World = std::make_shared<DataModel>();
 		const auto Initial = World->GetOwnedInstanceCount();
@@ -589,6 +613,7 @@ int main() {
 		ProtectedHierarchy();
 		MutationVisibility();
 		AttributeFailureBoundaries();
+		IdentityPublication();
 		OwnershipEdges();
 		RetirementOrder();
 		RetireInParentSignal();
