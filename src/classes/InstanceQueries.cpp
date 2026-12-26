@@ -7,9 +7,45 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace gargantuan {
+	namespace {
+		// The frozen schema cannot change during a synchronous search. Hold the
+		// lookup key and requested class once, while checking each actual class.
+		bool Inherits(Instance *Value, const InstanceClassDefinition *Requested) {
+			const auto *Actual = InstanceClassRegistry::GetDefinition(Value);
+			return Requested && Actual && Actual->InheritedClassIds.contains(Requested->Id);
+		}
+
+		// Keep direct searches free of recursion and preserve preorder in
+		// recursive searches, including when a later sibling also matches.
+		template <bool Recursive>
+		std::shared_ptr<Instance> SearchChildren(const Instance &Root, const auto &Matches) {
+			for (const auto &Child : Root.Children) {
+				if (Matches(*Child)) return Child;
+				if constexpr (Recursive) {
+					if (!Child->Children.empty()) {
+						if (auto Found = SearchChildren<true>(*Child, Matches)) return Found;
+					}
+				}
+			}
+			return nullptr;
+		}
+
+		std::shared_ptr<Instance> FindChild(const Instance &Root, bool Recursive, const auto &Matches) {
+			return Recursive ? SearchChildren<true>(Root, Matches) : SearchChildren<false>(Root, Matches);
+		}
+
+		std::shared_ptr<Instance> FindAncestor(std::shared_ptr<Instance> Parent, const auto &Matches) {
+			for (; Parent; Parent = Parent->ParentReference.lock()) {
+				if (Matches(*Parent)) return Parent;
+			}
+			return nullptr;
+		}
+	}
+
 	std::optional<std::shared_ptr<Instance>> Instance::GetParent() const {
 		if (auto parent = ParentReference.lock()) return parent;
 		return std::nullopt;
@@ -70,10 +106,8 @@ namespace gargantuan {
 		return fullName;
 	};
 
-	bool Instance::IsA(std::string className) {
-		auto *requested = InstanceClassRegistry::GetDefinitionByName(className);
-		auto *actual = InstanceClassRegistry::GetDefinition(this);
-		return requested && actual && actual->InheritedClassIds.contains(requested->Id);
+	bool Instance::IsA(std::string ClassName) {
+		return Inherits(this, InstanceClassRegistry::GetDefinitionByName(ClassName));
 	}
 
 	std::vector<std::shared_ptr<Instance>> Instance::GetChildren() {
@@ -93,48 +127,37 @@ namespace gargantuan {
 		return descendants;
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstChild(std::string name, std::optional<bool> recursive) {
-		for (const auto &child : Children) {
-			if (child->Name == name) return child;
-			if (recursive.value_or(false)) {
-				if (auto found = child->FindFirstChild(name, recursive)) return found;
-			}
-		};
-		return nullptr;
+	std::shared_ptr<Instance> Instance::FindFirstChild(std::string Name, std::optional<bool> Recursive) {
+		return FindChild(*this, Recursive.value_or(false), [&](const Instance &Child) { return Child.Name == Name; });
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstChildOfClass(std::string className, std::optional<bool> recursive) {
-		auto *requested = InstanceClassRegistry::GetDefinitionByName(className);
-		if (!requested) return nullptr;
-		for (const auto &child : Children) {
-			if (InstanceClassRegistry::GetDefinition(child.get())->Id == requested->Id) return child;
-			if (recursive.value_or(false)) {
-				if (auto found = child->FindFirstChildOfClass(className, recursive)) return found;
-			}
-		};
-		return nullptr;
+	std::shared_ptr<Instance> Instance::FindFirstChildOfClass(std::string ClassName, std::optional<bool> Recursive) {
+		const auto *Requested = InstanceClassRegistry::GetDefinitionByName(ClassName);
+		if (!Requested) return nullptr;
+		return FindChild(*this, Recursive.value_or(false), [Requested](Instance &Child) {
+			return InstanceClassRegistry::GetDefinition(&Child)->Id == Requested->Id;
+		});
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstChildWhichIsA(std::string className, std::optional<bool> recursive) {
-		for (const auto &child : Children) {
-			if (child->IsA(className)) return child;
-			if (recursive.value_or(false)) {
-				if (auto found = child->FindFirstChildWhichIsA(className, recursive)) return found;
-			}
-		};
-		return nullptr;
+	std::shared_ptr<Instance> Instance::FindFirstChildWhichIsA(std::string ClassName, std::optional<bool> Recursive) {
+		if (Children.empty()) return nullptr;
+		const auto *Requested = InstanceClassRegistry::GetDefinitionByName(ClassName);
+		if (!Requested) return nullptr;
+		return FindChild(*this, Recursive.value_or(false), [Requested](Instance &Child) {
+			return Inherits(&Child, Requested);
+		});
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstDescendant(std::string name) {
-		return FindFirstChild(name, true);
+	std::shared_ptr<Instance> Instance::FindFirstDescendant(std::string Name) {
+		return FindFirstChild(std::move(Name), true);
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstDescendantOfClass(std::string className) {
-		return FindFirstChildOfClass(className, true);
+	std::shared_ptr<Instance> Instance::FindFirstDescendantOfClass(std::string ClassName) {
+		return FindFirstChildOfClass(std::move(ClassName), true);
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstDescendantWhichIsA(std::string className) {
-		return FindFirstChildWhichIsA(className, true);
+	std::shared_ptr<Instance> Instance::FindFirstDescendantWhichIsA(std::string ClassName) {
+		return FindFirstChildWhichIsA(std::move(ClassName), true);
 	}
 
 	bool Instance::IsDescendantOf(std::shared_ptr<Instance> Ancestor) {
@@ -154,36 +177,23 @@ namespace gargantuan {
 		return Result;
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstAncestor(std::string name) {
-		auto current = ParentReference.lock();
-		while (current) {
-			if (current->Name == name) return current;
-			current = current->ParentReference.lock();
-		}
-		return nullptr;
+	std::shared_ptr<Instance> Instance::FindFirstAncestor(std::string Name) {
+		return FindAncestor(ParentReference.lock(), [&](const Instance &Parent) { return Parent.Name == Name; });
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstAncestorOfClass(std::string className) {
-		auto *requested = InstanceClassRegistry::GetDefinitionByName(className);
-		if (!requested) return nullptr;
-		auto current = ParentReference.lock();
-		while (current) {
-			if (InstanceClassRegistry::GetDefinition(current.get())->Id == requested->Id) {
-				return current;
-			}
-			current = current->ParentReference.lock();
-		}
-		return nullptr;
+	std::shared_ptr<Instance> Instance::FindFirstAncestorOfClass(std::string ClassName) {
+		const auto *Requested = InstanceClassRegistry::GetDefinitionByName(ClassName);
+		if (!Requested) return nullptr;
+		return FindAncestor(ParentReference.lock(), [Requested](Instance &Parent) {
+			return InstanceClassRegistry::GetDefinition(&Parent)->Id == Requested->Id;
+		});
 	}
 
-	std::shared_ptr<Instance> Instance::FindFirstAncestorWhichIsA(std::string className) {
-		auto current = ParentReference.lock();
-		while (current) {
-			if (current->IsA(className)) {
-				return current;
-			}
-			current = current->ParentReference.lock();
-		}
-		return nullptr;
+	std::shared_ptr<Instance> Instance::FindFirstAncestorWhichIsA(std::string ClassName) {
+		auto First = ParentReference.lock();
+		if (!First) return nullptr;
+		const auto *Requested = InstanceClassRegistry::GetDefinitionByName(ClassName);
+		if (!Requested) return nullptr;
+		return FindAncestor(std::move(First), [Requested](Instance &Parent) { return Inherits(&Parent, Requested); });
 	}
 }
