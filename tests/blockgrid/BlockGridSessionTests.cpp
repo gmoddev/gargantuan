@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Team Fireworks
 // SPDX-License-Identifier: MPL-2.0
 #include "../../src/network/BlockGridPeer.hpp"
+#include "../../src/network/GameSessionTestAccess.hpp"
+#include "gargantuan/services/Players.hpp"
 #include "RegionalGridFixture.hpp"
 #include "BlockGridServiceTrace.hpp"
 #include "../../src/runtime/RuntimeWorkDiagnostics.hpp"
@@ -172,7 +174,7 @@ namespace {
 	}
 #include "PairedGridStream.inl"
 #include "ControllerGridStream.inl"
-	void CheckService(bool Socket, bool Native) {
+	void CheckService(bool Socket, bool Native, bool Paced) {
 		BootstrapNativeRuntimeSchema();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
 		auto Transport = [&]() -> std::shared_ptr<IGameTransport> {
@@ -253,7 +255,7 @@ namespace {
 					<< " slowCount=" << Slow.Messages << " fastGrid=" << Fast.GridBytes << " slowGrid=" << Slow.GridBytes
 					<< " blocked=" << Slow.Blocked << " queued=" << Server.GetMetrics().SchedulerQueuedReliableBytes << '\n';
 			}
-			if (Socket) std::this_thread::sleep_for(3ms);
+			if (Socket && (!Paced || Sample < Ordinary)) std::this_thread::sleep_for(3ms);
 		};
 		auto Wait = [&](auto Done, const char *Reason) {
 			for (int I = 0; I < 500 && !Done(); ++I) Advance();
@@ -317,13 +319,46 @@ namespace {
 		Move(ButtonState::Pressed);
 		for (int I = 0; I < 12; ++I) Advance();
 		for (Sample = 0; Sample < Ordinary; ++Sample) Advance();
+		// Cumulative 60 Hz targets apply only to each mixed phase. Connection,
+		// warmup and drain keep the original fixture cadence. Never skip a tick.
 		auto Exercise = [&](int First) {
 			const auto From = Owner->GetPosition();
 			const auto Sent = Fast.MotionSent;
 			std::size_t FastPeak = 0, SlowPeak = 0;
+			using Clock = std::chrono::steady_clock;
+			using Access = network::detail::GameSessionTestAccess;
+			const auto Local = Paced ? Clients[0].Game->Players->GetLocalPlayer().value()->GetCharacter().value() : nullptr;
+			const auto Horizontal = [](glm::vec3 Delta) { return glm::length(glm::vec2(Delta.x, Delta.z)); };
+			constexpr auto Interval = 16'666'667ns;
+			auto Due = Paced ? Clock::now() : Clock::time_point{};
 			for (Sample = First; Sample < First + Mixed; ++Sample) {
+				glm::vec3 Authority{}, Replica{}, Presentation{};
+				std::uint64_t Commands = 0;
+				bool Missed = false;
+				Clock::time_point Begin;
+				if (Paced) {
+					Due += Interval;
+					Missed = Clock::now() > Due;
+					std::this_thread::sleep_until(Due);
+					Begin = Clock::now();
+					Authority = Owner->GetPosition();
+					Replica = Local->GetPosition();
+					Presentation = Local->GetPresentationCFrame().Position;
+					Commands = Access::GetCharacterMetrics(Server).CommandsAccepted;
+				}
 				if (Sample % 32 == 0) Edit(static_cast<unsigned>(Sample) / 32);
 				Advance();
+				if (Paced) {
+					const auto End = Clock::now();
+					const auto Ns = [](auto Elapsed) { return std::chrono::duration_cast<std::chrono::nanoseconds>(Elapsed).count(); };
+					std::cout << "[Network:ServicePace] i=" << Sample << " missed=" << Missed << " lateNs=" << Ns(Begin - Due)
+						<< " beginNs=" << Ns(Begin.time_since_epoch()) << " endNs=" << Ns(End.time_since_epoch())
+						<< " overrun=" << (End > Due + Interval)
+						<< " commands=" << Access::GetCharacterMetrics(Server).CommandsAccepted - Commands
+						<< " server=" << Horizontal(Owner->GetPosition() - Authority)
+						<< " client=" << Horizontal(Local->GetPosition() - Replica)
+						<< " presentation=" << Horizontal(Local->GetPresentationCFrame().Position - Presentation) << '\n';
+				}
 				FastPeak = std::max(FastPeak, Fast.GridBytes);
 				SlowPeak = std::max(SlowPeak, Slow.GridBytes);
 			}
@@ -642,8 +677,9 @@ int main(int Count, char **Arguments) {
 	SDL_SetLogPriority(LogCategory::App, SDL_LOG_PRIORITY_WARN);
 	try {
 		const auto Mode = Count == 2 ? std::string_view(Arguments[1]) : std::string_view{};
-		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns") {
-			CheckService(Mode != "--service", Mode == "--service-trace-gns");
+		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns" ||
+			Mode == "--service-paced-gns") {
+			CheckService(Mode != "--service", Mode == "--service-trace-gns", Mode == "--service-paced-gns");
 			return 0;
 		}
 		Run(Count > 1 && std::string_view(Arguments[1]) == "--gns");
