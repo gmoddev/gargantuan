@@ -10,6 +10,7 @@ related_code:
   - src/editor/EditorAuthoring.cpp
   - src/classes/Instance.cpp
   - src/classes/InstanceClone.cpp
+  - src/classes/InstancePublication.cpp
 related_adrs: []
 ---
 

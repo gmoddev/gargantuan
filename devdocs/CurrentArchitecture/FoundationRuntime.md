@@ -32,6 +32,7 @@ Splitting a responsibility does not create a new owner or execution domain.
 | [InstanceLuau.cpp](../../src/classes/InstanceLuau.cpp) | Userdata, script dispatch and conversions, including the stack callbacks for custom property descriptors. |
 | [InstanceDynamicState.cpp](../../src/classes/InstanceDynamicState.cpp) | Attribute, extension and custom property storage, validation, rollback and notifications. |
 | [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Ordinary property lookup, checked native and wire mutation, signal access and reset. |
+| [InstancePublication.cpp](../../src/classes/InstancePublication.cpp) | Committed property encoding, ordinary notification and ordered subtree journal batches. |
 
 ## Instance ownership and destruction
 
