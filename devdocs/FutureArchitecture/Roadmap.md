@@ -9,6 +9,10 @@ Public multiplayer Player distribution requires verified package audience
 isolation. Scoped private and standalone qualification remains evidence
 for the specific artifacts and usage modes tested.
 
+For performance work after each integration, use the
+[ranked Engine performance roadmap](PerformanceRoadmap.md). It links deferred
+costs to earlier measurements, regression checks and the next experiment.
+
 ## December review
 
 On 2026-12-21 the upstream defaults were Engine `main` at `e946d2380`,
