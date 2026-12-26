@@ -122,9 +122,10 @@ namespace gargantuan {
 	}
 
 	std::vector<std::shared_ptr<Instance>> Instance::GetDescendants() {
-		std::vector<std::shared_ptr<Instance>> descendants;
-		CollectDescendants(descendants);
-		return descendants;
+		std::vector<std::shared_ptr<Instance>> Result;
+		Result.reserve(Children.size());
+		CollectDescendants(Result);
+		return Result;
 	}
 
 	std::shared_ptr<Instance> Instance::FindFirstChild(std::string Name, std::optional<bool> Recursive) {
