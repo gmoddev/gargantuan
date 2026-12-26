@@ -201,9 +201,21 @@ prediction, input sequence, and replay history do not advance for that drop.
 ceilings, and can submit any one session-valid message. The scheduler does not
 invent an independent unbounded budget.
 
-`GameSession` additionally shares one per-peer negotiated send allowance across
-its early, structural and final flush opportunities within one `Step`. A drained
-earlier flush permits newly produced Character/Remote work to use only remaining
+`GameSession::Implementation::Step` runs the structural pass between relevance
+planning requests and server graph synchronization. The private helpers in
+`src/network/SessionStructural.inl` use a step-local `StructuralPass` for the
+selection budgets and progress of the current rotation.
+The coordinator owns the prepared membership until scheduler acceptance.
+`SubmitStructural` moves the encoded bytes into the scheduler once. Queue
+rejection refunds any reservation and fails the peer. After local acceptance,
+`AcceptStructural` charges the grant, commits membership and applies recipient
+changes. Later failure cannot refund accepted bytes. Session teardown still
+owns cancellation and generation removal.
+
+`GameSession` shares one per-peer negotiated send allowance across the early
+flush, immediate Ready pooled grant flush, post-structural flush and final
+flush within one `Step`. A drained earlier flush permits newly produced
+Character/Remote work to use only remaining
 bytes/messages at the final service point. Any non-drained result stops further
 flush attempts for that peer in the step, preserving queued structural
 prerequisites and avoiding backpressure retries. A residual smaller than the

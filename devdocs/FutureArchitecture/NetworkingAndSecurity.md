@@ -169,7 +169,7 @@ unauthorized state changes.
 Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
 `cfb67363d`, measured against main `d402e06b0`. Stage 1.5 follows on
 `refactor/network-preflight` from `0c1e68602`. Both are local branch results.
-Items 4–7 and checkpoint B remain pending. The multiplayer Player distribution
+Items 5–7 and checkpoint B remain pending. The multiplayer Player distribution
 gate remains in place. MovementRecovery owns collision proof invalidation and retry timing.
 A distant edit delayed movement even with zero grid payload in the four-controller
 study. Keep that case separate from queue contention and coordinate before
@@ -472,6 +472,53 @@ claim follows from this run.
 6. **Transport.** Measure GNS lock duration, messages drained per poll, copies
    and event age. Bound aggregate work where justified while preserving receive
    lifetime, disconnect processing and per-peer progress.
+
+#### Item 4 — GameSession structural service
+
+Passed the focused Windows Release checks on `refactor/network-stage-two`.
+The control is `08c8c6a12` with the same probes as `91964beb1`. Production
+changed in `2750c7b2a`. [The service contract](../CurrentArchitecture/NetworkSchedulerContract.md)
+describes local acceptance, cancellation and the four flush points.
+`GameSession.cpp` fell from 4,665 to 4,026 lines and `Step` from 837 to
+219. With 709 lines in `SessionStructural.inl`, total production grew by
+70 lines. `GameSessionTests.cpp` grew from 5,070 to 5,121.
+
+Both builds passed seven focused CTests and eight direct runs, including
+a rejected frame with an exact byte refund, Ready handoff and both GNS
+profiles. Each pooled session accounted for 8,714 bytes, 7,886 retired
+and 828 closed at teardown, leaving zero. The split passed all 38 selected
+CTests. Its 192-peer simulated burst committed 1,728 of 1,728 selected
+transitions with a 256 per-tick cap and no rejected or removed peers.
+
+MSVC 19.51 x64 Release, Tracy off, GNS enabled. Each of 24 alternating
+pairs ran 120 ticks per mode in `--replica-graph`. Advance includes the
+simulated exchange and both sessions. Callback gap covers paired client
+GRPL to GCHR callbacks only. There were 984 such observations per build
+in each of the two rows below that measure callbacks.
+
+| ms, control → split | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Bulk server Step | 0.3187 → 0.3210 | 0.3357 → 0.3729 | 0.3702 → 0.4093 | 0.6013 → 0.6660 |
+| Bulk Advance | 1.0927 → 1.0951 | 1.1443 → 1.2700 | 1.1918 → 1.3709 | 1.6659 → 2.0347 |
+| Bulk callback gap | 0.7624 → 0.7632 | 0.8074 → 0.8836 | 0.8602 → 0.9571 | 1.0986 → 1.3866 |
+| Mixed server Step | 0.3227 → 0.3239 | 0.3401 → 0.3406 | 0.3648 → 0.3575 | 0.4337 → 0.4322 |
+| Mixed Advance | 1.0964 → 1.0957 | 1.1511 → 1.1514 | 1.2353 → 1.1937 | 1.6807 → 1.6105 |
+| Mixed callback gap | 0.7601 → 0.7586 | 0.8041 → 0.7995 | 0.8627 → 0.8520 | 1.3252 → 1.1674 |
+
+Keep the bulk tail visible. Two adjacent split launches account for 177 of
+187 ticks at or above 1.25 ms. Both the server phase and unchanged client
+application slowed. The cause is unproven. In a separate 12-pair repeat
+with each child on logical processor 10, bulk Advance p99 went from
+1.1971 to 1.1902 ms and callback p99 from 0.8439 to 0.8356 ms. Bulk server
+Step p50 rose from 0.3277 to 0.3282 ms and p99 from 0.3597 to 0.3704 ms.
+Treat the split as a maintainability change. No speedup or strict tail
+equivalence is established.
+
+All graph runs agreed on encoded bytes, zero retries and post-service lag,
+129 paired callbacks, 313 handled messages and zero stale states per run.
+Median peak working set was 30.60 → 30.50 MiB in the unpinned comparison.
+Four separate allocation pairs matched exactly per tick. One busy pair
+was excluded and replaced before analysis.
 
 #### Minor validation B — Before Stage 3
 
