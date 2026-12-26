@@ -102,7 +102,26 @@ namespace gargantuan::blockgrid::test {
 			int Sample;
 			NativeTiming::Frame *Native;
 		};
-		struct Latency { int Sample; std::uint64_t Ticks, Ns; };
+		struct Latency { int Sample; std::uint64_t Ticks, Ns, Callback; };
+		struct GridTraffic {
+			std::size_t Frames{}, Bytes{}, Fragments{}, Literal{}, Largest{}, Cancellations{};
+			void Observe(std::span<const std::byte> Payload) {
+				const auto Frame = DecodeGridStream(Payload);
+				if (!Frame) throw std::runtime_error("malformed outbound grid frame");
+				++Frames;
+				Bytes += Payload.size();
+				if (Frame->Kind == GridStreamKind::Forget) ++Cancellations;
+				if (Frame->Kind != GridStreamKind::Fragment) return;
+				++Fragments;
+				Literal += Frame->Fragment.size();
+				Largest = std::max(Largest, Frame->Fragment.size());
+			}
+			void Report(std::ostream &Out, const char *Window, const char *Peer, std::uint64_t Duration) const {
+				Out << "[Network:ServiceBulk] phase=" << Window << " peer=" << Peer << " ns=" << Duration
+					<< " frames=" << Frames << " bytes=" << Bytes << " fragments=" << Fragments << " literal=" << Literal
+					<< " largest=" << Largest << " cancels=" << Cancellations << '\n';
+			}
+		} Traffic;
 		std::array<Latency, 1024> Motion{};
 		std::unique_ptr<NativeTiming> Timing;
 		std::list<Flight> Reliable, Unreliable;
@@ -154,6 +173,7 @@ namespace gargantuan::blockgrid::test {
 			++Messages;
 			if (IsGridStream(Payload)) {
 				if (!Ordered) throw std::runtime_error("grid lost reliable delivery");
+				Traffic.Observe(Payload);
 				GridBytes += Payload.size();
 				++Grids;
 			}
@@ -176,7 +196,7 @@ namespace gargantuan::blockgrid::test {
 			if (Item == Queue.end()) { Invalid = true; return; }
 			if (Item->Sample >= 0 && IsMotion(Payload)) {
 				if (MotionCount == Motion.size()) { Invalid = true; return; }
-				Motion[MotionCount++] = {Item->Sample, Tick - Item->Tick, At - Item->At};
+				Motion[MotionCount++] = {Item->Sample, Tick - Item->Tick, At - Item->At, At};
 			}
 			if (Timing && Item->Native) {
 				Item->Native->Callback = At;

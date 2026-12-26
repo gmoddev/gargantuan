@@ -185,12 +185,58 @@ namespace {
 			ScriptSecurityContext::CoreTrusted()).Succeeded(), "service patch rejected");
 	}
 #include "ProjectionWorkload.inl"
-	void CheckService(bool Socket, bool Native, bool Paced) {
+	// The two endpoint values distinguish every edit in this test. Check
+	// them after each client step, then verify the full field at each barrier.
+	struct GridDeliveryTrace {
+		struct Edit {
+			std::uint64_t At{}, Tick{};
+			blockgrid::Block First, Last;
+			std::array<std::uint64_t, 3> Delay{}, Steps{};
+		};
+		std::array<Edit, 16> Edits{};
+		std::array<std::shared_ptr<BlockGrid>, 3> Replicas;
+		void Changed(unsigned Revision, const BlockGrid &Grid, std::uint64_t Tick) {
+			Edits.at(Revision) = {runtime_detail::PublicationLatencyNow(), Tick,
+				Grid.GetField().Get({0, 0, 0}), Grid.GetField().Get({15, 15, 31})};
+		}
+		void Observe(std::uint64_t Tick) {
+			for (std::size_t I = 0; I < Replicas.size(); ++I) {
+				const auto &Replica = Replicas[I];
+				if (!Replica || !Replica->HasReplicaField()) continue;
+				const auto &Field = Replica->GetField();
+				for (auto &Entry : Edits) {
+					if (!Entry.At || Entry.Delay[I] || Field.Get({0, 0, 0}) != Entry.First ||
+						Field.Get({15, 15, 31}) != Entry.Last) continue;
+					Entry.Delay[I] = runtime_detail::PublicationLatencyNow() - Entry.At;
+					Entry.Steps[I] = Tick - Entry.Tick;
+				}
+			}
+		}
+		void Report() const {
+			Require(Edits[3].Delay[1] && Edits[6].Delay[0] && Edits[6].Delay[1] &&
+				Edits[15].Delay[0] && Edits[15].Delay[2], "final edit or reconnect missed its destination");
+			for (std::size_t R = 1; R < Edits.size(); ++R) {
+				const auto &Entry = Edits[R];
+				if (!Entry.At) continue;
+				std::cout << "[Network:ServiceEdit] revision=" << R << " at=" << Entry.At << " fast=" << Entry.Delay[0]
+					<< " slow=" << Entry.Delay[1] << " fresh=" << Entry.Delay[2] << " fastTicks=" << Entry.Steps[0]
+					<< " slowTicks=" << Entry.Steps[1] << " freshTicks=" << Entry.Steps[2] << '\n';
+			}
+		}
+	};
+	void CheckService(std::string_view Mode) {
+		const bool Socket = Mode != "--service", Native = Mode == "--service-trace-gns";
+		const bool Paced = Mode == "--service-paced-gns", FastRate = Mode == "--service-headroom-gns";
+		const bool Drain = FastRate || Mode == "--service-drain-gns";
 		BootstrapNativeRuntimeSchema();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
 		auto Transport = [&]() -> std::shared_ptr<IGameTransport> {
 #if defined(GARGANTUAN_WITH_GNS)
-			if (Socket) return std::make_shared<GameNetworkingSocketsTransport>();
+			if (Socket) {
+				GameNetworkingSocketsTransportConfiguration Config;
+				if (FastRate) Config.SendRate = 16 * 1024 * 1024;
+				return std::make_shared<GameNetworkingSocketsTransport>(Config);
+			}
 #endif
 			if (Socket) throw std::runtime_error("GNS unavailable");
 			return Sim->CreateTransport();
@@ -227,6 +273,11 @@ namespace {
 		constexpr int Ordinary = 32, Mixed = 96;
 		std::uint64_t Tick = 0;
 		int Sample = -1;
+		GridDeliveryTrace Delivery;
+		auto Change = [&](unsigned Revision) {
+			EditServiceGrid(World, Grid, Revision);
+			Delivery.Changed(Revision, *Grid, Tick);
+		};
 		auto Advance = [&] {
 			++Tick;
 			for (auto &Peer : Link->Peers) Peer.Begin(Tick, Sample);
@@ -254,6 +305,7 @@ namespace {
 				if (Value.Session->GetStatus() == GameSessionStatus::Failed)
 					throw std::runtime_error("client failure " + Value.Session->GetFailure());
 			}
+			Delivery.Observe(Tick);
 			Runtime.Step();
 			if (Server.GetStatus() == GameSessionStatus::Failed)
 				throw std::runtime_error("server failure " + Server.GetFailure());
@@ -293,6 +345,7 @@ namespace {
 					[&](const auto &Id) { return Id.Connection == Peer.Server && Id.Ready && Id.Nonce == 100 + Index; });
 			}, "missing service identity or grid");
 			Require(Peer.Local == Value.Session->GetPrimaryConnection(), "client identity mismatch");
+			Delivery.Replicas[Index] = Find(*Value.Game->DataModel, "ServiceGrid");
 			if (Index != 0) Require(Server.SetTrustedReplicationFocus(Peer.Server, Focus), "service focus rejected");
 		};
 		auto Converge = [&](std::size_t Index) {
@@ -322,6 +375,15 @@ namespace {
 		for (Sample = 0; Sample < Ordinary; ++Sample) Advance();
 		// Cumulative 60 Hz targets apply only to each mixed phase. Connection,
 		// warmup and drain keep the original fixture cadence. Never skip a tick.
+		auto StartTraffic = [&] {
+			Fast.Traffic = Slow.Traffic = {};
+			return runtime_detail::PublicationLatencyNow();
+		};
+		auto EndTraffic = [&](const char *Window, std::uint64_t Start) {
+			const auto Duration = runtime_detail::PublicationLatencyNow() - Start;
+			Fast.Traffic.Report(std::cout, Window, "fast", Duration);
+			Slow.Traffic.Report(std::cout, Window, "slow", Duration);
+		};
 		auto Exercise = [&](int First) {
 			const auto From = Owner->GetPosition();
 			const auto Sent = Fast.MotionSent;
@@ -347,7 +409,7 @@ namespace {
 					Presentation = Local->GetPresentationCFrame().Position;
 					Commands = Access::GetCharacterMetrics(Server).CommandsAccepted;
 				}
-				if (Sample % 32 == 0) EditServiceGrid(World, Grid, static_cast<unsigned>(Sample) / 32);
+				if (Sample % 32 == 0) Change(static_cast<unsigned>(Sample) / 32);
 				Advance();
 				if (Paced) {
 					const auto End = Clock::now();
@@ -367,23 +429,43 @@ namespace {
 			const auto Delta = Owner->GetPosition() - From;
 			const auto Distance = glm::length(glm::vec2(Delta.x, Delta.z));
 			Require(Distance > .25f && Fast.MotionSent > Sent, "movement or state publication stalled");
-			Require(SlowPeak >= MaximumGridStreamFragment &&
-				(FastPeak >= MaximumGridStreamFragment) == (First != Ordinary), "bulk audience mismatch");
+			// A transport may pace one large update across several fragments.
+			Require(Slow.Traffic.Literal >= 3 * MaximumGridStreamFragment &&
+				(First == Ordinary ? Fast.Traffic.Literal < MaximumGridStreamFragment :
+					Fast.Traffic.Literal >= 3 * MaximumGridStreamFragment), "bulk audience mismatch");
+			if (!Socket || FastRate) Require(SlowPeak >= MaximumGridStreamFragment &&
+				(FastPeak >= MaximumGridStreamFragment) == (First != Ordinary), "unpaced grid fragment was reduced");
 			Wait([&] { return Fast.MotionCount == Fast.MotionSent; }, "missing unaffected state callback");
 			return Distance;
 		};
 		Slow.BlocksLeft = Socket ? 0 : 4;
+		const auto AloneStart = StartTraffic();
 		const auto Independent = Exercise(Ordinary);
 		Require(Slow.Blocks == (Socket ? 0u : 4u) && Slow.Recovered == (Socket ? 0u : 1u),
 			"blocked grid was not retried exactly once per step and recovered");
 		Converge(1);
+		EndTraffic("independent", AloneStart);
 		Require(Server.SetTrustedReplicationFocus(Fast.Server, Focus), "shared service focus rejected");
 		Converge(0);
+		const auto TogetherStart = StartTraffic();
 		const auto Shared = Exercise(Ordinary + Mixed);
 		Move(ButtonState::Released);
 		Converge(0);
 		Converge(1);
+		EndTraffic("shared", TogetherStart);
+		if (Drain) {
+			// Admit the next edit only after both clients have verified the previous one.
+			const auto Start = StartTraffic();
+			for (unsigned Revision = 7; Revision < 15; ++Revision) {
+				Change(Revision);
+				Converge(0);
+				Converge(1);
+				Require(Delivery.Edits[Revision].Delay[0] && Delivery.Edits[Revision].Delay[1], "grid delivery starved");
+			}
+			EndTraffic("drain", Start);
+		}
 		const auto Prior = Find(*Clients[1].Game->DataModel, "ServiceGrid");
+		Delivery.Replicas[1].reset();
 		Slow.Stopping = true;
 		Clients[1].Session->Stop();
 		Clients[1].Game->Destroy();
@@ -391,7 +473,7 @@ namespace {
 		Require(!Prior->HasReplicaField(), "retired client retained a replica");
 		Join(2);
 		Require(Fresh.Server != Slow.Server && !Server.GetAcceptedPlayer(Slow.Server), "reconnect reused a live identity");
-		EditServiceGrid(World, Grid, 7);
+		Change(15);
 		Converge(0);
 		Converge(2);
 		Require(!Prior->HasReplicaField() && Clients[1].Session->GetStatus() == GameSessionStatus::Closed,
@@ -400,12 +482,14 @@ namespace {
 		const auto Metrics = Server.GetMetrics();
 		Require(!Metrics.ProtocolRejects && !Metrics.RejectedHandshakes && Metrics.PlayersCreated == 3 &&
 			Metrics.PlayersRemoved == 1 && Server.GetPeerIdentities().size() == 2, "unexpected session loss");
+		Delivery.Report();
 		for (std::size_t I = 0; I < Fast.MotionCount; ++I) {
 			const auto &Motion = Fast.Motion[I];
-			std::cout << "[Network:ServiceMotion] i=" << Motion.Sample << " ticks=" << Motion.Ticks << " ns=" << Motion.Ns << '\n';
+			std::cout << "[Network:ServiceMotion] i=" << Motion.Sample << " ticks=" << Motion.Ticks << " ns=" << Motion.Ns << " callback=" << Motion.Callback << '\n';
 		}
 		if (Fast.Timing) Fast.Timing->Report(std::cout, Fast.Local, Fast.MotionCount);
 		const auto Stale = Clients[0].Session->GetMetrics().ClientCharacterStaleStatesDropped;
+		Delivery.Replicas = {};
 		Fast.Stopping = Fresh.Stopping = true;
 		Clients[0].Session->Stop();
 		Clients[2].Session->Stop();
@@ -685,8 +769,8 @@ int main(int Count, char **Arguments) {
 			return 0;
 		}
 		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns" ||
-			Mode == "--service-paced-gns") {
-			CheckService(Mode != "--service", Mode == "--service-trace-gns", Mode == "--service-paced-gns");
+			Mode == "--service-paced-gns" || Mode == "--service-drain-gns" || Mode == "--service-headroom-gns") {
+			CheckService(Mode);
 			return 0;
 		}
 		Run(Count > 1 && std::string_view(Arguments[1]) == "--gns");
