@@ -366,6 +366,23 @@ terminal events needed by admitted connections. Message events cannot consume
 that reserve. Inbound connections are refused before identity allocation when
 the connection or event budget is exhausted.
 
+On the Stage 2 branch, `PollEvents` runs callbacks first. Each native
+message taken consumes one of the caller's output slots remaining after
+already queued events, including when decode fails. This bounds payload
+dequeues across connections. It does not bound callback work, the scan of
+live connections or elapsed time. An empty span still pumps callbacks and
+reconciles closes. At saturation the next poll with space starts at the
+following connection in the snapshot. The cursor includes the generation.
+A missing generation falls back to normal traversal. This rotates access
+under load without a cross-peer ordering guarantee. Retained events and
+reliable messages within a peer keep their order.
+
+Native bytes still waiting for a slow reader stay in GNS and remain
+subject to backend limits and disconnect. On dequeue the adapter copies
+the payload once into an owning event, validates that variant and releases
+the native receipt before queuing. No borrowed storage escapes the call.
+The pending byte and event caps still apply to the owned event queue.
+
 Every receive is checked before allocation/exposure against the GNS native
 message maximum, envelope rules, active reliable/unreliable and decoded-message
 limits, the per-poll receive byte/message limits, pending receive bytes, and

@@ -169,8 +169,8 @@ unauthorized state changes.
 Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
 `cfb67363d`, measured against main `d402e06b0`. Stage 1.5 follows on
 `refactor/network-preflight` from `0c1e68602`. Both are local branch results.
-Items 4 and 5 passed on `refactor/network-stage-two`. Items 6–7 and
-checkpoint B remain pending. The multiplayer Player distribution
+Items 4–6 passed their focused gates on `refactor/network-stage-two`.
+Checkpoint B and item 7 remain pending. The multiplayer Player distribution
 gate remains in place. MovementRecovery owns collision proof invalidation and retry timing.
 A distant edit delayed movement even with zero grid payload in the four-controller
 study. Keep that case separate from queue contention and coordinate before
@@ -544,6 +544,64 @@ executables took 0.07 s and 0.03 s respectively both before and after at
 CTest display precision. These are checks of service order, not latency
 benchmarks. `Scheduler.cpp` and `RemoteManager.cpp` stayed at 464 and
 1,560 lines. Their tests grew from 994 to 1,063 and 1,840 to 1,878.
+
+#### Item 6 — GNS receive work
+
+The [adapter contract](../CurrentArchitecture/RealGameTransport.md) now
+bounds native payload reads by actual output capacity and resumes at the
+next peer generation after saturation. `c3a48d804` added measurement only.
+In eight paired allocation runs, `226aba0ff` reduced 2,084-byte allocations
+on the polling thread from 18,640 to 9,320 for 9,320 delivered GRMT
+requests. That removes 19,422,880 cumulative bytes of temporary allocation
+in this sample. Validation still runs on the owned event. Native receipt
+cleanup also covers exceptions. The copy change alone left the quiet
+peer waiting as long as 25 polls.
+
+After that check, `2c9cdc39f` bounded reads. Both production changes passed
+14 selected Windows Release CTests and the pooled profile with 8,714 bytes
+accounted for and none outstanding. The single-slot check also verifies
+the receive counter during a 1,000-message burst. The adapter grew from
+1,450 to 1,455 to 1,473 lines. Transport tests grew from 993 to 1,005,
+session tests from 5,121 to 5,132 and the new probe adds 224 lines.
+
+Eight matched triples alternated original and final order with copy-only
+in the middle. Each run used two GNS loopback senders at a trusted test
+rate of 16 MiB/s. Both uneven directions ran. All 9,320 payloads per build
+and mode matched after release, in order. Columns below show original →
+copy-only → bounded. Times are microseconds. First-call and whole-burst
+sums exclude private timing hooks and reader sleeps. The separate lock
+sample is an upper estimate from mutex acquisition to poll return, including
+measurement and unlock. It includes callbacks, drain and close work.
+
+| Requests / output slots | Peak native reads | First call p50 | Sum of calls p50 | Max lock estimate |
+| --- | ---: | ---: | ---: | ---: |
+| 8 + 1 / 128 | 9 → 9 → 9 | 35.2 → 33.4 → 34.5 | 35.2 → 33.4 → 34.5 | 52.4 → 55.9 → 59.6 |
+| 192 + 1 / 128 | 193 → 193 → 128 | 182.4 → 156.4 → 109.3 | 185.4 → 159.7 → 156.2 | 270.4 → 292.4 → 222.2 |
+| 192 + 1 / 8 | 193 → 193 → 8 | 162.5 → 161.8 → 13.4 | 266.5 → 279.3 → 292.8 | 233.6 → 254.3 → 85.4 |
+| 192 + 192 / 128 | 384 → 384 → 128 | 398.2 → 383.9 → 119.1 | 408.2 → 393.8 → 373.9 | 647.6 → 503.9 → 237.7 |
+
+With eight slots, readers slept 1 ms between calls. The quiet peer's
+worst first delivery from polling start fell from poll 25 to 2 and
+36.03 to 1.60 ms. Over 400 polls per arm, uninstrumented p99 fell
+from 214.7 to 54.7 µs. Instrumented drain p99 fell from 193.2 to 27.6 µs
+and the lock estimate from 196.7 to 32.1 µs. Mutex wait stayed below
+1 µs on this isolated host. Peak adapter backlog fell from 185 payloads
+to zero after return. Delaying the reader still costs time. Including
+the deliberate initial wait, native-ready age p99 rose from 59.19 to
+70.57 ms and adapter residence p99 fell from 34.37 to 0.017 ms. Per-event
+combined age p99 rose from 69.54 to 70.57 ms, maximum fell from 91.01 to
+72.60 ms. Keep the extra 26.3 µs median total polling work for the slow
+burst visible. The ordinary nine-message maximum call rose from 43.4
+to 64.0 µs in eight samples. Median process peak working set was
+21.12 → 21.16 MiB. These are local fairness and work bounds only.
+
+Reproduce with `gargantuan_game_session_tests --gns-poll-control` for
+elapsed times, `--gns-poll-profile` for named counter and native event
+samples and `gargantuan_gameplay_allocation_workload --gns-poll-profile`
+for the separate size-filtered allocation count. The header ends with
+each sender's first delivery poll and elapsed ns. Each poll row reports
+wall ns, wait/hold/drain QPC ticks, reads, deliveries and allocations. Event
+rows report zero-based dequeue poll, prior depth, ready µs and residence ns.
 
 #### Minor validation B — Before Stage 3
 
