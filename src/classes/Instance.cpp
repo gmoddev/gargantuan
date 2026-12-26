@@ -4,15 +4,11 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
-#include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
-#include "gargantuan/runtime/ServicePolicy.hpp"
-#include "gargantuan/scripting/ScriptSecurity.hpp"
-#include "gargantuan/services/Workspace.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -109,26 +105,7 @@ namespace gargantuan {
 	void Instance::Destroy() {
 		AssertAuthoritativeMutation("Instance::Destroy");
 		if (Destroyed || DestroyingState) return;
-		auto *TerrainValue = dynamic_cast<Terrain *>(this);
-		if (TerrainValue) {
-			const auto Owner = ParentReference.lock();
-			if (!Owner || !Owner->IsDestroying())
-				throw std::runtime_error("[Terrain:Ownership] Terrain retires with its world");
-		}
-		if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(this);
-			WorkspaceValue && WorkspaceValue->GetTerrain() &&
-			GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core) {
-			const auto Owner = ParentReference.lock();
-			if (!Owner || !Owner->IsDestroying())
-				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace is engine-owned");
-		}
-		InstanceHierarchy::ValidateGuiDestruction(*this);
-		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
-			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated)
-			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
-		if (!TerrainValue)
-			if (auto dataModel = GetDataModel()) dataModel->EnsureAuthoritativeRevisionAvailable();
-		if (const auto Realm=GetDataModel()) if (const auto Protection=Realm->GetSpatialTransferProtection()) Protection->CheckDestruction(*this);
+		auto *TerrainValue = InstanceHierarchy::ValidateDestruction(*this);
 		DestroyingState = true;
 		Destroyed = true;
 		if (TerrainValue) TerrainValue->RetireField();

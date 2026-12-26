@@ -19,6 +19,7 @@
 #include "gargantuan/runtime/ServicePolicy.hpp"
 #include "gargantuan/runtime/SpatialDomainMember.hpp"
 #include "gargantuan/runtime/TagIndex.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
 #include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/Workspace.hpp"
 
@@ -147,7 +148,20 @@ namespace gargantuan {
 		}
 	}
 
-	void InstanceHierarchy::ValidateGuiDestruction(const Instance &Object) {
+	Terrain *InstanceHierarchy::ValidateDestruction(Instance &Object) {
+		auto *TerrainValue = dynamic_cast<Terrain *>(&Object);
+		if (TerrainValue) {
+			const auto Owner = Object.ParentReference.lock();
+			if (!Owner || !Owner->IsDestroying())
+				throw std::runtime_error("[Terrain:Ownership] Terrain retires with its world");
+		}
+		if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(&Object);
+			WorkspaceValue && WorkspaceValue->GetTerrain() &&
+			GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core) {
+			const auto Owner = Object.ParentReference.lock();
+			if (!Owner || !Owner->IsDestroying())
+				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace is engine-owned");
+		}
 		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
 			Object.IsReplicaMaterialization() && IsProtectedGuiReplicaHierarchy(Object))
 			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
@@ -157,6 +171,16 @@ namespace gargantuan {
 			if (Owner && !Owner->IsDestroying())
 				throw std::runtime_error("[Gui:Ownership] PlayerGui is owned by its Player lifecycle");
 		}
+		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(Object) == SchemaServicePolicy::Replicated)
+			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
+		if (!TerrainValue) {
+			if (auto Model = Object.GetDataModel()) Model->EnsureAuthoritativeRevisionAvailable();
+		}
+		if (const auto Realm = Object.GetDataModel()) {
+			if (const auto Protection = Realm->GetSpatialTransferProtection()) Protection->CheckDestruction(Object);
+		}
+		return TerrainValue;
 	}
 
 	void Instance::SetDetachedTagsForAdoption(std::vector<std::string> Tags) {

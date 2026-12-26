@@ -2,8 +2,10 @@
 
 namespace gargantuan {
 	class Instance;
+	class Terrain;
 
 	namespace InstanceHierarchy {
-		void ValidateGuiDestruction(const Instance &Object);
+		// Returns the same object if it owns a terrain field to retire.
+		[[nodiscard]] Terrain *ValidateDestruction(Instance &Object);
 	}
 }
