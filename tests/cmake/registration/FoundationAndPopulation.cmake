@@ -7,6 +7,12 @@ GargantuanAddCoreTest(instance "tests/InstanceTests.cpp" "runtime;hierarchy;jour
 add_executable(gargantuan_instance_benchmark EXCLUDE_FROM_ALL "tests/InstanceBenchmark.cpp")
 target_link_libraries(gargantuan_instance_benchmark PRIVATE gargantuan_core)
 
+# Keep replacement operator new out of the ordinary benchmark and tests.
+add_executable(gargantuan_instance_allocation_benchmark EXCLUDE_FROM_ALL
+	"tests/InstanceBenchmark.cpp" "tests/BenchmarkAllocationProbe.cpp")
+target_compile_definitions(gargantuan_instance_allocation_benchmark PRIVATE GARGANTUAN_INSTANCE_ALLOCATION_PROBE=1)
+target_link_libraries(gargantuan_instance_allocation_benchmark PRIVATE gargantuan_core)
+
 add_executable(gargantuan_foundation_tests "tests/FoundationTests.cpp")
 target_link_libraries(gargantuan_foundation_tests PRIVATE gargantuan_core nlohmann_json)
 if(GARGANTUAN_BUILD_GLAZE_SERIALIZATION_PROTOTYPE)

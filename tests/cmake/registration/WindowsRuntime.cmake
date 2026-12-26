@@ -21,6 +21,7 @@ if(WIN32)
 		gargantuan_foundation_tests
 		gargantuan_instance_tests
 		gargantuan_instance_benchmark
+		gargantuan_instance_allocation_benchmark
 		gargantuan_runtime_package_crypto_tests
 		gargantuan_gas_document_tests
 		gargantuan_gas_authoring_tests

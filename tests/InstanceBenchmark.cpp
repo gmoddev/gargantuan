@@ -5,6 +5,10 @@
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 
+#ifdef GARGANTUAN_INSTANCE_ALLOCATION_PROBE
+#include "BenchmarkAllocationProbe.hpp"
+#endif
+
 #include <chrono>
 #include <cstddef>
 #include <iostream>
@@ -27,12 +31,25 @@ namespace {
 	void Measure(std::string_view Name, int Count, auto Operation) {
 		for (int Sample = 0; Sample <= Samples; ++Sample) {
 			int Completed = 0;
+#ifdef GARGANTUAN_INSTANCE_ALLOCATION_PROBE
+			BenchmarkAllocationProbe::Counts Totals;
+			{
+				BenchmarkAllocationProbe::Scope Probe(Totals);
+				for (int Index = 0; Index < Count; ++Index) Completed += Operation(Index);
+			}
+#else
 			const auto Start = Clock::now();
 			for (int Index = 0; Index < Count; ++Index) Completed += Operation(Index);
 			const auto Elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - Start);
+#endif
 			if (Completed != Count) throw std::runtime_error("Unexpected result in " + std::string(Name));
+#ifdef GARGANTUAN_INSTANCE_ALLOCATION_PROBE
+			if (Sample) std::cout << "[Instance:Allocations] " << Name << ' ' << Sample << ' '
+				<< Completed << ' ' << Totals.Calls << ' ' << Totals.Bytes << '\n';
+#else
 			if (Sample) std::cout << "[Instance:Benchmark] " << Name << ' ' << Sample << ' '
 				<< Completed << ' ' << Elapsed.count() << '\n';
+#endif
 		}
 	}
 
@@ -102,6 +119,17 @@ namespace {
 		});
 		Require(ChangeJournal::Get().CreateCursor(Scope).NextSequence == Before.NextSequence + (Samples + 1) * Changes &&
 			Target->GetAttributeValue("Key8") == WireValue(1), "attribute commit count or final state changed");
+
+		int AttributeCalls = 0;
+		auto AttributeConnection = Target->GetAttributeSignal("Key8")->Connect([&](auto) { ++AttributeCalls; });
+		const auto Observed = ChangeJournal::Get().CreateCursor(Scope);
+		Measure("ObservedAttribute16", Changes, [&](int Index) {
+			return Target->ApplyAttributeMutation("Key8", WireValue(Index % 2)) == MutationStatus::Success;
+		});
+		AttributeConnection->Disconnect();
+		Require(AttributeCalls == (Samples + 1) * Changes &&
+			ChangeJournal::Get().CreateCursor(Scope).NextSequence == Observed.NextSequence + AttributeCalls &&
+			Target->GetAttributeValue("Key8") == WireValue(1), "observed attribute delivery or commit changed");
 	}
 
 	void Hierarchy() {
