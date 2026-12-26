@@ -2,6 +2,12 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "../../src/network/BlockGridPeer.hpp"
 #include "RegionalGridFixture.hpp"
+#include "BlockGridServiceTrace.hpp"
+#include "../../src/runtime/RuntimeWorkDiagnostics.hpp"
+#include "gargantuan/blockgrid/Edit.hpp"
+#include "gargantuan/classes/Character.hpp"
+#include "gargantuan/classes/Part.hpp"
+#include "gargantuan/classes/Player.hpp"
 #include "gargantuan/Engine.hpp"
 #include "gargantuan/Log.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
@@ -166,6 +172,194 @@ namespace {
 	}
 #include "PairedGridStream.inl"
 #include "ControllerGridStream.inl"
+	void CheckService(bool Socket) {
+		BootstrapNativeRuntimeSchema();
+		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
+		auto Transport = [&]() -> std::shared_ptr<IGameTransport> {
+#if defined(GARGANTUAN_WITH_GNS)
+			if (Socket) return std::make_shared<GameNetworkingSocketsTransport>();
+#endif
+			if (Socket) throw std::runtime_error("GNS unavailable");
+			return Sim->CreateTransport();
+		};
+		const TransportEndpoint Endpoint{"127.0.0.1", 36736};
+		auto Limits = GameSessionConfiguration::DefaultLimits();
+		Limits.MaximumReliableMessageBytes = Limits.MaximumSendBytesPerTick = 24 * 1024;
+		Limits.MaximumMessagesPerTick = 16;
+		auto World = std::make_shared<DataModel>();
+		auto Space = World->GetService("Workspace");
+		auto Ground = std::make_shared<Part>();
+		Ground->SetAnchored(true);
+		Ground->SetSize({1024, 1, 1024});
+		Ground->SetParent(Space);
+		auto Grid = Seed(Space, "ServiceGrid", blockgrid::Stone);
+		Grid->SetCanCollide(false);
+		HeadlessRenderer ServerView(Vector2(64, 64));
+		Engine Runtime(World, &ServerView, nullptr, {.Mode = RuntimeMode::NetworkServer, .AdmitSpatialContent = true});
+		Runtime.ProcessService->Alive = true;
+		auto Link = std::make_shared<blockgrid::test::ServiceTransport>(Transport());
+		auto &[Fast, Slow, Fresh] = Link->Peers;
+		GameSession Server(Link, {.Role = GameSessionRole::Server, .Endpoint = Endpoint,
+			.Limits = Limits, .SpatialContent = true}, &Runtime);
+		struct Client {
+			HeadlessRenderer View{Vector2(64, 64)};
+			std::unique_ptr<Engine> Game;
+			std::unique_ptr<GameSession> Session;
+		};
+		std::array<Client, 3> Clients;
+		Require(Server.Start().Succeeded(), "start service listener");
+
+		constexpr int Ordinary = 32, Mixed = 96;
+		std::uint64_t Tick = 0;
+		int Sample = -1;
+		auto Advance = [&] {
+			++Tick;
+			for (auto &Peer : Link->Peers) Peer.Begin(Tick, Sample);
+			if (!Socket) {
+				Require(Sim->Advance(16ms), "advance simulated time");
+				Sim->Pump();
+			}
+			runtime_detail::WorkSample Work{};
+			{
+				runtime_detail::WorkCapture Capture(&Work);
+				(void)Server.Poll();
+			}
+			for (std::size_t I = 0; I < Clients.size(); ++I) {
+				if (I == 1 && Sample >= Ordinary && (Sample - Ordinary) % 4) continue;
+				if (Clients[I].Session) Link->Peers[I].Poll(*Clients[I].Session);
+			}
+			{
+				runtime_detail::WorkCapture Capture(&Work);
+				Server.Step(Tick);
+			}
+			for (auto &Value : Clients) {
+				if (!Value.Session || Value.Session->GetStatus() == GameSessionStatus::Closed) continue;
+				Value.Session->Step(Tick);
+				if (Value.Game) Value.Game->Step();
+				if (Value.Session->GetStatus() == GameSessionStatus::Failed)
+					throw std::runtime_error("client failure " + Value.Session->GetFailure());
+			}
+			Runtime.Step();
+			if (Server.GetStatus() == GameSessionStatus::Failed)
+				throw std::runtime_error("server failure " + Server.GetFailure());
+			if (Sample >= 0) {
+				std::uint64_t Oldest = 0;
+				for (const auto &Producer : Work.Producers) Oldest = std::max(Oldest, Producer.ServiceAgeMaximumNanoseconds);
+				const auto &Step = Work[static_cast<std::size_t>(runtime_detail::WorkPhase::SessionStep)];
+				std::cout << "[Network:ServiceTick] i=" << Sample << " stepNs=" << Step.Nanoseconds << " oldestNs=" << Oldest
+					<< " fast=" << Fast.Bytes << " slow=" << Slow.Bytes << " fastCount=" << Fast.Messages
+					<< " slowCount=" << Slow.Messages << " fastGrid=" << Fast.GridBytes << " slowGrid=" << Slow.GridBytes
+					<< " blocked=" << Slow.Blocked << " queued=" << Server.GetMetrics().SchedulerQueuedReliableBytes << '\n';
+			}
+			if (Socket) std::this_thread::sleep_for(3ms);
+		};
+		auto Wait = [&](auto Done, const char *Reason) {
+			for (int I = 0; I < 500 && !Done(); ++I) Advance();
+			Require(Done(), Reason);
+		};
+		auto Join = [&](std::size_t Index) {
+			auto &Value = Clients[Index];
+			auto &Peer = Link->Peers[Index];
+			Value.Session = std::make_unique<GameSession>(Transport(), GameSessionConfiguration{
+				.Role = GameSessionRole::Client, .Endpoint = Endpoint, .Limits = Limits,
+				.ClientNonce = 100 + Index, .SpatialContent = true});
+			Require(Value.Session->Start().Succeeded(), "start service client");
+			Wait([&] { return Value.Session->GetStatus() == GameSessionStatus::Accepted; }, "service handshake");
+			Value.Game = std::make_unique<Engine>(Value.Session->GetClientDataModel(), &Value.View, nullptr,
+				EngineProviderConfiguration{.Mode = RuntimeMode::NetworkClient, .AdmitSpatialContent = true});
+			Value.Game->ProcessService->Alive = true;
+			Require(Value.Session->AttachClientRuntime(*Value.Game), "attach service client");
+			Wait([&] {
+				auto Replica = Find(*Value.Game->DataModel, "ServiceGrid");
+				return Replica && Replica->HasReplicaField() && std::ranges::any_of(Server.GetPeerIdentities(),
+					[&](const auto &Id) { return Id.Connection == Peer.Server && Id.Ready && Id.Nonce == 100 + Index; });
+			}, "missing service identity or grid");
+			Require(Peer.Local == Value.Session->GetPrimaryConnection(), "client identity mismatch");
+		};
+		auto Edit = [&](unsigned Revision) {
+			blockgrid::PackedWrite Patch{.Destination = {{0, 0, 0}, {16, 16, 32}}};
+			for (unsigned I = 0; I < 8192; ++I)
+				Patch.Values.push_back({(I + Revision) % 2 ? blockgrid::Stone : blockgrid::Brick,
+					static_cast<std::uint8_t>((I + Revision) % 24)});
+			auto Change = std::make_shared<blockgrid::EditRequest>();
+			Change->Commands.emplace_back(std::move(Patch));
+			Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), World->GetObjectId(), Change},
+				ScriptSecurityContext::CoreTrusted()).Succeeded(), "service patch rejected");
+		};
+		auto Converge = [&](std::size_t Index) {
+			const auto Expected = blockgrid::Encode(Grid->GetField(), blockgrid::DataProfile::RelevantPeers);
+			const auto Barrier = Link->Peers[Index].Accepted;
+			Wait([&] {
+				auto Replica = Find(*Clients[Index].Game->DataModel, "ServiceGrid");
+				return Replica && Replica->HasReplicaField() && Link->Peers[Index].Delivered >= Barrier &&
+					blockgrid::Encode(Replica->GetField(), blockgrid::DataProfile::RelevantPeers) == Expected;
+			}, "ordered messages or current grid did not converge");
+		};
+
+		Join(0);
+		Join(1);
+		for (int I = 0; I < 24; ++I) Advance();
+		auto FastPlayer = Server.GetAcceptedPlayer(Fast.Server);
+		Require(FastPlayer && FastPlayer->GetCharacter(), "missing authoritative Character");
+		auto Owner = FastPlayer->GetCharacter().value();
+		auto Move = [&](ButtonState State) {
+			(void)Clients[0].Game->ProcessEvent(KeyEvent{
+				.Device = {1}, .Physical = PhysicalKey::W, .Logical = LogicalKey::W, .State = State});
+		};
+		Move(ButtonState::Pressed);
+		for (int I = 0; I < 12; ++I) Advance();
+		for (Sample = 0; Sample < Ordinary; ++Sample) Advance();
+		const auto From = Owner->GetPosition();
+		Slow.BlocksLeft = Socket ? 0 : 4;
+		for (; Sample < Ordinary + Mixed; ++Sample) {
+			if (Sample % 32 == 0) Edit(static_cast<unsigned>(Sample) / 32);
+			Advance();
+		}
+		Sample = -1;
+		Move(ButtonState::Released);
+		const auto Delta = Owner->GetPosition() - From;
+		const auto Distance = glm::length(glm::vec2(Delta.x, Delta.z));
+		Require(Distance > .25f && Fast.MotionSent && Slow.MotionSent, "movement or state publication stalled");
+		Require(Slow.Blocks == (Socket ? 0u : 4u) && Slow.Recovered == (Socket ? 0u : 1u),
+			"blocked grid was not retried exactly once per step and recovered");
+		Converge(0);
+		Converge(1);
+		const auto Prior = Find(*Clients[1].Game->DataModel, "ServiceGrid");
+		Clients[1].Session->Stop();
+		Clients[1].Game->Destroy();
+		Wait([&] { return Slow.Closed && !Server.GetAcceptedPlayer(Slow.Server); }, "old peer remained live");
+		Require(!Prior->HasReplicaField(), "retired client retained a replica");
+		Join(2);
+		Require(Fresh.Server != Slow.Server && !Server.GetAcceptedPlayer(Slow.Server), "reconnect reused a live identity");
+		Edit(4);
+		Converge(0);
+		Converge(2);
+		Require(!Prior->HasReplicaField() && Clients[1].Session->GetStatus() == GameSessionStatus::Closed,
+			"stale replica callback after rejoin");
+		Require(Fast.MotionCount && Fast.MotionCount == Fast.MotionSent, "unaffected peer missed a measured state");
+		const auto Metrics = Server.GetMetrics();
+		Require(!Metrics.ProtocolRejects && !Metrics.RejectedHandshakes && Metrics.PlayersCreated == 3 &&
+			Metrics.PlayersRemoved == 1 && Server.GetPeerIdentities().size() == 2, "unexpected session loss");
+		for (std::size_t I = 0; I < Fast.MotionCount; ++I) {
+			const auto &Motion = Fast.Motion[I];
+			std::cout << "[Network:ServiceMotion] i=" << Motion.Sample << " ticks=" << Motion.Ticks << " ns=" << Motion.Ns << '\n';
+		}
+		std::cout << "[Network:ServiceGate] gns=" << Socket << " bytes=" << Limits.MaximumSendBytesPerTick
+			<< " count=" << Limits.MaximumMessagesPerTick << " blocks=" << Slow.Blocks << " recoveryNs=" << Slow.RecoveryNs
+			<< " motion=" << Fast.MotionCount << " distance=" << Distance << " fastGrids=" << Fast.Grids
+			<< " slowGrids=" << Slow.Grids << " newGrids=" << Fresh.Grids << " reliable="
+			<< Fast.Delivered + Slow.Delivered + Fresh.Delivered << " stale="
+			<< Clients[0].Session->GetMetrics().ClientCharacterStaleStatesDropped << '\n';
+		Clients[0].Session->Stop();
+		Clients[2].Session->Stop();
+		Wait([&] { return Server.GetPeerIdentities().empty() && Server.GetMetrics().PlayersRemoved == 3; },
+			"incomplete final peer teardown");
+		Server.Stop();
+		Clients[0].Game->Destroy();
+		Clients[2].Game->Destroy();
+		Runtime.Destroy();
+	}
+
 	void Run(bool Socket) {
 		BootstrapNativeRuntimeSchema();
 	for (const float Unit : {2.f, 3.f, 4.f}) CheckInstallationRaces(Unit);
@@ -419,6 +613,10 @@ int main(int Count, char **Arguments) {
 	);
 	SDL_SetLogPriority(LogCategory::App, SDL_LOG_PRIORITY_WARN);
 	try {
+		if (Count == 2 && (std::string_view(Arguments[1]) == "--service" || std::string_view(Arguments[1]) == "--service-gns")) {
+			CheckService(std::string_view(Arguments[1]) == "--service-gns");
+			return 0;
+		}
 		Run(Count > 1 && std::string_view(Arguments[1]) == "--gns");
 		std::cout << "[BlockGrid:Session] Two scoped peers installed collision, public state and live edits\n";
 		return 0;
