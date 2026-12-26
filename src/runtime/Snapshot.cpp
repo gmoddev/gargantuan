@@ -79,9 +79,23 @@ namespace gargantuan {
 			for (const auto &child : instance->Children) CollectObjects(child, objects, visited, Audience);
 		}
 
-		using ReplicaChildCounts = std::vector<std::pair<WireObjectId, std::uint32_t>>;
+		struct ReplicaLoadPlan {
+			std::vector<const InstanceClassDefinition *> Definitions;
+			std::vector<std::pair<WireObjectId, std::uint32_t>> ChildCounts;
+		};
 
-		void ValidateSnapshotForLoad(const Snapshot &SnapshotValue, ReplicaChildCounts *ChildCounts = nullptr) {
+		using PropertyEdits = std::span<const runtime_detail::ReplicaPropertyEdit>;
+
+		const auto &PropertiesAt(const Snapshot &State, PropertyEdits Edits, std::size_t Index) {
+			if (!Edits.empty() && Edits[Index]) return *Edits[Index];
+			return State.Objects[Index].Properties;
+		}
+
+		void ValidateSnapshotForLoad(
+			const Snapshot &SnapshotValue, ReplicaLoadPlan *Plan = nullptr, PropertyEdits Edits = {}
+		) {
+			if (!Edits.empty() && Edits.size() != SnapshotValue.Objects.size())
+				throw std::invalid_argument("Replica property edits do not match the snapshot layout");
 			if (SnapshotValue.Version != SnapshotFormatVersion || !SnapshotValue.Cursor.Scope.IsValid() ||
 				SnapshotValue.Cursor.NextSequence == 0 || SnapshotValue.Objects.empty() ||
 				SnapshotValue.Objects.size() > MaximumSnapshotObjects)
@@ -95,6 +109,7 @@ namespace gargantuan {
 			};
 			std::unordered_map<WireObjectId, ValidationNode> Objects;
 			Objects.reserve(SnapshotValue.Objects.size());
+			if (Plan) Plan->Definitions.reserve(SnapshotValue.Objects.size());
 			std::size_t RootCount = 0;
 			for (const auto &Object : SnapshotValue.Objects) {
 				if (!Object.Id.IsValid() || !Objects.emplace(Object.Id, ValidationNode{&Object}).second)
@@ -105,7 +120,9 @@ namespace gargantuan {
 				throw std::invalid_argument("Snapshot must contain exactly one root");
 
 			const auto &Schema = GetActiveRuntimeSchemaRegistry();
-			for (const auto &Object : SnapshotValue.Objects) {
+			for (std::size_t Index = 0; Index < SnapshotValue.Objects.size(); ++Index) {
+				const auto &Object = SnapshotValue.Objects[Index];
+				const auto &Properties = PropertiesAt(SnapshotValue, Edits, Index);
 				ValidateProtocolString(Object.ClassName, MaximumProtocolIdentifierBytes, "Snapshot class name");
 				ValidateProtocolString(Object.Name, MaximumProtocolStringBytes, "Snapshot object name");
 				auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(Object.ClassSchemaId);
@@ -114,16 +131,17 @@ namespace gargantuan {
 				if (!Definition || Definition->DefinitionVersion != Object.ClassDefinitionVersion ||
 					!InstanceClassRegistry::IsConstructible(*Definition) || Object.ClassName != ExpectedName)
 					throw std::invalid_argument("Snapshot class identity/version is incompatible");
+				if (Plan) Plan->Definitions.push_back(Definition);
 				if (Object.Parent) {
 					const auto Parent = Objects.find(*Object.Parent);
 					if (Parent == Objects.end())
 						throw std::invalid_argument("Snapshot parent is outside the receiving scope");
-					if (ChildCounts) ++Parent->second.Children;
+					if (Plan) ++Parent->second.Children;
 				}
-				if (Object.Properties.size() > MaximumSnapshotPropertiesPerObject)
+				if (Properties.size() > MaximumSnapshotPropertiesPerObject)
 					throw std::invalid_argument("Snapshot property count exceeds its limit");
 
-				for (const auto &[Name, Value] : Object.Properties) {
+				for (const auto &[Name, Value] : Properties) {
 					ValidateProtocolString(Name, MaximumProtocolIdentifierBytes, "Snapshot property name");
 					ValidateProtocolWireValue(Value);
 					auto PropertyPosition = Definition->AllProperties.find(Name);
@@ -224,7 +242,7 @@ namespace gargantuan {
 			// index and path scratch for the complete, non-recursive cycle check.
 			std::vector<ValidationNode *> Path;
 			for (auto &[Id, Start] : Objects) {
-				if (ChildCounts && Start.Children > 1) ChildCounts->emplace_back(Id, Start.Children);
+				if (Plan && Start.Children > 1) Plan->ChildCounts.emplace_back(Id, Start.Children);
 				if (Start.State == VisitState::Finished) continue;
 				Path.clear();
 				auto *Current = &Start;
@@ -701,7 +719,7 @@ namespace gargantuan {
 	}
 
 	static SnapshotLoadResult LoadSnapshotWithPolicy(
-		const Snapshot &snapshot, SnapshotLoadProfile *Profile, bool ReplicaProjection
+		const Snapshot &snapshot, SnapshotLoadProfile *Profile, bool ReplicaProjection, PropertyEdits Edits = {}
 	) {
 		AssertAuthoritativeMutation("LoadSnapshot");
 		using ProfileClock = std::chrono::steady_clock;
@@ -716,9 +734,9 @@ namespace gargantuan {
 			PhaseStarted = Now;
 		};
 		SnapshotLoadResult result;
-		ReplicaChildCounts ChildCounts;
+		ReplicaLoadPlan Plan;
 		try {
-			ValidateSnapshotForLoad(snapshot, ReplicaProjection ? &ChildCounts : nullptr);
+			ValidateSnapshotForLoad(snapshot, ReplicaProjection ? &Plan : nullptr, Edits);
 		} catch (const std::exception &Error) {
 			result.Errors.push_back(Error.what());
 			return result;
@@ -734,24 +752,32 @@ namespace gargantuan {
 			return result;
 		}
 
-		for (const auto &object : snapshot.Objects) {
-			if (!object.Id.IsValid() || result.Objects.contains(object.Id)) {
-				result.Errors.push_back("Invalid or duplicate snapshot ObjectId");
-				return result;
+		// The immutable replica input already passed identity, class and
+		// version checks. Reuse those frozen definitions within this load.
+		if (ReplicaProjection) result.Objects.reserve(snapshot.Objects.size());
+		for (std::size_t Index = 0; Index < snapshot.Objects.size(); ++Index) {
+			const auto &object = snapshot.Objects[Index];
+			const InstanceClassDefinition *Definition = nullptr;
+			if (ReplicaProjection) Definition = Plan.Definitions[Index];
+			else {
+				if (!object.Id.IsValid() || result.Objects.contains(object.Id)) {
+					result.Errors.push_back("Invalid or duplicate snapshot ObjectId");
+					return result;
+				}
+				Definition = InstanceClassRegistry::GetDefinitionBySchemaId(object.ClassSchemaId);
+				if (!Definition || Definition->DefinitionVersion != object.ClassDefinitionVersion ||
+					!InstanceClassRegistry::IsConstructible(*Definition)) {
+					result.Errors.push_back("Unknown or non-constructible snapshot class: " + object.ClassName);
+					return result;
+				}
+				const auto ExpectedName = Definition->ConstructionKind == SchemaClassConstructionKind::CustomData
+					? Definition->CanonicalName : Definition->ClassName;
+				if (object.ClassName != ExpectedName) {
+					result.Errors.push_back("Snapshot class identity is inconsistent: " + object.ClassName);
+					return result;
+				}
 			}
-			auto *definition = InstanceClassRegistry::GetDefinitionBySchemaId(object.ClassSchemaId);
-			if (!definition || definition->DefinitionVersion != object.ClassDefinitionVersion ||
-				!InstanceClassRegistry::IsConstructible(*definition)) {
-				result.Errors.push_back("Unknown or non-constructible snapshot class: " + object.ClassName);
-				return result;
-			}
-			const auto expectedName = definition->ConstructionKind == SchemaClassConstructionKind::CustomData
-				? definition->CanonicalName : definition->ClassName;
-			if (object.ClassName != expectedName) {
-				result.Errors.push_back("Snapshot class identity is inconsistent: " + object.ClassName);
-				return result;
-			}
-			auto instance = InstanceClassRegistry::Construct(*definition);
+			auto instance = InstanceClassRegistry::Construct(*Definition);
 			if (instance->ApplyPropertyMutation("Name", object.Name, Enums::Permission::Engine) != MutationStatus::Success) {
 				result.Errors.push_back("Snapshot object name was rejected");
 				return result;
@@ -765,7 +791,7 @@ namespace gargantuan {
 			// SetParent reserves one slot before adoption. For a wide replica
 			// that would reallocate the same vector once per sibling. Reserve
 			// once from validated edges and keep all ordered adoptions intact.
-			for (const auto &[Id, Count] : ChildCounts) {
+			for (const auto &[Id, Count] : Plan.ChildCounts) {
 				auto &Children = result.Objects.at(Id)->Children;
 				Children.reserve(Children.size() + Count);
 			}
@@ -785,16 +811,28 @@ namespace gargantuan {
 			if (!dataModel) throw std::runtime_error("Snapshot root is not a DataModel");
 			FinishPhase(&SnapshotLoadProfile::ParentingNanoseconds, runtime_detail::WorkPhase::SnapshotParenting);
 
-			for (const auto &object : snapshot.Objects) {
+			for (std::size_t Index = 0; Index < snapshot.Objects.size(); ++Index) {
+				const auto &object = snapshot.Objects[Index];
 				auto instance = result.Resolve(object.Id);
-				for (const auto &[name, value] : object.Properties) {
-					auto *property = instance->FindProperty(name);
-					if (!property || property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated ||
-						!property->Write)
-						throw std::runtime_error("Snapshot contains an unknown or non-replicated property");
-					if (std::holds_alternative<std::monostate>(value) ||
-						std::holds_alternative<WireObjectReference>(value)) {
-						if (!property->WriteObjectReference) throw std::runtime_error("Wire reference used for a value property");
+				const auto &Properties = PropertiesAt(snapshot, Edits, Index);
+				// Static validation checked every replicated field against this
+				// exact frozen class. The ordinary mutation gateway still resolves
+				// and applies every scalar. References and enums need descriptors.
+				const bool SameClass = ReplicaProjection && !Properties.empty() &&
+					InstanceClassRegistry::GetDefinition(instance.get()) == Plan.Definitions[Index];
+				for (const auto &[name, value] : Properties) {
+					const bool Reference = std::holds_alternative<std::monostate>(value) ||
+						std::holds_alternative<WireObjectReference>(value);
+					const auto *WireEnum = std::get_if<WireEnumItem>(&value);
+					const InstanceProperty *Property = nullptr;
+					if (!SameClass || Reference || WireEnum) {
+						Property = instance->FindProperty(name);
+						if (!Property || !Property->Write ||
+							Property->ReplicationPolicy != InstanceProperty::Replication::FutureReplicated)
+							throw std::runtime_error("Snapshot contains an unknown or non-replicated property");
+					}
+					if (Reference) {
+						if (!Property->WriteObjectReference) throw std::runtime_error("Wire reference used for a value property");
 						std::shared_ptr<Instance> referenced;
 						if (auto *reference = std::get_if<WireObjectReference>(&value)) {
 							referenced = result.Resolve(reference->Object);
@@ -802,15 +840,15 @@ namespace gargantuan {
 						}
 						if (!ReplicaProjection ||
 							!runtime_detail::ReplicaCharacterProjection::TryWrite(*instance, name, referenced))
-							property->WriteObjectReference(instance.get(), referenced);
-					} else if (auto *wireEnum = std::get_if<WireEnumItem>(&value)) {
-						if (!property->WriteEnumValue || property->ReflectedTypedef != "Enum." + wireEnum->EnumType)
+							Property->WriteObjectReference(instance.get(), referenced);
+					} else if (WireEnum) {
+						if (!Property->WriteEnumValue || Property->ReflectedTypedef != "Enum." + WireEnum->EnumType)
 							throw std::runtime_error("Wire enum does not match the reflected property type");
-						auto enumType = Enums::GetEnums().find(wireEnum->EnumType);
+						auto enumType = Enums::GetEnums().find(WireEnum->EnumType);
 						if (enumType == Enums::GetEnums().end()) throw std::runtime_error("Wire enum type is unknown");
-						auto item = enumType->second->FromName(wireEnum->Item);
+						auto item = enumType->second->FromName(WireEnum->Item);
 						if (!item) throw std::runtime_error("Wire enum item is unknown");
-						property->WriteEnumValue(instance.get(), item->Value);
+						Property->WriteEnumValue(instance.get(), item->Value);
 					} else {
 						auto native = DecodeNativeValue(value);
 						if (!native || instance->ApplyPropertyMutation(name, *native, Enums::Permission::Engine) !=
@@ -863,7 +901,9 @@ namespace gargantuan {
 		return LoadSnapshotWithPolicy(Value, Profile, false);
 	}
 
-	SnapshotLoadResult runtime_detail::LoadReplicaSnapshot(const Snapshot &Value, SnapshotLoadProfile *Profile) {
-		return LoadSnapshotWithPolicy(Value, Profile, true);
+	SnapshotLoadResult runtime_detail::LoadReplicaSnapshot(
+		const Snapshot &Value, SnapshotLoadProfile *Profile, PropertyEdits Edits
+	) {
+		return LoadSnapshotWithPolicy(Value, Profile, true, Edits);
 	}
 }

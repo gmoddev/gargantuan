@@ -8556,7 +8556,8 @@
         "ReplicaApplier",
         "ReplicaApplyResult",
         "ReplicaApplyStatus",
-        "ReplicaMetrics"
+        "ReplicaMetrics",
+        "ReplicaTransaction"
       ]
     },
     {

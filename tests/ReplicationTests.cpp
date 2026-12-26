@@ -524,6 +524,8 @@ namespace {
 			runtime_detail::WorkCapture Capture(&Work);
 			Check(Bytes && Replica.ApplyBytes(*Bytes).Succeeded(), "valid retry can update a target twice");
 		}
+		Check(Work.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientCopiedIdentities)] == 2,
+			"an ordered batch copies only the two distinct native property maps");
 		Check(Work.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientPreflightIdentities)] ==
 			Baseline.Frame->Operations.size() && Events == "NTN" && Replica.Resolve(First) == Left &&
 			Replica.Resolve(Second) == Right && Right->GetName() == "Committed" && Left->GetTransparency() == 0.25f,
@@ -547,6 +549,67 @@ namespace {
 		Check(Replica.ApplyFrame(Frame({{First, "Transparency", WireFloat{0.75f}}})).Succeeded() &&
 			Restored && Restored->GetTransparency() == 0.75f && Replica.Resolve(Second) == Other,
 			"rollback preserves the next valid update and unrelated bindings");
+
+		// A synchronous observer can replace the receiver with the same
+		// epoch, sequence and layout. Its new local identities must win.
+		Replica.Reset();
+		const bool Ready = Replica.ApplyFrame(*Baseline.Frame).Succeeded();
+		const auto Previous = Replica.Resolve(Second);
+		if (!Ready || !Previous) throw std::runtime_error("Missing replacement target");
+		const auto OriginalSequence = Replica.GetNextSequence();
+		bool Replaced = false;
+		const auto Replace = Previous->GetPropertyChangedSignal("Name")->Once([&](std::monostate) {
+			Replica.Reset();
+			Replaced = Replica.ApplyFrame(*Baseline.Frame).Succeeded();
+		});
+		const auto Superseded = Replica.ApplyFrame(Frame({{Second, "Name", std::string("Superseded")}}));
+		Replace->Disconnect();
+		const auto Current = Replica.Resolve(Second);
+		Check(Replaced && Current && Current != Previous && Current->GetName() == "Second" &&
+			Superseded.Status == ReplicaApplyStatus::SemanticRejection && Superseded.AppliedOperations == 0 &&
+			Replica.GetNextSequence() == OriginalSequence && Replica.GetSourceObject(*Current) == Second,
+			"an obsolete outer frame cannot commit offsets or advance the replacement stream");
+		Check(Replica.ApplyFrame(Frame({{Second, "Name", std::string("Next")}})).Succeeded() &&
+			Current && Replica.Resolve(Second) == Current && Current->GetName() == "Next",
+			"the replacement receiver accepts its own next property exactly once");
+
+		// A nested write to the same live stream cannot consume the sequence
+		// twice or leave a value that a later rollback silently erases.
+		if (!Current) throw std::runtime_error("Missing replacement receiver");
+		const auto Entering = Replica.GetNextSequence();
+		std::optional<ReplicaApplyResult> Nested;
+		const auto Inner = Current->GetPropertyChangedSignal("Name")->Once([&](std::monostate) {
+			Nested = Replica.ApplyFrame(Frame({{First, "Transparency", WireFloat{0.5f}}}));
+		});
+		const auto Outer = Replica.ApplyFrame(Frame({{Second, "Name", std::string("Outer")}}));
+		Inner->Disconnect();
+		const auto Live = std::dynamic_pointer_cast<Part>(Replica.Resolve(First));
+		Check(Nested && Nested->Status == ReplicaApplyStatus::SemanticRejection && !Nested->AppliedOperations &&
+			Outer.Succeeded() && Current->GetName() == "Outer" && Live && Live->GetTransparency() == 0.0f &&
+			Replica.GetNextSequence() == Entering.TryNext(),
+			"only the outer incremental may consume the in-flight sequence");
+		const auto Fail = Replica.ApplyFrame(Frame({{First, "Transparency", std::string("wrong type")},
+			{First, "Transparency", WireFloat{0.25f}}}));
+		const auto AfterFailure = std::dynamic_pointer_cast<Part>(Replica.Resolve(First));
+		const auto Surviving = Replica.Resolve(Second);
+		Check(!Fail.Succeeded() && AfterFailure && AfterFailure->GetTransparency() == 0.0f &&
+			Surviving && Surviving->GetName() == "Outer" && Replica.GetNextSequence() == Entering.TryNext(),
+			"late recovery agrees with the values accepted during synchronous dispatch");
+
+		// The deferred surface delivers signals after the outer transaction.
+		// It must allow the following sequence against the same root.
+		if (!Surviving || !AfterFailure) throw std::runtime_error("Missing recovered observer targets");
+		Nested.reset();
+		const auto Deferred = Surviving->GetPropertyChangedSignal("Name")->Once([&](std::monostate) {
+			Nested = Replica.ApplyFrame(Frame({{First, "Transparency", WireFloat{0.5f}}}));
+		});
+		const auto Delivered = Replica.ApplyFrameWithDeferredSignals(
+			Frame({{Second, "Name", std::string("Deferred")}}), {}
+		);
+		Deferred->Disconnect();
+		Check(Delivered.Succeeded() && Nested && Nested->Succeeded() && AfterFailure->GetTransparency() == 0.5f &&
+			Replica.Resolve(Second) == Surviving && Surviving->GetName() == "Deferred",
+			"committed observers may apply the following frame without an in-flight rejection");
 		Replica.Reset();
 		World->Destroy();
 	}

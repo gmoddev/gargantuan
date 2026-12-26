@@ -22,6 +22,7 @@
 #include <set>
 #include <span>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace gargantuan::network {
@@ -177,12 +178,15 @@ namespace gargantuan::network {
 		}
 	}
 
-	SnapshotLoadResult ReplicaApplier::Preflight(const Snapshot *Candidate) {
+	SnapshotLoadResult ReplicaApplier::Preflight(const detail::ReplicaTransaction &Transaction) {
+		const auto *Candidate = Transaction.PreflightCandidate(SemanticState);
 		if (!Candidate) return {};
 		runtime_detail::WorkScope Preflight(runtime_detail::WorkPhase::ReplicaNativePreflight);
 		runtime_detail::CountWork(runtime_detail::WorkCounter::ClientPreflightIdentities, Candidate->Objects.size());
 		ScopedChangeJournalSuppression SuppressReplicaJournal;
-		auto Loaded = runtime_detail::LoadReplicaSnapshot(*Candidate, &Metrics.ValidationLoad);
+		auto Loaded = runtime_detail::LoadReplicaSnapshot(
+			*Candidate, &Metrics.ValidationLoad, Transaction.PropertyEdits()
+		);
 		if (!Loaded.Succeeded())
 			throw std::invalid_argument(Loaded.Errors.empty() ? "Replica materialization failed" : Loaded.Errors.front());
 		return Loaded;
@@ -190,7 +194,13 @@ namespace gargantuan::network {
 
 	void ReplicaApplier::CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare) {
 		runtime_detail::WorkScope Live(runtime_detail::WorkPhase::ReplicaLiveApply);
-		ScopedChangeJournalSuppression SuppressReplicaJournal(Receiver.Root->GetObjectId());
+		const auto LocalRoot = Receiver.Root->GetObjectId();
+		struct ScopedIncrement {
+			ObjectId &Active;
+			ObjectId Previous;
+			~ScopedIncrement() { Active = Previous; }
+		} Guard{ApplyingRoot, std::exchange(ApplyingRoot, LocalRoot)};
+		ScopedChangeJournalSuppression SuppressReplicaJournal(LocalRoot);
 		ScopedSignalDeferral DeferNotifications;
 		runtime_detail::MeasureWork(runtime_detail::WorkPhase::ReplicaLiveCreate, [&] {
 			std::optional<std::set<const Instance *>> LiveAddresses;
@@ -382,6 +392,8 @@ namespace gargantuan::network {
 			}
 			if (Frame.Sequence != NextSequence)
 				return {ReplicaApplyStatus::OutOfOrderSequence, 0, "Reliable replication sequence is out of order"};
+			if (ApplyingRoot.IsValid() && Receiver.Root && Receiver.Root->GetObjectId() == ApplyingRoot)
+				return {ReplicaApplyStatus::SemanticRejection, 0, "Replica already applying this sequence"};
 		}
 		auto FollowingSequence = Frame.Sequence.TryNext();
 		if (!FollowingSequence)
@@ -401,16 +413,23 @@ namespace gargantuan::network {
 			Nanoseconds += Elapsed;
 			PhaseStarted = Now;
 		};
+		// A synchronous observer can reset or replace the stream, even
+		// with an identical source epoch, sequence and object layout.
+		const auto OriginalRoot = Frame.Kind == ReplicationMessageKind::Incremental ? Receiver.Root : nullptr;
+		const auto OriginalSequence = NextSequence;
+		const auto StillCurrent = [&] { return Receiver.Root == OriginalRoot && NextSequence == OriginalSequence; };
 		bool LiveCommitStarted = false;
 		try {
 			detail::ReplicaTransaction Transaction;
 			Transaction.Prepare(Frame, SemanticState, SemanticOrder, Metrics);
 			PhaseStarted = std::chrono::steady_clock::now();
-			auto Loaded = Preflight(Transaction.PreflightCandidate());
+			auto Loaded = Preflight(Transaction);
 			FinishPhase(Metrics.ValidationLoadNanoseconds);
 			if (Frame.Kind == ReplicationMessageKind::Incremental) {
 				LiveCommitStarted = true;
 				CommitIncremental(Frame, Prepare);
+				if (!StillCurrent())
+					return {ReplicaApplyStatus::SemanticRejection, 0, "Replica changed during incremental dispatch"};
 			} else {
 				PreparePublications(Frame, Loaded, Prepare);
 				InstallReceiver(std::move(Loaded));
@@ -427,7 +446,7 @@ namespace gargantuan::network {
 			}
 			return {ReplicaApplyStatus::Applied, Frame.Operations.size(), {}};
 		} catch (const std::exception &Error) {
-			if (LiveCommitStarted) {
+			if (LiveCommitStarted && StillCurrent()) {
 				ScopedChangeJournalSuppression SuppressReplicaJournal;
 				auto Restored = runtime_detail::LoadReplicaSnapshot(SemanticState);
 				if (Restored.Succeeded()) InstallReceiver(std::move(Restored));

@@ -107,6 +107,30 @@ namespace gargantuan::network::detail {
 				return *Position;
 			}
 
+			bool PrepareProperties(
+				const ReplicationFrame &Frame, std::vector<runtime_detail::ReplicaPropertyEdit> &Edits
+			) const {
+				if (!std::ranges::all_of(Frame.Operations, [](const auto &Operation) {
+					const auto *Update = std::get_if<PropertyReplicationUpdate>(&Operation.Intent);
+					return Update && !Update->DeclaringClassSchemaId;
+				})) return false;
+				// Keep the last value for static and native preflight. Live commit
+				// still visits every setter in wire order, including repeated keys.
+				Edits.resize(State.Objects.size());
+				for (const auto &Operation : Frame.Operations) {
+					const auto &Update = std::get<PropertyReplicationUpdate>(Operation.Intent);
+					const auto Offset = Find(WireObjectId::FromObjectId(Update.Object));
+					if (!Offset) throw std::invalid_argument("Replication operation targets an unpublished object");
+					auto &Edit = Edits[*Offset];
+					if (!Edit) {
+						Edit.emplace(State.Objects[*Offset].Properties);
+						runtime_detail::CountWork(runtime_detail::WorkCounter::ClientCopiedIdentities);
+					}
+					(*Edit)[Update.PropertyName] = Update.Value;
+				}
+				return true;
+			}
+
 			bool Matches(const ReplicationOperation &Operation) const {
 				const auto *Value = std::get_if<PropertyReplicationUpdate>(&Operation.Intent);
 				if (!Value || Value->DeclaringClassSchemaId) return false;
@@ -116,7 +140,7 @@ namespace gargantuan::network::detail {
 				const auto It = Properties.find(Value->PropertyName);
 				if (It == Properties.end() || It->second != Value->Value) return false;
 				// Preserve signed zero in the authoritative rollback image. A
-				// representation mismatch conservatively takes the full path.
+				// representation mismatch requires fresh preflight.
 				return std::visit([&](const auto &Previous) {
 					using T = std::decay_t<decltype(Previous)>;
 					if constexpr (std::is_trivially_copyable_v<T> && !std::is_empty_v<T>)
@@ -264,18 +288,27 @@ namespace gargantuan::network::detail {
 			Reuse = std::ranges::all_of(Frame.Operations, [&](const auto &Op) { return Lookup.Matches(Op); });
 			if (!Reuse) {
 				const auto CopyStarted = std::chrono::steady_clock::now();
-				Candidate = Committed;
-				runtime_detail::CountWork(runtime_detail::WorkCounter::ClientCopiedIdentities, Candidate.Objects.size());
+				const bool PropertiesOnly = Lookup.PrepareProperties(Frame, Edits);
+				if (!PropertiesOnly) {
+					Candidate = Committed;
+					runtime_detail::CountWork(
+						runtime_detail::WorkCounter::ClientCopiedIdentities, Candidate.Objects.size()
+					);
+				}
 				const auto Copied = std::chrono::steady_clock::now();
 				Started += Copied - CopyStarted;
 				const auto CopyTime = std::chrono::duration_cast<std::chrono::nanoseconds>(Copied - CopyStarted).count();
 				Metrics.CandidateCopyNanoseconds += CopyTime;
 				runtime_detail::RecordReportedWork(runtime_detail::WorkPhase::ReplicaCandidateCopy, CopyTime);
-				IncrementalPlan Plan(Candidate, Lookup, std::ranges::any_of(Frame.Operations, IsRemoval));
-				for (const auto &Operation : Frame.Operations) Plan.Apply(Operation);
-				LayoutChanged = !Plan.Lifecycle.empty();
-				if (!Plan.Removed.empty())
-					std::erase_if(Candidate.Objects, [&](const auto &Object) { return Plan.Removed.contains(Object.Id); });
+				if (!PropertiesOnly) {
+					IncrementalPlan Plan(Candidate, Lookup, std::ranges::any_of(Frame.Operations, IsRemoval));
+					for (const auto &Operation : Frame.Operations) Plan.Apply(Operation);
+					LayoutChanged = !Plan.Lifecycle.empty();
+					if (!Plan.Removed.empty())
+						std::erase_if(Candidate.Objects, [&](const auto &Object) {
+							return Plan.Removed.contains(Object.Id);
+						});
+				}
 			}
 		}
 		const auto Done = std::chrono::steady_clock::now();
@@ -291,6 +324,11 @@ namespace gargantuan::network::detail {
 
 	void ReplicaTransaction::Commit(Snapshot &Committed, std::vector<std::size_t> &Order) noexcept {
 		if (Reuse) return;
+		if (!Edits.empty()) {
+			for (std::size_t Index = 0; Index < Edits.size(); ++Index)
+				if (Edits[Index]) Committed.Objects[Index].Properties.swap(*Edits[Index]);
+			return;
+		}
 		if (LayoutChanged) Order.clear();
 		Committed = std::move(Candidate);
 	}

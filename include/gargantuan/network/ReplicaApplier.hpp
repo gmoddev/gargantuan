@@ -15,6 +15,7 @@ namespace gargantuan::network {
 	namespace detail {
 		class GameSessionTestAccess;
 		class DecodedReplicationFrame;
+		class ReplicaTransaction;
 	}
 	enum class ReplicaApplyStatus : std::uint8_t {
 		Applied,
@@ -75,7 +76,7 @@ namespace gargantuan::network {
 	  private:
 		friend class detail::GameSessionTestAccess;
 		friend class detail::DecodedReplicationFrame;
-		[[nodiscard]] SnapshotLoadResult Preflight(const Snapshot *Candidate);
+		[[nodiscard]] SnapshotLoadResult Preflight(const detail::ReplicaTransaction &Transaction);
 		[[nodiscard]] ReplicaApplyResult DispatchAfterCommit(auto Apply);
 		[[nodiscard]] ReplicaApplyResult ApplyValidatedFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 		void CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare);
@@ -84,6 +85,8 @@ namespace gargantuan::network {
 		// Sorted offsets into SemanticState only. Invalidated on layout change and Reset.
 		std::vector<std::size_t> SemanticOrder;
 		SnapshotLoadResult Receiver;
+		// Local identity only while synchronous incremental observers can reenter.
+		ObjectId ApplyingRoot;
 		ReplicationEpoch Epoch;
 		ReliableReplicationSequence NextSequence;
 		ReplicaMetrics Metrics;
