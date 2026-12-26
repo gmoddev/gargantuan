@@ -4,6 +4,10 @@
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
+
+#include <Luau/Compiler.h>
+#include <lua.h>
 
 #include <chrono>
 #include <algorithm>
@@ -14,6 +18,54 @@
 #include <memory>
 #include <string_view>
 #include <variant>
+
+namespace {
+	bool CheckScriptProperties(const std::shared_ptr<gargantuan::DataModel> &World) {
+		gargantuan::ScriptEngine Runtime(World);
+		const auto Bytecode = Luau::compile(R"(
+			local Custom = Instance.new("Game.AChild")
+			Custom.Parent = game
+			assert(Custom.Health == 100 and Custom.Aggressive and Custom.Nameplate == "")
+			Custom.Health = 23
+			Custom.Aggressive = false
+			Custom.Nameplate = "Guard"
+			assert(not pcall(function() Custom.Health = 0.5 end))
+			assert(Custom.Health == 23 and not Custom.Aggressive and Custom.Nameplate == "Guard")
+
+			local Part = Instance.new("Part")
+			Part.Parent = game
+			local Extension = "Game.Bootstrap.PartState"
+			assert(Part:GetExtensionProperty(Extension, "Damage") == 0)
+			Part:SetExtensionProperty(Extension, "Damage", 17)
+			assert(not pcall(function() Part:SetExtensionProperty(Extension, "Damage", 1.5) end))
+			local Suffix = string.char(0) .. "suffix"
+			assert(not pcall(function() Part:GetExtensionProperty(Extension .. Suffix, "Damage") end))
+			assert(not pcall(function() Part:SetExtensionProperty(Extension, "Damage" .. Suffix, 22) end))
+			assert(Part:GetExtensionProperty(Extension, "Damage") == 17)
+
+			local Changes = 0
+			Part:GetAttributeChangedSignal("Key"):Connect(function() Changes += 1 end)
+			Part:SetAttribute("Key", true)
+			Part:SetAttribute("Key", true)
+			assert(not pcall(function() Part:SetAttribute("Key" .. Suffix, false) end))
+			assert(not pcall(function() Part:GetAttribute("Key" .. Suffix) end))
+			assert(not pcall(function() Part:GetAttributeChangedSignal("Key" .. Suffix) end))
+			assert(Changes == 1 and Part:GetAttribute("Key") and Part:GetAttributes().Key)
+			Part:SetAttribute("Key", nil)
+			assert(Changes == 2 and Part:GetAttribute("Key") == nil)
+
+			Custom:Destroy()
+			local Ok, Message = pcall(function() return Custom.Health end)
+			assert(not Ok and string.find(Message, "Game.AChild.Health", 1, true))
+			Part:Destroy()
+		)");
+		if (luau_load(Runtime.L, "InstanceProperties", Bytecode.data(), Bytecode.size(), 0) == LUA_OK &&
+			lua_pcall(Runtime.L, 0, 0, 0) == LUA_OK) return true;
+		const auto *Error = lua_tostring(Runtime.L, -1);
+		std::cerr << "[Instance:Luau] " << (Error ? Error : "Unknown script error") << '\n';
+		return false;
+	}
+}
 
 int main() {
 	using namespace gargantuan;
@@ -190,6 +242,8 @@ int main() {
 			std::cerr << "[Instance:Publication] Creation lost schema identity or used the wrong class name\n";
 			return 1;
 		}
+
+		if (!CheckScriptProperties(world)) return 1;
 
 		std::ofstream ExactSource(root / ".gargantuan" / "prerun.luau", std::ios::binary | std::ios::trunc);
 		ExactSource << std::string(MaximumPreRunSourceBytes, ' ');

@@ -387,6 +387,33 @@ namespace {
 			World->GetAuthoritativeRevision() == Revision + 1, "observer failure rolled back a published change");
 	}
 
+	void OwnershipEdges() {
+		auto World = std::make_shared<DataModel>();
+		const auto Initial = World->GetOwnedInstanceCount();
+		auto Child = Named("Child", World);
+		const auto Id = Child->GetObjectId();
+		std::weak_ptr<Instance> WeakChild = Child;
+		Child.reset();
+		auto Held = WeakChild.lock();
+		Check(Held && Held->GetParent() == World && World->GetOwnedInstanceCount() == Initial + 1,
+			"the parent owns a child without external handles");
+
+		Held->SetParent(nullptr);
+		Check(Held->GetDataModel() == World && World->GetOwnedInstanceCount() == Initial + 1,
+			"detaching must retain scope and the adoption charge");
+		Held.reset();
+		Check(WeakChild.expired() && !ObjectRegistry::Get().Lookup(Id) && World->GetOwnedInstanceCount() == Initial,
+			"the last handle releases a detached child and invalidates its identity without Destroy");
+
+		auto Survivor = Named("Child", World);
+		std::weak_ptr<DataModel> WeakWorld = World;
+		Check(Survivor->GetObjectId() != Id && !ObjectRegistry::Get().Lookup(Id),
+			"a new child cannot revive an old generation");
+		World.reset();
+		Check(WeakWorld.expired() && !Survivor->GetParent() && !Survivor->GetDataModel() &&
+			!Survivor->GetReplicationScopeId().IsValid(), "neither weak edge may keep the owner alive");
+	}
+
 	void RetirementOrder() {
 		auto World = std::make_shared<DataModel>();
 		auto Root = Named("Root", World);
@@ -461,6 +488,7 @@ int main() {
 		RejectedChanges();
 		MutationVisibility();
 		AttributeFailureBoundaries();
+		OwnershipEdges();
 		RetirementOrder();
 		ClearSnapshot();
 		std::cout << "[Instance:Contract] Passed\n";
