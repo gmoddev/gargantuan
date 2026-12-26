@@ -1,20 +1,5 @@
 # Known issues
 
-## Runtime / receiver retirement during attribute delivery
-
-**Fixed on the Instance decoupling branch, pending integration.** At
-`d402e06b0`, a listener could destroy its receiver during an attribute
-change. Retirement cleared the attribute signal map, which could release
-the last signal owner while dispatch was still using its callback snapshot.
-On affected builds, native callers can keep the signal handle alive until
-the write returns.
-
-[Attribute delivery](src/classes/InstanceDynamicState.cpp) now holds the
-selected signal until dispatch returns or unwinds. It creates no signal
-on an unobserved write. [Instance tests](tests/InstanceTests.cpp) exercise
-retirement, release of the last external handle, the rest of the snapshot
-and final signal release.
-
 ## Runtime / nested frames and incomplete native shutdown
 
 **Fixed on the runtime scheduling branch, pending integration.** At
@@ -49,6 +34,21 @@ Engine now owns both subscriptions before synchronizing initial links.
 attachment, nested sources, replacement, removal, failed import and server
 eligibility after project reload. The [mount policy](devdocs/CurrentArchitecture/SourceMount.md)
 and ordinary Script eligibility checks still apply.
+
+## Runtime / receiver retirement during attribute delivery
+
+**Fixed on the Instance decoupling branch, pending integration.** At
+`d402e06b0`, a listener could destroy its receiver during an attribute
+change. Retirement cleared the attribute signal map, which could release
+the last signal owner while dispatch was still using its callback snapshot.
+On affected builds, native callers can keep the signal handle alive until
+the write returns.
+
+[Attribute delivery](src/classes/InstanceDynamicState.cpp) now holds the
+selected signal until dispatch returns or unwinds. It creates no signal
+on an unobserved write. [Instance tests](tests/InstanceTests.cpp) exercise
+retirement, release of the last external handle, the rest of the snapshot
+and final signal release.
 
 ## EditorHost / inconsistent package completion
 

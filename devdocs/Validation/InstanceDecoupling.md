@@ -51,8 +51,9 @@ CRLF).
 
 The shared tracking ref advanced to `516bcad13` while this branch was in progress.
 The five incoming commits were outside this comparison. The only overlapping path
-was `KNOWN_ISSUES.md`, in different sections. I kept the prepared base fixed and
-did not merge or rebase.
+was `KNOWN_ISSUES.md`. Both branches initially inserted an entry below the title.
+I moved this branch's entry next to the other runtime issues to separate those
+edits. I kept the prepared base fixed and did not merge or rebase.
 
 All generation, compilation, executable checks and timings ran on the leased
 dockerbox worker. Release measurements used the Windows x64 host. The worker had a
