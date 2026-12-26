@@ -159,36 +159,38 @@ namespace gargantuan {
 	}
 
 	MutationStatus Instance::ApplyAttributeMutation(
-		std::string_view name,
-		std::optional<WireValue> value,
-		const ScriptSecurityContext &securityContext
+		std::string_view AttributeName,
+		std::optional<WireValue> Value,
+		const ScriptSecurityContext &SecurityContext
 	) {
 		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
-		if (!securityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (!SecurityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
 		if (dynamic_cast<Terrain *>(this)) return MutationStatus::ProtectedObject;
-		if (securityContext.Domain == ScriptExecutionDomain::Client &&
+		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
-		ValidateAttributeName(name);
-		if (value) (void)ValidateAttributeValue(*value);
+		ValidateAttributeName(AttributeName);
+		if (Value) (void)ValidateAttributeValue(*Value);
+
+		const std::string Key(AttributeName);
+		const auto Found = Attributes.find(Key);
+		if (Value) {
+			if (Found != Attributes.end() && Found->second == *Value) return MutationStatus::Success;
+		} else if (Found == Attributes.end()) {
+			return MutationStatus::Success;
+		}
 
 		auto Candidate = Attributes;
-		auto found = Candidate.find(std::string(name));
-		if (value) {
-			if (found != Candidate.end() && found->second == *value) return MutationStatus::Success;
-			Candidate[std::string(name)] = *value;
-		} else {
-			if (found == Candidate.end()) return MutationStatus::Success;
-			Candidate.erase(found);
-		}
+		if (Value) Candidate.insert_or_assign(Key, *Value);
+		else Candidate.erase(Key);
 		(void)ValidateAttributeCollection(Candidate);
 		CommitState(*this, Attributes, Candidate, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), AttributeUpdatedChange{
-				std::string(name), value
+				Key, Value
 			});
 		});
-		auto signal = AttributeChangedSignals.find(std::string(name));
-		if (signal != AttributeChangedSignals.end()) signal->second->Fire({});
+		auto Signal = AttributeChangedSignals.find(Key);
+		if (Signal != AttributeChangedSignals.end()) Signal->second->Fire({});
 		return MutationStatus::Success;
 	}
 
