@@ -20,9 +20,20 @@
 
 namespace gargantuan {
 	namespace {
-		bool IsNativeDataModelDefinition(const SchemaClassDefinition *definition) {
+		bool IsNativeDataModelDefinition(const SchemaClassDefinition *Definition) {
 			static const auto DataModelId = SchemaId::FromNativeName("Engine", "DataModel");
-			return definition && definition->Id == DataModelId;
+			return Definition && Definition->Id == DataModelId;
+		}
+
+		// The caller holds IdentityMutex. Assign the ID before resolving the
+		// scope because the DataModel publishes into its own scope.
+		void PublishIdentity(Instance &Object) {
+			AssertAuthoritativeMutation("Instance identity publication");
+			auto Self = Object.shared_from_this();
+			Object.Id = ObjectRegistry::Get().Register(Self);
+			const auto *Definition = InstanceClassRegistry::GetDefinition(&Object);
+			const auto Scope = IsNativeDataModelDefinition(Definition) ? Object.Id : Object.GetReplicationScopeId();
+			if (Scope.IsValid()) ChangeJournal::Get().Commit(Scope, Object.Id, InstanceSchema::EncodeCreation(Definition));
 		}
 	}
 
@@ -35,15 +46,8 @@ namespace gargantuan {
 	}
 
 	ObjectId Instance::GetObjectId() const {
-		std::scoped_lock lock(IdentityMutex);
-		if (!Id.IsValid()) {
-			AssertAuthoritativeMutation("Instance identity publication");
-			auto self = const_cast<Instance *>(this)->shared_from_this();
-			Id = ObjectRegistry::Get().Register(self);
-			auto definition = InstanceClassRegistry::GetDefinition(const_cast<Instance *>(this));
-			const auto scope = IsNativeDataModelDefinition(definition) ? Id : GetReplicationScopeId();
-			if (scope.IsValid()) ChangeJournal::Get().Commit(scope, Id, InstanceSchema::EncodeCreation(definition));
-		}
+		std::scoped_lock Lock(IdentityMutex);
+		if (!Id.IsValid()) PublishIdentity(*const_cast<Instance *>(this));
 		return Id;
 	}
 
