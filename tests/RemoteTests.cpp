@@ -1294,6 +1294,43 @@ namespace {
 			"shutdown conservation includes discarded dispatch and cancelled deferred ownership");
 	}
 
+	void TestUnevenDispatchShadow() {
+		RemoteFixture Fixture;
+		const auto Busy = Fixture.ServerConnection;
+		const ConnectionId Quiet{Busy.Slot + 1, 1};
+		const ObjectId Event{719, 1};
+		Fixture.Register(Event, RemoteInstanceKind::ReliableEvent);
+		Check(Fixture.Server->AddPeer(Quiet, ReplicationEpoch(1), Fixture.Limits) &&
+			Fixture.Server->PublishRemote(Quiet, Event), "dispatch comparison registers the quiet peer");
+		const auto Enqueue = [&](ConnectionId Peer, int Value) {
+			auto Frame = Message(RemoteMessageKind::ReliableEvent, Event);
+			Frame.Arguments = {Value};
+			Check(Fixture.Server->HandleTransportEvent(Incoming(Peer, Frame)), "dispatch comparison admits an event");
+		};
+		std::vector<int> Seen, Sparse;
+		Fixture.Server->SetEventHandler(Event, [&](const RemoteInvocation &Call) {
+			const auto Value = std::get<int>(Call.Arguments.front());
+			(Call.Peer.Connection == Busy ? Seen : Sparse).push_back(Value);
+			if (Value == 1) Enqueue(Quiet, 9);
+		});
+		constexpr std::size_t Budget = 6, Share = Budget / 2, BusyCount = 7;
+		for (int I = 1; I <= static_cast<int>(BusyCount); ++I) Enqueue(Busy, I);
+		Enqueue(Quiet, 8);
+		const auto Served = Fixture.Server->Pump(Budget);
+		Check(Served == Share + 1 && Seen == std::vector<int>{1, 2, 3} && Sparse == std::vector<int>{8},
+			"one quiet callback leaves unused slots and cannot release its reentrant arrival");
+		// A second pass over the original eligible prefix would exceed the
+		// busy peer's cap. Model the count without invoking any extra callbacks.
+		const auto Extra = Served < Budget && Seen.size() < BusyCount
+			? std::min(Budget - Served, BusyCount - Seen.size()) : 0;
+		Check(Extra == 2 && Seen.size() + Extra > Share, "spare dispatch requires a larger per-peer allowance");
+		Check(Fixture.Server->Pump(Budget) == 4 && Fixture.Server->Pump(Budget) == 1 &&
+			Seen == std::vector<int>{1, 2, 3, 4, 5, 6, 7} && Sparse == std::vector<int>{8, 9},
+			"each lane retains FIFO and callback arrivals wait for the next pump");
+		std::cout << "[Remote:DispatchShadow] budget=" << Budget << " served=" << Served
+			<< " share=" << Share << " over_cap=" << Extra << '\n';
+	}
+
 	void TestReliableDispatchAcrossPumpBoundaries() {
 		RemoteFixture Fixture;
 		const auto Busy = Fixture.ServerConnection;
@@ -1825,6 +1862,7 @@ int main() {
 	TestTerminalDeferralAndHandlerAdmission();
 	TestOwnershipEvidenceBetweenObservations();
 	TestDispatchFairnessAndBroadcastBudget();
+	TestUnevenDispatchShadow();
 	TestReliableDispatchAcrossPumpBoundaries();
 	TestDispatchReentrantRetirement();
 	TestDeferredOrderingStreams();
