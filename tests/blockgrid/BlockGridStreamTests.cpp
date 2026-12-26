@@ -68,8 +68,10 @@ namespace {
 		Check(GridFragmentBudget(Status, 0, 1) == MaximumGridStreamFragment, "missing backlog was treated as pressure");
 		Status.QueuedReliableBytes = 0;
 		const auto Empty = GridFragmentBudget(Status, 0, 1);
-		Status.QueuedReliableBytes = 2048;
-		Check(Empty > 4096 && Empty < MaximumGridStreamFragment && GridFragmentBudget(Status, 1024, 1) == Empty - 3072,
+		Check(Empty == *Status.EstimatedSendRateBytesPerSecond / 60, "idle link missed its measured slice");
+		Status.QueuedReliableBytes = 14000;
+		const auto Remaining = GridFragmentBudget(Status, 0, 1);
+		Check(Remaining > 1024 && Remaining < Empty && GridFragmentBudget(Status, 1024, 1) == Remaining - 1024,
 			"bulk budget missed earlier native or scheduler bytes");
 		Status.EstimatedSendRateBytesPerSecond = 16 * 1024 * 1024;
 		Check(GridFragmentBudget(Status, 1024, 1) == MaximumGridStreamFragment, "ample headroom reduced the wire maximum");

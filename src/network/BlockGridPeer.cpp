@@ -403,19 +403,21 @@ namespace gargantuan::network {
 		std::uint64_t TicksSinceProgress) {
 		if (!Native.EstimatedSendRateBytesPerSecond || !Native.QueuedReliableBytes) return MaximumGridStreamFragment;
 
-		// Target two 60 Hz intervals of pending reliable work on this connection.
-		// Include earlier submissions this turn and reserve the codec and service headers.
+		// Offer up to one 60 Hz interval per turn. Leave room for a short
+		// burst of four intervals before changing coverage can revoke a transfer.
 		constexpr std::size_t Headers = 128 + ReliableServiceEnvelopeBytes;
-		std::size_t Available = *Native.EstimatedSendRateBytesPerSecond / 30;
+		constexpr std::size_t MinimumLiteral = 512;
+		const std::size_t Rate = *Native.EstimatedSendRateBytesPerSecond;
+		const auto Slice = std::max(MinimumLiteral, Rate / 60);
+		std::size_t Available = Rate / 15;
 		Available -= std::min(Available, *Native.QueuedReliableBytes);
 		Available -= std::min(Available, ScheduledBytes);
 		Available -= std::min(Available, Headers);
 
 		// Avoid tiny frames. Under sustained competing traffic give a stalled
 		// transfer a small opportunity every eight ticks, still subject to all hard caps.
-		constexpr std::size_t MinimumLiteral = 512;
 		if (Available < MinimumLiteral) return TicksSinceProgress >= 8 ? MinimumLiteral : 0;
-		return std::min(Available, MaximumGridStreamFragment);
+		return std::min({Slice, Available, MaximumGridStreamFragment});
 	}
 
 	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest,
