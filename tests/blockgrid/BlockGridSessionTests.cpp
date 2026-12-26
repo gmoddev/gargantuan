@@ -172,7 +172,7 @@ namespace {
 	}
 #include "PairedGridStream.inl"
 #include "ControllerGridStream.inl"
-	void CheckService(bool Socket) {
+	void CheckService(bool Socket, bool Native) {
 		BootstrapNativeRuntimeSchema();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
 		auto Transport = [&]() -> std::shared_ptr<IGameTransport> {
@@ -200,6 +200,7 @@ namespace {
 		Runtime.ProcessService->Alive = true;
 		auto Link = std::make_shared<blockgrid::test::ServiceTransport>(Transport());
 		auto &[Fast, Slow, Fresh] = Link->Peers;
+		if (Native) Fast.Timing = std::make_unique<blockgrid::test::NativeTiming>();
 		GameSession Server(Link, {.Role = GameSessionRole::Server, .Endpoint = Endpoint,
 			.Limits = Limits, .SpatialContent = true}, &Runtime);
 		struct Client {
@@ -367,6 +368,7 @@ namespace {
 			const auto &Motion = Fast.Motion[I];
 			std::cout << "[Network:ServiceMotion] i=" << Motion.Sample << " ticks=" << Motion.Ticks << " ns=" << Motion.Ns << '\n';
 		}
+		if (Fast.Timing) Fast.Timing->Report(std::cout, Fast.Local, Fast.MotionCount);
 		const auto Stale = Clients[0].Session->GetMetrics().ClientCharacterStaleStatesDropped;
 		Fast.Stopping = Fresh.Stopping = true;
 		Clients[0].Session->Stop();
@@ -639,8 +641,9 @@ int main(int Count, char **Arguments) {
 	);
 	SDL_SetLogPriority(LogCategory::App, SDL_LOG_PRIORITY_WARN);
 	try {
-		if (Count == 2 && (std::string_view(Arguments[1]) == "--service" || std::string_view(Arguments[1]) == "--service-gns")) {
-			CheckService(std::string_view(Arguments[1]) == "--service-gns");
+		const auto Mode = Count == 2 ? std::string_view(Arguments[1]) : std::string_view{};
+		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns") {
+			CheckService(Mode != "--service", Mode == "--service-trace-gns");
 			return 0;
 		}
 		Run(Count > 1 && std::string_view(Arguments[1]) == "--gns");

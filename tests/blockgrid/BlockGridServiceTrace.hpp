@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #pragma once
 
+#include "../../src/network/GnsServiceDiagnostics.hpp"
 #include "../../src/runtime/PublicationLatencyDiagnostics.hpp"
 #include "gargantuan/network/BlockGridStream.hpp"
 #include "gargantuan/network/CharacterProtocol.hpp"
@@ -11,11 +12,86 @@
 #include <array>
 #include <cstring>
 #include <list>
+#include <memory>
+#include <ostream>
 #include <stdexcept>
 #include <string_view>
 
 namespace gargantuan::blockgrid::test {
 	using namespace network;
+
+	// Opt in on the moving connection only. GNS status reads take locks, so
+	// keep this separate from the ordinary timing control. Correlate a single
+	// connection generation by native message number and the exact flight.
+	struct NativeTiming {
+		struct Frame {
+			int Sample;
+			network::detail::GnsServiceRecord Queued, Received;
+			std::uint64_t Accepted = 0, Callback = 0, Handled = 0;
+		};
+		std::array<Frame, 1024> Frames{};
+		std::size_t Count = 0;
+		Frame *Handling = nullptr;
+		network::detail::GnsServiceRecord Last;
+		bool Invalid = false;
+
+		struct Scope {
+			network::detail::GnsServiceSink *Previous = network::detail::ActiveGnsService;
+			network::detail::GnsServiceSink Observer{};
+			explicit Scope(NativeTiming *Timing, bool Sending = false) {
+				if (!Timing) return;
+				Observer.Context = Timing;
+				Observer.Interested = Sending ? SendingState : ReceivingState;
+				Observer.Record = [](void *Context, network::detail::GnsServiceRecord Record, std::span<const std::byte>) noexcept {
+					auto &Self = *static_cast<NativeTiming *>(Context);
+					if (std::string_view(Record.Stage) == "GnsQueued") {
+						Self.Last = Record;
+						return;
+					}
+					for (auto I = Self.Count; I > 0; --I) {
+						auto &Entry = Self.Frames[I - 1];
+						if (Entry.Queued.MessageNumber != Record.MessageNumber) continue;
+						if (Entry.Received.Nanoseconds) Self.Invalid = true;
+						Entry.Received = Record;
+						return;
+					}
+					// Warmup and drain traffic have no measured flight.
+				};
+				network::detail::ActiveGnsService = &Observer;
+			}
+			~Scope() { network::detail::ActiveGnsService = Previous; }
+			static bool SendingState(void *, const char *Stage, std::span<const std::byte> Payload) noexcept;
+			static bool ReceivingState(void *, const char *Stage, std::span<const std::byte> Payload) noexcept;
+		};
+
+		Frame *Accept(int Sample, ConnectionId Server, std::uint64_t At) {
+			if (Count == Frames.size() || Last.Connection != Server || Last.MessageNumber <= 0 ||
+				!Last.Nanoseconds || Last.Nanoseconds > At || (Count && Last.MessageNumber <= Frames[Count - 1].Queued.MessageNumber))
+				throw std::runtime_error("missing or ambiguous native submission");
+			auto &Entry = Frames[Count++];
+			Entry.Sample = Sample;
+			Entry.Queued = Last;
+			Entry.Accepted = At;
+			return &Entry;
+		}
+
+		void Report(std::ostream &Out, ConnectionId Local, std::size_t Expected) const {
+			if (Invalid || Count != Expected) throw std::runtime_error("native trace count mismatch");
+			for (std::size_t I = 0; I < Count; ++I) {
+				const auto &Entry = Frames[I];
+				const auto &Q = Entry.Queued;
+				const auto &R = Entry.Received;
+				if (R.Connection != Local || R.ReceiveAgeUs < 0 || R.Bytes != Q.Bytes || R.Nanoseconds < Entry.Accepted ||
+					Entry.Callback < R.Nanoseconds || Entry.Handled < Entry.Callback)
+					throw std::runtime_error("incomplete native receive or callback");
+				Out << "[Network:ServiceNative] i=" << Entry.Sample << " number=" << Q.MessageNumber
+					<< " rate=" << Q.Rate << " min=" << Q.RateMin << " max=" << Q.RateMax << " pending=" << Q.PendingReliable
+					<< " unacked=" << Q.UnackedReliable << " pendingUnreliable=" << Q.PendingUnreliable << " queueUs=" << Q.QueueUs
+					<< " accepted=" << Entry.Accepted << " observed=" << R.Nanoseconds << " ageUs=" << R.ReceiveAgeUs
+					<< " callback=" << Entry.Callback << " handled=" << Entry.Handled << '\n';
+			}
+		}
+	};
 
 	// Exact payload matching belongs to this short, lossless fixture only.
 	// No borrowed span survives the adapter call or enters the engine.
@@ -24,9 +100,11 @@ namespace gargantuan::blockgrid::test {
 			std::vector<std::byte> Bytes;
 			std::uint64_t Tick, At;
 			int Sample;
+			NativeTiming::Frame *Native;
 		};
 		struct Latency { int Sample; std::uint64_t Ticks, Ns; };
 		std::array<Latency, 1024> Motion{};
+		std::unique_ptr<NativeTiming> Timing;
 		std::list<Flight> Reliable, Unreliable;
 		ConnectionId Server, Local;
 		bool Stopping = false, Closed = false, Invalid = false, Blocked = false;
@@ -79,9 +157,13 @@ namespace gargantuan::blockgrid::test {
 				GridBytes += Payload.size();
 				++Grids;
 			}
-			if (Sample >= 0 && IsMotion(Payload)) ++MotionSent;
+			NativeTiming::Frame *Native = nullptr;
+			if (Sample >= 0 && IsMotion(Payload)) {
+				++MotionSent;
+				if (Timing) Native = Timing->Accept(Sample, Server, At);
+			}
 			if (Ordered) ++Accepted;
-			(Ordered ? Reliable : Unreliable).push_back({{Payload.begin(), Payload.end()}, Tick, At, Sample});
+			(Ordered ? Reliable : Unreliable).push_back({{Payload.begin(), Payload.end()}, Tick, At, Sample, Native});
 		}
 
 		void Receive(ConnectionId Id, std::span<const std::byte> Payload, std::uint64_t At) noexcept {
@@ -96,6 +178,10 @@ namespace gargantuan::blockgrid::test {
 				if (MotionCount == Motion.size()) { Invalid = true; return; }
 				Motion[MotionCount++] = {Item->Sample, Tick - Item->Tick, At - Item->At};
 			}
+			if (Timing && Item->Native) {
+				Item->Native->Callback = At;
+				Timing->Handling = Item->Native;
+			}
 			if (Ordered) ++Delivered;
 			Queue.erase(Item);
 		}
@@ -107,18 +193,30 @@ namespace gargantuan::blockgrid::test {
 				[](void *, PublicationLatencyRecord) noexcept {},
 				[](void *Context, const char *Stage, ConnectionId Id, std::span<const std::byte> Payload,
 					std::uint64_t At) noexcept {
-					if (std::string_view(Stage) == "ClientCallback")
-						static_cast<ServicePeer *>(Context)->Receive(Id, Payload, At);
+					auto &Peer = *static_cast<ServicePeer *>(Context);
+					if (std::string_view(Stage) == "ClientCallback") Peer.Receive(Id, Payload, At);
+					else if (Peer.Timing && Peer.Timing->Handling && std::string_view(Stage) == "ClientHandled") {
+						Peer.Timing->Handling->Handled = At;
+						Peer.Timing->Handling = nullptr;
+					}
 				}};
 			struct Restore {
 				PublicationLatencySink *Previous = ActivePublicationLatency;
 				~Restore() { ActivePublicationLatency = Previous; }
 			} Scope;
 			ActivePublicationLatency = &Sink;
+			NativeTiming::Scope Record(Timing.get());
 			(void)Session.Poll();
 			if (Invalid) throw std::runtime_error("unexpected, reordered or stale callback");
 		}
 	};
+
+	inline bool NativeTiming::Scope::SendingState(void *, const char *Stage, std::span<const std::byte> Payload) noexcept {
+		return std::string_view(Stage) == "GnsQueued" && ServicePeer::IsMotion(Payload);
+	}
+	inline bool NativeTiming::Scope::ReceivingState(void *, const char *Stage, std::span<const std::byte> Payload) noexcept {
+		return std::string_view(Stage) == "GnsReceive" && ServicePeer::IsMotion(Payload);
+	}
 
 	class ServiceTransport final : public IGameTransport {
 	  public:
@@ -136,6 +234,7 @@ namespace gargantuan::blockgrid::test {
 		TransportOperationResult Send(const NetworkMessageIntent &Message) override {
 			auto &Peer = FindPeer(Message.Destination());
 			if (Peer.Refuse(Message.Payload())) return {.Status = TransportOperationStatus::WouldBlock};
+			NativeTiming::Scope Record(Peer.Timing.get(), true);
 			const auto Result = Inner->Send(Message);
 			if (Result.Succeeded()) {
 				Peer.Accept(Message, runtime_detail::PublicationLatencyNow());
