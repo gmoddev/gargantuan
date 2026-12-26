@@ -8,12 +8,14 @@
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
 
+#include <cstddef>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace {
@@ -387,6 +389,34 @@ namespace {
 			World->GetAuthoritativeRevision() == Revision + 1, "observer failure rolled back a published change");
 	}
 
+	void SubtreeLimit() {
+		// Detached trees separate the move's traversal budget from DataModel admission.
+		auto Destination = std::make_shared<Folder>();
+		auto Root = std::make_shared<Folder>();
+		std::shared_ptr<Folder> Last;
+		for (std::size_t Index = 1; Index < MaximumPersistenceObjects; ++Index) {
+			Last = std::make_shared<Folder>();
+			Last->SetParent(Root);
+		}
+		std::size_t Added = 0;
+		Destination->DescendantAdded->Connect([&](const Node &) { ++Added; });
+
+		// The last child is visited first, with all its siblings still pending.
+		auto Extra = Named("Extra", Last);
+		Reject<std::length_error>([&] { Root->SetParent(Destination); }, "pending siblings omitted from the move budget");
+		Check(!Root->GetParent() && Last->GetParent() == Root && Extra->GetParent() == Last && Added == 0,
+			"over-budget nested move must preserve all edges and publish nothing");
+		Extra->SetParent(Root);
+		Reject<std::length_error>([&] { Root->SetParent(Destination); }, "move budget must include the root");
+		Check(!Root->GetParent() && Extra->GetParent() == Root && Destination->GetChildren().empty() && Added == 0,
+			"over-budget wide move must publish nothing");
+
+		Extra->SetParent(nullptr);
+		Root->SetParent(Destination);
+		Check(Root->GetParent() == Destination && Last->GetParent() == Root && Added == MaximumPersistenceObjects,
+			"the exact subtree bound must be accepted and delivered in full");
+	}
+
 	void OwnershipEdges() {
 		auto World = std::make_shared<DataModel>();
 		const auto Initial = World->GetOwnedInstanceCount();
@@ -491,6 +521,7 @@ int main() {
 		OwnershipEdges();
 		RetirementOrder();
 		ClearSnapshot();
+		SubtreeLimit();
 		std::cout << "[Instance:Contract] Passed\n";
 		return 0;
 	} catch (const std::exception &Error) {
