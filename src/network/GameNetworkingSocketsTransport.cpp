@@ -22,6 +22,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -697,7 +698,9 @@ namespace gargantuan::network {
 			if (PayloadBytes == 0 || PayloadBytes > MessageLimit ||
 				PayloadBytes > Limits.MaximumDecodedMessageBytes ||
 				PayloadBytes > Limits.MaximumReceiveBytesPerTick) return std::nullopt;
-			ReceivedMessageEvent Result{
+			// Validate the owning variant. Converting an event lvalue here
+			// would allocate and copy its entire payload a second time.
+			TransportEvent Result = ReceivedMessageEvent{
 				.Connection = Id,
 				.Delivery = Delivery,
 				.Traffic = Traffic,
@@ -705,7 +708,7 @@ namespace gargantuan::network {
 				.Payload = std::vector<std::byte>(Frame.begin() + AdapterEnvelopeBytes, Frame.end()),
 			};
 			if (!IsValidTransportEvent(Result, Limits)) return std::nullopt;
-			return Result;
+			return std::get<ReceivedMessageEvent>(std::move(Result));
 		}
 
 		void DrainMessages(ConnectionId Id) {
@@ -726,6 +729,8 @@ namespace gargantuan::network {
 					FailConnection(Id, DisconnectReason::TransportFailure, "GNS receive operation failed");
 					break;
 				}
+				const auto Release = [](SteamNetworkingMessage_t *Value) noexcept { Value->Release(); };
+				std::unique_ptr<SteamNetworkingMessage_t, decltype(Release)> Owner(Message, Release);
 				// Disabled observers read no extra clocks. Selection peeks only the
 				// fixed adapter/RPC prefix before DecodeMessage copies the payload.
 				// The steady timestamp is after ReceiveMessagesOnConnection and
@@ -751,7 +756,7 @@ namespace gargantuan::network {
 				if (Event && detail::ActiveGnsService) Observe(Id, "GnsReceive", Event->Payload,
 					static_cast<int>(Event->Delivery), static_cast<int>(Event->Traffic), Message->m_nMessageNumber,
 					SteamAPI_ISteamNetworkingUtils_GetLocalTimestamp(SteamNetworkingUtils()) - Message->m_usecTimeReceived);
-				Message->Release();
+				Owner.reset();
 				if (!Event) {
 					FailConnection(Id, DisconnectReason::ProtocolViolation, "Malformed GNS adapter message");
 					break;
