@@ -7,6 +7,7 @@
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
 
 #include <cstddef>
 #include <iostream>
@@ -315,6 +316,37 @@ namespace {
 			"exact depth bound must be accepted");
 	}
 
+	void ProtectedHierarchy() {
+		auto World = std::make_shared<DataModel>();
+		auto Shared = World->GetService("ReplicatedStorage");
+		auto Child = Named("Child", Shared);
+		auto Pending = Named("Pending");
+		auto Retired = Named("Retired");
+		Retired->Destroy();
+
+		int Calls = 0;
+		Child->Destroying->Connect([&](auto) { ++Calls; });
+		Child->AncestryChanged->Connect([&](const auto &) { ++Calls; });
+		const auto Revision = World->GetAuthoritativeRevision();
+		const auto Count = World->GetOwnedInstanceCount();
+		const auto Cursor = ChangeJournal::Get().CreateCursor(World->GetObjectId());
+		{
+			ScriptSecurityScope Client(ScriptSecurityContext::ClientRuntime());
+			Reject<std::runtime_error>([&] { Child->SetParent(Shared); }, "same-parent move bypassed service policy");
+			Reject<std::runtime_error>([&] { Child->SetParent(nullptr); }, "client detached a shared child");
+			Reject<std::runtime_error>([&] { Pending->SetParent(Shared); }, "client added a shared child");
+			Reject<std::runtime_error>([&] { Child->Destroy(); }, "client destroyed a shared child");
+			Check(Child->ApplyPropertyMutation("Name", std::string("Child")) == MutationStatus::Unauthorized &&
+				Child->ApplyPropertyWireMutation("Name", WireValue(std::string("Child"))) == MutationStatus::Unauthorized,
+				"unchanged values must pass service admission before property equality");
+		}
+		Reject<std::runtime_error>([&] { Child->SetParent(Retired); }, "retired parent accepted a live child");
+		Check(Calls == 0 && !Child->GetDestroyed() && !Child->IsDestroying() && Child->GetParent() == Shared &&
+			!Pending->GetParent() && !Pending->GetDataModel() && World->GetOwnedInstanceCount() == Count &&
+			World->GetAuthoritativeRevision() == Revision && ChangeJournal::Get().Read(Cursor).Records.empty(),
+			"denied hierarchy changes leaked a lifecycle transition, edge, charge, signal or journal change");
+	}
+
 	void MutationVisibility() {
 		auto World = std::make_shared<DataModel>();
 		auto Value = Named("Initial", World);
@@ -516,6 +548,7 @@ int main() {
 		ReentrantRemoval();
 		AdoptionAndClone();
 		RejectedChanges();
+		ProtectedHierarchy();
 		MutationVisibility();
 		AttributeFailureBoundaries();
 		OwnershipEdges();
