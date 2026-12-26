@@ -75,17 +75,27 @@ namespace gargantuan {
 		};
 
 		ReparentSubtree CollectSubtree(const std::shared_ptr<Instance> &Self) {
+			const auto ChildCount = Self->Children.size();
+			if (ChildCount >= MaximumPersistenceObjects)
+				throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
+
 			std::vector<std::shared_ptr<Instance>> Subtree;
-			Subtree.reserve(Self->Children.size() + 1);
-			std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> Pending = {{Self, 1}};
+			Subtree.reserve(ChildCount + 1);
+			if (!ChildCount) {
+				Subtree.emplace_back(Self);
+				return {std::move(Subtree), 1};
+			}
+
+			std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> Pending;
+			Pending.reserve(ChildCount);
+			Pending.emplace_back(Self, 1);
 			std::size_t SubtreeDepth = 0;
 			while (!Pending.empty()) {
-				auto [Node, Depth] = std::move(Pending.back());
+				auto [Next, Depth] = std::move(Pending.back());
 				Pending.pop_back();
 				SubtreeDepth = std::max(SubtreeDepth, Depth);
-				Subtree.push_back(Node);
-				if (Subtree.size() > MaximumPersistenceObjects)
-					throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
+				const auto &Node = Subtree.emplace_back(std::move(Next));
+				// Captured and pending nodes share one budget. Check before enqueueing.
 				if (Node->Children.size() > MaximumPersistenceObjects - Subtree.size() - Pending.size())
 					throw std::length_error("Cannot set Parent: Instance subtree object-count limit would be exceeded");
 				for (const auto &Child : Node->Children) Pending.emplace_back(Child, Depth + 1);
