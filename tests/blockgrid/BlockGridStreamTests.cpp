@@ -128,7 +128,7 @@ namespace {
 		Definition Spec{"project:material"};
 		Spec.Assets = Binding;
 		Field Catalog;
-		Check(Catalog.Define(Spec) && Catalog.Apply(std::array{Write{SingleCell({0, 0, 0}), {3, 0}}}), "asset fixture");
+		Check(Catalog.Define(Spec) && Catalog.Apply(std::array{blockgrid::Write{SingleCell({0, 0, 0}), {3, 0}}}), "asset fixture");
 		auto Pinned = std::make_shared<BlockGrid>();
 		Pinned->RestoreField(std::move(Catalog));
 		SharedAssetPins Allowed{{Key, Digest}}, Stale{{Key, std::string(64, 'b')}};
@@ -151,7 +151,7 @@ int main() try {
 	const auto A=Deliver(First,nullptr,nullptr,10);
 	Check(A.Fragments>=2 && A.Literal==First.Bytes->size() && A.View.Content.Coverage->Contains(SingleCell({12,12,12})) &&
 		A.View.Field.GetValue({12,12,12},0)==17 && A.View.Field.Get({12,12,12}).Orientation==11,"large first install failed");
-	const std::array LocalEdits{Write{SingleCell({0,0,0}),{Brick,23}},Write{SingleCell({23,23,23}),{Brick,22}}};
+	const std::array LocalEdits{blockgrid::Write{SingleCell({0,0,0}),{Brick,23}},blockgrid::Write{SingleCell({23,23,23}),{Brick,22}}};
 	Check(Grid.Apply(LocalEdits),"nonadjacent cells unchanged");
 	const auto Edited=*CaptureGridReplica(Grid,Near,{});
 	std::size_t Reused{};
@@ -190,7 +190,7 @@ int main() try {
 	GridInterest Actor;Actor.ControlledMotion=SpatialDestinationBounds{{-3,-4,-3},{7,8,7}};
 	Field Sparse;
 	const Cell Distant{90000,0,0};
-	const std::array<Write,2> Blocks{{{SingleCell({0,0,0}),{Stone,0}},{SingleCell(Distant),{Brick,5}}}};
+	const std::array<blockgrid::Write,2> Blocks{{{SingleCell({0,0,0}),{Stone,0}},{SingleCell(Distant),{Brick,5}}}};
 	Check(Sparse.Apply(Blocks),"sparse fixture did not install");
 	const auto Rect=SelectGridCoverage(Sparse,Tilt,.5f,Actor);
 	Check(Rect.Rectangle && !Rect.Whole && Rect.Contains(*GridLocalBounds(Tilt,.5f,*Actor.ControlledMotion)) &&
@@ -214,7 +214,7 @@ int main() try {
 	for (unsigned I=0;I<4;++I) Broken[XOffset+I]=static_cast<std::uint8_t>(Distant.X>>(I*8));
 	Reject([&]{ (void)Field::DecodePages(Broken,Admitted); });
 	Field Dense;
-	std::vector<Write> DenseWrites;
+	std::vector<blockgrid::Write> DenseWrites;
 	const auto [Low,High]=*Rect.Rectangle;
 	for(int Z=Low.Z;Z<High.Z;Z+=LeafSide) for(int V=Low.Y;V<High.Y;V+=LeafSide) for(int U=Low.X;U<High.X;U+=LeafSide)
 		DenseWrites.push_back({SingleCell({U,V,Z}),{Stone,0}});
