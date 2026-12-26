@@ -1,5 +1,6 @@
 #include "gargantuan/classes/Instance.hpp"
 #include "InstanceSchema.hpp"
+#include "InstanceSignals.hpp"
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/reflection/Enums.hpp"
@@ -69,9 +70,7 @@ namespace gargantuan {
 		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved)
 			if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
 		NotifyNativePropertyCommitted(propertyName);
-		if (auto Found = PropertyChangedSignals.find(std::string(propertyName));
-			Found != PropertyChangedSignals.end() && Found->second) {
-			auto Signal = Found->second;
+		if (auto Signal = InstanceSignals::FindPropertySignal(*this, std::string(propertyName))) {
 			Signal->Fire({});
 		}
 	}

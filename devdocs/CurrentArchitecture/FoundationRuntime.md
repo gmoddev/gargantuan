@@ -27,7 +27,7 @@ Splitting a responsibility does not create a new owner or execution domain.
 | File | Responsibility |
 | --- | --- |
 | [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, DataModel resolution and retirement. |
-| [InstanceSignals.cpp](../../src/classes/InstanceSignals.cpp) | Optional native observers, one-shot retirement registration and public property signal access. |
+| [InstanceSignals.cpp](../../src/classes/InstanceSignals.cpp) | Optional native observers, one-shot retirement registration, public property signal access and disconnection. |
 | [InstanceSchema.cpp](../../src/classes/InstanceSchema.cpp) | Class binding, property and method lookup, live and diagnostic names, native custom property descriptors and scalar conversions. |
 | [InstanceQueries.cpp](../../src/classes/InstanceQueries.cpp) | Read-only ancestry, ordered snapshots, lookups and initial enumeration for child and descendant bindings. |
 | [InstanceClone.cpp](../../src/classes/InstanceClone.cpp) | Bounded semantic copy, reference remapping, script code, terrain and persistence eligibility. |
@@ -49,8 +49,10 @@ The [private signal state](../../src/classes/InstanceSignals.hpp) completes
 an existing optional type at the sites that create, reset and destroy it.
 Each Instance still owns its own subscribers. Native invalidation runs
 before public property callbacks. A caller that fires a public signal
-holds a strong reference through dispatch because a listener can destroy
-its receiver and erase the signal from the map.
+uses a non-creating lookup and holds a strong reference through dispatch.
+A listener can destroy its receiver and erase the signal from the map.
+Retirement disconnects reflected signals first and property signals second,
+after detachment and before publishing the final destruction record.
 
 The [hierarchy checks](../../src/classes/InstanceHierarchy.hpp) borrow
 their inputs for the duration of the call. Service policy and target

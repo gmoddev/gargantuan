@@ -1,5 +1,7 @@
 #include "InstanceSignals.hpp"
+#include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
+#include "gargantuan/reflection/InstanceClassRegistry.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -69,4 +71,20 @@ namespace gargantuan {
 		PropertyChangedSignals.emplace(propertyName, signal);
 		return signal;
 	};
+
+	void InstanceSignals::DisconnectAll(Instance &Object) {
+		if (auto Definition = InstanceClassRegistry::GetDefinition(&Object)) {
+			for (const auto &[Name, Property] : Definition->AllProperties) {
+				(void)Name;
+				if (Property && Property->Signal && Property->ReadSignal) {
+					if (auto Signal = Property->ReadSignal(&Object)) Signal->DisconnectAll();
+				}
+			}
+		}
+		for (auto &[Name, Signal] : Object.PropertyChangedSignals) {
+			(void)Name;
+			if (Signal) Signal->DisconnectAll();
+		}
+		Object.PropertyChangedSignals.clear();
+	}
 }

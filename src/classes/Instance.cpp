@@ -76,9 +76,7 @@ namespace gargantuan {
 		for (const auto &Connection : Cleanup)
 			if (Connection->Connected) Connection->Callback(std::monostate{});
 
-		if (auto Found = PropertyChangedSignals.find("Destroyed");
-			Found != PropertyChangedSignals.end() && Found->second) {
-			auto Signal = Found->second;
+		if (auto Signal = InstanceSignals::FindPropertySignal(*this, "Destroyed")) {
 			Signal->Fire({});
 		}
 
@@ -90,19 +88,7 @@ namespace gargantuan {
 		}
 
 		SetParent(nullptr);
-		if (auto Definition = InstanceClassRegistry::GetDefinition(this)) {
-			for (const auto &[Name, Property] : Definition->AllProperties) {
-				(void)Name;
-				if (Property && Property->Signal && Property->ReadSignal) {
-					if (auto Signal = Property->ReadSignal(this)) Signal->DisconnectAll();
-				}
-			}
-		}
-		for (auto &[Name, Signal] : PropertyChangedSignals) {
-			(void)Name;
-			if (Signal) Signal->DisconnectAll();
-		}
-		PropertyChangedSignals.clear();
+		InstanceSignals::DisconnectAll(*this);
 		if (!TerrainValue && scope.IsValid()) ChangeJournal::Get().Commit(scope, objectId, ObjectDestroyedChange{});
 		if (!TerrainValue && dataModel) dataModel->AdvanceAuthoritativeRevision();
 		if (dataModel && dataModel.get() != this) {

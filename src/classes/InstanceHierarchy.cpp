@@ -1,6 +1,7 @@
 #include "gargantuan/classes/Instance.hpp"
 #include "InstanceHierarchy.hpp"
 #include "InstanceSchema.hpp"
+#include "InstanceSignals.hpp"
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/blockgrid/Assembly.hpp"
 #include "gargantuan/classes/DataModel.hpp"
@@ -121,9 +122,7 @@ namespace gargantuan {
 		};
 		AncestryChanged->Fire({Moved, NewParent});
 		if (!StillCurrent()) return;
-		if (auto Found = PropertyChangedSignals.find("Parent");
-			Found != PropertyChangedSignals.end() && Found->second) {
-			auto Signal = Found->second;
+		if (auto Signal = InstanceSignals::FindPropertySignal(*this, "Parent")) {
 			Signal->Fire({});
 			if (!StillCurrent()) return;
 		}
