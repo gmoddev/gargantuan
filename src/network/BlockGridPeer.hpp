@@ -21,6 +21,17 @@ namespace gargantuan::network {
 	[[nodiscard]] blockgrid::ReplicaCoverage SelectGridCoverage(const blockgrid::Field& Field,const CFrame& Pose,
 		float CellSize,const GridInterest& Interest);
 	[[nodiscard]] std::optional<blockgrid::Region> GridLocalBounds(const CFrame& Pose,float CellSize,const SpatialDestinationBounds& Bounds);
+	// Borrowed for one server grid pass. Never carries a grant, transfer,
+	// installation, placement or collision receipt between connections.
+	struct GridProjectionBatch {
+		static constexpr std::size_t MaximumBufferBytes = 64 * 1024;
+		ObjectId Source;
+		std::uint64_t Revision{}, Membership{}, Configuration{};
+		GridReplicaContent View;
+	};
+	[[nodiscard]] std::optional<GridReplicaContent> PrepareGridReplica(const BlockGrid &Grid,
+		const blockgrid::ReplicaCoverage &Coverage, const blockgrid::SharedAssetPins *Audience, GridProjectionBatch *Batch);
+
 	// One live transfer per peer, at most eight reusable public baselines.
 	class BlockGridPeer {
 	  public:
@@ -34,7 +45,8 @@ namespace gargantuan::network {
 		void Retire();
 		void Prune(const Resolve &Find);
 		void Receive(const GridStreamMessage &Message, const Resolve &Find, std::uint64_t Tick);
-		void Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest={});
+		void Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest={},
+			GridProjectionBatch *Batch=nullptr);
 		[[nodiscard]] bool IsInstalled(ObjectId Source, const BlockGrid &Grid) const;
 		[[nodiscard]] std::optional<SpatialAppliedBinding> GetBinding(ObjectId Source, const BlockGrid &Grid, bool Empty) const;
 		[[nodiscard]] std::optional<SpatialAppliedBinding> GetBinding(ObjectId Source,const BlockGrid& Grid,bool Empty,

@@ -305,7 +305,39 @@ namespace gargantuan::network {
 			}
 		}
 	}
-	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest) {
+	std::optional<GridReplicaContent> PrepareGridReplica(const BlockGrid &Grid,
+		const blockgrid::ReplicaCoverage &Coverage, const blockgrid::SharedAssetPins *Audience, GridProjectionBatch *Batch) {
+		const auto &Field = Grid.GetField();
+		const auto Capture = [&] {
+			return CaptureGridReplica(Field, Coverage, [&](const blockgrid::Field &Schema) {
+				return blockgrid::AdmitsAssetPins(Schema, Audience);
+			});
+		};
+		// Asset admission depends on the recipient's selected schema and pins.
+		// A field without asset bindings cannot select an asset-bearing schema.
+		if (!Batch || Field.HasAssetBindings()) return Capture();
+		const auto Id = Grid.GetObjectId();
+		const auto Membership = Grid.GetDomainMembershipRevision();
+		if (!Id.IsValid() || !Membership) return Capture();
+		const auto Revision = Field.GetPublicRevision();
+		const auto Configuration = Grid.GetConfigurationRevision();
+		if (Batch->Source == Id && Batch->Revision == Revision && Batch->Membership == Membership &&
+			Batch->Configuration == Configuration && Batch->View.Coverage && *Batch->View.Coverage == Coverage)
+			return Batch->View;
+
+		auto Result = Capture();
+		Batch->View = {};
+		if (Result) {
+			const auto Bytes = Result->Bytes->capacity() + Result->Records->capacity() * sizeof(blockgrid::ReplicaPageRange)
+				+ Result->Coverage->Origins.capacity() * sizeof(blockgrid::Cell);
+			if (Bytes <= GridProjectionBatch::MaximumBufferBytes)
+				*Batch = {Id, Revision, Membership, Configuration, *Result};
+		}
+		return Result;
+	}
+
+	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest,
+		GridProjectionBatch *Batch) {
 		Prune(Find);
 		if (Active && Tick - Active->ProgressTick > 600)
 			throw std::runtime_error("[BlockGrid:Network] Grid transfer timed out");
@@ -404,9 +436,7 @@ namespace gargantuan::network {
 				std::optional<GridReplicaContent> Next;
 				if (Ready) {
 					if (SameContent) Next=Entry.Known;
-					else Next=CaptureGridReplica(Field,Coverage,[&](const blockgrid::Field& Schema) {
-						return blockgrid::AdmitsAssetPins(Schema,SharedAssets.get());
-					});
+					else Next=PrepareGridReplica(*Grid,Coverage,SharedAssets.get(),Batch);
 				}
 				if (!Next) {
 					if (Entry.Unavailable) {
@@ -481,9 +511,7 @@ namespace gargantuan::network {
 			Grid->GetConfigurationRevision()==Transfer.Offer.Configuration && Grid->EnsureAssetBindings() &&
 			(SameController || *Transfer.Content.Coverage==Desired) && Transfer.Offer.Fence==CurrentFence(Transfer.Offer.Scope.Grid,*Grid,Find);
 		if (Current && Grid->GetField().GetPublicRevision()!=Transfer.SourceRevision) {
-			const auto Updated=CaptureGridReplica(Grid->GetField(),*Transfer.Content.Coverage,[&](const blockgrid::Field& Schema) {
-				return blockgrid::AdmitsAssetPins(Schema,SharedAssets.get());
-			});
+			const auto Updated=PrepareGridReplica(*Grid,*Transfer.Content.Coverage,SharedAssets.get(),Batch);
 			Current=Updated && Updated->Digest==Transfer.Content.Digest;
 			if (Current) Transfer.SourceRevision=Grid->GetField().GetPublicRevision();
 		}

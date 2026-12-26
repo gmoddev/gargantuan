@@ -1068,7 +1068,7 @@ namespace gargantuan::network {
 			return Value.Grids==Lane ? &Value : nullptr;
 		}
 
-		void PumpGridLane(ConnectionId Connection, Peer &Value, bool Staged) {
+		void PumpGridLane(ConnectionId Connection, Peer &Value, bool Staged, GridProjectionBatch *Batch) {
 			const auto Lane=Staged ? Value.Staging->Grids : Value.Grids;
 			const auto Find=[&](ObjectId Id) -> std::shared_ptr<BlockGrid> {
 				const auto PeerValue=FindGridPeer(Connection,Lane,Staged);
@@ -1078,10 +1078,10 @@ namespace gargantuan::network {
 				auto PeerValue=FindGridPeer(Connection,Lane,Staged);
 				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame));
 			};
-			Lane->Pump(Find,Send,TerrainTick,GetGridInterest(Connection,Value,Staged));
+			Lane->Pump(Find,Send,TerrainTick,GetGridInterest(Connection,Value,Staged),Batch);
 		}
 
-		void PumpGrids(ConnectionId Connection) {
+		void PumpGrids(ConnectionId Connection, GridProjectionBatch *Batch) {
 			const auto It=Peers.find(Connection);
 			if (It==Peers.end()) return;
 			const auto Lane=It->second.Grids;
@@ -1090,14 +1090,14 @@ namespace gargantuan::network {
 			try {
 				PumpSpatialMotion(Connection,*Value);
 				PumpDomainTerrain(Connection,*Value,Value->NamedTerrain,Value->AuthorizedSpatialRegion,Value->CurrentGrantGeneration,nullptr);
-				PumpGridLane(Connection,*Value,false);
+				PumpGridLane(Connection,*Value,false,Batch);
 				Value=FindGridPeer(Connection,Lane,false);
 				if (!Value || !Value->Staging) return;
 				const auto Now=SpatialTransferClock::now();
 				if (Now<Value->Staging->Expires) {
 					PumpDomainTerrain(Connection,*Value,Value->Staging->Terrain,Value->Staging->Grant->Region,
 						Value->Staging->Frame.Serial,&Value->Staging->Frame.Bounds);
-					PumpGridLane(Connection,*Value,true);
+					PumpGridLane(Connection,*Value,true,Batch);
 				} else if (Configuration.Role==GameSessionRole::Server) {
 					if (!ReleaseTransferDomain(Connection,Value->Staging->Frame.Serial))
 						throw std::runtime_error("[Spatial:Network] Expired audience could not be released");
@@ -3211,12 +3211,14 @@ namespace gargantuan::network {
 			}
 			if (Configuration.Role == GameSessionRole::Server && Configuration.TerrainBootstrap) PumpServerTerrain();
 			if (Configuration.SpatialContent) {
+				GridProjectionBatch Prepared;
+				auto *Batch = Configuration.Role == GameSessionRole::Server && Peers.size() > 1 ? &Prepared : nullptr;
 				std::optional<ConnectionId> Previous;
 				for (;;) {
 					const auto Next=Previous ? Peers.upper_bound(*Previous) : Peers.begin();
 					if (Next==Peers.end()) break;
 					Previous=Next->first;
-					if (Next->second.Grids) PumpGrids(*Previous);
+					if (Next->second.Grids) PumpGrids(*Previous,Batch);
 				}
 				if (Status==GameSessionStatus::Closing || Status==GameSessionStatus::Closed) return;
 			}
