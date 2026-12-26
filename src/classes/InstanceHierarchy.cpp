@@ -43,6 +43,20 @@ namespace gargantuan {
 				FindPlayerGuiScope(Object);
 		}
 
+		void ValidateGuiReparent(const Instance &Object, const std::shared_ptr<Instance> &OldParent,
+			const std::shared_ptr<Instance> &NewParent) {
+			if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client && Object.IsReplicaMaterialization() &&
+				(IsProtectedGuiReplicaHierarchy(Object) ||
+					(NewParent && (dynamic_cast<PlayerGui *>(NewParent.get()) || FindPlayerGuiScope(*NewParent)))))
+				throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
+			if (dynamic_cast<const PlayerGui *>(&Object) && !Object.IsDestroying()) {
+				const auto Owner = std::dynamic_pointer_cast<Player>(NewParent);
+				if (!Owner || OldParent || Owner->GetPlayerGui() ||
+					GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core)
+					throw std::runtime_error("[Gui:Ownership] PlayerGui requires a unique engine-owned Player parent");
+			}
+		}
+
 		std::size_t GetParentDepth(const std::shared_ptr<Instance> &Self, const std::shared_ptr<Instance> &NewParent) {
 			if (NewParent == Self) throw std::invalid_argument("An Instance cannot be parented to itself");
 			std::size_t ParentDepth = 0;
@@ -145,22 +159,26 @@ namespace gargantuan {
 		DetachedTags = std::move(Tags);
 	}
 
-	void Instance::FireAncestryChanged(std::shared_ptr<Instance> child, std::shared_ptr<Instance> parent) {
-		if (child->ParentReference.lock() != parent) return;
+	void Instance::FireAncestryChanged(std::shared_ptr<Instance> Moved, std::shared_ptr<Instance> NewParent) {
+		if (Moved->ParentReference.lock() != NewParent) return;
 		const auto ExpectedParent = ParentReference.lock();
 		const auto Descendants = Children;
-		AncestryChanged->Fire({child, parent});
-		if (child->ParentReference.lock() != parent || ParentReference.lock() != ExpectedParent) return;
+		// A callback can move either the original root or this receiver.
+		const auto StillCurrent = [&] {
+			return Moved->ParentReference.lock() == NewParent && ParentReference.lock() == ExpectedParent;
+		};
+		AncestryChanged->Fire({Moved, NewParent});
+		if (!StillCurrent()) return;
 		if (auto Found = PropertyChangedSignals.find("Parent");
 			Found != PropertyChangedSignals.end() && Found->second) {
 			auto Signal = Found->second;
 			Signal->Fire({});
-			if (child->ParentReference.lock() != parent || ParentReference.lock() != ExpectedParent) return;
+			if (!StillCurrent()) return;
 		}
 		for (const auto &Descendant : Descendants) {
-			if (child->ParentReference.lock() != parent || ParentReference.lock() != ExpectedParent) break;
+			if (!StillCurrent()) break;
 			if (!Descendant->GetDestroyed() && Descendant->ParentReference.lock().get() == this)
-				Descendant->FireAncestryChanged(child, parent);
+				Descendant->FireAncestryChanged(Moved, NewParent);
 		}
 	}
 
@@ -195,16 +213,7 @@ namespace gargantuan {
 				WorkspaceValue && WorkspaceValue->GetTerrain())
 				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace cannot be reparented");
 		}
-		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client && IsReplicaMaterialization() &&
-			(IsProtectedGuiReplicaHierarchy(*this) ||
-				(NewParent && (dynamic_cast<PlayerGui *>(NewParent.get()) || FindPlayerGuiScope(*NewParent)))))
-			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
-		if (dynamic_cast<PlayerGui *>(this) && !DestroyingState) {
-			const auto Owner = std::dynamic_pointer_cast<Player>(NewParent);
-			if (!Owner || OldParent || Owner->GetPlayerGui() ||
-				GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core)
-				throw std::runtime_error("[Gui:Ownership] PlayerGui requires a unique engine-owned Player parent");
-		}
+		ValidateGuiReparent(*this, OldParent, NewParent);
 		auto OldDataModel = GetDataModel();
 		auto NewDataModel = NewParent ? NewParent->GetDataModel() : OldDataModel;
 		if (OldDataModel && NewParent && !NewDataModel)
