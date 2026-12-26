@@ -29,10 +29,11 @@ namespace {
 		if (!Condition) throw std::runtime_error(Message);
 	}
 
-	template <class Error> void Reject(auto Operation, const char *Message) {
+	template <class Error> void Reject(auto Operation, const char *Message, const char *Reason = nullptr) {
 		try {
 			Operation();
-		} catch (const Error &) {
+		} catch (const Error &Failure) {
+			if (Reason) Check(std::string(Failure.what()) == Reason, Message);
 			return;
 		}
 		throw std::runtime_error(Message);
@@ -293,13 +294,8 @@ namespace {
 		const auto Revision = World->GetAuthoritativeRevision();
 		int Added = 0;
 		auto Connection = Parent->ChildAdded->Connect([&](const Node &) { ++Added; });
-		try {
-			Root->SetParent(Parent);
-			throw std::runtime_error("adopted a stale tag target");
-		} catch (const std::invalid_argument &Error) {
-			Check(std::string(Error.what()) == "Detached tag target is stale or belongs to another DataModel",
-				"expected the failure inside detached tag adoption");
-		}
+		Reject<std::invalid_argument>([&] { Root->SetParent(Parent); }, "expected the failure inside detached tag adoption",
+			"Detached tag target is stale or belongs to another DataModel");
 		Check(!Root->GetDataModel() && !Live->GetDataModel() && !Stale->GetDataModel() &&
 			!Root->GetParent() && Root->GetChildren() == Nodes{Stale, Live} &&
 			Stale->GetParent() == Root && Live->GetParent() == Root && Parent->GetChildren().empty() &&
@@ -454,6 +450,8 @@ namespace {
 			++Calls;
 			throw std::runtime_error("observer failed");
 		});
+		Reject<std::invalid_argument>([&] { Target->ApplyAttributeMutation("Extra", WireValue(std::monostate{})); },
+			"invalid input must precede count overflow", "Attribute WireValue type is unsupported or non-finite");
 		Reject<std::invalid_argument>([&] { Target->ApplyAttributeMutation("Extra", WireValue(1)); },
 			"attribute overflow was accepted");
 		Check(Target->ApplyAttributeMutation("Key0", WireValue(1)) == MutationStatus::Success &&
@@ -466,6 +464,41 @@ namespace {
 		Check(Calls == 1 && Target->GetAttributeValue("Key0") == WireValue(4) && Records.size() == 1 &&
 			std::get<AttributeUpdatedChange>(Records[0].Payload).Value == WireValue(4) &&
 			World->GetAuthoritativeRevision() == Revision + 1, "observer failure rolled back a published change");
+	}
+
+	void AttributeByteLimits() {
+		auto World = std::make_shared<DataModel>();
+		auto Target = Named("Target", World);
+		const auto Overhead = ValidateAttributeValue(WireValue(std::string{}));
+		Check(Overhead + 4 < MaximumAttributeValueBytes, "attribute fixture has no payload space");
+		const std::string Full(MaximumAttributeValueBytes - Overhead, 'x');
+		const std::string Short = Full.substr(4);
+		for (const auto *Name : {"A", "C", "D"})
+			Check(Target->ApplyAttributeMutation(Name, WireValue(Full)) == MutationStatus::Success,
+				"attribute exactly at the encoded limit was rejected");
+		Check(Target->ApplyAttributeMutation("B", WireValue(Short)) == MutationStatus::Success &&
+			ValidateAttributeCollection(Target->GetAttributeValues()) == MaximumAttributeBytesPerInstance,
+			"four one-byte names and their values should fill the aggregate budget");
+
+		int Calls = 0;
+		Target->GetAttributeSignal("B")->Connect([&](auto) { ++Calls; });
+		const auto Cursor = ChangeJournal::Get().CreateCursor(World->GetObjectId());
+		const auto Revision = World->GetAuthoritativeRevision();
+		auto Escaped = Short;
+		Escaped.front() = '"';
+		Reject<std::invalid_argument>([&] { Target->ApplyAttributeMutation("B", WireValue(Escaped)); },
+			"one extra encoded byte passed the aggregate limit", "Instance exceeds its aggregate attribute byte limit");
+		auto TooLong = Full;
+		TooLong.front() = '"';
+		Reject<std::invalid_argument>([&] { Target->ApplyAttributeMutation("B", WireValue(TooLong)); },
+			"value overflow must precede aggregate overflow", "Attribute value exceeds its encoded byte limit");
+		Check(Target->GetAttributeValue("B") == WireValue(Short) && Calls == 0 &&
+			World->GetAuthoritativeRevision() == Revision && ChangeJournal::Get().Read(Cursor).Records.empty(),
+			"rejected replacement changed an attribute, signal, revision or record");
+		Check(Target->ApplyAttributeMutation("C", std::nullopt) == MutationStatus::Success &&
+			Target->ApplyAttributeMutation("B", WireValue(Escaped)) == MutationStatus::Success &&
+			Target->GetAttributeValue("B") == WireValue(Escaped) && Calls == 1 &&
+			ChangeJournal::Get().Read(Cursor).Records.size() == 2, "deletion failed to release the encoded budget");
 	}
 
 	void SubtreeLimit() {
@@ -696,6 +729,7 @@ int main() {
 		ProtectedHierarchy();
 		MutationVisibility();
 		AttributeFailureBoundaries();
+		AttributeByteLimits();
 		IdentityPublication();
 		OwnershipEdges();
 		RetirementOrder();
