@@ -2807,7 +2807,51 @@ end)
 		ServerRuntime.Destroy();
 	}
 
+	// Observe one generation without keeping any borrowed event spans alive.
+	struct StructuralAdmissionTrace {
+		ConnectionId Connection;
+		std::uint64_t Accepted = 0, AcceptedBytes = 0, PendingBytes = 0, RejectedBytes = 0;
+		std::array<std::uint64_t, 2> Fingerprint{};
+		bool Ordered = true, Removed = false;
+
+		void Observe(const detail::StructuralCausalEvent &Event) noexcept {
+			using Kind = detail::StructuralCausalKind;
+			if (Event.Kind != Kind::Prepared && Event.Kind != Kind::Accepted &&
+				Event.Kind != Kind::Rejected && Event.Kind != Kind::PeerRemoved) return;
+			if (!Connection.IsValid()) Connection = Event.Connection;
+			Ordered &= !Removed && Connection.IsValid() && Event.Connection == Connection;
+			if (Event.Kind == Kind::PeerRemoved) {
+				Ordered &= RejectedBytes != 0 && PendingBytes == 0 &&
+					Event.Reason == detail::StructuralCausalReason::GenerationRemoved;
+				Removed = true;
+				return;
+			}
+			Ordered &= RejectedBytes == 0 && Event.Sequence == Accepted + 1;
+			if (Event.Kind == Kind::Prepared) {
+				Ordered &= PendingBytes == 0 && Event.CompleteBytes != 0;
+				PendingBytes = Event.CompleteBytes;
+				Fingerprint = Event.Fingerprint;
+				return;
+			}
+			Ordered &= PendingBytes != 0;
+			if (Event.Kind == Kind::Accepted) {
+				Ordered &= Event.CompleteBytes == PendingBytes && Event.Fingerprint == Fingerprint;
+				AcceptedBytes += PendingBytes;
+				++Accepted;
+			} else RejectedBytes = PendingBytes;
+			PendingBytes = 0;
+		}
+
+		detail::StructuralCausalEvidenceSink Sink{this, [](void *Context, const detail::StructuralCausalEvent &Event) noexcept {
+			static_cast<StructuralAdmissionTrace *>(Context)->Observe(Event);
+		}};
+		detail::StructuralCausalEvidenceSink *Previous = detail::ActiveStructuralCausalEvidence;
+		StructuralAdmissionTrace() { detail::ActiveStructuralCausalEvidence = &Sink; }
+		~StructuralAdmissionTrace() { detail::ActiveStructuralCausalEvidence = Previous; }
+	};
+
 	void TestRejectedStructuralAdmissionIsPeerTerminal(bool WithByteAdmission = false) {
+		StructuralAdmissionTrace Trace;
 		auto Network = SimulatedNetwork::Create({.BaseLatency = 1ms});
 		auto ServerTransport = Network->CreateTransport();
 		auto ClientTransport = Network->CreateTransport();
@@ -2867,9 +2911,12 @@ end)
 				ServerRuntime.Players->GetPlayers().empty(),
 			"rejected reliable structural admission tears down its Player and peer in the same processing cycle"
 		);
+		Check(Trace.Ordered && Trace.Accepted != 0 && Trace.Removed,
+			"exact prepared frames commit in order until one rejection and generation removal");
 		if (WithByteAdmission) {
 			const auto Metrics = Server.GetMetrics();
-			Check(Metrics.ReliableAdmission.AcceptedBytes > 0 && Metrics.ReliableAdmission.RolledBackBytes > 0 &&
+			Check(Metrics.ReliableAdmission.AcceptedBytes == Trace.AcceptedBytes &&
+				Metrics.ReliableAdmission.RolledBackBytes == Trace.RejectedBytes &&
 				Metrics.ReliableAdmissionPeerStates == 0, "failed scheduler admission refunds reservation and clears generation-safe accounting");
 		}
 		Client.Stop();
