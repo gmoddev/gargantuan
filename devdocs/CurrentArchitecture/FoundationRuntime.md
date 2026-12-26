@@ -26,14 +26,30 @@ Splitting a responsibility does not create a new owner or execution domain.
 
 | File | Responsibility |
 | --- | --- |
-| [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, runtime class binding, DataModel resolution, native property observation and retirement. |
+| [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, DataModel resolution, native property observation and retirement. |
+| [InstanceSchema.cpp](../../src/classes/InstanceSchema.cpp) | Class binding, property and method lookup, live and diagnostic names, native custom property descriptors and scalar conversions. |
 | [InstanceQueries.cpp](../../src/classes/InstanceQueries.cpp) | Read-only ancestry, ordered snapshots, lookups and initial enumeration for child and descendant bindings. |
 | [InstanceClone.cpp](../../src/classes/InstanceClone.cpp) | Bounded semantic copy, reference remapping, script code, terrain and persistence eligibility. |
 | [InstanceLuau.cpp](../../src/classes/InstanceLuau.cpp) | Userdata, script dispatch and conversions, including the stack callbacks for custom property descriptors. |
 | [InstanceDynamicState.cpp](../../src/classes/InstanceDynamicState.cpp) | Attribute, extension and custom property storage, validation, rollback and notifications. |
-| [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Ordinary property lookup, checked native and wire mutation, signal access and reset. |
-| [InstancePublication.cpp](../../src/classes/InstancePublication.cpp) | Committed property encoding, ordinary notification and ordered subtree journal batches. |
-| [InstanceHierarchy.cpp](../../src/classes/InstanceHierarchy.cpp) | Parenting, first adoption, GUI hierarchy policy, deferred and immediate notifications, and clearing children. |
+| [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Checked native and wire mutation, signal access and reset. |
+| [InstancePublication.cpp](../../src/classes/InstancePublication.cpp) | Creation and committed property encoding, ordinary notification and ordered subtree journal batches. |
+| [InstanceHierarchy.cpp](../../src/classes/InstanceHierarchy.cpp) | Bounded subtree capture, parenting, first adoption, deferred and immediate notifications, and clearing children. |
+| [InstanceHierarchyPolicy.cpp](../../src/classes/InstanceHierarchyPolicy.cpp) | Service, GUI, spatial and destruction checks used by hierarchy and lifetime operations. |
+
+The [private schema helpers](../../src/classes/InstanceSchema.hpp) preserve
+native short names and canonical project class names. Identity publication
+and subtree adoption use the same creation payload. The Luau adapter
+finishes each custom descriptor with its stack callbacks before registration.
+Searches borrow the frozen definition only for the current call. Recursive
+queries visit each child before its descendants, in insertion order.
+
+The [hierarchy checks](../../src/classes/InstanceHierarchy.hpp) borrow
+their inputs for the duration of the call. Service policy and target
+liveness are checked even for a same-parent assignment. The terrain
+parent check stays in the Instance member with access to the world's
+private terrain child. Destruction checks finish before setting either
+lifecycle flag. Instance retains the retirement sequence and owner charge.
 
 For an ordinary move, the new edge and journal entry are visible in the
 first removal callback. Child and descendant events use the subtree

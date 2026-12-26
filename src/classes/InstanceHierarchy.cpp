@@ -4,23 +4,13 @@
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/blockgrid/Assembly.hpp"
 #include "gargantuan/classes/DataModel.hpp"
-#include "gargantuan/classes/Player.hpp"
-#include "gargantuan/classes/PlayerGui.hpp"
 #include "gargantuan/classes/Terrain.hpp"
-#include "gargantuan/classes/SpatialRegion.hpp"
-#include "gargantuan/classes/ViewportFrame.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
-#include "gargantuan/gui/PlayerGuiScope.hpp"
-#include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
-#include "gargantuan/runtime/ServicePolicy.hpp"
-#include "gargantuan/runtime/SpatialDomainMember.hpp"
 #include "gargantuan/runtime/TagIndex.hpp"
-#include "gargantuan/scripting/ScriptSecurity.hpp"
-#include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/Workspace.hpp"
 
 #include <algorithm>
@@ -31,33 +21,12 @@
 #include <set>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace gargantuan {
 	namespace {
-		bool IsProtectedGuiReplicaHierarchy(const Instance &Object) {
-			return dynamic_cast<const DataModel *>(&Object) || dynamic_cast<const Players *>(&Object) ||
-				dynamic_cast<const Player *>(&Object) || dynamic_cast<const PlayerGui *>(&Object) ||
-				FindPlayerGuiScope(Object);
-		}
-
-		void ValidateGuiReparent(const Instance &Object, const std::shared_ptr<Instance> &OldParent,
-			const std::shared_ptr<Instance> &NewParent) {
-			if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client && Object.IsReplicaMaterialization() &&
-				(IsProtectedGuiReplicaHierarchy(Object) ||
-					(NewParent && (dynamic_cast<PlayerGui *>(NewParent.get()) || FindPlayerGuiScope(*NewParent)))))
-				throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
-			if (dynamic_cast<const PlayerGui *>(&Object) && !Object.IsDestroying()) {
-				const auto Owner = std::dynamic_pointer_cast<Player>(NewParent);
-				if (!Owner || OldParent || Owner->GetPlayerGui() ||
-					GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core)
-					throw std::runtime_error("[Gui:Ownership] PlayerGui requires a unique engine-owned Player parent");
-			}
-		}
-
 		std::size_t GetParentDepth(const std::shared_ptr<Instance> &Self, const std::shared_ptr<Instance> &NewParent) {
 			if (NewParent == Self) throw std::invalid_argument("An Instance cannot be parented to itself");
 			std::size_t ParentDepth = 0;
@@ -104,22 +73,6 @@ namespace gargantuan {
 			return {std::move(Subtree), SubtreeDepth};
 		}
 
-		void ValidateSpatialReparent(const Instance &Self, const std::shared_ptr<Instance> &NewParent,
-			const std::vector<std::shared_ptr<Instance>> &Subtree, const network::SpatialTransferProtection &Protection) {
-			const auto Destination = NewParent ? WorldRoot::GetEffectiveWorld(*NewParent) : nullptr;
-			std::unordered_map<const Instance *, std::shared_ptr<WorldRoot>> Worlds;
-			for (const auto &Node : Subtree) {
-				auto Next = Node.get() == &Self ? Destination : Worlds.at(Node->ParentReference.lock().get());
-				if (!NewParent || dynamic_cast<ViewportFrame *>(Node.get())) Next.reset();
-				else if (auto Root = std::dynamic_pointer_cast<WorldRoot>(Node)) Next = std::move(Root);
-				else if (const auto *Member = dynamic_cast<const SpatialDomainMember *>(Node.get()); Member && Member->HasAssignedRegion())
-					Next = Member->GetAssignedRegion().value_or(nullptr);
-				if (!Protection.AllowsReparent(*Node, Next.get()))
-					throw std::invalid_argument("[Spatial:Protection] Reparenting would change a protected spatial participant");
-				Worlds.emplace(Node.get(), std::move(Next));
-			}
-		}
-
 		void ValidateAdoptionNode(const std::shared_ptr<Instance> &Node, const std::shared_ptr<DataModel> &NewDataModel,
 			const std::unordered_set<const Instance *> &SubtreeNodes) {
 			if (Node->GetDestroyed() || Node->IsDestroying())
@@ -146,41 +99,6 @@ namespace gargantuan {
 					));
 			}
 		}
-	}
-
-	Terrain *InstanceHierarchy::ValidateDestruction(Instance &Object) {
-		auto *TerrainValue = dynamic_cast<Terrain *>(&Object);
-		if (TerrainValue) {
-			const auto Owner = Object.ParentReference.lock();
-			if (!Owner || !Owner->IsDestroying())
-				throw std::runtime_error("[Terrain:Ownership] Terrain retires with its world");
-		}
-		if (const auto *WorkspaceValue = dynamic_cast<Workspace *>(&Object);
-			WorkspaceValue && WorkspaceValue->GetTerrain() &&
-			GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core) {
-			const auto Owner = Object.ParentReference.lock();
-			if (!Owner || !Owner->IsDestroying())
-				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace is engine-owned");
-		}
-		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
-			Object.IsReplicaMaterialization() && IsProtectedGuiReplicaHierarchy(Object))
-			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
-		if (dynamic_cast<const PlayerGui *>(&Object) &&
-			GetCurrentScriptSecurityContext().Domain != ScriptExecutionDomain::Core) {
-			const auto Owner = Object.ParentReference.lock();
-			if (Owner && !Owner->IsDestroying())
-				throw std::runtime_error("[Gui:Ownership] PlayerGui is owned by its Player lifecycle");
-		}
-		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
-			GetInstanceServicePolicy(Object) == SchemaServicePolicy::Replicated)
-			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
-		if (!TerrainValue) {
-			if (auto Model = Object.GetDataModel()) Model->EnsureAuthoritativeRevisionAvailable();
-		}
-		if (const auto Realm = Object.GetDataModel()) {
-			if (const auto Protection = Realm->GetSpatialTransferProtection()) Protection->CheckDestruction(Object);
-		}
-		return TerrainValue;
 	}
 
 	void Instance::SetDetachedTagsForAdoption(std::vector<std::string> Tags) {
@@ -226,12 +144,7 @@ namespace gargantuan {
 		if (!DestroyingState) AssertIsAlive();
 
 		std::shared_ptr<Instance> NewParent = Value.has_value() ? Value.value() : nullptr;
-		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
-			(GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated ||
-				(NewParent && GetInstanceServicePolicy(*NewParent) == SchemaServicePolicy::Replicated)))
-			throw std::runtime_error("[Storage:Authority] Replicated service state is server-authoritative");
-		if (DestroyingState && NewParent) throw std::runtime_error("A destroying Instance cannot be reparented");
-		if (NewParent) NewParent->AssertIsAlive();
+		InstanceHierarchy::ValidateParentTarget(*this, NewParent);
 		auto OldParent = ParentReference.lock();
 		if (OldParent == NewParent) return;
 		const bool IsTerrain = dynamic_cast<Terrain *>(this) != nullptr;
@@ -247,7 +160,7 @@ namespace gargantuan {
 				WorkspaceValue && WorkspaceValue->GetTerrain())
 				throw std::runtime_error("[Terrain:Ownership] The terrain Workspace cannot be reparented");
 		}
-		ValidateGuiReparent(*this, OldParent, NewParent);
+		InstanceHierarchy::ValidateGuiReparent(*this, OldParent, NewParent);
 		auto OldDataModel = GetDataModel();
 		auto NewDataModel = NewParent ? NewParent->GetDataModel() : OldDataModel;
 		if (OldDataModel && NewParent && !NewDataModel)
@@ -265,10 +178,8 @@ namespace gargantuan {
 		std::shared_ptr<Instance> SelfValue = shared_from_this();
 		const auto ParentDepth = GetParentDepth(SelfValue, NewParent);
 		auto [Subtree, SubtreeDepth] = CollectSubtree(SelfValue);
-		if (!DestroyingState && NewDataModel) {
-			if (const auto Protection = NewDataModel->GetSpatialTransferProtection())
-				ValidateSpatialReparent(*this, NewParent, Subtree, *Protection);
-		}
+		if (!DestroyingState && NewDataModel)
+			InstanceHierarchy::ValidateSpatialReparent(*NewDataModel, *this, NewParent, Subtree);
 		const auto OldScope = OldDataModel ? OldDataModel->GetObjectId() : ObjectId{};
 		ValidateBlockGridReparent(*this, NewParent, Subtree);
 		if (NewParent && NewDataModel && NewDataModel->HasDefaultNetworkSpatialProfile())
@@ -371,11 +282,7 @@ namespace gargantuan {
 
 	void Instance::ClearAllChildren() {
 		auto children = Children;
-		if (GetCurrentScriptSecurityContext().Domain == ScriptExecutionDomain::Client &&
-			std::ranges::any_of(children, [](const auto &Child) {
-				return Child->IsReplicaMaterialization() && IsProtectedGuiReplicaHierarchy(*Child);
-			}))
-			throw std::runtime_error("[Gui:Ownership] Replicated player GUI hierarchy is server-owned");
+		InstanceHierarchy::ValidateClear(children);
 		for (auto &child : children) {
 			if (dynamic_cast<Terrain *>(child.get())) continue;
 			child->Destroy();
