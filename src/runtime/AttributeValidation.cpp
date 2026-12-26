@@ -1,4 +1,5 @@
 #include "gargantuan/runtime/AttributeValidation.hpp"
+#include "AttributeCandidate.hpp"
 
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
@@ -62,5 +63,25 @@ namespace gargantuan {
 				throw std::invalid_argument("Instance exceeds its aggregate attribute byte limit");
 		}
 		return aggregateBytes;
+	}
+
+	AttributeCandidate::AttributeCandidate(
+		const Storage &Current, std::string_view Name, const std::optional<WireValue> &Value
+	) {
+		ValidateAttributeName(Name);
+		if (Value) (void)ValidateAttributeValue(*Value);
+
+		Key.assign(Name);
+		const auto Found = Current.find(Key);
+		if (Value) {
+			if (Found != Current.end() && Found->second == *Value) return;
+		} else if (Found == Current.end()) {
+			return;
+		}
+
+		auto &Next = Values.emplace(Current);
+		if (Value) Next.insert_or_assign(Key, *Value);
+		else Next.erase(Key);
+		(void)ValidateAttributeCollection(Next);
 	}
 }

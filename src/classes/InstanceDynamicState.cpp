@@ -8,6 +8,7 @@
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ServicePolicy.hpp"
+#include "../runtime/AttributeCandidate.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -169,27 +170,14 @@ namespace gargantuan {
 		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
-		ValidateAttributeName(AttributeName);
-		if (Value) (void)ValidateAttributeValue(*Value);
-
-		const std::string Key(AttributeName);
-		const auto Found = Attributes.find(Key);
-		if (Value) {
-			if (Found != Attributes.end() && Found->second == *Value) return MutationStatus::Success;
-		} else if (Found == Attributes.end()) {
-			return MutationStatus::Success;
-		}
-
-		auto Candidate = Attributes;
-		if (Value) Candidate.insert_or_assign(Key, *Value);
-		else Candidate.erase(Key);
-		(void)ValidateAttributeCollection(Candidate);
-		CommitState(*this, Attributes, Candidate, [&] {
+		AttributeCandidate Candidate(Attributes, AttributeName, Value);
+		if (!Candidate.Values) return MutationStatus::Success;
+		CommitState(*this, Attributes, *Candidate.Values, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), AttributeUpdatedChange{
-				Key, Value
+				Candidate.Key, Value
 			});
 		});
-		if (const auto FoundSignal = AttributeChangedSignals.find(Key); FoundSignal != AttributeChangedSignals.end()) {
+		if (const auto FoundSignal = AttributeChangedSignals.find(Candidate.Key); FoundSignal != AttributeChangedSignals.end()) {
 			// Destroy can erase this entry while Fire is still using its snapshot.
 			auto Signal = FoundSignal->second;
 			Signal->Fire({});

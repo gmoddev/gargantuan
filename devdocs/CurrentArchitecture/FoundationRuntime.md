@@ -54,6 +54,14 @@ A listener can destroy its receiver and erase the signal from the map.
 Retirement disconnects reflected signals first and property signals second,
 after detachment and before publishing the final destruction record.
 
+The [attribute candidate](../../src/runtime/AttributeCandidate.hpp)
+prepares a replacement map only for an admitted change. It validates the
+name and value before checking for equality or a missing deletion. The
+[validator](../../src/runtime/AttributeValidation.cpp) checks the entire
+candidate against the count and encoded byte limits. Instance keeps
+the original storage alive through notification. It swaps back if journal
+publication throws. An exception in a listener occurs after the commit.
+
 [Attribute delivery](../../src/classes/InstanceDynamicState.cpp) looks up
 an existing signal only after committing a change. It keeps the signal
 alive through dispatch. A listener can retire the receiver, which clears
