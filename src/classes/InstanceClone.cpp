@@ -27,6 +27,89 @@
 #include <vector>
 
 namespace gargantuan {
+	namespace {
+		using CloneMap = std::unordered_map<const Instance *, std::shared_ptr<Instance>>;
+
+		std::vector<std::shared_ptr<Instance>> CollectCloneSources(const std::shared_ptr<Instance> &SourceRoot) {
+			std::vector<std::shared_ptr<Instance>> SourceNodes;
+			std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> Pending{{SourceRoot, 1}};
+			while (!Pending.empty()) {
+				auto [Source, Depth] = std::move(Pending.back());
+				Pending.pop_back();
+				if (Depth > MaximumProtocolJsonDepth)
+					throw std::length_error(std::format("Cannot clone {}: subtree exceeds maximum depth", SourceRoot->GetClassName()));
+				if (SourceNodes.size() == MaximumPersistenceObjects)
+					throw std::length_error(std::format("Cannot clone {}: subtree exceeds maximum object count", SourceRoot->GetClassName()));
+				Source->AssertIsAlive();
+				auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
+				if (!Definition || !Definition->EditorVisible || !InstanceClassRegistry::IsConstructible(*Definition))
+					throw std::invalid_argument(std::format("Cannot clone {}: class is not cloneable", Source->GetClassName()));
+				if (!Source->GetArchivable())
+					throw std::invalid_argument(std::format("Cannot clone {} '{}': Archivable is false", Source->GetClassName(), Source->GetName()));
+				SourceNodes.push_back(Source);
+				for (auto Child = Source->Children.rbegin(); Child != Source->Children.rend(); ++Child)
+					if (!dynamic_cast<Terrain *>(Child->get())) Pending.emplace_back(*Child, Depth + 1);
+			}
+			return SourceNodes;
+		}
+
+		// Terrain shells are recreated by their worlds. The owning regions
+		// share one identity and one aggregate artifact budget for this clone.
+		struct CloneTerrain {
+			std::optional<ProjectId> Identity;
+			std::size_t Bytes = 0, Owners = 0;
+
+			void CopyRegion(SpatialRegion &Region, Instance &Copy, std::size_t Index) {
+				const auto Owner = Region.GetTerrain();
+				if (Owner && (Owner->GetField().GetRevision() || Owner->GetField().GetGrid() != terrain::GridSpec{})) {
+					if (!Identity) Identity = ProjectId::New();
+					const auto Id = static_cast<std::uint32_t>(Index + 1);
+					const auto Capture = terrain::CaptureDomainTerrain(Region, *Identity, Id);
+					if (!Capture || ++Owners > terrain::MaximumDomainTerrainBindings ||
+						Capture->ClosureBytes > terrain::MaximumTerrainClosureBytes - Bytes)
+						throw std::length_error("[Spatial:Clone] Domain terrain exceeds the clone budget");
+					Bytes += Capture->ClosureBytes;
+					auto &NewRegion = static_cast<SpatialRegion &>(Copy);
+					(void)NewRegion.GetTerrain();
+					NewRegion.RestoreTerrainField(terrain::LoadDomainTerrain(*Identity, Id, Capture->ManifestDigest,
+						[&](const terrain::TerrainArtifactId &Artifact, std::size_t Bound) {
+							return terrain::ReadCapturedTerrainArtifact(Capture->Artifacts, Artifact, Bound);
+						}));
+				}
+			}
+		};
+
+		void CopyCloneProperties(const std::shared_ptr<Instance> &Source, const std::shared_ptr<Instance> &Copy,
+			const CloneMap &Remapped) {
+			auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
+			std::vector<std::string> PropertyNames;
+			PropertyNames.reserve(Definition->AllProperties.size());
+			for (const auto &[Name, Property] : Definition->AllProperties)
+				if (Name != "Parent" && Name != "Name" && Name != "SourceVersion" &&
+					Name != "GuiTemplateSourceId" && Name != "GuiTemplateSourceDigest" && Name != "GuiTemplateSourceVersion" &&
+					!Property->Signal && Property->Read && Property->Write &&
+					Property->WritePermission != Enums::Permission::Never)
+					PropertyNames.push_back(Name);
+			std::sort(PropertyNames.begin(), PropertyNames.end());
+			for (const auto &Name : PropertyNames) {
+				auto *Property = Definition->AllProperties.at(Name);
+				if (Property->ReadObjectReference && Property->WriteObjectReference) {
+					auto Referenced = Property->ReadObjectReference(Source.get());
+					if (Referenced) if (auto Found = Remapped.find(Referenced.get()); Found != Remapped.end())
+						Referenced = Found->second;
+					Property->WriteObjectReference(Copy.get(), std::move(Referenced));
+				} else if (Property->PersistencePolicy != InstanceProperty::Persistence::Saved) {
+					const auto Status = Copy->ApplyPropertyMutation(
+						Name, Property->Read(Source.get()), Enums::Permission::Engine,
+						ScriptSecurityContext::CoreTrusted()
+					);
+					if (Status != MutationStatus::Success)
+						throw std::invalid_argument(std::format("property {} could not be copied", Name));
+				}
+			}
+		}
+	}
+
 	void Instance::MarkPersistenceSubtreeArchivable() {
 		if (dynamic_cast<Terrain *>(this)) return;
 		Archivable = true;
@@ -40,25 +123,7 @@ namespace gargantuan {
 		if (SourceDataModel && SourceDataModel->IsProtectedService(SourceRoot))
 			throw std::invalid_argument(std::format("Cannot clone {}: class is a protected service", GetClassName()));
 
-		std::vector<std::shared_ptr<Instance>> SourceNodes;
-		std::vector<std::pair<std::shared_ptr<Instance>, std::size_t>> Pending{{SourceRoot, 1}};
-		while (!Pending.empty()) {
-			auto [Source, Depth] = std::move(Pending.back());
-			Pending.pop_back();
-			if (Depth > MaximumProtocolJsonDepth)
-				throw std::length_error(std::format("Cannot clone {}: subtree exceeds maximum depth", GetClassName()));
-			if (SourceNodes.size() == MaximumPersistenceObjects)
-				throw std::length_error(std::format("Cannot clone {}: subtree exceeds maximum object count", GetClassName()));
-			Source->AssertIsAlive();
-			auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
-			if (!Definition || !Definition->EditorVisible || !InstanceClassRegistry::IsConstructible(*Definition))
-				throw std::invalid_argument(std::format("Cannot clone {}: class is not cloneable", Source->GetClassName()));
-			if (!Source->GetArchivable())
-				throw std::invalid_argument(std::format("Cannot clone {} '{}': Archivable is false", Source->GetClassName(), Source->GetName()));
-			SourceNodes.push_back(Source);
-			for (auto Child = Source->Children.rbegin(); Child != Source->Children.rend(); ++Child)
-				if (!dynamic_cast<Terrain *>(Child->get())) Pending.emplace_back(*Child, Depth + 1);
-		}
+		const auto SourceNodes = CollectCloneSources(SourceRoot);
 
 		blockgrid::SegmentCapture GridSegments;
 		for (const auto &Source : SourceNodes)
@@ -87,62 +152,20 @@ namespace gargantuan {
 			CloneRoot->Destroy();
 			throw std::runtime_error(std::format("Cannot clone {}: reconstructed subtree is inconsistent", GetClassName()));
 		}
-		std::unordered_map<const Instance *, std::shared_ptr<Instance>> Remapped;
+		CloneMap Remapped;
 		Remapped.reserve(SourceNodes.size());
 		for (std::size_t Index = 0; Index < SourceNodes.size(); ++Index)
 			Remapped.emplace(SourceNodes[Index].get(), CloneNodes[Index]);
 
 		try {
 			ScopedChangeJournalSuppression Suppression;
-			std::optional<ProjectId> CloneTerrainIdentity;
-			std::size_t TerrainBytes = 0, TerrainOwners = 0;
+			CloneTerrain TerrainState;
 			for (std::size_t Index = 0; Index < SourceNodes.size(); ++Index) {
 				auto &Source = SourceNodes[Index];
 				auto &Copy = CloneNodes[Index];
-				if (auto *Region = dynamic_cast<SpatialRegion *>(Source.get())) {
-					const auto Owner = Region->GetTerrain();
-					if (Owner && (Owner->GetField().GetRevision() || Owner->GetField().GetGrid() != terrain::GridSpec{})) {
-						if (!CloneTerrainIdentity) CloneTerrainIdentity = ProjectId::New();
-						const auto Id = static_cast<std::uint32_t>(Index + 1);
-						const auto Capture = terrain::CaptureDomainTerrain(*Region, *CloneTerrainIdentity, Id);
-						if (!Capture || ++TerrainOwners > terrain::MaximumDomainTerrainBindings ||
-							Capture->ClosureBytes > terrain::MaximumTerrainClosureBytes - TerrainBytes)
-							throw std::length_error("[Spatial:Clone] Domain terrain exceeds the clone budget");
-						TerrainBytes += Capture->ClosureBytes;
-						auto &NewRegion = static_cast<SpatialRegion &>(*Copy);
-						(void)NewRegion.GetTerrain();
-						NewRegion.RestoreTerrainField(terrain::LoadDomainTerrain(*CloneTerrainIdentity, Id, Capture->ManifestDigest,
-							[&](const terrain::TerrainArtifactId &Artifact, std::size_t Bound) {
-								return terrain::ReadCapturedTerrainArtifact(Capture->Artifacts, Artifact, Bound);
-							}));
-					}
-				}
-				auto *Definition = InstanceClassRegistry::GetDefinition(Source.get());
-				std::vector<std::string> PropertyNames;
-				PropertyNames.reserve(Definition->AllProperties.size());
-				for (const auto &[Name, Property] : Definition->AllProperties)
-					if (Name != "Parent" && Name != "Name" && Name != "SourceVersion" &&
-						Name != "GuiTemplateSourceId" && Name != "GuiTemplateSourceDigest" && Name != "GuiTemplateSourceVersion" &&
-						!Property->Signal && Property->Read && Property->Write &&
-						Property->WritePermission != Enums::Permission::Never)
-						PropertyNames.push_back(Name);
-				std::sort(PropertyNames.begin(), PropertyNames.end());
-				for (const auto &Name : PropertyNames) {
-					auto *Property = Definition->AllProperties.at(Name);
-					if (Property->ReadObjectReference && Property->WriteObjectReference) {
-						auto Referenced = Property->ReadObjectReference(Source.get());
-						if (Referenced) if (auto Found = Remapped.find(Referenced.get()); Found != Remapped.end())
-							Referenced = Found->second;
-						Property->WriteObjectReference(Copy.get(), std::move(Referenced));
-					} else if (Property->PersistencePolicy != InstanceProperty::Persistence::Saved) {
-						const auto Status = Copy->ApplyPropertyMutation(
-							Name, Property->Read(Source.get()), Enums::Permission::Engine,
-							ScriptSecurityContext::CoreTrusted()
-						);
-						if (Status != MutationStatus::Success)
-							throw std::invalid_argument(std::format("property {} could not be copied", Name));
-					}
-				}
+				if (auto *Region = dynamic_cast<SpatialRegion *>(Source.get()))
+					TerrainState.CopyRegion(*Region, *Copy, Index);
+				CopyCloneProperties(Source, Copy, Remapped);
 				if (const auto Script = std::dynamic_pointer_cast<LuaSourceContainer>(Source)) {
 					const auto ScriptCopy = std::dynamic_pointer_cast<LuaSourceContainer>(Copy);
 					if (!ScriptCopy) throw std::logic_error("Script clone class is inconsistent");
