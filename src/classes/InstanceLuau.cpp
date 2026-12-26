@@ -302,11 +302,15 @@ namespace gargantuan {
 								luaL_error(L, "Cannot set %s.%s: expected Enum.%s",
 									InstanceSchema::GetDiagnosticClassName(self).c_str(), key, property->NativeEnumType->c_str());
 						}
-						auto value = property->FromStack(L, 3);
-						const auto status = self->ApplyPropertyMutation(key, value);
-						if (status != MutationStatus::Success)
+						auto Value = property->FromStack(L, 3);
+						// Reuse only the frozen descriptor from this write. The ordinary
+						// mutation body checks the live receiver and caller after conversion.
+						const auto Status = self->ApplyResolvedPropertyMutation(
+							*property, Value, Enums::Permission::None, GetCurrentScriptSecurityContext()
+						);
+						if (Status != MutationStatus::Success)
 							luaL_error(L, "Cannot set %s.%s on '%s': %s",
-								InstanceSchema::GetDiagnosticClassName(self).c_str(), key, self->Name.c_str(), GetMutationStatusDescription(status));
+								InstanceSchema::GetDiagnosticClassName(self).c_str(), key, self->Name.c_str(), GetMutationStatusDescription(Status));
 						return 0;
 					} else {
 						luaL_error(L, "Property %s is read-only", key);
