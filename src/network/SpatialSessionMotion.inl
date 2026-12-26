@@ -49,7 +49,7 @@ std::optional<SpatialAppliedBinding> ProjectMotionProvider(ConnectionId Connecti
 }
 
 std::optional<AssetContentId> MotionDigest(ConnectionId Connection,const Peer &Value,WorldRoot &World,
-	const BasePart &Subject,const SpatialDestinationBounds &Bounds) const {
+	const BasePart &Subject,const SpatialDestinationBounds &Bounds,BlockGridPeer::MotionDependency *Challenge=nullptr) const {
 	if (!ValidSpatialArea(Bounds)) return {};
 	auto Receipt=World.PrepareSpatialDestination(Bounds,{});
 	if (!Receipt) return {};
@@ -58,6 +58,11 @@ std::optional<AssetContentId> MotionDigest(ConnectionId Connection,const Peer &V
 	});
 	const SpatialTransferAdapters Adapters{
 		.Project=[&](const SpatialProviderReceipt &Native,const SpatialDestinationBounds &Area) {
+			if (Challenge && Native.Provider==SpatialCollisionProvider::BlockGrid && Value.Grids) {
+				const auto Grid=ResolveGrid(Connection,Value,Native.Owner,false);
+				if (!Grid) return std::optional<SpatialAppliedBinding>{};
+				return Value.Grids->GetMotionSource(*Grid,Native.AuthoritativeEmpty && Native.Installed.empty(),Area,*Challenge);
+			}
 			return ProjectMotionProvider(Connection,Value,World,Native,Area);
 		},
 		.Resolve=[&](SpatialWireProvider Key) { return ResolveTransferOwner(Key); }
@@ -142,7 +147,8 @@ void PumpSpatialMotion(ConnectionId Connection,Peer &Value) {
 		Value.MotionWindow.reset();
 		Value.NextMotionCheckTick=0;
 	}
-	if (TerrainTick < Value.NextMotionCheckTick) return;
+	const bool GridProgress=Value.Grids && Value.Grids->ConsumeMotionProgress();
+	if (!GridProgress && TerrainTick < Value.NextMotionCheckTick) return;
 	Value.NextMotionCheckTick=TerrainTick;
 	SaturatingAdd(Value.NextMotionCheckTick,6);
 	const auto Area=ControlledMotionArea(PlayerValue);
@@ -151,9 +157,11 @@ void PumpSpatialMotion(ConnectionId Connection,Peer &Value) {
 	if (Value.MotionWindow && Value.MotionWindow->Installed && Value.MotionWindow->Bounds==Area &&
 		Value.MotionWindow->Subject==Wire && Value.MotionWindow->Domain==WorldId &&
 		Value.MotionWindow->Possession==Possession && Value.MotionWindow->Grant==Value.CurrentGrantGeneration) return;
-	const auto Digest=MotionDigest(Connection,Value,*Domain,*Subject,Area);
+	BlockGridPeer::MotionDependency Pending;
+	const auto Digest=MotionDigest(Connection,Value,*Domain,*Subject,Area,&Pending);
 	if (!Digest) { Value.MotionWindow.reset(); return; }
-	if (Value.MotionWindow && Value.MotionWindow->Digest==*Digest && Value.MotionWindow->Bounds==Area &&
+	if (Value.MotionWindow && (!Pending.Serial || Value.MotionGrid==Pending) &&
+		Value.MotionWindow->Digest==*Digest && Value.MotionWindow->Bounds==Area &&
 		Value.MotionWindow->Subject==Wire && Value.MotionWindow->Domain==WorldId &&
 		Value.MotionWindow->Possession==Possession && Value.MotionWindow->Grant==Value.CurrentGrantGeneration) return;
 	if (Value.LastMotionSerial==std::numeric_limits<std::uint64_t>::max())
@@ -163,6 +171,7 @@ void PumpSpatialMotion(ConnectionId Connection,Peer &Value) {
 	Value.MotionWindow.reset();
 	if (QueueTerrainFrame(Connection,Value,EncodeMotionWindow(Frame))) {
 		Value.LastMotionSerial=Frame.Serial;
+		Value.MotionGrid=Pending;
 		Value.MotionDomainActivation=Domain->GetSpatialActivation();
 		Value.MotionWindow=Frame;
 	}
@@ -187,7 +196,9 @@ void ReceiveMotionWindow(const ReceivedMessageEvent &Message,Peer &Value) {
 		Expected.Installed=true;
 		if (*Frame!=Expected) { Reject(Message.Connection,DisconnectReason::ProtocolViolation,"Conflicting motion coverage"); return; }
 		const auto World=TransferWorld(Expected.Domain);
-		if (!World || Value.MotionDomainActivation!=World->GetSpatialActivation()) {
+		if (Value.MotionWindow->Installed) return;
+		if (!World || Value.MotionDomainActivation!=World->GetSpatialActivation() ||
+			(Value.MotionGrid.Serial && !Value.Grids->HasInstalled(Value.MotionGrid,Expected.Bounds))) {
 			Value.MotionWindow.reset();
 			Value.NextMotionCheckTick=0;
 			return;

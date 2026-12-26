@@ -7,6 +7,7 @@
 
 #include <functional>
 #include <map>
+#include <utility>
 
 namespace gargantuan {
 	class BlockGrid;
@@ -29,6 +30,17 @@ namespace gargantuan::network {
 		using Send = std::function<bool(const GridStreamMessage &)>;
 		BlockGridPeer(bool Server, std::uint64_t Epoch, ObjectId Domain,
 			std::shared_ptr<const blockgrid::SharedAssetPins> SharedAssets = {}, std::uint64_t GrantGeneration = 0);
+		struct MotionDependency {
+			ObjectId Grid;
+			std::uint64_t Serial{};
+			bool operator==(const MotionDependency &) const = default;
+		};
+		// Only the authoritative challenge may project a fully queued replacement.
+		// Admission, client verification and transfers always require GetBinding.
+		[[nodiscard]] std::optional<SpatialAppliedBinding> GetMotionSource(const BlockGrid &Grid,bool Empty,
+			const SpatialDestinationBounds &Bounds,MotionDependency &Pending) const;
+		[[nodiscard]] bool HasInstalled(const MotionDependency &Pending,const SpatialDestinationBounds &Bounds) const;
+		bool ConsumeMotionProgress() { return std::exchange(MotionProgress,false); }
 		void Track(ObjectId Grid);
 		void Forget(ObjectId Grid);
 		void Retire();
@@ -54,7 +66,7 @@ namespace gargantuan::network {
 			GridTransferFence Fence;
 			GridReplicaContent Known;
 			mutable std::optional<blockgrid::Region> ReceiptRectangle;
-			mutable std::uint64_t ReceiptFieldRevision{},ReceiptMotionRevision{},ReceiptFenceGeneration{};
+			mutable std::uint64_t ReceiptSerial{},ReceiptFieldRevision{},ReceiptMotionRevision{},ReceiptFenceGeneration{};
 			mutable AssetContentId ReceiptDigest;
 		};
 		struct Transfer {
@@ -68,7 +80,7 @@ namespace gargantuan::network {
 			bool Offered{}, Installed{}, Publishing{};
 		};
 		bool Server;
-		bool Retired{};
+		bool Retired{}, MotionProgress{};
 		std::uint64_t Epoch{}, NextToken{1};
 		ObjectId Domain, LastServed;
 		std::uint64_t GrantGeneration{};
@@ -80,6 +92,9 @@ namespace gargantuan::network {
 		[[nodiscard]] GridTransferFence CurrentFence(ObjectId Id,const BlockGrid& Grid,const Resolve& Find) const;
 		[[nodiscard]] std::optional<SpatialAppliedBinding> Binding(ObjectId Source,const BlockGrid& Grid,bool Empty,
 			const SpatialDestinationBounds* Bounds) const;
+		[[nodiscard]] std::optional<SpatialAppliedBinding> GetFootprint(ObjectId Source,const BlockGrid &Grid,bool Empty,
+			const SpatialDestinationBounds &Bounds,const Entry &Installed,std::uint64_t Serial) const;
+		[[nodiscard]] bool HasCurrentController(const Entry &Installed,const blockgrid::Field &Field) const;
 		[[nodiscard]] std::uint64_t Token();
 		void ReceiveServer(const GridStreamMessage &Message, const Resolve &Find);
 		void ReceiveClient(const GridStreamMessage &Message, const Resolve &Find, std::uint64_t Tick);
