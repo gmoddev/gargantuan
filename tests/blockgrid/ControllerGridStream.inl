@@ -77,13 +77,38 @@ void CheckControllerGridStream() {
 	}
 	Require(CoreFragments>=2 && SecondaryOffers>=2 && Continuous>=45 && Cancellations==0 && ViewA && ViewB,
 		"actor priority or independently refreshed secondary views failed to progress");
+	const auto Outside=std::make_shared<EditRequest>();
+	Outside->Writes.push_back({SingleCell(Never),{Brick,0}});
+	Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{IdA,World->GetObjectId(),Outside},
+		ScriptSecurityContext::CoreTrusted()).Succeeded(),"remote grid edit");
+	const auto Unchanged=Out.GetBinding(IdA,*A,false,Bounds);
+	Require(Unchanged && Unchanged->Content==OriginalA,"remote edit interrupted movement before grid service");
+	Require(RA->GetField().Get(FarB).Definition==Brick,"missing supplemental camera page");
+	// Change only the supplemental page again while its previous offer is in flight.
+	bool SawStone{};
+	for (std::uint64_t Tick=81;Tick<=90;++Tick) {
+		if (Tick<=86) {
+			const auto Camera=std::make_shared<EditRequest>();
+			Camera->Writes.push_back({SingleCell(FarB),{Tick%2?Stone:Brick,static_cast<std::uint8_t>(Tick-81)}});
+			Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{IdA,World->GetObjectId(),Camera},
+				ScriptSecurityContext::CoreTrusted()).Succeeded(),"camera page edit");
+		}
+		const auto Live=Out.GetBinding(IdA,*A,false,Bounds);
+		Require(Live && Live->Content==OriginalA,"camera edit interrupted the installed controller");
+		In.Pump(Shells,[&](const GridStreamMessage& M){Out.Receive(M,Sources,Tick);return true;},Tick);
+		Out.Pump(Sources,[&](const GridStreamMessage& M){In.Receive(M,Shells,Tick);return true;},Tick,Interest);
+		const auto Local=In.GetBinding(IdA,*RA,false,Bounds);
+		Require(Local && Local->Content==OriginalA,"camera refresh evicted the verified controller");
+		SawStone|=RA->GetField().Get(FarB).Definition==Stone;
+	}
+	Require(SawStone && RA->GetField().Get(FarB)==A->GetField().Get(FarB),"controller retention dropped camera delivery");
 	const auto Edit=std::make_shared<EditRequest>();
 	Edit->Writes.push_back({SingleCell({0,0,0}),{Brick,17}});
 	Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{IdA,World->GetObjectId(),Edit},
 		ScriptSecurityContext::CoreTrusted()).Succeeded() && !Out.GetBinding(IdA,*A,false,Bounds),
 		"changed controller geometry kept its previous receipt");
 	bool Replacement{};
-	for (std::uint64_t Tick=81;Tick<=100;++Tick) {
+	for (std::uint64_t Tick=91;Tick<=100;++Tick) {
 		In.Pump(Shells,[&](const GridStreamMessage& M) {
 			const auto Encoded=EncodeGridStream(M);
 			Out.Receive(DecodeGridStream(Encoded).value(),Sources,Tick); return true;

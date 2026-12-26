@@ -336,6 +336,7 @@ namespace gargantuan::network {
 			std::shared_ptr<DomainTerrainDelivery> NamedTerrain;
 			std::uint64_t CurrentGrantGeneration{}, LastStagingSerial{};
 			std::optional<SpatialMotionWindow> MotionWindow;
+			BlockGridPeer::MotionDependency MotionGrid;
 			std::uint64_t LastMotionSerial{}, NextMotionCheckTick{}, MotionDomainActivation{};
 			std::uint32_t PlayerId = 0;
 			std::optional<TerrainSessionWindow> TerrainWindow;
@@ -1115,11 +1116,14 @@ namespace gargantuan::network {
 			auto *Value=FindGridPeer(Connection,Lane,false);
 			if (!Value) return;
 			try {
-				PumpSpatialMotion(Connection,*Value);
 				PumpDomainTerrain(Connection,*Value,Value->NamedTerrain,Value->AuthorizedSpatialRegion,Value->CurrentGrantGeneration,nullptr);
 				PumpGridLane(Connection,*Value,false);
 				Value=FindGridPeer(Connection,Lane,false);
-				if (!Value || !Value->Staging) return;
+				if (!Value) return;
+				// Reliable control order puts the challenge after the last fragment
+				// and the reply after verified installation, in the same service turn.
+				PumpSpatialMotion(Connection,*Value);
+				if (!Value->Staging) return;
 				const auto Now=SpatialTransferClock::now();
 				if (Now<Value->Staging->Expires) {
 					PumpDomainTerrain(Connection,*Value,Value->Staging->Terrain,Value->Staging->Grant->Region,

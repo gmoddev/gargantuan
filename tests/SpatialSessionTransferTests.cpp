@@ -23,6 +23,7 @@
 #include "gargantuan/network/SimulatedTransport.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/render/Renderer.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
 #if defined(GARGANTUAN_WITH_GNS)
 #include "gargantuan/network/GameNetworkingSocketsTransport.hpp"
 #endif
@@ -557,6 +558,32 @@ script:SetAttribute("Isolated", true)
 					!Avatar->AdmitMotion(*Room, Step).Succeeded() && Avatar->GetCFrame().Position == Before,
 					"reactivated domain accepted motion under a retired receipt");
 				return;
+			}
+			if (!Socket) {
+				const auto Grid=std::dynamic_pointer_cast<BlockGrid>(Find(ServerRuntime,"LandingGrid"));
+				const auto Copy=std::dynamic_pointer_cast<BlockGrid>(Find(*OwnerRuntime,"LandingGrid"));
+				Require(Grid && Copy,"missing movement grid");
+				// Fixed simulated latency. Change collision inside the receipt but clear of the sweep.
+				for (const auto Material : {blockgrid::Brick,blockgrid::Stone}) {
+					const auto Edit=std::make_shared<blockgrid::EditRequest>();
+					Edit->Writes.push_back({blockgrid::SingleCell({0,0,0}),{Material,0}});
+					Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(),World->GetObjectId(),Edit},
+						ScriptSecurityContext::CoreTrusted()).Succeeded(),"movement grid edit");
+					Room->StepPhysics(0,std::nullopt);
+					const auto Start=Avatar->GetCFrame().Position;
+					const float Distance=Material==blockgrid::Brick ? .125f : -.125f;
+					const CharacterMotionRequest Move{.Translation={Distance,0,0}};
+					Require(!Avatar->AdmitMotion(*Room,Move).Succeeded() && Avatar->GetCFrame().Position==Start,
+						"movement used the previous grid receipt");
+					bool Moved=false;
+					for (unsigned I=0;I<5 && !Moved;++I) {
+						Exchange();
+						const auto Result=Avatar->AdmitMotion(*Room,Move);
+						Moved=Result.Succeeded() && Result.AppliedTranslation.x==Distance;
+					}
+					Require(Moved && Copy->GetField().Get({0,0,0}).Definition==Material,
+						"movement missed the verified grid replacement before the next edit");
+				}
 			}
 			auto NewWall=MakePart("ChangedCoverage",CFrame(2,30,1),Room);
 			Require(!Avatar->AdmitMotion(*Room,Step).Succeeded() && Avatar->GetCFrame().Position==Before,

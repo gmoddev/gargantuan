@@ -78,6 +78,24 @@ namespace gargantuan::network {
 		// A withheld participant never discloses its ID. The known grid may render, but cannot attest the paired landing.
 		return {Stamp->WorldRevision,Grids.contains(Other) && Find(Other)?Other:ObjectId{}};
 	}
+	bool BlockGridPeer::HasCurrentController(const Entry &E,const blockgrid::Field &Field) const {
+		const auto Revision=Field.GetPublicRevision();
+		if (E.SourceRevision==Revision) return true;
+		// An attempt can precede grid service. Compare the exact installed rectangle,
+		// including implicit air and public schema, without blessing any camera pages.
+		if (!E.ReceiptRectangle || E.ReceiptRectangle!=E.Known.Coverage->Rectangle || E.ReceiptSerial!=E.LastSerial ||
+			E.ReceiptMotionRevision!=E.MotionRevision || E.ReceiptFenceGeneration!=E.Fence.Generation) return false;
+		if (E.ReceiptFieldRevision!=Revision) {
+			const auto Current=CaptureGridReplica(Field,{.Rectangle=E.ReceiptRectangle},{});
+			if (!Current) return false;
+			const auto Digest=ReceiptContent(Current->Digest,E.MotionRevision,E.Fence.Generation);
+			// Cache even a changed source for the next challenge, never as installed evidence.
+			if (Digest!=E.ReceiptDigest) E.ReceiptSerial=0;
+			E.ReceiptDigest=Digest;
+			E.ReceiptFieldRevision=Revision;
+		}
+		return E.ReceiptSerial!=0;
+	}
 	bool BlockGridPeer::FencesInstalled(ObjectId Source,const SpatialDestinationBounds* Bounds) const {
 		std::array<ObjectId,MaximumGrids> Seen{};
 		std::size_t Count{};
@@ -103,8 +121,10 @@ namespace gargantuan::network {
 					!Active->Content.Coverage->Contains(*Local)))) return false;
 			}
 			if (Server) {
-				if (E.SourceRevision!=Grid->GetField().GetPublicRevision() || E.Configuration!=Grid->GetConfigurationRevision() ||
-					E.MotionRevision!=Grid->GetAssemblyRevision()) return false;
+				if (E.Configuration!=Grid->GetConfigurationRevision() || E.MotionRevision!=Grid->GetAssemblyRevision()) return false;
+				if (E.SourceRevision!=Grid->GetField().GetPublicRevision() &&
+					(!Local || !blockgrid::ReplicaCoverage{.Rectangle=E.Known.Coverage->Rectangle}.Contains(*Local) ||
+					 !HasCurrentController(E,Grid->GetField()))) return false;
 				const auto Stamp=Grid->GetPublicationTransfer();
 				if ((Stamp?Stamp->WorldRevision:0)!=E.Fence.Generation) return false;
 			} else {
@@ -143,27 +163,59 @@ namespace gargantuan::network {
 			if (Entry.Replica.lock().get()!=&Grid || !Grid.HasReplicaField() || !Motion || Motion->Revision!=Entry.MotionRevision ||
 				PlacementDigest(Grid,Grid.GetCFrame())!=Entry.Placement) return {};
 		}
-		if (Bounds && Entry.Known.Coverage->Rectangle) {
-			const auto Window=SelectGridCoverage(Grid.GetField(),Grid.GetCFrame(),Grid.GetCellSize(),GridInterest{.Destination=*Bounds});
-			if (!Window.Rectangle || !Entry.Known.Coverage->Contains(*Window.Rectangle)) return {};
-			const auto Revision=Grid.GetField().GetPublicRevision();
-			if (Entry.ReceiptFieldRevision!=Revision || Entry.ReceiptRectangle!=Window.Rectangle ||
-				Entry.ReceiptMotionRevision!=Entry.MotionRevision || Entry.ReceiptFenceGeneration!=Entry.Fence.Generation) {
-				const auto Exact=CaptureGridReplica(Grid.GetField(),Window,{});
-				if (!Exact) return {};
-				Entry.ReceiptRectangle=Window.Rectangle;
-				Entry.ReceiptFieldRevision=Revision;
-				Entry.ReceiptMotionRevision=Entry.MotionRevision;
-				Entry.ReceiptFenceGeneration=Entry.Fence.Generation;
-				Entry.ReceiptDigest=ReceiptContent(Exact->Digest,Entry.MotionRevision,Entry.Fence.Generation);
-			}
-			// Both peers derive this immutable content identity from precisely the
-			// requested footprint. Other views have their own delivery revisions.
-			return SpatialAppliedBinding{{WireObjectId::FromObjectId(Source),SpatialCollisionProvider::BlockGrid},
-				Entry.ReceiptDigest,Entry.WireMembership,Entry.Configuration,true,Empty};
-		}
+		if (Bounds && Entry.Known.Coverage->Rectangle) return GetFootprint(Source,Grid,Empty,*Bounds,Entry,Entry.LastSerial);
 		return SpatialAppliedBinding{{WireObjectId::FromObjectId(Source),SpatialCollisionProvider::BlockGrid},
 			ReceiptContent(Entry.Known.Digest,Entry.MotionRevision,Entry.Fence.Generation),Entry.Revision,Entry.Configuration,true,Empty};
+	}
+	std::optional<SpatialAppliedBinding> BlockGridPeer::GetFootprint(ObjectId Source,const BlockGrid &Grid,bool Empty,
+		const SpatialDestinationBounds &Bounds,const Entry &Installed,std::uint64_t Serial) const {
+		const auto Window=SelectGridCoverage(Grid.GetField(),Grid.GetCFrame(),Grid.GetCellSize(),GridInterest{.Destination=Bounds});
+		if (!Window.Rectangle || !Installed.Known.Coverage->Contains(*Window.Rectangle)) return {};
+		const auto Revision=Grid.GetField().GetPublicRevision();
+		if (Installed.ReceiptFieldRevision!=Revision || Installed.ReceiptRectangle!=Window.Rectangle ||
+			Installed.ReceiptMotionRevision!=Installed.MotionRevision || Installed.ReceiptFenceGeneration!=Installed.Fence.Generation) {
+			const auto Exact=CaptureGridReplica(Grid.GetField(),Window,{});
+			if (!Exact) return {};
+			Installed.ReceiptRectangle=Window.Rectangle;
+			Installed.ReceiptFieldRevision=Revision;
+			Installed.ReceiptMotionRevision=Installed.MotionRevision;
+			Installed.ReceiptFenceGeneration=Installed.Fence.Generation;
+			Installed.ReceiptDigest=ReceiptContent(Exact->Digest,Installed.MotionRevision,Installed.Fence.Generation);
+		}
+		Installed.ReceiptSerial=Serial;
+		// Both peers derive this immutable content identity from precisely the
+		// requested footprint. Other views have their own delivery revisions.
+		return SpatialAppliedBinding{{WireObjectId::FromObjectId(Source),SpatialCollisionProvider::BlockGrid},
+			Installed.ReceiptDigest,Installed.WireMembership,Installed.Configuration,true,Empty};
+	}
+	std::optional<SpatialAppliedBinding> BlockGridPeer::GetMotionSource(const BlockGrid &Grid,bool Empty,
+		const SpatialDestinationBounds &Bounds,MotionDependency &Pending) const {
+		const auto Id=Grid.GetObjectId();
+		if (!Server) return {};
+		if (!Active || Active->Offer.Scope.Grid!=Id || Active->Offer.RetainsController)
+			return GetBinding(Id,Grid,Empty,Bounds);
+		// Prepare a challenge from the server's own applied collision. Restrict it to
+		// the same authorized rectangle and lifetime, with no bilateral dependency.
+		const auto &Offer=Active->Offer;
+		const auto Found=Grids.find(Id);
+		if (!Active->Offered || Active->Cursor!=Offer.Size-Offer.Suffix || Found==Grids.end() ||
+			Offer.Fence.Generation || Grid.GetPublicationTransfer() || !Grid.EnsureAssetBindings() ||
+			Active->SourceRevision!=Grid.GetField().GetPublicRevision()) return {};
+		const auto &E=Found->second;
+		if (E.Owner.lock().get()!=&Grid || E.Unavailable || E.Fence.Generation || !E.Known.Coverage ||
+			!E.Known.Coverage->Rectangle || E.Known.Coverage->Rectangle!=Active->Content.Coverage->Rectangle ||
+			Offer.Membership!=E.WireMembership || E.LocalMembership!=Offer.Membership ||
+			Offer.Membership!=Grid.GetDomainMembershipRevision() ||
+			Offer.Configuration!=E.Configuration || E.Configuration!=Grid.GetConfigurationRevision() ||
+			Offer.MotionRevision!=E.MotionRevision || E.MotionRevision!=Grid.GetAssemblyRevision() ||
+			Offer.Placement!=E.Placement) return {};
+		for (const auto &[Other,Peer]:Grids) if (Peer.Fence.Other==Id) return {};
+		Pending={Id,Offer.Serial};
+		return GetFootprint(Id,Grid,Empty,Bounds,E,Offer.Serial);
+	}
+	bool BlockGridPeer::HasInstalled(const MotionDependency &Pending,const SpatialDestinationBounds &Bounds) const {
+		const auto It=Grids.find(Pending.Grid);
+		return Server && It!=Grids.end() && It->second.LastSerial==Pending.Serial && FencesInstalled(Pending.Grid,&Bounds);
 	}
 	void BlockGridPeer::Receive(const GridStreamMessage &Message, const Resolve &Find, std::uint64_t Tick) {
 		if (Retired) return;
@@ -210,9 +262,12 @@ namespace gargantuan::network {
 		Found->second.MotionRevision = M.MotionRevision;
 		Found->second.LocalMembership=Found->second.WireMembership=M.Membership;
 		Found->second.Placement = M.Placement;
+		if (M.RetainsController && Found->second.ReceiptSerial==Found->second.LastSerial)
+			Found->second.ReceiptSerial=M.Serial;
 		Found->second.LastSerial = M.Serial;
 		Found->second.Fence=M.Fence;
 		Found->second.SourceRevision=Active->SourceRevision;
+		MotionProgress=true;
 		Active.reset();
 	}
 	void BlockGridPeer::ReceiveClient(const GridStreamMessage &M, const Resolve &Find, std::uint64_t Tick) {
@@ -454,9 +509,9 @@ namespace gargantuan::network {
 				Offer.Fence=Fence;
 				Offer.Membership=Membership;
 				Offer.RetainsController=Interest.ControlledMotion && !Interest.Destination && SameLifetime && Entry.Known.Coverage &&
-					Coverage.Rectangle && Entry.Known.Coverage->Rectangle==Coverage.Rectangle && Entry.SourceRevision==Revision &&
+					Coverage.Rectangle && Entry.Known.Coverage->Rectangle==Coverage.Rectangle && Offer.Base==Entry.Known.Digest &&
 					Offer.Configuration==Entry.Configuration && Offer.MotionRevision==Entry.MotionRevision &&
-					Offer.Placement==Entry.Placement && Fence==Entry.Fence;
+					Offer.Placement==Entry.Placement && Fence==Entry.Fence && HasCurrentController(Entry,Field);
 				Active=std::make_shared<Transfer>(
 					Transfer{.Offer=Offer,.Content=std::move(*Next),.Cursor=NextGridLiteral(Offer,Offer.Prefix).first,
 						.ProgressTick=Tick,.SourceRevision=Revision}
@@ -472,7 +527,7 @@ namespace gargantuan::network {
 		if (!Grid) return;
 		// A current controller offer owns a bounded snapshot of the secondary
 		// hints at admission. A moving camera coalesces behind it. Domain grants,
-		// controller rectangles, configuration, content and bilateral fences still revoke it.
+		// controller content, configuration and bilateral fences still revoke it.
 		const bool ControllerOffer=Interest.ControlledMotion && !Interest.Destination && Transfer.Content.Coverage->Rectangle;
 		const auto Desired=SelectGridCoverage(Grid->GetField(),Grid->GetCFrame(),Grid->GetCellSize(),
 			ControllerOffer?GridInterest{.ControlledMotion=Interest.ControlledMotion}:Interest);
@@ -486,6 +541,13 @@ namespace gargantuan::network {
 			});
 			Current=Updated && Updated->Digest==Transfer.Content.Digest;
 			if (Current) Transfer.SourceRevision=Grid->GetField().GetPublicRevision();
+			else if (Updated && SameController && Transfer.Offered && Transfer.Offer.RetainsController &&
+				!Transfer.Offer.Fence.Generation && Grid->GetAssemblyRevision()==Transfer.Offer.MotionRevision) {
+				// Canceling a supplemental refresh would retire the controller too.
+				// Finish only its admitted snapshot. Keep the old source revision so
+				// the latest camera pages still need a separate delivery.
+				Current=HasCurrentController(Grids.at(Transfer.Offer.Scope.Grid),Grid->GetField());
+			}
 		}
 		if (!Current) {
 			if (Transfer.Offered) {
@@ -517,6 +579,7 @@ namespace gargantuan::network {
 		if (Queue(Fragment)) {
 			Transfer.Cursor = NextGridLiteral(Transfer.Offer,Transfer.Cursor+Count).first;
 			Transfer.ProgressTick = Tick;
+			if (SameController && !Transfer.Offer.RetainsController && Transfer.Cursor==End) MotionProgress=true;
 		}
 	}
 }
