@@ -58,9 +58,12 @@ The [attribute candidate](../../src/runtime/AttributeCandidate.hpp)
 prepares a replacement map only for an admitted change. It validates the
 name and value before checking for equality or a missing deletion. The
 [validator](../../src/runtime/AttributeValidation.cpp) checks the entire
-candidate against the count and encoded byte limits. Instance keeps
-the original storage alive through notification. It swaps back if journal
-publication throws. An exception in a listener occurs after the commit.
+candidate against the count and encoded byte limits. The size from the
+input check applies only to its exact copy in the candidate. All other
+entries and every value in a standalone collection are measured in full.
+Instance holds the original storage through notification and swaps it back
+if journal publication throws. An exception in a listener occurs after
+the commit.
 
 [Attribute delivery](../../src/classes/InstanceDynamicState.cpp) looks up
 an existing signal only after committing a change. It keeps the signal
