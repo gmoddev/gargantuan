@@ -6,6 +6,7 @@
 #include "gargantuan/runtime/AttributeValidation.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
+#include "gargantuan/runtime/ObjectId.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
 
@@ -270,6 +271,52 @@ namespace {
 		Copy->Destroy();
 		Check(!World->Tags.Has(Scope, CopyId, "Z", ScriptSecurityContext::CoreTrusted()) &&
 			World->GetOwnedInstanceCount() == Count + 3, "unparented clone retires its subtree once");
+	}
+
+	void TagAdoptionRollback() {
+		auto World = std::make_shared<DataModel>();
+		auto Parent = Named("Parent", World);
+		auto Root = Named("Root");
+		auto Stale = Named("Stale", Root);
+		auto Live = Named("Live", Root);
+		Root->SetDetachedTagsForAdoption({"RootTag"});
+		Stale->SetDetachedTagsForAdoption({"StaleTag"});
+		Live->SetDetachedTagsForAdoption({"LiveTag"});
+
+		// Force the tag index to reject a membership after the whole subtree
+		// has been charged to the destination. Preflight alone cannot test this rollback.
+		const auto Id = Stale->GetObjectId();
+		ObjectRegistry::Get().Invalidate(Id);
+		const auto Scope = World->GetObjectId();
+		const auto Cursor = ChangeJournal::Get().CreateCursor(Scope);
+		const auto Count = World->GetOwnedInstanceCount();
+		const auto Revision = World->GetAuthoritativeRevision();
+		int Added = 0;
+		auto Connection = Parent->ChildAdded->Connect([&](const Node &) { ++Added; });
+		try {
+			Root->SetParent(Parent);
+			throw std::runtime_error("adopted a stale tag target");
+		} catch (const std::invalid_argument &Error) {
+			Check(std::string(Error.what()) == "Detached tag target is stale or belongs to another DataModel",
+				"expected the failure inside detached tag adoption");
+		}
+		Check(!Root->GetDataModel() && !Live->GetDataModel() && !Stale->GetDataModel() &&
+			!Root->GetParent() && Root->GetChildren() == Nodes{Stale, Live} &&
+			Stale->GetParent() == Root && Live->GetParent() == Root && Parent->GetChildren().empty() &&
+			World->GetOwnedInstanceCount() == Count && World->GetAuthoritativeRevision() == Revision &&
+			Added == 0 && ChangeJournal::Get().Read(Cursor).Records.empty(), "failed tag adoption leaked ownership or effects");
+		Check(Root->GetDetachedTagsForAdoption() == std::vector<std::string>{"RootTag"} &&
+			Stale->GetDetachedTagsForAdoption() == std::vector<std::string>{"StaleTag"} &&
+			Live->GetDetachedTagsForAdoption() == std::vector<std::string>{"LiveTag"}, "rollback consumed detached tags");
+
+		Stale->SetParent(nullptr);
+		Root->SetParent(Parent);
+		Connection->Disconnect();
+		const auto Caller = ScriptSecurityContext::CoreTrusted();
+		Check(Added == 1 && World->GetOwnedInstanceCount() == Count + 2 &&
+			World->Tags.Has(Scope, Root->GetObjectId(), "RootTag", Caller) &&
+			World->Tags.Has(Scope, Live->GetObjectId(), "LiveTag", Caller) &&
+			!ObjectRegistry::Get().Lookup(Id), "retry must adopt exactly the remaining live subtree");
 	}
 
 	void RejectedChanges() {
@@ -585,6 +632,39 @@ namespace {
 			"outer dispatch revived a disconnected callback, signal, edge or adoption charge");
 	}
 
+	void RetireInAttributeSignal() {
+		auto World = std::make_shared<DataModel>();
+		auto Child = Named("Child", World);
+		const auto Id = Child->GetObjectId();
+		const auto Count = World->GetOwnedInstanceCount();
+		const auto Cursor = ChangeJournal::Get().CreateCursor(World->GetObjectId());
+		auto External = Child->GetAttributeSignal("Count");
+		std::weak_ptr<Signal<std::monostate>> Firing = External;
+		std::vector<std::string> Trace;
+		External->Connect([&](auto) {
+			Check(Child->GetAttributeValue("Count") == WireValue(1), "attribute was not visible at dispatch");
+			Trace.emplace_back("changed");
+			Child->Destroy();
+			Trace.emplace_back("returned");
+		});
+		External->Connect([&](auto) {
+			Check(Child->GetDestroyed() && !Firing.expired(), "retirement lost the attribute snapshot");
+			Trace.emplace_back("second");
+		});
+		Child->Destroying->Connect([&](auto) { Trace.emplace_back("destroying"); });
+		Check(Child->ApplyAttributeMutation("Count", WireValue(1)) == MutationStatus::Success,
+			"committed attribute was rejected during notification");
+		const auto Records = ChangeJournal::Get().Read(Cursor).Records;
+		Check(Trace == std::vector<std::string>{"changed", "destroying", "returned", "second"} &&
+			!ObjectRegistry::Get().Lookup(Id) && World->GetOwnedInstanceCount() == Count - 1 &&
+			Records.size() == 3 && Records[0].Object == Id && Records[1].Object == Id && Records[2].Object == Id &&
+			std::get<AttributeUpdatedChange>(Records[0].Payload).AttributeName == "Count" &&
+			std::get<PropertyUpdatedChange>(Records[1].Payload).PropertyName == "Destroyed" &&
+			std::holds_alternative<ObjectDestroyedChange>(Records[2].Payload), "attribute retirement order changed");
+		External.reset();
+		Check(Firing.expired(), "retired receiver retained the attribute signal after dispatch");
+	}
+
 	void ClearSnapshot() {
 		auto Root = Named("Root");
 		auto First = Named("First", Root);
@@ -609,6 +689,7 @@ int main() {
 		ReentrantParentSignal();
 		ReentrantRemoval();
 		AdoptionAndClone();
+		TagAdoptionRollback();
 		RejectedChanges();
 		ProtectedHierarchy();
 		MutationVisibility();
@@ -617,6 +698,7 @@ int main() {
 		OwnershipEdges();
 		RetirementOrder();
 		RetireInParentSignal();
+		RetireInAttributeSignal();
 		ClearSnapshot();
 		SubtreeLimit();
 		std::cout << "[Instance:Contract] Passed\n";
