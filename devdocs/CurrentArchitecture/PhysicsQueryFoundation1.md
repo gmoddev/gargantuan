@@ -86,7 +86,9 @@ second query-specific compatibility table.
 semantic hit shape as `Raycast`. Capsule height includes its caps and its
 axis is local Y. Casts translate a fixed orientation; they do not sweep
 rotation. Initial overlap is ignored by native shape casting; use an overlap
-query for initial penetration. These synchronous queries do not advance physics.
+query for initial penetration. The Box3D adapter discards its fraction-zero
+initial-overlap callback before validating a hit normal, so a later obstacle can
+still be reported. These synchronous queries do not advance physics.
 
 `GetPartsInSphere(Origin, Radius, Params?, MaxResults?)`,
 `GetPartsInCapsule(Transform, Radius, Height, Params?, MaxResults?)` and

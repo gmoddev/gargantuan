@@ -1792,8 +1792,8 @@
         "tests/cmake/registration/",
         "tests/cmake/registration/CoreTest.cmake",
         "tests/cmake/registration/Gas.cmake",
-        "tests/cmake/registration/WindowsRuntime.cmake",
-        "tools/classgen"
+        "tests/cmake/registration/PreRunAndReplication.cmake",
+        "tests/cmake/registration/WindowsRuntime.cmake"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -8745,6 +8745,25 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "tests/EditorHostLoopChecks.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/EngineEdgeCaseStabilization.md",
+      "Purpose": "Engine edge-case stabilization on current main",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/classes/InstanceLuau.cpp",
+        "src/content/docs/developing/instance-attributes.mdx",
+        "src/physics/Box3DAdvancedQueries.inl",
+        "src/physics/Box3DPhysicsBackend.cpp",
+        "tests/FoundationTests.cpp",
+        "tests/PhysicsBackendTests.cpp",
+        "tests/edge400/Findings.md"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",

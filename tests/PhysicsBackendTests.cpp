@@ -1073,6 +1073,17 @@ namespace {
 			Ground.Position.y >= 1.99f && Ground.FloorNormal.y > 0.9f && Ground.Velocity.y >= -0.001f,
 			"ground query returns bounded position, floor normal, and clipped velocity"
 		);
+		auto SlopGround = World.MoveKinematicCapsule({
+			.Position = {0.0f, 2.0f, 0.0f},
+			.Radius = 0.5f,
+			.Height = 2.0f,
+			.Translation = {0.0f, -2.0f, 0.0f},
+			.Velocity = {0.0f, -1.0f, 0.0f},
+		});
+		Check(SlopGround.Succeeded() && SlopGround.HasFloor && SlopGround.Position.y >= 0.99f &&
+			SlopGround.Velocity.y >= -0.001f,
+			"touching floor clips inward velocity without positional correction");
+
 		auto GroundSlide = World.MoveKinematicCapsule({
 			.Position = {0.0f, 2.0f, 0.0f},
 			.Radius = 1.0f,
@@ -1117,6 +1128,18 @@ namespace {
 			Blocked.AppliedTranslation.x < 8.0f && Blocked.Velocity.x < 0.01f,
 			"obstacle result bounds translation and removes velocity into the contact plane"
 		);
+		auto WallSlide = World.MoveKinematicCapsule({
+			.Position = {0.0f, 2.0f, 0.0f},
+			.Radius = 0.5f,
+			.Height = 2.0f,
+			.Translation = {4.0f, 0.0f, 1.5f},
+			.Velocity = {3.0f, 0.0f, 2.0f},
+		});
+		Check(WallSlide.Succeeded() && WallSlide.Collided && WallSlide.Position.x < 2.6f &&
+			WallSlide.Position.z > 1.25f && std::abs(WallSlide.Velocity.x) < 0.02f &&
+			WallSlide.Velocity.z > 1.9f,
+			"touching wall clips inward velocity while preserving tangential motion");
+
 		ShortStep.Position = Blocked.Position;
 		for (int Frame = 0; Frame < 100; ++Frame)
 			ShortStep.Position = World.MoveKinematicCapsule(ShortStep).Position;
@@ -3523,6 +3546,19 @@ namespace {
 		First->Destroy(); Second->Destroy();
 		PhysicsQueryShape Shape; Shape.Transform=CFrame(glm::vec3(5,0,0));
 		Check(World->ResolveOverlap(Shape).Parts.empty(),"destroyed query owners retire at safe point");
+		auto Initial = MakeRayPart(World, "InitialOverlap", {0, 0, 0});
+		PhysicsQueryShape CastShape;
+		CastShape.Kind = PhysicsQueryShapeKind::Sphere;
+		CastShape.Radius = 0.5f;
+		auto InitialOnly = World->ResolveShapeCast(CastShape, {4, 0, 0});
+		Check(InitialOnly.Succeeded() && !InitialOnly.Instance,
+			"sphere cast ignores an initial overlap without a later hit");
+		auto Later = MakeRayPart(World, "BeyondOverlap", {8, 0, 0});
+		auto Beyond = World->ResolveShapeCast(CastShape, {14, 0, 0});
+		Check(Beyond.Succeeded() && Beyond.Instance == Later && std::abs(Beyond.Distance - 6.5f) < 0.05f,
+			"sphere cast skips an initial overlap and reports the later obstacle");
+		Initial->Destroy();
+		Later->Destroy();
 	}
 }
 

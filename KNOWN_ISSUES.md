@@ -1,5 +1,16 @@
 # Known issues
 
+## Resolved on the local stabilization branch: edge cases 034, 127, 152, 153
+
+The independent edge suite at `2adc8b5af` found numeric-looking Attribute
+strings changing type, fraction-zero initial shape overlaps aborting casts, and
+inward capsule velocity surviving floor or wall contact. The isolated branch
+`fix/engine-edge-cases-034-127-152-153` corrects those four behaviors. Its
+remote Linux Clang 19 run passed all 400 frozen cases, with 0 failures and 0
+blocked cases. The original failing evidence remains unchanged. See the
+[per-case stabilization evidence](devdocs/Validation/EngineEdgeCaseStabilization.md)
+for the baseline, mechanism, tests, source scope, and qualification limits.
+
 ## Networking / Character state delay when a peer also receives bulk grid edits
 
 **Partially mitigated locally at `c74fc14dc`. Accelerated service remains open.**
