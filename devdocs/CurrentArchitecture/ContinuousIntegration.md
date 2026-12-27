@@ -297,6 +297,7 @@ rather than a duplicated numeric count in this document, is authoritative.
 | Shader requirement | `gargantuan_shader_tool_validation` |
 | Runtime shader package completeness | `gargantuan_packaged_shaders` |
 | Foundation/runtime, persistence and serialization, EditorHost/protocol, render extraction and backend boundary | `gargantuan_foundation` |
+| Instance ownership, hierarchy ordering, reentrant callbacks, mutation failures, cloning and retirement | `gargantuan_instance` |
 | Asset import, canonical artifact, dependency graph, and runtime materialization | `gargantuan_asset_foundation` |
 | Skeletal import/artifacts, playback/blending, CPU/GPU/headless pose equivalence, semantic Attachment/Sound/Prompt anchors, reimport/lifecycle/journal behavior, and bounded Release scaling/50K smokes | `gargantuan_animation_foundation`, `gargantuan_animation_foundation_benchmark_smoke` |
 | Optional telemetry dynamic loading, ABI negotiation, consent, privacy, and fail-open lifecycle | `gargantuan_optional_telemetry` |

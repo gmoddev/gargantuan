@@ -3,6 +3,11 @@
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
+
+#include <Luau/Compiler.h>
+#include <lua.h>
 
 #include <chrono>
 #include <algorithm>
@@ -11,6 +16,56 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <string_view>
+#include <variant>
+
+namespace {
+	bool CheckScriptProperties(const std::shared_ptr<gargantuan::DataModel> &World) {
+		gargantuan::ScriptEngine Runtime(World);
+		const auto Bytecode = Luau::compile(R"(
+			local Custom = Instance.new("Game.AChild")
+			Custom.Parent = game
+			assert(Custom.Health == 100 and Custom.Aggressive and Custom.Nameplate == "")
+			Custom.Health = 23
+			Custom.Aggressive = false
+			Custom.Nameplate = "Guard"
+			assert(not pcall(function() Custom.Health = 0.5 end))
+			assert(Custom.Health == 23 and not Custom.Aggressive and Custom.Nameplate == "Guard")
+
+			local Part = Instance.new("Part")
+			Part.Parent = game
+			local Extension = "Game.Bootstrap.PartState"
+			assert(Part:GetExtensionProperty(Extension, "Damage") == 0)
+			Part:SetExtensionProperty(Extension, "Damage", 17)
+			assert(not pcall(function() Part:SetExtensionProperty(Extension, "Damage", 1.5) end))
+			local Suffix = string.char(0) .. "suffix"
+			assert(not pcall(function() Part:GetExtensionProperty(Extension .. Suffix, "Damage") end))
+			assert(not pcall(function() Part:SetExtensionProperty(Extension, "Damage" .. Suffix, 22) end))
+			assert(Part:GetExtensionProperty(Extension, "Damage") == 17)
+
+			local Changes = 0
+			Part:GetAttributeChangedSignal("Key"):Connect(function() Changes += 1 end)
+			Part:SetAttribute("Key", true)
+			Part:SetAttribute("Key", true)
+			assert(not pcall(function() Part:SetAttribute("Key" .. Suffix, false) end))
+			assert(not pcall(function() Part:GetAttribute("Key" .. Suffix) end))
+			assert(not pcall(function() Part:GetAttributeChangedSignal("Key" .. Suffix) end))
+			assert(Changes == 1 and Part:GetAttribute("Key") and Part:GetAttributes().Key)
+			Part:SetAttribute("Key", nil)
+			assert(Changes == 2 and Part:GetAttribute("Key") == nil)
+
+			Custom:Destroy()
+			local Ok, Message = pcall(function() return Custom.Health end)
+			assert(not Ok and string.find(Message, "Game.AChild.Health", 1, true))
+			Part:Destroy()
+		)");
+		if (luau_load(Runtime.L, "InstanceProperties", Bytecode.data(), Bytecode.size(), 0) == LUA_OK &&
+			lua_pcall(Runtime.L, 0, 0, 0) == LUA_OK) return true;
+		const auto *Error = lua_tostring(Runtime.L, -1);
+		std::cerr << "[Instance:Luau] " << (Error ? Error : "Unknown script error") << '\n';
+		return false;
+	}
+}
 
 int main() {
 	using namespace gargantuan;
@@ -126,6 +181,23 @@ int main() {
 			std::cerr << "Namespaced short-name collision class was not constructible\n";
 			return 1;
 		}
+		const auto QueryRoot = InstanceClassRegistry::ConstructByName("Engine.Folder");
+		if (!QueryRoot) return 1;
+		collidingName->SetParent(QueryRoot);
+		custom->SetParent(collidingName);
+		if (QueryRoot->FindFirstDescendantOfClass("Folder") || QueryRoot->FindFirstDescendantWhichIsA("Folder") ||
+			QueryRoot->FindFirstDescendantOfClass("Engine.Folder") ||
+			QueryRoot->FindFirstChildOfClass("Game.Folder", false) != collidingName ||
+			QueryRoot->FindFirstDescendantWhichIsA("Engine.Folder") != collidingName ||
+			QueryRoot->FindFirstDescendantWhichIsA("Game.ZParent") != custom ||
+			QueryRoot->FindFirstDescendantOfClass("AChild") != custom ||
+			custom->FindFirstAncestorOfClass("Engine.Folder") != QueryRoot || custom->FindFirstAncestorWhichIsA("Folder") ||
+			custom->FindFirstAncestorWhichIsA("Engine.Folder") != collidingName) {
+			std::cerr << "[Instance:Query] Class queries lost schema identity or short-name ambiguity\n";
+			return 1;
+		}
+		custom->SetParent(nullptr);
+		collidingName->SetParent(nullptr);
 		std::shared_ptr<Instance> serializableCollision = collidingName;
 		const auto serializedCollision = InstanceSerialization::Serialize(
 			InstanceSerialization::InstanceFormat::Json, serializableCollision
@@ -142,6 +214,36 @@ int main() {
 			std::cerr << "Project class short name granted native DataModel lifecycle semantics\n";
 			return 1;
 		}
+
+		// The DataModel publishes its own identity. The other three creations
+		// arrive in a subtree batch, with two ambiguous short names.
+		const auto Scope = world->GetObjectId();
+		collidingName->SetParent(QueryRoot);
+		spoofedDataModel->SetParent(QueryRoot);
+		QueryRoot->SetParent(world);
+		const auto Initial = ChangeJournal::Get().Read({Scope, 1});
+		const auto PublishedAs = [&](const Instance &Object, std::string_view Canonical, std::string_view Name) {
+			const auto Id = Object.GetObjectId();
+			const auto *Definition = Active.FindClassByName(Canonical);
+			const ObjectCreatedChange *Creation = nullptr;
+			for (const auto &Record : Initial.Records) {
+				if (Record.Object != Id) continue;
+				if (const auto *Payload = std::get_if<ObjectCreatedChange>(&Record.Payload)) {
+					if (Creation) return false;
+					Creation = Payload;
+				}
+			}
+			return Definition && Creation && Object.GetClassName() == Name && Creation->ClassName == Name &&
+				Creation->ClassSchemaId == Definition->Id && Creation->DefinitionVersion == Definition->DefinitionVersion;
+		};
+		if (!PublishedAs(*world, "Engine.DataModel", "DataModel") || !PublishedAs(*QueryRoot, "Engine.Folder", "Folder") ||
+			!PublishedAs(*collidingName, "Game.Folder", "Game.Folder") ||
+			!PublishedAs(*spoofedDataModel, "Game.DataModel", "Game.DataModel")) {
+			std::cerr << "[Instance:Publication] Creation lost schema identity or used the wrong class name\n";
+			return 1;
+		}
+
+		if (!CheckScriptProperties(world)) return 1;
 
 		std::ofstream ExactSource(root / ".gargantuan" / "prerun.luau", std::ios::binary | std::ios::trunc);
 		ExactSource << std::string(MaximumPreRunSourceBytes, ' ');

@@ -17,6 +17,80 @@ must hand results back to the authoritative domain before mutating Instances.
 The hierarchy is deliberately not made generally thread-safe with per-object
 locks.
 
+## Instance implementation boundaries
+
+The [Instance declaration](../../include/gargantuan/classes/Instance.hpp)
+and its generated surface own the API. Implementation files under
+[`src/classes`](../../src/classes/) define members of the same class.
+Splitting a responsibility does not create a new owner or execution domain.
+
+| File | Responsibility |
+| --- | --- |
+| [Instance.cpp](../../src/classes/Instance.cpp) | Construction, identity, DataModel resolution and retirement. |
+| [InstanceSignals.cpp](../../src/classes/InstanceSignals.cpp) | Optional native observers, one-shot retirement registration, public property signal access and disconnection. |
+| [InstanceSchema.cpp](../../src/classes/InstanceSchema.cpp) | Class binding, property and method lookup, live and diagnostic names, native custom property descriptors and scalar conversions. |
+| [InstanceQueries.cpp](../../src/classes/InstanceQueries.cpp) | Read-only ancestry, ordered snapshots, lookups and initial enumeration for child and descendant bindings. |
+| [InstanceClone.cpp](../../src/classes/InstanceClone.cpp) | Bounded semantic copy, reference remapping, script code, terrain and persistence eligibility. |
+| [InstanceLuau.cpp](../../src/classes/InstanceLuau.cpp) | Userdata, script dispatch and conversions, including the stack callbacks for custom property descriptors. |
+| [InstanceDynamicState.cpp](../../src/classes/InstanceDynamicState.cpp) | Attribute, extension and custom property storage, validation, rollback and notifications. |
+| [InstanceProperties.cpp](../../src/classes/InstanceProperties.cpp) | Checked native and wire mutation and reset. |
+| [InstancePublication.cpp](../../src/classes/InstancePublication.cpp) | Creation and committed property encoding, ordinary notification and ordered subtree journal batches. |
+| [InstanceHierarchy.cpp](../../src/classes/InstanceHierarchy.cpp) | Bounded subtree capture, parenting, first adoption, deferred and immediate notifications, and clearing children. |
+| [InstanceHierarchyPolicy.cpp](../../src/classes/InstanceHierarchyPolicy.cpp) | Service, GUI, spatial and destruction checks used by hierarchy and lifetime operations. |
+
+The [private schema helpers](../../src/classes/InstanceSchema.hpp) preserve
+native short names and canonical project class names. Identity publication
+and subtree adoption use the same creation payload. The Luau adapter
+finishes each custom descriptor with its stack callbacks before registration.
+Searches borrow the frozen definition only for the current call. Recursive
+queries visit each child before its descendants, in insertion order.
+
+The [private signal state](../../src/classes/InstanceSignals.hpp) completes
+an existing optional type at the sites that create, reset and destroy it.
+Each Instance still owns its own subscribers. Native invalidation runs
+before public property callbacks. Ordinary property commits, Parent
+and Destroyed look up existing signals without creating them. Custom
+schema properties retain the creating accessor. Both paths hold a
+strong signal reference through dispatch.
+A listener can destroy its receiver and erase the signal from the map.
+Retirement disconnects reflected signals first and property signals second,
+after detachment and before publishing the final destruction record.
+
+The [attribute candidate](../../src/runtime/AttributeCandidate.hpp)
+prepares a replacement map only for an admitted change. It validates the
+name and value before checking for equality or a missing deletion. The
+[validator](../../src/runtime/AttributeValidation.cpp) checks the entire
+candidate against the count and encoded byte limits. The size from the
+input check applies only to its exact copy in the candidate. All other
+entries and every value in a standalone collection are measured in full.
+Instance holds the original storage through notification and swaps it back
+if journal publication throws. An exception in a listener occurs after
+the commit.
+
+[Attribute delivery](../../src/classes/InstanceDynamicState.cpp) looks up
+an existing signal only after committing a change. It keeps the signal
+alive through dispatch. A listener can retire the receiver, which clears
+its attribute signal map. Clearing that map leaves the active snapshot
+intact. Subscribers still connected to the attribute signal can finish
+the current dispatch. The temporary handle is released on return or
+exception. It gives the signal no ownership of the receiver.
+
+The [hierarchy checks](../../src/classes/InstanceHierarchy.hpp) borrow
+their inputs for the duration of the call. Service policy and target
+liveness are checked even for a same-parent assignment. The terrain
+parent check stays in the Instance member with access to the world's
+private terrain child. Destruction checks finish before setting either
+lifecycle flag. Instance retains the retirement sequence and owner charge.
+
+For an ordinary move, the new edge and journal entry are visible in the
+first removal callback. Child and descendant events use the subtree
+captured before the move, with the last sibling visited first. Ancestry
+notifications walk children in insertion order and recheck the live edges
+after callbacks. A nested reparent can therefore supersede ancestry
+delivery while the outer child and descendant events still complete.
+The mutation gateway and prepared grid transfers own delivery when they
+request deferred notifications. See [Instance tests](../../tests/InstanceTests.cpp).
+
 ## Instance ownership and destruction
 
 Parents own children with `shared_ptr`. A child now retains its parent with a
