@@ -614,6 +614,76 @@ namespace {
 		World->Destroy();
 	}
 
+	void TestReplicaAttributeRecovery() {
+		auto World = std::make_shared<DataModel>();
+		auto Source = std::make_shared<Part>();
+		Source->SetParent(World);
+		const auto Id = Source->GetObjectId();
+		const auto Epoch = ReplicationEpoch(14);
+		ReplicationCoordinator Coordinator(World);
+		ReplicaApplier Replica;
+		const auto Baseline = Coordinator.AddPeer({706, 1}, Epoch);
+		if (!Baseline.Succeeded() || !Replica.ApplyFrame(*Baseline.Frame).Succeeded())
+			throw std::runtime_error("Missing attribute recovery baseline");
+		const auto Frame = [&](int Score) {
+			ReplicationFrame Result{ReplicationProtocolVersion, ReplicationMessageKind::Incremental,
+				Epoch, Replica.GetNextSequence()};
+			Result.Operations.push_back({Epoch, AttributeReplicationUpdate{Id, "Score", WireValue(Score)}});
+			return Result;
+		};
+		const auto First = Replica.Resolve(Id);
+		if (!First) throw std::runtime_error("Missing attribute recovery target");
+		const auto Sequence = Replica.GetNextSequence();
+		int Calls = 0;
+		const auto Canceled = First->GetAttributeSignal("Score")->Connect([&](std::monostate) { ++Calls; });
+		// Preflight sees a valid final value. Live application must cancel the
+		// queued attribute signal when the intermediate property write fails.
+		const auto Retry = Frame(7);
+		auto Bad = Retry;
+		Bad.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", std::string("invalid")}});
+		Bad.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{0.25f}}});
+		runtime_detail::WorkSample Work{};
+		ReplicaApplyResult Failed;
+		{
+			runtime_detail::WorkCapture Capture(&Work);
+			Failed = Replica.ApplyFrame(Bad);
+		}
+		Canceled->Disconnect();
+		const auto Restored = std::dynamic_pointer_cast<Part>(Replica.Resolve(Id));
+		if (!Restored) throw std::runtime_error("Missing restored attribute target");
+		Check(Failed.Status == ReplicaApplyStatus::SemanticRejection && !Failed.AppliedOperations &&
+			Work[static_cast<std::size_t>(runtime_detail::WorkPhase::ReplicaLiveOperations)].Calls &&
+			!Calls && !Restored->GetAttributeValue("Score") && Restored->GetTransparency() == 0.f &&
+			Replica.GetSourceObject(*Restored) == Id && Replica.GetNextSequence() == Sequence,
+			"mixed rollback preserves the accepted attributes and cancels provisional delivery");
+
+		std::optional<ReplicaApplyResult> Nested;
+		const auto Synchronous = Restored->GetAttributeSignal("Score")->Once([&](std::monostate) {
+			++Calls;
+			Nested = Replica.ApplyFrame(Frame(8));
+		});
+		const auto Accepted = Replica.ApplyFrame(Retry);
+		Synchronous->Disconnect();
+		Check(Accepted.Succeeded() && Calls == 1 && Nested && Nested->Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == Sequence.TryNext() && Restored->GetAttributeValue("Score") == WireValue(7),
+			"attribute retry fires once without reusing its in-flight sequence");
+
+		Nested.reset();
+		const auto BeforeDeferred = Replica.GetNextSequence();
+		const auto Deferred = Restored->GetAttributeSignal("Score")->Once([&](std::monostate) {
+			++Calls;
+			Nested = Replica.ApplyFrame(Frame(9));
+		});
+		const auto Delivered = Replica.ApplyFrameWithDeferredSignals(Frame(8), {});
+		Deferred->Disconnect();
+		Check(Delivered.Succeeded() && Calls == 2 && Nested && Nested->Succeeded() &&
+			BeforeDeferred.TryNext() && Replica.GetNextSequence() == BeforeDeferred.TryNext()->TryNext() &&
+			Replica.Resolve(Id) == Restored && Restored->GetAttributeValue("Score") == WireValue(9),
+			"an attribute observer after commit can apply the next frame on the same receiver");
+		Replica.Reset();
+		World->Destroy();
+	}
+
 	void TestReplicaTransactionLayout() {
 		auto World = std::make_shared<DataModel>();
 		auto Parent = std::make_shared<Folder>();
@@ -1395,6 +1465,7 @@ int main() {
 	TestReplicaRenderDirtiness();
 	TestRepeatedReplicaPropertyPreflight();
 	TestChangedReplicaPreflight();
+	TestReplicaAttributeRecovery();
 	TestReplicaTransactionLayout();
 	TestDeferredReplicaObserverFailure();
 	TestReplicaCharacterTransferWithPendingPossessionRelease();
