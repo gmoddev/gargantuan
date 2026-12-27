@@ -54,7 +54,10 @@ namespace gargantuan {
 		auto *property = FindProperty(std::string(propertyName));
 		if (!property) throw std::runtime_error("Committed property does not exist");
 		const bool replicated = property->ReplicationPolicy == InstanceProperty::Replication::FutureReplicated;
-		const auto Scope = replicated ? GetReplicationScopeId() : ObjectId{};
+		// Journal publication and the revision belong to the same synchronous write.
+		// Drop this temporary owner before any observer can retire the world.
+		auto Realm = replicated ? GetDataModel() : nullptr;
+		const auto Scope = Realm ? Realm->GetObjectId() : ObjectId{};
 		if (!ChangeJournal::DiscardsPayload(Scope)) {
 			auto committedValue = EncodeCommittedProperty(this, *property);
 			ChangeJournal::Get().Commit(
@@ -67,8 +70,11 @@ namespace gargantuan {
 				}
 			);
 		}
-		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved)
-			if (auto dataModel = GetDataModel()) dataModel->AdvanceAuthoritativeRevision();
+		if (propertyName == "Name" || property->PersistencePolicy == InstanceProperty::Persistence::Saved) {
+			if (!Realm) Realm = GetDataModel();
+			if (Realm) Realm->AdvanceAuthoritativeRevision();
+		}
+		Realm.reset();
 		NotifyNativePropertyCommitted(propertyName);
 		if (auto Signal = InstanceSignals::FindPropertySignal(*this, std::string(propertyName))) {
 			Signal->Fire({});

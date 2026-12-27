@@ -580,6 +580,28 @@ namespace {
 			!Survivor->GetReplicationScopeId().IsValid(), "neither weak edge may keep the owner alive");
 	}
 
+	void ReleaseOwnerInPropertySignal() {
+		auto World = std::make_shared<DataModel>();
+		auto Child = Named("Child", World);
+		std::weak_ptr<DataModel> Owner = World;
+		const auto Scope = World->GetObjectId();
+		const auto Cursor = ChangeJournal::Get().CreateCursor(Scope);
+		const auto Revision = World->GetAuthoritativeRevision();
+		Child->GetPropertyChangedSignal("Name")->Once([&](auto) {
+			const auto Records = ChangeJournal::Get().Read(Cursor).Records;
+			Check(World->GetAuthoritativeRevision() == Revision + 1 && Records.size() == 1 &&
+				Records[0].Scope == Scope && Records[0].Object == Child->GetObjectId() &&
+				std::get<PropertyUpdatedChange>(Records[0].Payload).Value == WireValue(std::string("Outer")),
+				"the property and revision must commit to the original world before delivery");
+			World.reset();
+			Check(Owner.expired() && !Child->GetDataModel(), "property publication retained the realm during dispatch");
+			Child->SetName("Detached");
+		});
+		Child->SetName("Outer");
+		Check(Owner.expired() && Child->GetName() == "Detached" && !Child->GetReplicationScopeId().IsValid(),
+			"a reentrant property write must resolve its own current scope");
+	}
+
 	void RetirementOrder() {
 		auto World = std::make_shared<DataModel>();
 		auto Root = Named("Root", World);
@@ -732,6 +754,7 @@ int main() {
 		AttributeByteLimits();
 		IdentityPublication();
 		OwnershipEdges();
+		ReleaseOwnerInPropertySignal();
 		RetirementOrder();
 		RetireInParentSignal();
 		RetireInAttributeSignal();
