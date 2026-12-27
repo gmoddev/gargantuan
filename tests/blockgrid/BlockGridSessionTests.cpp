@@ -213,9 +213,14 @@ namespace {
 				}
 			}
 		}
-		void Report() const {
-			Require(Edits[3].Delay[1] && Edits[6].Delay[0] && Edits[6].Delay[1] &&
-				Edits[15].Delay[0] && Edits[15].Delay[2], "final edit or reconnect missed its destination");
+		void Report(bool NoEdits) const {
+			if (NoEdits) {
+				for (unsigned R = 1; R < 15; ++R)
+					Require(!Edits[R].At, "unexpected edit during ordinary movement");
+			} else {
+				Require(Edits[3].Delay[1] && Edits[6].Delay[0] && Edits[6].Delay[1], "final edit missed its destination");
+			}
+			Require(Edits[15].Delay[0] && Edits[15].Delay[2], "reconnect missed its edit");
 			for (std::size_t R = 1; R < Edits.size(); ++R) {
 				const auto &Entry = Edits[R];
 				if (!Entry.At) continue;
@@ -226,9 +231,10 @@ namespace {
 		}
 	};
 	void CheckService(std::string_view Mode) {
+		const bool NoEdits = Mode == "--service-ordinary-gns";
 		const bool Steady = Mode == "--service-steady-gns";
 		const bool Socket = Mode != "--service", Native = Steady || Mode == "--service-trace-gns";
-		const bool Paced = Steady || Mode == "--service-paced-gns", FastRate = Mode == "--service-headroom-gns";
+		const bool Paced = NoEdits || Steady || Mode == "--service-paced-gns", FastRate = Mode == "--service-headroom-gns";
 		const bool Drain = Steady || FastRate || Mode == "--service-drain-gns";
 		BootstrapNativeRuntimeSchema();
 		auto Sim = SimulatedNetwork::Create({.BaseLatency = 1ms});
@@ -413,7 +419,7 @@ namespace {
 					Presentation = Local->GetPresentationCFrame().Position;
 					Commands = Access::GetCharacterMetrics(Server).CommandsAccepted;
 				}
-				if (Sample % 32 == 0) Change(static_cast<unsigned>(Sample) / 32);
+				if (!NoEdits && Sample % 32 == 0) Change(static_cast<unsigned>(Sample) / 32);
 				Advance();
 				if (Paced) {
 					const auto End = Clock::now();
@@ -433,10 +439,16 @@ namespace {
 			const auto Delta = Owner->GetPosition() - From;
 			const auto Distance = glm::length(glm::vec2(Delta.x, Delta.z));
 			Require(Distance > .25f && Fast.MotionSent > Sent, "movement or state publication stalled");
-			// A transport may pace one large update across several fragments.
-			Require(Slow.Traffic.Literal >= 3 * MaximumGridStreamFragment &&
-				(First == Ordinary ? Fast.Traffic.Literal < MaximumGridStreamFragment :
-					Fast.Traffic.Literal >= 3 * MaximumGridStreamFragment), "bulk audience mismatch");
+			// Keep the same movement, focus, slow reader and clock in the no-edit control.
+			if (NoEdits) {
+				Require(Fast.Traffic.Literal < MaximumGridStreamFragment && Slow.Traffic.Literal < MaximumGridStreamFragment,
+					"ordinary movement unexpectedly received bulk traffic");
+			} else {
+				// A transport may pace one large update across several fragments.
+				Require(Slow.Traffic.Literal >= 3 * MaximumGridStreamFragment &&
+					(First == Ordinary ? Fast.Traffic.Literal < MaximumGridStreamFragment :
+						Fast.Traffic.Literal >= 3 * MaximumGridStreamFragment), "bulk audience mismatch");
+			}
 			if (!Socket || FastRate) Require(SlowPeak >= MaximumGridStreamFragment &&
 				(FastPeak >= MaximumGridStreamFragment) == (First != Ordinary), "unpaced grid fragment was reduced");
 			Wait([&] { return Fast.MotionCount == Fast.MotionSent; }, "missing unaffected state callback");
@@ -489,7 +501,7 @@ namespace {
 		const auto Metrics = Server.GetMetrics();
 		Require(!Metrics.ProtocolRejects && !Metrics.RejectedHandshakes && Metrics.PlayersCreated == 3 &&
 			Metrics.PlayersRemoved == 1 && Server.GetPeerIdentities().size() == 2, "unexpected session loss");
-		Delivery.Report();
+		Delivery.Report(NoEdits);
 		for (std::size_t I = 0; I < Fast.MotionCount; ++I) {
 			const auto &Motion = Fast.Motion[I];
 			std::cout << "[Network:ServiceMotion] i=" << Motion.Sample << " ticks=" << Motion.Ticks << " ns=" << Motion.Ns << " callback=" << Motion.Callback << '\n';
@@ -776,7 +788,7 @@ int main(int Count, char **Arguments) {
 			return 0;
 		}
 		if (Mode == "--service" || Mode == "--service-gns" || Mode == "--service-trace-gns" ||
-			Mode == "--service-paced-gns" || Mode == "--service-steady-gns" ||
+			Mode == "--service-paced-gns" || Mode == "--service-steady-gns" || Mode == "--service-ordinary-gns" ||
 			Mode == "--service-drain-gns" || Mode == "--service-headroom-gns") {
 			CheckService(Mode);
 			return 0;
