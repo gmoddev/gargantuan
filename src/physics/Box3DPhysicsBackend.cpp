@@ -1065,6 +1065,9 @@ namespace gargantuan {
 					);
 					CurrentPosition += Correction;
 					if (Request.IsCenterCovered && !Request.IsCenterCovered(CurrentPosition)) return CoverageDenied();
+					// Clip against contact planes even when positional correction stayed within Box3D slop.
+					for (std::size_t Index = 0; Index < Context.PlaneCount; ++Index)
+						Context.Planes[Index].push = 1.0f;
 					Result.Velocity = Box3DConversions::FromBox3(b3ClipVector(
 						Box3DConversions::ToBox3(Request.Velocity),
 						Context.Planes.data(),
