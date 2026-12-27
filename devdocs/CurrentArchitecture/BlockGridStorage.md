@@ -379,6 +379,10 @@ The server maps up to four trusted world-space origins through the grid transfor
 
 GBGS version 5 carries one active transfer per peer with a source domain-membership generation. The page manifest uses BGRW v1 for explicit page lists and compact whole-grid views, and BGRW v2 for a rectangle plus up to 108 additional explicit focus pages. Both formats carry a public schema and occupied pages, with orientation and public channel overrides. Only referenced definitions enter the schema. Their asset pins must belong to the recipient's shared package. Changes outside the installed view generate no field payload. New views reuse equal records from a verified baseline. Transfer frames carry up to 16 KiB of literal data, each window admits 1 MiB, and a peer can retain eight grid subscriptions. The authored source admits 16 MiB.
 
+During one spatial server pass with multiple connections, [GameSession](../../src/network/GameSession.cpp) can reuse the most recent immutable public manifest. [BlockGridPeer](../../src/network/BlockGridPeer.cpp) resolves each audience and computes its coverage first. A hit requires the same live grid slot and generation, native domain membership, configuration revision, public field revision and exact coverage, including the whole flag, rectangle and explicit origins for certified air. A field with asset bindings always checks the selected schema against that recipient's pins and bypasses sharing.
+
+The single entry holds the digest and shared read-only bytes, page ranges and coverage. Its three vector capacities together may retain at most 64 KiB plus fixed object and ownership overhead. A different eligible request replaces the entry or clears it on denial or excessive size. Larger admitted manifests still stream normally. The entry expires at pass end. Individual transfers and baselines can keep their references under the existing per-peer limits. Grants, placement, fences, motion, reuse plans, cursors, install acknowledgements and collision receipts remain specific to each peer.
+
 A movement receipt requires an installed window covering the landing, current placement, motion and native membership, and a verified collider inventory. A new controller rectangle is delivered first. While it remains current, an in-flight transfer can finish its bounded set of secondary focus pages as a camera moves. The next transfer selects the latest focus. The receipt hashes only the page-aligned footprint needed for the landing, so unrelated completed or in-flight camera refreshes preserve that receipt. A changed footprint, source content, configuration, domain membership or bilateral fence is rechecked before a fresh installation can authorize movement. A native same-domain split, extraction or merge stamps both participants. Their cells can arrive in different frames. Movement waits for matching installations on both visible shells, including participants of a later overlapping transfer. A structurally withheld participant keeps the paired proof unavailable and its identity stays private. The server retains simulation authority.
 
 Before grid service runs, a public field revision can change outside the controlled area. For an already verified rectangle, the server compares its exact public projection with the receipt for the installed serial, including implicit air, schema and motion and fence stamps. Equality keeps that controller available while a changed camera page still needs delivery. A different projection clears the installation stamp on the cached digest. The server may reuse that digest for an [ordinary movement challenge](SpatialMovementAdmission.md#ordinary-controlled-motion). The peer must confirm the replacement before movement can use it. If only supplemental cells change again during an already offered refresh, an unpaired grid may finish that bounded snapshot while the controller stays current. The server keeps the earlier source revision and checks the latest view on the next delivery. A changed controller still revokes the transfer.
@@ -386,6 +390,36 @@ Before grid service runs, a public field revision can change outside the control
 The receiver publishes a field and its projected motion together. A property callback can retire the grid or close the session. After callbacks finish, the receiver checks the same live subscription, membership, content revision, placement and native collision before acknowledging that installation. Current and staged subscriptions retire their content when their audience ends.
 
 The `gargantuan_blockgrid_field`, `gargantuan_blockgrid_regional_stream` and native session CTests exercise a 393,216-cell source, independent focus and late join, page reuse, removal, private state, scope checks and receipt timing. The regional fixture uses a rotated half-unit grid with 120 page addresses around a default capsule. It verifies a sparse installation, denial when 120 pages contain blocks, and exclusion of a distant occupied page. The session fixture drives two grids through alternating cameras and an actual edit to the actor footprint. The regional wire test prints initial, patch and shifted-window bytes.
+
+#### Grid fragment admission
+
+GameSession sizes the next GBGS literal before queueing it. The server
+measures the time between grid passes once per step. With a positive
+transport rate and a measured pending reliable byte count, it offers
+at most one interval of link capacity. Elapsed time is clamped to one
+second. If a pass can carry less than 2 KiB, or either measurement is
+missing, it retains the original 16 KiB limit. This avoids stretching
+a short-lived grant over many small submissions during catch-up.
+The 2 KiB threshold is a local policy choice. At the inherited 256 KiB/s
+rate this boundary is about 7.81 ms and a 60 Hz step offers about 4.27 KiB.
+
+For paced transfers the soft backlog target is one fifteenth of a
+second of link capacity. Subtract the native pending reliable bytes,
+reliable bytes already scheduled on this connection and 160 bytes for
+codec and service framing, saturating at zero. With less than 512 bytes
+left, defer the literal. After eight ticks without progress the sender
+can try up to 512 bytes under the original queue and send limits.
+This gives the transfer an opportunity without guaranteeing a deadline.
+Shorter final ranges remain valid. Current and staged work count earlier
+admissions on the same connection. Permission, membership, controller
+coverage, configuration, pair fences, cancellation and timeout checks
+precede deferral. Only an accepted literal advances the cursor, by the
+submitted prefix plus verified reuse ranges. The [motion challenge](SpatialMovementAdmission.md#ordinary-controlled-motion)
+still follows the final required fragment on reliable control.
+
+The [loopback comparison](../FutureArchitecture/NetworkingAndSecurity.md#shared-connection-grid-admission)
+tracks callback delay alongside intermediate edits, convergence and
+completed throughput. The accelerated workload retains a shared queue tail.
 
 ### Logical source visual variants
 

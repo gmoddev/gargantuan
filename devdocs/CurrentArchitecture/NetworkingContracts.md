@@ -82,7 +82,12 @@ identity by itself.
 It can distinguish submitted, delivered, and received messages and can report
 unreliable drops or duplicates where a backend measures them. Unavailable values
 are not fabricated as zero. RTT must be nonnegative and a present loss ratio
-must be finite and in `[0, 1]`.
+must be finite and in `[0, 1]`. A present `EstimatedSendRateBytesPerSecond`
+must be positive. Local native consumers must rebuild for the appended
+optional member. It adds no handshake field, Luau property or negotiated
+capacity. An adapter that cannot report a rate leaves it absent. See
+[grid fragment admission](BlockGridStorage.md#grid-fragment-admission)
+for its advisory use alongside pending reliable bytes.
 
 ## Failure and request termination
 

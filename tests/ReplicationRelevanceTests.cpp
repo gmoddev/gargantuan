@@ -14,6 +14,7 @@
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/services/Players.hpp"
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
+#include "../src/network/AcceptedMembership.hpp"
 #include "../src/network/PlanningLookup.hpp"
 #include "../src/network/ReliableByteAdmissionDiagnostics.hpp"
 #include "ReliableEnvelopeContractFixture.hpp"
@@ -1426,14 +1427,25 @@ namespace {
 		Check(Coordinator.RegisterPeerBounded(Observer, ReplicationEpoch(1), RootOnly).Succeeded(),
 			"independent observer refreshes destruction while Enter awaits acceptance");
 		Coordinator.ProcessCatalogRetirement(12);
+		gargantuan::network::detail::AcceptedMembership Changes;
+		Check(LateEnter.Frame && !Changes.Commit(Coordinator, First, LateEnter.Frame->Sequence).Succeeded() &&
+			!Changes.Commit(Coordinator, Reconnected, ReliableReplicationSequence(1)).Succeeded() &&
+			Changes.Entering.empty() && Changes.Leaving.empty() && !Coordinator.GetView(Reconnected)->Knows(LateId),
+			"stale peer generation or sequence cannot publish a prepared membership");
 		Check(Coordinator.GetMetrics().CatalogRetiredObjects == 1 && LateEnter.Frame &&
-			Coordinator.CommitSchedulerAcceptance(Reconnected, LateEnter.Frame->Sequence).Succeeded(),
+			Changes.Commit(Coordinator, Reconnected, LateEnter.Frame->Sequence).Succeeded() &&
+			Changes.Entering == std::vector<ObjectId>{LateId} && Changes.Leaving.empty() &&
+			Coordinator.GetView(Reconnected)->Knows(LateId),
 			"prepared lease transfers to Known after intervening catalog retirement");
 		Check(Coordinator.RecordDesiredState(Reconnected, RootOnly, 13).Succeeded(), "late accepted retired identity receives current Leave");
 		auto LateLeave = Coordinator.ProducePendingRelevance(Reconnected, 32, 13);
 		Check(LateLeave.Frame && LateLeave.SelectedTransitions == 1 &&
-			Coordinator.CommitSchedulerAcceptance(Reconnected, LateLeave.Frame->Sequence).Succeeded(),
+			Changes.Commit(Coordinator, Reconnected, LateLeave.Frame->Sequence).Succeeded() &&
+			Changes.Leaving == std::vector<ObjectId>{LateId} && Changes.Entering.empty(),
 			"late accepted identity retires through the existing ordered acceptance path");
+		Check(LateLeave.Frame && !Changes.Commit(Coordinator, Reconnected, LateLeave.Frame->Sequence).Succeeded() &&
+			Changes.Leaving.empty() && Changes.Entering.empty(),
+			"duplicate acceptance cannot release a previous membership twice");
 		Coordinator.ProcessCatalogRetirement(14);
 		Check(!Coordinator.GetView(Reconnected)->Knows(LateId) && Coordinator.GetMetrics().CatalogRetiredObjects == 0,
 			"late acceptance cannot strand a stale lifetime or a retained template");

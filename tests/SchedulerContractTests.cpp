@@ -330,6 +330,74 @@ namespace {
 		return {};
 	}
 
+	// Model the actual scheduler metadata used for grid and ready traffic.
+	// Only the fixture knows that KnownMotion already has a materialized subject.
+	void TestStructuralServiceShadow() {
+		const ConnectionId Peer{41, 1}, Other{42, 1};
+		RecordingTransport Transport(Peer);
+		NetworkScheduler Scheduler(Transport);
+		const auto Limits = TestLimits(64, 32, 256, 96, 8);
+		Check(Scheduler.RegisterConnection(Peer, Limits) && Scheduler.RegisterConnection(Other, Limits),
+			"service comparison registers independent peers");
+		enum Tag : unsigned { FirstFragment, SecondFragment, ReadyAck, Lifecycle, KnownMotion, NewMotion, Count };
+		struct Offer { TrafficClass Traffic; std::size_t Bytes; };
+		const std::array<Offer, Count> Offers{{
+			{TrafficClass::Control, 64}, {TrafficClass::Control, 64}, {TrafficClass::Control, 8},
+			{TrafficClass::StructuralReplication, 48}, {TrafficClass::RealtimeState, 24}, {TrafficClass::RealtimeState, 24},
+		}};
+		auto Queue = [&](ConnectionId Id, unsigned Index) {
+			const auto &Item = Offers[Index];
+			const bool Motion = Item.Traffic == TrafficClass::RealtimeState;
+			auto Message = Intent(Id, Motion ? DeliveryMode::UnreliableSequenced : DeliveryMode::ReliableOrdered,
+				Item.Traffic, Index, Limits, Item.Bytes,
+				Motion ? MessageOrder(RealtimeStateOrder{StateChannelId(Index + 1), RealtimeStateSequence(1)}) : MessageOrder{});
+			Check(Message && Scheduler.Submit(std::move(*Message)).Accepted(), "mixed traffic accepted");
+		};
+		// Arrival is deliberately different from service precedence.
+		for (const auto Index : {KnownMotion, NewMotion, Lifecycle, FirstFragment, SecondFragment, ReadyAck})
+			Queue(Peer, Index);
+		detail::SessionSendAllowance Allowance;
+		Transport.NextSendStatus = TransportOperationStatus::WouldBlock;
+		Check(Allowance.Flush(Scheduler, Peer, Limits).Status == SchedulerFlushStatus::TransportBackpressured &&
+			Allowance.Flush(Scheduler, Peer, Limits).MessagesSubmitted == 0 && Transport.SubmittedValues.empty(),
+			"blocked control stops this peer for the entire step");
+		Transport.ActiveConnection = Other;
+		Queue(Other, KnownMotion);
+		Check(Scheduler.Flush(Other, SchedulerTickBudget::FromNetworkLimits(Limits)).MessagesSubmitted == 1 &&
+			Transport.SubmittedValues == std::vector<unsigned>{KnownMotion}, "another peer retains its own motion opportunity");
+		Transport.ActiveConnection = Peer;
+		Transport.SubmittedValues.clear();
+
+		std::array<unsigned, Count> Actual{}, Shadow{};
+		for (unsigned Tick = 1; Tick <= 3; ++Tick) {
+			// Shadow may fill a residual with proven independent motion. Keep
+			// the reliable prefix, including the acknowledgement, strictly FIFO.
+			auto Remaining = Limits.MaximumSendBytesPerTick;
+			for (unsigned Index = 0; Index < Count; ++Index) {
+				if (Shadow[Index]) continue;
+				if (Offers[Index].Bytes > Remaining) break;
+				Shadow[Index] = Tick;
+				Remaining -= Offers[Index].Bytes;
+			}
+			if (!Shadow[KnownMotion] && Offers[KnownMotion].Bytes <= Remaining)
+				Shadow[KnownMotion] = Tick;
+			Allowance.Reset();
+			const auto Before = Transport.SubmittedValues.size();
+			const auto Result = Allowance.Flush(Scheduler, Peer, Limits);
+			Check(Result.IsValidFor(SchedulerTickBudget::FromNetworkLimits(Limits)) &&
+				Result.MessagesSubmitted == Transport.SubmittedValues.size() - Before, "production stays inside both caps");
+			for (auto I = Before; I < Transport.SubmittedValues.size(); ++I)
+				Actual.at(Transport.SubmittedValues[I]) = Tick;
+		}
+		Check(Transport.SubmittedValues == std::vector<unsigned>{FirstFragment, SecondFragment, ReadyAck,
+			Lifecycle, KnownMotion, NewMotion} && Actual == std::array<unsigned, Count>{1, 2, 2, 3, 3, 3},
+			"production retains the reliable prefix and structural prerequisites");
+		Check(Shadow == std::array<unsigned, Count>{1, 2, 2, 3, 1, 3},
+			"only explicitly independent motion can take the earlier shadow slot");
+		std::cout << "[Network:ServiceShadow] actual_motion=" << Actual[KnownMotion] << " shadow_motion=" << Shadow[KnownMotion]
+			<< " ack=" << Actual[ReadyAck] << " dependent=" << Actual[NewMotion] << '\n';
+	}
+
 	std::vector<unsigned int> RunPolicyTrace() {
 		const ConnectionId Connection{9, 1};
 		RecordingTransport Transport(Connection);
@@ -348,6 +416,7 @@ namespace {
 }
 
 int main() {
+	TestStructuralServiceShadow();
 	try { gargantuan::test::TestOrdinaryServicePolicy(); }
 	catch (const std::exception &Failure) { Check(false, Failure.what()); }
 	{

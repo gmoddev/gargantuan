@@ -1,4 +1,5 @@
 #include "../src/network/GameSessionTestAccess.hpp"
+#include "../src/network/SessionInterest.hpp"
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 #include "../src/host/common/FarmPublicationEvidence.hpp"
 #include "../src/host/common/FarmLifecycleEvidence.hpp"
@@ -28,10 +29,12 @@
 #include "gargantuan/network/CharacterNetwork.hpp"
 #include "gargantuan/network/GameSession.hpp"
 #include "gargantuan/network/GameSessionProtocol.hpp"
+#include "gargantuan/network/RemoteManager.hpp"
 #include "gargantuan/network/SimulatedTransport.hpp"
 #include "gargantuan/network/TerrainSession.hpp"
 #if defined(GARGANTUAN_WITH_GNS)
 #include "gargantuan/network/GameNetworkingSocketsTransport.hpp"
+#include "GnsPollFixture.hpp"
 #include "../src/terrain/PhysicsStage.hpp"
 #include "../src/terrain/RenderStage.hpp"
 #endif
@@ -45,12 +48,12 @@
 
 #include <algorithm>
 #include <array>
-#include <algorithm>
 #include <chrono>
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -61,6 +64,7 @@
 #include <new>
 #include <set>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -74,6 +78,9 @@ void *operator new(std::size_t Size) {
 	if (auto *Value = std::malloc(std::max(Size, std::size_t{1}))) {
 		gargantuan::runtime_detail::AddWorkCounter(GameplayWorkloadAllocatedBytes, Size);
 		gargantuan::runtime_detail::AddWorkCounter(GameplayWorkloadAllocations, 1);
+#if defined(GARGANTUAN_WITH_GNS)
+		if (Size && Size == gargantuan::test_detail::PollPayloadSize) ++gargantuan::test_detail::PollPayloadAllocations;
+#endif
 		return Value;
 	}
 	throw std::bad_alloc();
@@ -811,6 +818,261 @@ namespace {
 		}
 		Client.Step(Tick);
 		(void)Network->Advance(20ms);
+	}
+
+	// Primary client only. Time a real state callback behind GRPL in the same
+	// Poll, without decoding the payload a second time in the diagnostic tap.
+	struct ReplicaCallbackProbe {
+		std::uint64_t Start = 0, Delay = 0;
+		runtime_detail::PublicationLatencySink Sink{
+			this,
+			[](void *, ConnectionId) noexcept { return true; },
+			[](void *, runtime_detail::PublicationLatencyRecord) noexcept {},
+			[](void *Context, const char *Stage, ConnectionId, std::span<const std::byte> Bytes,
+				std::uint64_t Now) noexcept {
+				if (std::string_view(Stage) != "ClientCallback" || Bytes.size() < 7) return;
+				auto &Self = *static_cast<ReplicaCallbackProbe *>(Context);
+				if (!Self.Start && std::memcmp(Bytes.data(), "GRPL", 4) == 0) Self.Start = Now;
+				if (Self.Start && !Self.Delay && std::memcmp(Bytes.data(), "GCHR", 4) == 0 &&
+					static_cast<CharacterMessageKind>(Bytes[6]) == CharacterMessageKind::StateFrame)
+					Self.Delay = Now - Self.Start;
+			}};
+		runtime_detail::PublicationLatencySink *Previous = runtime_detail::ActivePublicationLatency;
+		ReplicaCallbackProbe() { runtime_detail::ActivePublicationLatency = &Sink; }
+		~ReplicaCallbackProbe() { runtime_detail::ActivePublicationLatency = Previous; }
+	};
+
+	void MeasureReplicaGraph() {
+		AdmissionFixture Fixture(600);
+		auto Ground = std::make_shared<Part>();
+		Ground->SetAnchored(true);
+		Ground->SetSize({1024, 1, 1024});
+		Ground->SetParent(Fixture.ServerRuntime.Workspace);
+		auto Npc = std::make_shared<KinematicCharacter>();
+		auto Root = std::make_shared<Part>();
+		Root->SetAnchored(true);
+		Root->SetParent(Npc);
+		Npc->SetRootPart(Root);
+		Npc->SetParent(Fixture.ServerRuntime.Workspace);
+		auto Target = std::make_shared<Folder>();
+		Target->SetParent(Fixture.ServerWorld);
+		std::vector<std::shared_ptr<RemoteEvent>> Events;
+		for (int Index = 0; Index < 128; ++Index) {
+			auto Remote = std::make_shared<RemoteEvent>();
+			Remote->SetName("Global" + std::to_string(Index));
+			Remote->SetParent(Fixture.ServerWorld);
+			Events.push_back(Remote);
+		}
+		Fixture.AwaitRequest();
+		Fixture.Provider->Complete(0, PlayerIdentity{"test-provider", "replica-graph"});
+		for (int Index = 0; Index < 180; ++Index) Fixture.AdvanceTick(true);
+		if (!Fixture.ClientRuntime || Fixture.Server.GetMetrics().ReadyPeers != 1)
+			throw std::runtime_error("Replica graph fixture failed to reach Ready");
+		auto &Client = Fixture.Client;
+		const auto Stale = Client.GetMetrics().ClientCharacterStaleStatesDropped;
+		std::shared_ptr<Folder> Transient;
+		unsigned Paired = 0;
+		const auto Owner = Fixture.ServerRuntime.Players->GetPlayers().at(0)->GetCharacter().value();
+		for (const std::string_view Mode : {"steady", "property", "churn", "bulk", "movement", "mixed"}) {
+			const bool Move = Mode == "movement" || Mode == "mixed";
+			const bool Bulk = Mode == "bulk" || Mode == "mixed";
+			if (Mode == "movement")
+				(void)Fixture.ClientRuntime->ProcessEvent(KeyEvent{
+					.Device = {1}, .Physical = PhysicalKey::W, .Logical = LogicalKey::W, .State = ButtonState::Pressed,
+				});
+			const auto Start = Owner->GetPosition();
+			const auto PriorPairs = Paired;
+			for (int Index = 0; Index < 120; ++Index) {
+				if (Bulk)
+					for (const auto &Event : Events) Event->SetName(Index % 2 ? "Changed" : "Bulk");
+				if (Mode == "property") Target->SetName(Index % 2 ? "First" : "Other");
+				if (Mode == "churn" && Index % 10 == 0) {
+					if (Transient) {
+						Transient->Destroy();
+						Transient.reset();
+					} else {
+						Transient = std::make_shared<Folder>();
+						Transient->SetName("Transient");
+						Transient->SetParent(Fixture.ServerWorld);
+					}
+				}
+				runtime_detail::WorkSample ServerWork{};
+				ReplicaCallbackProbe Probe;
+				const auto Before = Client.GetMetrics().ClientStructuralApplyNanoseconds;
+				const auto Bytes = GameplayWorkloadAllocationBytes();
+				const auto Allocations = GameplayWorkloadAllocationCount();
+				const auto Started = std::chrono::steady_clock::now();
+				Advance(Fixture.Network, Fixture.Server, Client, Fixture.Tick++, &ServerWork);
+				const auto Elapsed = std::chrono::steady_clock::now() - Started;
+				const auto CountDelta = GameplayWorkloadAllocationCount() - Allocations;
+				const auto ByteDelta = GameplayWorkloadAllocationBytes() - Bytes;
+				const auto Applied = Client.GetMetrics().ClientStructuralApplyNanoseconds - Before;
+				Fixture.ClientRuntime->Step();
+				Fixture.ServerRuntime.Step();
+				const auto &Graph = ServerWork[static_cast<std::size_t>(runtime_detail::WorkPhase::GraphSynchronization)];
+				if (Probe.Delay) ++Paired;
+				auto Count = [&](runtime_detail::WorkCounter Counter) {
+					return ServerWork.Counters[static_cast<std::size_t>(Counter)];
+				};
+				std::cout << "[Replication:Graph] mode=" << Mode << " tick=" << Index
+					<< " allocations=" << CountDelta << " allocatedBytes=" << ByteDelta
+					<< " advanceNs=" << std::chrono::duration_cast<std::chrono::nanoseconds>(Elapsed).count()
+					<< " graphNs=" << Graph.Nanoseconds << " applyNs=" << Applied << " callbackNs=" << Probe.Delay
+					<< " serverStepNs=" << ServerWork[static_cast<std::size_t>(runtime_detail::WorkPhase::SessionStep)].Nanoseconds
+					<< " structuralBytes=" << Count(runtime_detail::WorkCounter::StructuralEncodePayloadBytes)
+					<< " journalLag=" << Count(runtime_detail::WorkCounter::JournalLagAfterServiceMaximum)
+					<< " retries=" << Count(runtime_detail::WorkCounter::EncodeRetries)
+					<< " remotes=" << Count(runtime_detail::WorkCounter::GraphRemotes)
+					<< " registry=" << Count(runtime_detail::WorkCounter::RemoteRegistryExamined) << '\n';
+			}
+			const auto Distance = glm::distance(Owner->GetPosition(), Start);
+			std::cout << "[Replication:Mode] mode=" << Mode << " displacement=" << Distance
+				<< " paired=" << Paired - PriorPairs << '\n';
+			Check(!Move || Distance > 0.25f, "real client input moves the authoritative Character during the workload");
+			Check(!Bulk || Paired > PriorPairs, "bulk edits exercise a following GCHR callback in the same Poll");
+		}
+		std::cout << "[Replication:Pairs] callbacks=" << Paired << " handled=" << Client.GetMetrics().ClientCharacterMessagesHandled
+			<< " stale=" << Client.GetMetrics().ClientCharacterStaleStatesDropped - Stale
+			<< " actors=" << Fixture.Server.GetMetrics().MaterializedCharacters << '\n';
+		Check(Paired && Client.GetStatus() == GameSessionStatus::Ready && Fixture.Server.GetMetrics().ReadyPeers == 1 &&
+			Client.GetMetrics().ClientCharacterStaleStatesDropped == Stale,
+			"mixed structural and Character callbacks preserve materialization and session health");
+	}
+
+	void TestAcceptedRemoteRetirement() {
+		AdmissionFixture Fixture;
+		Fixture.AwaitRequest();
+		Fixture.Provider->Complete(0, PlayerIdentity{"test-provider", "remote-lifetime"});
+		auto Pump = [&](int Count) {
+			for (int Index = 0; Index < Count; ++Index) Fixture.AdvanceTick(true);
+		};
+		Pump(100);
+		const auto Peers = Fixture.Server.GetPeerIdentities();
+		if (!Fixture.ClientRuntime || Peers.size() != 1)
+			throw std::runtime_error("Remote lifecycle fixture failed to reach Ready");
+		const auto World = Fixture.Client.GetClientDataModel();
+		const auto Container = std::make_shared<Folder>();
+		Container->SetName("Events");
+		Container->SetParent(Fixture.ServerWorld);
+		for (int Generation = 0; Generation < 2; ++Generation) {
+			auto Remote = std::make_shared<RemoteEvent>();
+			Remote->SetName("DynamicEvent");
+			Remote->SetParent(Fixture.ServerWorld);
+			Pump(30);
+			auto Received = std::dynamic_pointer_cast<RemoteEvent>(World->FindFirstChild("DynamicEvent", false));
+			const auto Id = Remote->GetObjectId();
+			auto *Manager = Remote->GetRemoteManager();
+			if (!Received || !Received->GetRemoteManager() || !Manager || Received->GetNetworkObjectId() != Id)
+				throw std::runtime_error("Accepted publication did not bind the exact Remote lifetime");
+			auto Delivered = std::make_shared<std::vector<RemotePublicationId>>();
+			Check(Received->GetRemoteManager()->SetEventHandler(Id, [Delivered](const RemoteInvocation &Event) {
+				Delivered->push_back(Event.Publication);
+			}), "accepted client Remote accepts a handler");
+			const auto Fire = [&] {
+				Check(Manager->SendEvent(Peers.front().Connection, Id, {}).Accepted(),
+					"server sends to the materialized Remote");
+				Pump(5);
+			};
+			Fire();
+			Remote->SetParent(Container);
+			Pump(30);
+			Fire();
+			Check(World->FindFirstChild("Events", false) == Received->GetParent().value_or(nullptr) &&
+				Delivered->size() == 2 && Delivered->front().IsValid() && Delivered->front() == Delivered->back(),
+				"same-scope reparent retains client identity, delivery and publication");
+			Remote->SetParent(std::nullopt);
+			Check(!Manager->SendEvent(Peers.front().Connection, Id, {}).Accepted(),
+				"temporary detachment denies delivery immediately");
+			Remote->SetParent(Container);
+			Pump(30);
+			Fire();
+			Check(World->FindFirstDescendant("DynamicEvent") == Received && Delivered->size() == 3 &&
+				Delivered->front() == Delivered->back(), "reattachment without an accepted Leave retains the publication");
+			if (Generation) Received.reset();
+			Remote->Destroy();
+			Pump(30);
+			if (Fixture.Server.GetMetrics().ReadyPeers != 1 || Fixture.Client.GetStatus() != GameSessionStatus::Ready) {
+				std::cerr << "[Replication:Retirement] server=" << Fixture.Server.GetFailure()
+					<< " client=" << Fixture.Client.GetFailure() << '\n';
+				Check(false, "retiring a Remote must not disconnect its peer");
+				return;
+			}
+			Check((!Received || (Received->GetDestroyed() && !Received->GetRemoteManager())) &&
+				!World->FindFirstDescendant("DynamicEvent") && !Manager->SendEvent(Peers.front().Connection, Id, {}).Accepted(),
+				"accepted retirement rejects the old Remote with or without an external reference");
+		}
+
+		for (const bool ReleaseBeforeLeave : {true, false}) {
+			auto Source = std::make_shared<RemoteEvent>();
+			Source->SetName("DroppedEvent");
+			Source->SetParent(Container);
+			Pump(30);
+			const auto Id = Source->GetObjectId();
+			auto *Manager = Source->GetRemoteManager();
+			const auto Received = std::dynamic_pointer_cast<RemoteEvent>(World->FindFirstDescendant("DroppedEvent"));
+			if (!Manager || !Received || !Received->GetRemoteManager())
+				throw std::runtime_error("A detached source needs an accepted binding before release");
+			const std::weak_ptr<RemoteEvent> Weak = Source;
+			Source->SetParent(std::nullopt);
+			if (!ReleaseBeforeLeave) Pump(30);
+			Source.reset();
+			Pump(30);
+			Check(Weak.expired() && Received->GetDestroyed() && !Received->GetRemoteManager() &&
+				Fixture.Server.GetMetrics().ReadyPeers == 1 && Fixture.Client.GetStatus() == GameSessionStatus::Ready &&
+				Manager->SendEvent(Peers.front().Connection, Id, {}).Status == RemoteSendStatus::UnknownRemote,
+				"dropping a detached source before or after Leave releases registration without disconnecting");
+		}
+
+		auto Function = std::make_shared<RemoteFunction>();
+		Function->SetParent(Container);
+		Pump(30);
+		auto Terminals = std::make_shared<std::vector<RemoteRequestTerminalStatus>>();
+		auto *Manager = Function->GetRemoteManager();
+		Check(Manager && Manager->StartRequest(Peers.front().Connection, Function->GetObjectId(), {},
+			[Function, Terminals](RemoteRequestResult Result) {
+				Terminals->push_back(Result.Outcome.Status);
+				Check(!Function->GetRemoteManager(), "retirement clears the binding before completing pending work");
+				Function->Destroy();
+			}).Accepted(), "pending request is admitted before subtree retirement");
+		Container->Destroy();
+		Pump(30);
+		Check(*Terminals == std::vector{RemoteRequestTerminalStatus::ProtocolRejected} &&
+			Fixture.Server.GetMetrics().ReadyPeers == 1 && Fixture.Client.GetStatus() == GameSessionStatus::Ready,
+			"subtree teardown completes a reentrant request exactly once and keeps the peer connected");
+	}
+
+	void TestRemoteInterestBoundaries() {
+		using gargantuan::network::detail::AcceptedMembership;
+		using gargantuan::network::detail::RemoteInterest;
+		const auto Network = SimulatedNetwork::Create({});
+		const auto Transport = Network->CreateTransport();
+		NetworkScheduler Scheduler(*Transport);
+		auto World = std::make_shared<DataModel>();
+		ReplicationCoordinator Coordinator(World);
+		RemoteManager Manager(RemoteManagerRole::Server, Scheduler,
+			[](ConnectionId, ObjectId) { return true; }, [](ObjectId) { return std::shared_ptr<Instance>{}; });
+		const ConnectionId Peer{51, 7};
+		const ReplicationEpoch Epoch(3);
+		const ObjectId Id{10, 4};
+		RemoteInterest Interest;
+		Check(Manager.RegisterRemote(Id, RemoteInstanceKind::ReliableEvent) &&
+			Manager.AddPeer(Peer, Epoch, GameSessionConfiguration::DefaultLimits()) && Interest.Attach(Manager, Peer),
+			"interest fixture owns an exact peer and Remote");
+		const AcceptedMembership Enter{.Entering = {Id}}, Leave{.Leaving = {Id}};
+		Check(Interest.Apply(Manager, Peer, Enter, true) && Interest.Apply(Manager, Peer, Leave, true) &&
+			!Manager.IsCurrentPublication({Peer, Epoch}, Id, RemotePublicationId(1)) &&
+			Interest.Apply(Manager, Peer, Enter, true) && Interest.Synchronize(Manager, Peer, Coordinator, false) &&
+			Manager.IsCurrentPublication({Peer, Epoch}, Id, RemotePublicationId(2)) &&
+			!Manager.IsCurrentPublication({Peer, Epoch}, Id, RemotePublicationId(1)),
+			"two accepted transitions before graph service still consume the first lifetime");
+		Check(Manager.RemovePeer(Peer) && !Interest.Apply(Manager, Peer, Leave, true),
+			"a stale peer cannot retire a new binding");
+		RemoteInterest Bootstrap;
+		bool Fits = true;
+		for (std::uint32_t Slot = 1; Slot <= MaximumSnapshotObjects; ++Slot)
+			Fits = Fits && Bootstrap.RememberLeave({Slot, 1});
+		Check(Fits && Bootstrap.RememberLeave({1, 1}) && !Bootstrap.RememberLeave({1, 2}),
+			"bootstrap publication history has a finite bound and keys by complete identity");
 	}
 
 	void TestProtocolBounds() {
@@ -2553,7 +2815,51 @@ end)
 		ServerRuntime.Destroy();
 	}
 
+	// Observe one generation without keeping any borrowed event spans alive.
+	struct StructuralAdmissionTrace {
+		ConnectionId Connection;
+		std::uint64_t Accepted = 0, AcceptedBytes = 0, PendingBytes = 0, RejectedBytes = 0;
+		std::array<std::uint64_t, 2> Fingerprint{};
+		bool Ordered = true, Removed = false;
+
+		void Observe(const detail::StructuralCausalEvent &Event) noexcept {
+			using Kind = detail::StructuralCausalKind;
+			if (Event.Kind != Kind::Prepared && Event.Kind != Kind::Accepted &&
+				Event.Kind != Kind::Rejected && Event.Kind != Kind::PeerRemoved) return;
+			if (!Connection.IsValid()) Connection = Event.Connection;
+			Ordered &= !Removed && Connection.IsValid() && Event.Connection == Connection;
+			if (Event.Kind == Kind::PeerRemoved) {
+				Ordered &= RejectedBytes != 0 && PendingBytes == 0 &&
+					Event.Reason == detail::StructuralCausalReason::GenerationRemoved;
+				Removed = true;
+				return;
+			}
+			Ordered &= RejectedBytes == 0 && Event.Sequence == Accepted + 1;
+			if (Event.Kind == Kind::Prepared) {
+				Ordered &= PendingBytes == 0 && Event.CompleteBytes != 0;
+				PendingBytes = Event.CompleteBytes;
+				Fingerprint = Event.Fingerprint;
+				return;
+			}
+			Ordered &= PendingBytes != 0;
+			if (Event.Kind == Kind::Accepted) {
+				Ordered &= Event.CompleteBytes == PendingBytes && Event.Fingerprint == Fingerprint;
+				AcceptedBytes += PendingBytes;
+				++Accepted;
+			} else RejectedBytes = PendingBytes;
+			PendingBytes = 0;
+		}
+
+		detail::StructuralCausalEvidenceSink Sink{this, [](void *Context, const detail::StructuralCausalEvent &Event) noexcept {
+			static_cast<StructuralAdmissionTrace *>(Context)->Observe(Event);
+		}};
+		detail::StructuralCausalEvidenceSink *Previous = detail::ActiveStructuralCausalEvidence;
+		StructuralAdmissionTrace() { detail::ActiveStructuralCausalEvidence = &Sink; }
+		~StructuralAdmissionTrace() { detail::ActiveStructuralCausalEvidence = Previous; }
+	};
+
 	void TestRejectedStructuralAdmissionIsPeerTerminal(bool WithByteAdmission = false) {
+		StructuralAdmissionTrace Trace;
 		auto Network = SimulatedNetwork::Create({.BaseLatency = 1ms});
 		auto ServerTransport = Network->CreateTransport();
 		auto ClientTransport = Network->CreateTransport();
@@ -2613,9 +2919,12 @@ end)
 				ServerRuntime.Players->GetPlayers().empty(),
 			"rejected reliable structural admission tears down its Player and peer in the same processing cycle"
 		);
+		Check(Trace.Ordered && Trace.Accepted != 0 && Trace.Removed,
+			"exact prepared frames commit in order until one rejection and generation removal");
 		if (WithByteAdmission) {
 			const auto Metrics = Server.GetMetrics();
-			Check(Metrics.ReliableAdmission.AcceptedBytes > 0 && Metrics.ReliableAdmission.RolledBackBytes > 0 &&
+			Check(Metrics.ReliableAdmission.AcceptedBytes == Trace.AcceptedBytes &&
+				Metrics.ReliableAdmission.RolledBackBytes == Trace.RejectedBytes &&
 				Metrics.ReliableAdmissionPeerStates == 0, "failed scheduler admission refunds reservation and clears generation-safe accounting");
 		}
 		Client.Stop();
@@ -4588,6 +4897,22 @@ end)
 int main(int ArgumentCount, char **Arguments) {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--remote-retirement") {
+			TestAcceptedRemoteRetirement();
+			TestRemoteInterestBoundaries();
+			return Failures == 0 ? 0 : 1;
+		}
+#if defined(GARGANTUAN_WITH_GNS)
+		if (ArgumentCount == 2 && (std::string_view(Arguments[1]) == "--gns-poll-profile" ||
+			std::string_view(Arguments[1]) == "--gns-poll-control")) {
+			gargantuan::test_detail::MeasureGnsPoll(std::string_view(Arguments[1]) == "--gns-poll-profile");
+			return 0;
+		}
+#endif
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--replica-graph") {
+			MeasureReplicaGraph();
+			return Failures == 0 ? 0 : 1;
+		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
 			TestGenericPossessionRuntime();
 			return Failures == 0 ? 0 : 1;
@@ -4773,6 +5098,8 @@ int main(int ArgumentCount, char **Arguments) {
 		TestFarmOrdinaryEvidence();
 		TestProtocolBounds();
 		TestAuthenticatedAdmission();
+		TestAcceptedRemoteRetirement();
+		TestRemoteInterestBoundaries();
 		TestServerSessionSignalLifetime();
 		TestSessionOwnershipAndEndpointPolicy();
 		TestRegistrationCommitAfterCapacityFailure();

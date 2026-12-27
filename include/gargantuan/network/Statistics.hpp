@@ -17,6 +17,8 @@ namespace gargantuan::network {
 		std::optional<std::size_t> QueuedReliableBytes;
 		std::optional<std::chrono::microseconds> EstimatedRoundTripTime;
 		std::optional<double> MessageLossRatio;
+		// Positive transport estimate. This is neither an application grant nor measured goodput.
+		std::optional<std::uint32_t> EstimatedSendRateBytesPerSecond;
 
 		[[nodiscard]] bool IsValid() const;
 	};

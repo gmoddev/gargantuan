@@ -24,6 +24,8 @@ set_tests_properties(gargantuan_authenticated_spatial_protocol PROPERTIES LABELS
 
 GargantuanAddCoreTest(blockgrid_session "tests/blockgrid/BlockGridSessionTests.cpp"
 	"spatial;network;headless" TIMEOUT 30)
+add_test(NAME gargantuan_blockgrid_service COMMAND gargantuan_blockgrid_session_tests --service)
+set_tests_properties(gargantuan_blockgrid_service PROPERTIES LABELS "spatial;network;headless" TIMEOUT 30)
 target_compile_definitions(gargantuan_game_session_tests PRIVATE
 	GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
 )

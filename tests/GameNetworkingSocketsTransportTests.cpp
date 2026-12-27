@@ -468,6 +468,9 @@ int main(int ArgumentCount, char **Arguments) {
 		} Cleanup{ObservedPair};
 		Check(ObservedPair.ServerConnection.IsValid(), "structural diagnostic pair connects");
 		if (ObservedPair.ServerConnection.IsValid()) {
+			const auto Capacity = ObservedPair.Server->GetStatistics(ObservedPair.ServerConnection);
+			Check(Capacity && Capacity->EstimatedSendRateBytesPerSecond == 18 * 1024 * 1024 &&
+				Capacity->QueuedReliableBytes.has_value(), "native pressure and configured link rate are visible together");
 			constexpr std::uint64_t Token = 91;
 			constexpr std::size_t CompleteBytes = 1258;
 			auto Intent = MakeNetworkMessageIntent(ObservedPair.ServerConnection,
@@ -639,6 +642,18 @@ int main(int ArgumentCount, char **Arguments) {
 				{static_cast<std::byte>(Index & 0xff)}, Pair.Limits);
 			Check(Intent && Pair.Client->Send(*Intent).Succeeded(), "bounded reliable stress send is accepted");
 		}
+		const auto Before = Pair.Server->GetStatistics(Pair.ServerConnection);
+		std::array<TransportEvent, 1> Single;
+		const auto Deadline = std::chrono::steady_clock::now() + 5s;
+		while (Pair.ServerEvents.empty() && std::chrono::steady_clock::now() < Deadline) {
+			Check(Pair.Server->PollEvents({}) == 0, "an empty output pumps callbacks only");
+			if (Pair.Server->PollEvents(Single)) Pair.ServerEvents.push_back(std::move(Single.front()));
+			else std::this_thread::sleep_for(1ms);
+		}
+		const auto After = Pair.Server->GetStatistics(Pair.ServerConnection);
+		Check(Before && After && Before->MessagesReceived && After->MessagesReceived &&
+			*After->MessagesReceived == *Before->MessagesReceived + 1 && Payloads(Pair.ServerEvents).size() == 1,
+			"one output slot receives one payload without draining the burst into adapter storage");
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 10s, [&] {
 			return Payloads(Pair.ServerEvents).size() >= StressMessages;
 		});

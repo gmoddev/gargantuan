@@ -108,6 +108,14 @@ class CIJUnitTests(unittest.TestCase):
         Included = re.findall(r'(?m)^\s*include\((tests/cmake/registration/[^)]+)\)', (ROOT / Entry).read_text())
         self.assertCountEqual(Included, Modules)
 
+    def test_storage_schema_cases_use_the_sanitizer_startup_launcher(self):
+        Registration = (ROOT / 'tests/cmake/registration/PreRunAndReplication.cmake').read_text()
+        for Case in ('gargantuan_replicated_storage', 'gargantuan_replicated_storage_session'):
+            with self.subTest(Case=Case):
+                Calls = re.findall(
+                    rf'(?m)^\s*GargantuanAddProjectSchemaTest\(\s*{Case}\s+(\w+)\s*\)', Registration)
+                self.assertEqual(Calls, [Case + '_tests'])
+
     def test_capture_mocks_have_one_ctest_owner_and_reproducer_is_explicit(self):
         Native = (ROOT / '.github/workflows/native-ci.yml').read_text()
         Sources = [ROOT / 'CMakeLists.txt', ROOT / 'tests/cmake/RegisterTests.cmake',

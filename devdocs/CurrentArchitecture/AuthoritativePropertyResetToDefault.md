@@ -3,7 +3,7 @@ status: current
 owner: runtime-authoring
 last_verified: 2026-09-18
 related_code:
-  - src/classes/Instance.cpp
+  - src/classes/InstanceProperties.cpp
   - src/editor/EditorHost.cpp
   - tests/ConcretePropertyDefaultTests.cpp
 ---

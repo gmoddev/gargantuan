@@ -322,20 +322,24 @@ namespace gargantuan::network {
 			}
 			return Operation.IsValid() || Input.Fail("Replication operation failed semantic validation");
 		}
+		bool ValidEnvelope(const ReplicationFrame &Frame) {
+			if (Frame.Version != ReplicationProtocolVersion || !Frame.Epoch.IsValid() || !Frame.Sequence.IsValid() ||
+				Frame.Kind > ReplicationMessageKind::Incremental || Frame.Operations.size() > MaximumReplicationOperationsPerFrame ||
+				Frame.Schema.size() > MaximumReplicationSchemaDefinitions)
+				return false;
+			if (Frame.Kind == ReplicationMessageKind::Baseline && Frame.Schema.empty()) return false;
+			if (Frame.Kind == ReplicationMessageKind::Incremental && !Frame.Schema.empty()) return false;
+			std::set<SchemaId> UniqueSchemaIds;
+			for (const auto &Entry : Frame.Schema)
+				if (!Entry.Id.IsValid() || Entry.DefinitionVersion == 0 || Entry.Kind > SchemaDefinitionKind::Extension ||
+					!UniqueSchemaIds.insert(Entry.Id).second)
+					return false;
+			return true;
+		}
 	}
 
 	bool ReplicationFrame::IsValid() const {
-		if (Version != ReplicationProtocolVersion || !Epoch.IsValid() || !Sequence.IsValid() ||
-			Kind > ReplicationMessageKind::Incremental || Operations.size() > MaximumReplicationOperationsPerFrame ||
-			Schema.size() > MaximumReplicationSchemaDefinitions)
-			return false;
-		if (Kind == ReplicationMessageKind::Baseline && Schema.empty()) return false;
-		if (Kind == ReplicationMessageKind::Incremental && !Schema.empty()) return false;
-		std::set<SchemaId> UniqueSchemaIds;
-		for (const auto &Entry : Schema)
-			if (!Entry.Id.IsValid() || Entry.DefinitionVersion == 0 || Entry.Kind > SchemaDefinitionKind::Extension ||
-				!UniqueSchemaIds.insert(Entry.Id).second)
-				return false;
+		if (!ValidEnvelope(*this)) return false;
 		for (const auto &Operation : Operations)
 			if (Operation.Epoch != Epoch || !Operation.IsValid()) return false;
 		return true;
@@ -487,7 +491,9 @@ namespace gargantuan::network {
 					return SerializationFailure(SerializationErrorCode::InvalidValue, Input.Error);
 				Frame.Operations.push_back(std::move(Operation));
 			}
-			if (!Input.Complete() || !Frame.IsValid())
+			// ReadOperation binds the header epoch and validates each intent.
+			// Direct native frames still require the complete IsValid walk.
+			if (!Input.Complete() || !ValidEnvelope(Frame))
 				return SerializationFailure(
 					SerializationErrorCode::InvalidValue, "Replication frame contains trailing or invalid data"
 				);
