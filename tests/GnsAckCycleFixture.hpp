@@ -5,6 +5,7 @@
 #include "../cmake/gns/PromptAckWireBudget.hpp"
 #include "AckStatsTimingEvidence.hpp"
 #include "GnsServiceTimingDiagnosticsFixture.hpp"
+#include <steam/steamnetworkingsockets_flat.h>
 #include <sstream>
 
 namespace GnsAckCycleFixture {
@@ -106,8 +107,10 @@ inline void Observe(std::size_t Bytes, std::chrono::microseconds PollPeriod, boo
 		bool Enabled = false;
 		bool Duplicate = false;
 		~LossCleanup() {
-			if (Enabled) SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0);
-			if (Duplicate) SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketDup_Recv, 0);
+			if (Enabled) SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+				SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0);
+			if (Duplicate) SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+				SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketDup_Recv, 0);
 		}
 	} Loss;
 	if (!Pair.ServerConnection.IsValid()) throw std::runtime_error("ACK cycle connection failed");
@@ -134,12 +137,14 @@ inline void Observe(std::size_t Bytes, std::chrono::microseconds PollPeriod, boo
 			std::vector<std::byte>(Bytes - ReliableServiceEnvelopeBytes, std::byte{0x37}), Pair.Limits);
 		const auto Activated = Now();
 		if (Failure == Fault::ReceiveDuplicate) {
-			if (!SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketDup_Recv, 100))
+			if (!SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+				SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketDup_Recv, 100))
 				throw std::runtime_error("native receive-duplicate injection failed");
 			Loss.Duplicate = true;
 		}
 		if (Failure == Fault::ReceiveLoss) {
-			if (!SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100))
+			if (!SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+				SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100))
 				throw std::runtime_error("native receive-loss injection failed");
 			Loss.Enabled = true;
 		}
@@ -173,7 +178,8 @@ inline void Observe(std::size_t Bytes, std::chrono::microseconds PollPeriod, boo
 			std::this_thread::sleep_until(NextPoll);
 			NextPoll += PollPeriod;
 			if (Loss.Enabled && Now() - Activated >= 150000) {
-				if (!SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0))
+				if (!SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+					SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0))
 					throw std::runtime_error("native receive-loss removal failed");
 				Loss.Enabled = false;
 			}

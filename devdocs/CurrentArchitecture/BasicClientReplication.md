@@ -13,6 +13,7 @@ related_code:
   - src/network/ReplicationCoordinator.cpp
   - src/network/ReplicationTransport.cpp
   - src/network/ReplicaApplier.cpp
+  - src/network/ReplicaTransaction.cpp
   - src/network/Scheduler.cpp
   - tests/ReplicationTests.cpp
   - tests/ReplicationBenchmark.cpp
@@ -156,7 +157,7 @@ protocol and never enters a `ReplicationFrame`.
 
 `ReplicaApplier` separates framing, semantic projection, validation, and live
 application. It first decodes a complete bounded frame, applies every operation
-to a candidate Snapshot semantic state, and performs `LoadSnapshot` preflight,
+to a candidate snapshot state, and performs `LoadReplicaSnapshot` preflight,
 which begins with complete static semantic validation. It does not repeat that
 identical pass beforehand. A frame consisting solely of native property values
 exactly equal to the already validated semantic snapshot reuses that preflight;
@@ -167,18 +168,76 @@ Only then may an incremental frame touch the live client graph.
 Incremental commit applies under journal suppression and deferred signals so
 observers cannot see an operation prefix. Existing client `Instance` identities
 remain stable for ordinary updates and reparenting. If an unexpected commit-time
-failure occurs after preflight, the prior validated semantic state is
-rematerialized before rejection. Baselines replace the replica only after a
+failure occurs after preflight on the same receiver, the prior validated state
+is rematerialized before rejection. Baselines replace the replica only after a
 complete successful load. A failed group, schema mismatch, malformed frame,
 stale epoch, or sequence error leaves no partial candidate state published.
-Candidate lookup and hierarchy closure use explicit identity/child indexes.
-This does not bound the full apply path by changed operations: changed native
-values still copy/index/preflight the candidate world, the receiver reverse map
-is rebuilt, and `RemoveReplicaObject` scans the receiver mapping after each
-removal to prune destroyed descendants. Multiple removals can therefore incur
-operation-count times receiver-count work. Foundation 3L.3's fixed-increment
-scaling probe confirms the whole-world preflight cost; local transaction
-validation needs a separate correctness design before that work can be removed.
+
+The decoder validates each operation while reading it and checks the complete
+envelope, including manifest uniqueness and exact payload consumption. An
+immutable, decoder-owned result carries that proof through GameSession policy
+checks and byte application. A public decoded frame is mutable, so direct
+native application and encoding still validate every operation and its epoch.
+All paths enforce stream order, schema compatibility and transactional preflight.
+
+The applier owns native preflight, the live receiver and the committed
+snapshot. Its private `ReplicaTransaction` prepares the candidate and installs
+semantic state after successful live application. The first nonempty increment
+after a baseline or layout change builds a sorted vector of snapshot offsets
+keyed by full source identity. Ordinary changes preserve the offset order.
+Reset, baseline replacement and successful publication or removal invalidate
+it. Failed preparation can warm the lookup for the unchanged committed state
+but cannot publish candidate offsets. The index retains one offset per object
+at its high-water mark until reset (up to 512 KiB of offsets on x64).
+
+Repeated native assignments reuse both the snapshot and its validation only
+when every value matches the committed input. A change in representation,
+including signed zero, requires fresh preflight.
+
+For changes consisting entirely of native property writes, the transaction
+allocates a temporary table of optional property maps in snapshot order.
+The first write to each source identity copies its map. Further writes edit
+that same private copy. Static validation and native loading read the same
+view, using committed maps for the remaining objects. Preflight sees the
+final value of each property. Live application still executes **every**
+setter in wire order, including repeats. An invalid intermediate setter can
+therefore fail after preflight. Before successful commit the old maps remain
+available for recovery. On success the transaction swaps the edited maps
+into the same snapshot offsets. Mixed frames, custom properties, extensions,
+attributes, tags and structural changes still use a complete candidate.
+
+This saves copying, while preflight still checks and constructs the entire
+world. The table has one temporary slot per object and does not persist
+between frames. `ClientCopiedIdentities` counts distinct source identities
+whose property maps or complete records were copied. `CandidateCopyNanoseconds`
+includes target lookup and staging for the property-only path. Compare the
+sum with `SemanticValidationNanoseconds` for total preparation.
+
+During one replica load the static pass records frozen class definitions
+and sibling counts. Loading reserves the identity lookup and child storage
+before ordered construction and adoption. A scalar write on the exact
+validated class can reuse replication eligibility. The native mutation
+gateway still resolves and applies it. Reference and enum writes retain
+their descriptor checks, including Character relationship handling.
+The proof expires at the end of the load. Ordinary snapshot loading retains
+its independent checks.
+
+Synchronous observers can run before the reliable cursor advances. A second
+increment on that local receiver during live application returns
+`SemanticRejection` without consuming the sequence. If an observer resets
+or replaces the receiver, the superseded frame cannot install its maps,
+advance the replacement cursor or restore the old receiver. This also covers
+replacement with the same source epoch and sequence. The deferred API
+publishes before delivering its observers, so those observers may submit
+the following frame. See [the callback regression](../../KNOWN_ISSUES.md#networking--reentrant-replica-application).
+
+Only removal frames build a child index. A cycle discovered during removal
+rejects the frame before live mutation. Consecutive removals prune destroyed
+mappings once per run. Resolution hides destroyed descendants immediately.
+A later Leave must still prune a mapping if a relationship setter already
+destroyed its target. Otherwise a returning source could find its slot occupied.
+Reverse lookup checks the stored source identity against the current live
+receiver mapping, generation and scope.
 
 ## Scheduler and transport integration
 

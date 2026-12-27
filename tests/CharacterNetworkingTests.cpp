@@ -1,9 +1,13 @@
 #include "gargantuan/classes/Attachment.hpp"
 #include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/Folder.hpp"
 #include "gargantuan/classes/KinematicCharacter.hpp"
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/network/CharacterNetwork.hpp"
+#include "gargantuan/network/ReplicaApplier.hpp"
+#include "gargantuan/network/ReplicationCoordinator.hpp"
+#include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 #include "gargantuan/network/SimulatedTransport.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
@@ -28,7 +32,9 @@
 #include <random>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -2469,6 +2475,100 @@ namespace {
 		);
 	}
 
+	// Isolated codec replay. A live session still rejects bad GRPL and closes
+	// the peer. Here a rejected input must leave the next independent GCHR
+	// sample and the next valid structural sequence usable.
+	void TestReplicaThenCharacter() {
+		auto Source = std::make_shared<DataModel>();
+		auto Actor = std::make_shared<KinematicCharacter>();
+		auto Body = std::make_shared<Part>();
+		Body->SetParent(Actor);
+		Actor->SetRootPart(Body);
+		Actor->SetParent(Source);
+		auto Parent = std::make_shared<Folder>();
+		auto Target = std::make_shared<Folder>();
+		Parent->SetParent(Source);
+		Target->SetParent(Parent);
+		const auto Id = Target->GetObjectId();
+		const auto Subject = Actor->GetObjectId();
+		const ConnectionId Peer{72, 1};
+		const ReplicationEpoch Epoch(4);
+		ReplicationCoordinator Coordinator(Source);
+		ReplicaApplier Replica;
+		auto Initial = Coordinator.AddPeer(Peer, Epoch);
+		if (!Initial.Succeeded() || !Replica.ApplyFrame(*Initial.Frame).Succeeded())
+			throw std::runtime_error("Mixed replay baseline was rejected");
+		const auto Local = Replica.Resolve(Id);
+		const auto LocalParent = Replica.Resolve(Parent->GetObjectId());
+		auto LocalActor = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Subject));
+		RecordingScheduler Scheduler;
+		PredictedCharacterNetwork Client(Scheduler, TestLimits(), Movement);
+		WorldRoot World;
+		if (!Local || !LocalParent || !LocalActor || !Client.AddPeer(Peer) || !Client.MarkMaterialized(Subject, LocalActor))
+			throw std::runtime_error("Mixed replay could not bind its source identities");
+		std::string Signals;
+		auto Named = Local->GetPropertyChangedSignal("Name")->Connect([&](auto) { Signals += 'N'; });
+		auto Moved = Local->GetPropertyChangedSignal("Parent")->Connect([&](auto) { Signals += 'P'; });
+		// Destroy disconnects the removed object's own listeners before
+		// deferred delivery. Observe both retirements on the surviving root.
+		auto Removed = Replica.GetReplicaRoot()->ChildRemoved->Connect([&](const auto &Child) {
+			if (Child == LocalParent) Signals += 'D';
+			if (Child == Local) Signals += 'U';
+		});
+		std::uint64_t Sequence = 0;
+		const auto Replay = [&](const char *Label, ReplicationIntent Intent, ReplicaApplyStatus Expected) {
+			const auto Next = Replica.GetNextSequence();
+			ReplicationFrame Frame{ReplicationProtocolVersion, ReplicationMessageKind::Incremental,
+				Epoch, Next, {}, {{Epoch, std::move(Intent)}}};
+			auto Bytes = EncodeReplicationFrame(Frame);
+			if (!Bytes) throw std::runtime_error("Mixed replay could not encode its test frame");
+			if (Expected == ReplicaApplyStatus::MalformedFrame) Bytes->pop_back();
+			++Sequence;
+			CharacterStateFrame State{
+				.ServerTick = Sequence, .FrameSequence = CharacterStateFrameSequence(Sequence),
+				.MaterializationEpoch = CharacterMaterializationEpoch(1), .StateCount = 1,
+			};
+			State.States[0] = CharacterAuthoritativeState{
+				.Character = Subject, .ControlEpoch = CharacterControlEpoch(1),
+				.StateSequence = RealtimeStateSequence(Sequence), .AuthoritativeTick = Sequence,
+				.Transform = CFrame(static_cast<float>(Sequence), 6.0f, 0.0f),
+			};
+			auto Event = TransportEvent(StateFrameEvent(Peer, StateChannelId(1), State));
+			runtime_detail::WorkSample Work{};
+			runtime_detail::WorkCapture Capture(&Work);
+			const auto Start = std::chrono::steady_clock::now();
+			const auto Result = Replica.ApplyBytes(*Bytes);
+			const auto Delay = std::chrono::steady_clock::now() - Start;
+			Check(Client.HandleTransportEvent(Event), "Character callback accepts the immediately following state");
+			Client.Reconcile(World);
+			Check(Result.Status == Expected && Replica.GetNextSequence() == (Result.Succeeded() ? *Next.TryNext() : Next) &&
+				Replica.Resolve(Subject) == LocalActor && !Client.GetMetrics().StaleStatesDropped &&
+				Near(LocalActor->GetPosition(), State.States[0].Transform.Position),
+				"GRPL preserves the next sequence, unrelated Character identity and accepted state");
+			std::cout << "[Replication:Replay] case=" << Label << " next=" << Replica.GetNextSequence().Value()
+				<< " signals=" << Signals << " state=" << LocalActor->GetPosition().x
+				<< " callbackNs=" << std::chrono::duration_cast<std::chrono::nanoseconds>(Delay).count()
+				<< " visits=" << Work.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientRemovalVisits)]
+				<< '\n';
+		};
+		Replay("property", PropertyReplicationUpdate{Id, "Name", std::string("After")}, ReplicaApplyStatus::Applied);
+		Replay("malformed", PropertyReplicationUpdate{Id, "Name", std::string("Bad")}, ReplicaApplyStatus::MalformedFrame);
+		Replay("preflight", PropertyReplicationUpdate{Id, "Name", 42}, ReplicaApplyStatus::SemanticRejection);
+		Check(Signals == "N" && Replica.Resolve(Id) == Local && Local->GetName() == "After",
+			"rejected frames preserve property identity and observer order");
+		Replay("reparent", ReparentReplication{Id, Source->GetObjectId()}, ReplicaApplyStatus::Applied);
+		Replay("destroy", DestroyReplication{Parent->GetObjectId()}, ReplicaApplyStatus::Applied);
+		Check(Signals == "NPD" && Replica.Resolve(Id) == Local && LocalParent->GetDestroyed() &&
+			Local->GetParent().value_or(nullptr) == Replica.GetReplicaRoot(), "moved child survives destruction in order");
+		Moved->Disconnect();
+		Replay("visibility", UnpublishReplication{Id}, ReplicaApplyStatus::Applied);
+		Check(!Replica.Resolve(Id) && Local->GetDestroyed() && Signals == "NPDU",
+			"unpublished identity is never visible to a following sample");
+		Named->Disconnect();
+		Removed->Disconnect();
+		Source->Destroy();
+	}
+
 	void TestBatchLossAndRemoteInterpolation() {
 		RecordingScheduler Scheduler;
 		const ConnectionId Connection{41, 1};
@@ -3252,6 +3352,7 @@ int main() {
 		TestStateBatchingCadenceAndSuppression();
 		TestImportanceCadenceAndLifecycle();
 		TestBoundedPublicationScheduling();
+		TestReplicaThenCharacter();
 		TestBatchLossAndRemoteInterpolation();
 		TestVariableCadenceMotionQuality();
 		TestLocalPresentationCorrectionMatrix();

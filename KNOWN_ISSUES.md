@@ -1,5 +1,116 @@
 # Known issues
 
+## Networking / Character state delay when a peer also receives bulk grid edits
+
+**Partially mitigated locally at `c74fc14dc`. Accelerated service remains open.**
+The [combined comparison](devdocs/FutureArchitecture/NetworkingAndSecurity.md#shared-connection-grid-admission)
+includes the separate mapped-controller correction from #42 in both
+builds. Across eight Windows GNS loopback pairs at 60 Hz, sizing literal
+fragments by service capacity reduced shared Character callback p99 from
+83.67 to 33.34 ms. Both clients observed all 24 edits. The moving
+client's median time to see an edit stayed near 134 ms. Median grid
+framing increased by 708 bytes over the shared window and its drain.
+
+During fast catch-up the sender retains 16 KiB fragments. Smaller
+submissions can extend transfers across a change of authorized coverage.
+A final fragment and a subsequent revocation can also arrive in the
+same client poll. The receiver must discard a revoked view. At a 3 ms
+sleep plus work, shared p99 remained 96.84 → 96.61 ms. Intermediate
+edits can still be superseded before display even though the final
+field converges. In two ordinary accelerated series the mover observed
+49/54 → 42/54 edits. Separate traced and pre-drain series measured
+36/48 → 41/48. The independent peer remained responsive. There is no
+general workaround or evidence that this explains PixelGrid.
+
+**Earlier evidence.**
+[The mixed service fixture](tests/blockgrid/BlockGridSessionTests.cpp)
+compares a moving client outside the bulk edit audience with the same
+client receiving the edit. On `08c8c6a12` and the local Stage 2 branch,
+server transport acceptance to that client's Character state callback
+reached 22 test ticks with bulk fragments, versus at most three without.
+Across 12 matched pairs, shared p99 was 95.90 → 96.05 ms. The workload
+uses local pacing and a second client that polls every fourth tick.
+These measurements do not identify the cause of a PixelGrid stall or
+establish Internet latency.
+
+[The adapter](src/network/GameNetworkingSocketsTransport.cpp) now avoids a
+second payload copy and limits reads to available output slots on
+`refactor/network-stage-two`. Those changes helped a quiet peer behind
+a burst on a different connection. They did not remove the delay on the
+connection receiving the bulk data. On `refactor/network-stage-three`, eight
+paired runs traced 183 shared-connection states. The p99 from accepted
+send to estimated native receive was 93.917 ms, compared with 6.925 ms
+outside the bulk audience. In the ten slowest shared callbacks the sender
+reported at least 21,643 pending reliable bytes. At most 5.09 ms elapsed
+from estimated native receive through callback entry. The earlier interval
+includes sender service and transfer time. Packet transit was not timed
+separately.
+
+Sharing identical grid manifests reduced server work in a separate
+four-observer fixture. In the mixed simulation the moving player and
+the slow receiver had no identical manifests to reuse. With GNS the
+moving player's shared callback p99 was still 96.117 ms at the original
+cadence and 83.765 ms in the 60 Hz test. No general workaround is established.
+
+For closure, shorten the accelerated shared tail without increasing
+edit starvation, delaying revocation or moving the backlog into a new
+queue. Repeat the same paired tests, including verified bulk completion,
+headroom, slow readers, ordered installation, controller movement,
+hard caps and rejoin. KI-006 retains its own physical requirements.
+
+## Networking / reentrant replica application
+
+**Corrected locally in `3540b09ce` on `refactor/network-preflight`, pending
+integration.** High impact, reproduced against `0c1e68602` in native callbacks. A synchronous
+property observer could apply a second incremental at the same reliable
+sequence. Both returned success for sequence 2 and the cursor reached 3.
+After a later failed write, rollback lost the accepted inner Transparency
+value (0.5 became 0). A second reproduction reset and reinstalled the
+baseline inside the observer. The obsolete outer frame advanced the new
+cursor from 2 to 3 without applying its value to the replacement. These
+were isolated native reproductions. No production incident is established.
+
+Until integration, queue follow-up frames and resets until the current
+application returns. [ReplicaApplier](src/network/ReplicaApplier.cpp)
+now rejects a nested increment on the dispatching root and guards both
+commit and recovery against receiver replacement. Post-commit observers
+can still apply the next frame. [ReplicationTests](tests/ReplicationTests.cpp)
+covers both failures, late rollback, retry and post-commit delivery. The
+[networking qualification](devdocs/FutureArchitecture/NetworkingAndSecurity.md#networking-decoupling-qualification-record)
+records the branch qualification and the remaining whole-world cost.
+
+## Networking / Remote retirement and temporary loss of visibility
+
+**Corrected on `refactor/network-stage-one`, pending integration.** High
+impact, reproduced on `d402e06b0`. Destroying a dynamically published Remote
+could disconnect an otherwise healthy session. Both the Instance and the
+session tried to unregister it. Reparenting could also break delivery or
+leave a binding on a retained client Instance after a move to a private
+service. Existing builds should keep a stable shared Remote and validate
+the intended audience in gameplay code. This is separate from KI-006.
+
+[GameSession](src/network/GameSession.cpp) and
+[RemoteBase](src/classes/RemoteBase.cpp) now share one release path.
+[RemoteManager](src/network/RemoteManager.cpp) retains a bounded publication
+number across Unpublish so a returning Remote cannot reuse a stale lifetime.
+The networking campaign verifies actual delivery, reparenting, destruction
+with and without retained references, and private-service denial and re-entry.
+Branch testing also caught lifetime mismatches on detached reattachment
+and visibility changes during join. The same fix covers those cases, including
+delayed client attachment. See [GameSessionTests](tests/GameSessionTests.cpp) and
+[ReplicatedStorageSessionTests](tests/ReplicatedStorageSessionTests.cpp).
+
+## Networking / cyclic removal during replica preparation
+
+**Corrected on `refactor/network-stage-one`, pending integration.** Code
+inspection of `d402e06b0` found that a cyclic intermediate reparent followed
+by removal could revisit descendants without a termination check before
+snapshot validation. The server is the structural sender. No production
+incident or measured exhaustion is claimed. [ReplicaTransaction](src/network/ReplicaTransaction.cpp)
+rejects a repeated identity before live commit. The bounded
+[layout regression](tests/ReplicationTests.cpp) verifies unchanged identity
+and sequence followed by a valid retry.
+
 ## Multiplayer / movement stalls during BlockGrid edits
 
 **Fixed for mapped controller coverage.** At
@@ -3225,7 +3336,9 @@ and all sampled ordinary publications are produced on their due tick. The worst
 Local root sample spans 12 dilated shared-fixture iterations, not scheduler
 rejection. The observer precedes real-client application; it is not a presentation
 guarantee. A 512-operation client callback costs 24.03 ms including 8.89-ms native
-preflight and 9.18-ms live application. No transaction redesign is implemented.
+preflight and 9.18-ms live application. Those figures predate the Stage 1 transaction
+work on `refactor/network-stage-one`. Focused replica and session timings do
+not requalify this workload or close the rate and backlog issues below.
 
 The official reliable service follow-up (2026-09-12) identifies fixed GNS
 capacity plus same-lane FIFO backlog: configured minimum/maximum/effective send

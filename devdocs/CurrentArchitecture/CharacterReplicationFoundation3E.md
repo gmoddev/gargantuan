@@ -264,15 +264,29 @@ a fresh presentation lifetime. A current relevance selection is not itself an
 accepted Leave: the server retains already materialized Characters until their
 root leaves committed knowledge. A cancelled pending Leave therefore cannot
 advance the server's materialization epoch without a matching client transition.
-The candidate scan unions the current typed spatial selection with the bounded
-previously materialized set; it does not scan all world Characters per peer.
-Remotes still require structural
-knowledge. The Remote manager's argument-materialization set is initialized
-from the accepted view and then advanced from the same structural frames on
-both endpoints, so an Instance argument may target a known replica but cannot
-smuggle or retain an off-interest ObjectId. Remote publication identities and
-pending RemoteFunction lifetimes remain separate from unrelated relevance
-churn. No secondary repository changes were required: production
+
+The shared membership pass in `SessionInterest.hpp` rechecks active Characters
+and their live roots first. It retires invalid relationships, then tests the
+remaining typed candidates for new materializations in ObjectId order. The
+client uses the same ordered pass with its accepted Character identities and
+excludes replicated-service templates. Neither endpoint constructs a new
+desired set on every pass.
+
+The server seeds Remote argument visibility from the accepted view at Ready.
+On scheduler acceptance, the coordinator commits Known and transfers the
+prepared Enter and Leave lists to the session. Failed or duplicate acceptance
+returns no identities. Ordinary property updates therefore require no scan of
+all known argument objects or registered Remotes. The manager owns both
+registries. A session queues newly accepted Remote identities for graph service
+and records completed lifetimes that preceded Ready. A Leave after source
+destruction can find the registration already retired. Spatial sessions
+still check grants on each synchronization because audience changes can
+precede a structural frame. The client binds newly accepted Remotes once and
+retains the post-apply sweep for implicit descendant removal, including
+relationship writes that destroy a subtree. See [Remote publication
+lifetimes](LuauRemotes.md#remotemanager-ownership) for re-entry and teardown.
+
+No secondary repository changes were required: production
 connection, accepted peer, Player, LocalPlayer, and control ownership already
 live in the engine `GameSession` established by 3D.
 

@@ -17,6 +17,7 @@
 namespace gargantuan {
 	class Instance;
 	class Player;
+	class RemoteBase;
 }
 
 namespace gargantuan::network {
@@ -135,6 +136,8 @@ namespace gargantuan::network {
 		std::size_t IncomingHandlers = 0;
 	};
 
+	namespace detail { class RemoteInterest; }
+
 	class RemoteManager {
 	  public:
 		using VisibilityCheck = std::function<bool(ConnectionId, ObjectId)>;
@@ -199,6 +202,17 @@ namespace gargantuan::network {
 		[[nodiscard]] std::weak_ptr<void> GetLifetimeToken() const;
 
 	  private:
+		friend class ::gargantuan::RemoteBase;
+		friend class GameSession;
+		friend class detail::RemoteInterest;
+		[[nodiscard]] bool IsRegistered(ObjectId Remote) const;
+		bool VisitRegistrations(ConnectionId Connection, const std::function<void(ObjectId, bool)> &Visit) const;
+		void SetLiveAudience(VisibilityCheck Audience);
+		static bool AdvancePublication(RemotePublicationId &Publication);
+		bool SeedPublication(ConnectionId Connection, ObjectId Remote, RemotePublicationId Last);
+		bool RetireAccepted(ConnectionId Connection, ObjectId Object, bool Pending = false);
+		bool ReleaseRegistration(ObjectId Remote, std::optional<ConnectionId> ReplicaPeer);
+		bool FinishReplicaRetirement(ConnectionId Connection, ObjectId Remote, bool Unpublished);
 		struct Implementation;
 		std::shared_ptr<Implementation> State;
 		PlayerLookup FindPlayer;

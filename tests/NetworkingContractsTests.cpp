@@ -124,6 +124,8 @@ int main() {
 	Check(UnavailableStatistics.IsValid() && ZeroStatistics.IsValid() &&
 		!UnavailableStatistics.BytesSent && ZeroStatistics.BytesSent.has_value(),
 		"unavailable metrics remain distinct from measured zero");
+	ZeroStatistics.EstimatedSendRateBytesPerSecond = 0;
+	Check(!ZeroStatistics.IsValid(), "a reported send rate must be positive");
 	UnavailableStatistics.MessageLossRatio = std::numeric_limits<double>::infinity();
 	Check(!UnavailableStatistics.IsValid(), "invalid loss estimates fail validation");
 

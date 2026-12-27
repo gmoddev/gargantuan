@@ -2,6 +2,9 @@
 
 #include "gargantuan/runtime/Snapshot.hpp"
 
+#include <optional>
+#include <span>
+
 namespace gargantuan {
 	// Private semantic validation shared by codec experiments. This is not a
 	// serializer contract and must not be exposed through public headers.
@@ -13,6 +16,13 @@ namespace gargantuan {
 			static bool TryWrite(Instance &Target, std::string_view Property, const std::shared_ptr<Instance> &Value);
 		};
 
-		SnapshotLoadResult LoadReplicaSnapshot(const Snapshot &Value, SnapshotLoadProfile *Profile = nullptr);
+		// An empty view uses the snapshot as-is. Otherwise every snapshot
+		// offset has either its committed properties or one staged replacement.
+		using ReplicaPropertyEdit = std::optional<decltype(SnapshotObject::Properties)>;
+		SnapshotLoadResult LoadReplicaSnapshot(
+			const Snapshot &Value,
+			SnapshotLoadProfile *Profile = nullptr,
+			std::span<const ReplicaPropertyEdit> Edits = {}
+		);
 	}
 }

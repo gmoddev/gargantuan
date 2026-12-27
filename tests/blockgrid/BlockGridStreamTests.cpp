@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "../../src/network/BlockGridPeer.hpp"
 #include "RegionalGridFixture.hpp"
+#include "gargantuan/assets/AssetTypes.hpp"
+#include "gargantuan/blockgrid/Edit.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/network/Statistics.hpp"
+#include <limits>
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -51,8 +59,143 @@ namespace {
 		}
 		return {Receiver.Finish(),Literal,Wire,Fragments};
 	}
+	void CheckFragmentBudget(const std::shared_ptr<BlockGrid> &Grid) {
+		NetworkStatistics Status;
+		Status.QueuedReliableBytes = 30000;
+		Check(GridFragmentBudget(Status, 0, 1, 16'667) == MaximumGridStreamFragment, "unmeasured rate throttled a transport");
+		Status.EstimatedSendRateBytesPerSecond = 256 * 1024;
+		Status.QueuedReliableBytes.reset();
+		Check(GridFragmentBudget(Status, 0, 1, 16'667) == MaximumGridStreamFragment, "missing backlog was treated as pressure");
+		Status.QueuedReliableBytes = 0;
+		const auto Empty = GridFragmentBudget(Status, 0, 1, 16'667);
+		Check(Empty == *Status.EstimatedSendRateBytesPerSecond / 60, "idle link missed its measured slice");
+		Check(GridFragmentBudget(Status, 0, 1, 0) == MaximumGridStreamFragment &&
+			GridFragmentBudget(Status, 0, 1, 4'000) == MaximumGridStreamFragment &&
+			GridFragmentBudget(Status, 0, 1, 33'334) == 2 * Empty &&
+			GridFragmentBudget(Status, 0, 1, std::numeric_limits<std::uint64_t>::max()) == MaximumGridStreamFragment,
+			"catch-up, slower service or a long pause produced an invalid allowance");
+		Status.QueuedReliableBytes = 14000;
+		const auto Remaining = GridFragmentBudget(Status, 0, 1, 16'667);
+		Check(Remaining > 1024 && Remaining < Empty && GridFragmentBudget(Status, 1024, 1, 16'667) == Remaining - 1024,
+			"bulk budget missed earlier native or scheduler bytes");
+		Status.EstimatedSendRateBytesPerSecond = 16 * 1024 * 1024;
+		Check(GridFragmentBudget(Status, 1024, 1, 16'667) == MaximumGridStreamFragment, "ample headroom reduced the wire maximum");
+		Status.QueuedReliableBytes = std::numeric_limits<std::size_t>::max();
+		Check(!GridFragmentBudget(Status, *Status.QueuedReliableBytes, 7, 16'667) &&
+			GridFragmentBudget(Status, *Status.QueuedReliableBytes, 8, 16'667) == 512, "overflow or starvation under sustained pressure");
+
+		BlockGridPeer Peer(true, 31, {});
+		const auto Id = Grid->GetObjectId();
+		auto Find = [&](ObjectId Source) { return Source == Id ? Grid : nullptr; };
+		Peer.Receive({.Kind=GridStreamKind::Request, .Scope={31,Id,{}}, .Subscription=1, .Serial=1}, Find, 1);
+		std::vector<std::byte> Packet;
+		bool Accept = true;
+		auto Send = [&](const GridStreamMessage &M) { Packet = EncodeGridStream(M); return Accept; };
+		Peer.Pump(Find, Send, 2, {}, nullptr, 0);
+		Check(DecodeGridStream(Packet).value().Kind == GridStreamKind::Offer && Peer.PendingFragmentTicks(3) == 1,
+			"literal budget delayed the offer");
+		Packet.clear();
+		Peer.Pump(Find, Send, 3, {}, nullptr, 0);
+		Check(Packet.empty() && Peer.PendingFragmentTicks(4) == 2, "deferred fragment recorded progress");
+		Accept = false;
+		Peer.Pump(Find, Send, 4, {}, nullptr, 7);
+		const auto First = Packet;
+		Check(DecodeGridStream(Packet).value().Fragment.size() == 7 && Peer.PendingFragmentTicks(5) == 3,
+			"rejected fragment consumed its opportunity");
+		Accept = true;
+		Peer.Pump(Find, Send, 5, {}, nullptr, 7);
+		Check(First == Packet && Peer.PendingFragmentTicks(6) == 1, "retry changed the pending literal");
+		Peer.Pump(Find, Send, 6, {}, nullptr, 3);
+		const auto Next = DecodeGridStream(Packet).value();
+		Check(Next.Offset == 7 && Next.Fragment.size() == 3, "cursor advanced beyond the accepted prefix");
+		Grid->SetCanQuery(!Grid->GetCanQuery());
+		Peer.Pump(Find, Send, 7, {}, nullptr, 0);
+		Check(DecodeGridStream(Packet).value().Kind == GridStreamKind::Forget && !Peer.PendingFragmentTicks(8),
+			"pacing delayed revocation");
+	}
+	void CheckBatch() {
+		BootstrapNativeRuntimeSchema();
+		auto World = std::make_shared<DataModel>();
+		const auto Space = World->GetService("Workspace");
+		auto MakeGrid = [](const std::shared_ptr<Instance> &Parent) {
+			auto Grid = std::make_shared<BlockGrid>();
+			Grid->SetParent(Parent);
+			return Grid;
+		};
+		const auto Grid = MakeGrid(Space);
+		const ReplicaCoverage Whole{.Whole = true}, Air{.Origins = {{64, 0, 0}}};
+		GridProjectionBatch Batch;
+		auto View = [&](const ReplicaCoverage &Window) {
+			return PrepareGridReplica(*Grid, Window, nullptr, &Batch).value();
+		};
+		const auto First = View(Whole);
+		const auto Hit = View(Whole);
+		Check(Hit.Bytes == First.Bytes && Hit.Records == First.Records && Hit.Coverage == First.Coverage,
+			"equal public view was copied");
+		const auto OtherWindow = View(Air);
+		Check(OtherWindow.Bytes != First.Bytes && *OtherWindow.Coverage == Air && View(Whole).Bytes != First.Bytes,
+			"changed air coverage reused an old grant or failed to evict");
+		const auto Prior = View(Whole);
+		auto Patch = std::make_shared<EditRequest>();
+		Patch->Writes.push_back({SingleCell({0, 0, 0}), {Brick, 7}});
+		Check(MutationGateway{}.Apply(SubmitBlockGridEditCommand{Grid->GetObjectId(), World->GetObjectId(), Patch},
+			ScriptSecurityContext::CoreTrusted()).Succeeded(), "batch edit rejected");
+		const auto New = View(Whole);
+		Check(New.Bytes != Prior.Bytes && New.Digest != Prior.Digest && New.Digest == CaptureGridReplica(Grid->GetField()).Digest &&
+			AssetContentId::Hash(*Prior.Bytes) == Prior.Digest, "batch mutated or reused an old snapshot");
+		Grid->SetCanCollide(!Grid->GetCanCollide());
+		const auto Configured = View(Whole);
+		Check(Configured.Bytes != New.Bytes && *Configured.Bytes == *New.Bytes, "configuration did not invalidate");
+		Grid->SetParent(nullptr);
+		Grid->SetParent(Space);
+		Check(View(Whole).Bytes != Configured.Bytes, "native membership did not invalidate");
+
+		CheckFragmentBudget(Grid);
+		const auto Replacement = std::make_shared<DataModel>();
+		const auto A = MakeGrid(Space);
+		const auto PreviousId = A->GetObjectId();
+		const auto Old = PrepareGridReplica(*A, Whole, nullptr, &Batch).value();
+		A->Destroy();
+		const auto B = MakeGrid(Replacement->GetService("Workspace"));
+		const auto Fresh = PrepareGridReplica(*B, Whole, nullptr, &Batch).value();
+		Check(PreviousId != B->GetObjectId() && Fresh.Bytes != Old.Bytes && Fresh.Digest == Old.Digest, "equal revisions crossed worlds");
+		std::weak_ptr<const std::vector<std::uint8_t>> Held;
+		{
+			GridProjectionBatch Temporary;
+			Held = PrepareGridReplica(*B, Whole, nullptr, &Temporary)->Bytes;
+			Check(!Held.expired(), "small projection was not retained");
+		}
+		Check(Held.expired(), "projection survived its service pass");
+
+		auto Large = std::make_shared<BlockGrid>();
+		Large->RestoreField(test::LargePublicField());
+		const ReplicaCoverage Wide{.Rectangle = Region{{0, 0, 0}, {40, 40, 16}}};
+		const auto Big = PrepareGridReplica(*Large, Wide, nullptr, &Batch).value();
+		Check(Big.Bytes->size() > GridProjectionBatch::MaximumBufferBytes && !Batch.View.Bytes &&
+			Big.Digest == CaptureGridReplica(Large->GetField(), Wide, {})->Digest,
+			"large projection was dropped, cached or changed");
+		const ReplicaCoverage Denied{.Rectangle = Region{{0, 0, 0}, {40, 48, 32}}};
+		Check(!PrepareGridReplica(*Large, Denied, nullptr, &Batch) && !Batch.View.Bytes,
+			"overfull footprint was cached or admitted");
+
+		auto Binding = std::make_shared<AssetBinding>();
+		const std::string Key(32, '1'), Digest(64, 'a');
+		Binding->Material = Key;
+		Binding->Pins = {{Key, Digest, static_cast<std::uint8_t>(AssetKind::Material)}};
+		Definition Spec{"project:material"};
+		Spec.Assets = Binding;
+		Field Catalog;
+		Check(Catalog.Define(Spec) && Catalog.Apply(std::array{blockgrid::Write{SingleCell({0, 0, 0}), {3, 0}}}), "asset fixture");
+		auto Pinned = std::make_shared<BlockGrid>();
+		Pinned->RestoreField(std::move(Catalog));
+		SharedAssetPins Allowed{{Key, Digest}}, Stale{{Key, std::string(64, 'b')}};
+		Check(PrepareGridReplica(*Pinned, Whole, &Allowed, &Batch) && !Batch.View.Bytes &&
+			!PrepareGridReplica(*Pinned, Whole, nullptr, &Batch) && !PrepareGridReplica(*Pinned, Whole, &Stale, &Batch) &&
+			PrepareGridReplica(*Pinned, Air, nullptr, &Batch), "asset admission crossed recipients or windows");
+	}
 }
 int main() try {
+	CheckBatch();
 	auto Grid=test::LargePublicField();const auto Canonical=Encode(Grid,DataProfile::RelevantPeers);
 	CFrame Pose;
 	Pose.Position={400,50,-200};
@@ -65,7 +208,7 @@ int main() try {
 	const auto A=Deliver(First,nullptr,nullptr,10);
 	Check(A.Fragments>=2 && A.Literal==First.Bytes->size() && A.View.Content.Coverage->Contains(SingleCell({12,12,12})) &&
 		A.View.Field.GetValue({12,12,12},0)==17 && A.View.Field.Get({12,12,12}).Orientation==11,"large first install failed");
-	const std::array LocalEdits{Write{SingleCell({0,0,0}),{Brick,23}},Write{SingleCell({23,23,23}),{Brick,22}}};
+	const std::array LocalEdits{blockgrid::Write{SingleCell({0,0,0}),{Brick,23}},blockgrid::Write{SingleCell({23,23,23}),{Brick,22}}};
 	Check(Grid.Apply(LocalEdits),"nonadjacent cells unchanged");
 	const auto Edited=*CaptureGridReplica(Grid,Near,{});
 	std::size_t Reused{};
@@ -104,7 +247,7 @@ int main() try {
 	GridInterest Actor;Actor.ControlledMotion=SpatialDestinationBounds{{-3,-4,-3},{7,8,7}};
 	Field Sparse;
 	const Cell Distant{90000,0,0};
-	const std::array<Write,2> Blocks{{{SingleCell({0,0,0}),{Stone,0}},{SingleCell(Distant),{Brick,5}}}};
+	const std::array<blockgrid::Write,2> Blocks{{{SingleCell({0,0,0}),{Stone,0}},{SingleCell(Distant),{Brick,5}}}};
 	Check(Sparse.Apply(Blocks),"sparse fixture did not install");
 	const auto Rect=SelectGridCoverage(Sparse,Tilt,.5f,Actor);
 	Check(Rect.Rectangle && !Rect.Whole && Rect.Contains(*GridLocalBounds(Tilt,.5f,*Actor.ControlledMotion)) &&
@@ -128,7 +271,7 @@ int main() try {
 	for (unsigned I=0;I<4;++I) Broken[XOffset+I]=static_cast<std::uint8_t>(Distant.X>>(I*8));
 	Reject([&]{ (void)Field::DecodePages(Broken,Admitted); });
 	Field Dense;
-	std::vector<Write> DenseWrites;
+	std::vector<blockgrid::Write> DenseWrites;
 	const auto [Low,High]=*Rect.Rectangle;
 	for(int Z=Low.Z;Z<High.Z;Z+=LeafSide) for(int V=Low.Y;V<High.Y;V+=LeafSide) for(int U=Low.X;U<High.X;U+=LeafSide)
 		DenseWrites.push_back({SingleCell({U,V,Z}),{Stone,0}});
