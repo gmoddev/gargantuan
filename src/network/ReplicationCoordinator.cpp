@@ -1,4 +1,5 @@
 #include "gargantuan/network/ReplicationCoordinator.hpp"
+#include "AcceptedMembership.hpp"
 #include "PlanningLookup.hpp"
 #include "ReliableByteAdmissionDiagnostics.hpp"
 #include "GameSessionTestAccess.hpp"
@@ -1110,7 +1111,9 @@ namespace gargantuan::network {
 		Peer.AcceptedParents.merge(Parents);
 	}
 
-	void ReplicationCoordinator::ApplyPreparedCommit(PeerState &Peer, PreparedStructuralCommit Commit) {
+	void ReplicationCoordinator::ApplyPreparedCommit(
+		PeerState &Peer, PreparedStructuralCommit Commit, detail::AcceptedMembership *Membership
+	) {
 		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::StructuralCommit);
 		Peer.NextSequence = Commit.NextSequence;
 		if (!Commit.Entering.empty() || !Commit.Leaving.empty()) SaturatingAdd(Peer.AcceptedRevision, 1);
@@ -1151,6 +1154,11 @@ namespace gargantuan::network {
 		if (Peer.Planned && (!Peer.PendingTransitions.empty() || Peer.Planning)) {
 			if (!PlanningPeers.contains(Peer.View.Connection)) Peer.LastPlanningServiceTick = std::max<std::uint64_t>(1, PlanningTick);
 			PlanningPeers.insert(Peer.View.Connection);
+		}
+		// Transfer the already prepared identities only after committing the view.
+		if (Membership) {
+			Membership->Entering = std::move(Commit.Entering);
+			Membership->Leaving = std::move(Commit.Leaving);
 		}
 	}
 
@@ -2890,6 +2898,12 @@ namespace gargantuan::network {
 
 	ReplicationScheduleResult
 	ReplicationCoordinator::CommitSchedulerAcceptance(ConnectionId Connection, ReliableReplicationSequence Sequence) {
+		return CommitAccepted(Connection, Sequence, nullptr);
+	}
+
+	ReplicationScheduleResult ReplicationCoordinator::CommitAccepted(
+		ConnectionId Connection, ReliableReplicationSequence Sequence, detail::AcceptedMembership *Membership
+	) {
 		runtime_detail::WorkScope AcceptanceWork(runtime_detail::WorkPhase::StructuralAcceptance);
 		auto Peer = Peers.find(Connection);
 		if (Peer == Peers.end()) return {"Replication peer is not registered"};
@@ -2900,7 +2914,7 @@ namespace gargantuan::network {
 		Peer->second.PreparedCommit.reset();
 		SaturatingAdd(Metrics.StructuralTransitionsAccepted, Commit.TransitionCount);
 		SaturatingAdd(Metrics.StructuralTransitionsCommitted, Commit.TransitionCount);
-		ApplyPreparedCommit(Peer->second, std::move(Commit));
+		ApplyPreparedCommit(Peer->second, std::move(Commit), Membership);
 		return {};
 	}
 

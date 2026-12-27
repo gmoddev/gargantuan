@@ -45,6 +45,13 @@ finishes each custom descriptor with its stack callbacks before registration.
 Searches borrow the frozen definition only for the current call. Recursive
 queries visit each child before its descendants, in insertion order.
 
+For an ordinary replicated property write, the journal scope and any
+saved-state revision use the same temporary DataModel owner. Publication
+releases that reference before native invalidation or public callbacks.
+An observer can release the last external owner. A nested write resolves
+the current hierarchy again. Nonreplicated writes keep the empty journal
+scope and resolve the owner separately if the revision needs advancing.
+
 The [private signal state](../../src/classes/InstanceSignals.hpp) completes
 an existing optional type at the sites that create, reset and destroy it.
 Each Instance still owns its own subscribers. Native invalidation runs

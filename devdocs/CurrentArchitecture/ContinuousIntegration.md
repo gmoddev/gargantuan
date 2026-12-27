@@ -277,12 +277,13 @@ operator-provided FetchContent checkout outside the Engine and build trees.
 On Linux, Player and Server search beside the executable first and use
 origin-relative entries for build-tree libraries such as SDL.
 
-On Linux with Clang sanitizers, CTest reads the concrete property defaults
-and replicated storage executables sequentially before launching each once.
-This limits demand paging during project schema registration. The file read
+On Linux with Clang sanitizers, [the project schema launcher](../../tests/cmake/registration/CoreTest.cmake)
+reads each executable sequentially before running it once. Concrete property
+defaults and [both replicated storage cases](../../tests/cmake/registration/PreRunAndReplication.cmake)
+use it to limit demand paging during project schema registration. The read
 counts against the CTest deadline. PreRun still enforces 250 ms, and the
-invalid-service tests require a schema registration error. A timeout fails
-the test.
+invalid-service tests require a schema registration error. A failed read
+or a timeout fails the test.
 
 Both native jobs enable the pinned SQLite provider for persistent Play, local
 world catalogs, migration and save-backed multiplayer. The Windows production

@@ -7,16 +7,26 @@
 
 namespace gargantuan {
 	RemoteBase::RemoteBase() {
-		Destroying->Connect([this](std::monostate) {
-			if (Manager && !ManagerLifetime.expired()) Manager->UnregisterRemote(GetNetworkObjectId());
-			Manager = nullptr;
-			ManagerLifetime.reset();
-			NetworkObject = {};
-		});
+		Destroying->Connect([this](std::monostate) { ReleaseRemoteManager(); });
 	}
 
 	RemoteBase::~RemoteBase() {
-		if (Manager && !ManagerLifetime.expired()) Manager->UnregisterRemote(GetNetworkObjectId());
+		ReleaseRemoteManager();
+	}
+
+	bool RemoteBase::ReleaseRemoteManager(network::RemoteManager *Expected) {
+		auto *Previous = GetRemoteManager();
+		if (Previous && Expected && Previous != Expected) return false;
+		const auto Object = GetNetworkObjectId();
+		const auto ReplicaPeer = Previous && IsReplicaMaterialization() && Previous->GetRole() == network::RemoteManagerRole::Client
+			? DefaultServerConnection : std::nullopt;
+		// Clear first. Unregistration can complete a pending invocation and
+		// reenter teardown, or Destroying may already have released the binding.
+		Manager = nullptr;
+		ManagerLifetime.reset();
+		DefaultServerConnection.reset();
+		NetworkObject = {};
+		return !Previous || Previous->ReleaseRegistration(Object, ReplicaPeer);
 	}
 
 	bool RemoteBase::BindRemoteManager(

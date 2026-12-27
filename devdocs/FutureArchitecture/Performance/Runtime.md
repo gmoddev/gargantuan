@@ -20,6 +20,14 @@ In a **different**, physical RX 7900 XT ordinary drawing comparison,
 mutation-to-completion wall time was 153.801 → 156.665 ms. Resolve the
 setter cost and measure all consumers before claiming a frame win.
 
+The [integration pass](../../Validation/RuntimeNetworkIntegration.md#stabilizing-property-publication)
+reused one DataModel lookup within an ordinary replicated write. In the
+10K follow-up, setter plus drain averaged 19.94 ms on main and 20.52 ms
+on the candidate. Drain accounted for 0.40 ms of the difference. The
+longer 120-frame headless loop averaged 23.32 → 22.89 ms for mutation
+through completion. Keep physics, listener and physical draw comparisons
+separate. Measure the drain and maximum frame before adding a cache.
+
 - Run `gargantuan_runtime_foundation6_benchmark 12 --count=10000 --density-matrix --group-width=256`
   from the [native fixture](../../../tests/RendererFoundation2Benchmark.cpp). Repeat for
   1K and 50K Parts. Include zero, 500 and all changed where applicable.
@@ -50,7 +58,7 @@ consumers repays synchronization, recovery and lifecycle costs in the
 Runtime 6 cut the recorded 50K initial adoption mean from 56,146 to
 1,326 ms through combined changes. This bulk operation excludes detached
 transform initialization. Isolate residual admission from first publication,
-[Instance](../../../src/classes/Instance.cpp) traversal, userdata conversion, attachment,
+[Instance traversal](../../../src/classes/InstanceQueries.cpp), userdata conversion, attachment,
 clone, reparent, tag adoption, destruction and full resync. Compare wide and
 deep trees, repeated names, cold creation and churn. Count sibling searches,
 walks, allocations and tail latency at first usable frame.

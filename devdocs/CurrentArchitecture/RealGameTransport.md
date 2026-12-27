@@ -123,8 +123,16 @@ The [ServerHost deployment profile](NetworkingReliableDeploymentContract.md)
 owns application reservations and separately funded backend packet/realtime
 headroom; GNS's configured on-wire rate is not measured application throughput.
 GameSession consumes pending reliable bytes as conservative admission feedback.
-This is not a new transport lane, ordering domain or guarantee on an unqualified
-physical link.
+The existing native status read also supplies `EstimatedSendRateBytesPerSecond`
+when `m_nSendRateBytesPerSecond` is positive. A pending BlockGrid literal
+uses that same sample for [fragment sizing](BlockGridStorage.md#grid-fragment-admission)
+and the reliable queue check. No extra GNS query is needed to obtain the
+rate. Pending reliable bytes include retries and exclude sent bytes
+awaiting acknowledgement. The estimate neither proves drain nor grants
+send credit. See [reliable byte ownership](ReliableTransportFeedbackProof3L.md#pinned-source-and-reliable-byte-lifecycle).
+The single transport lane, reliable FIFO, negotiated caps and configured
+rates are unchanged. The [loopback comparison](../FutureArchitecture/NetworkingAndSecurity.md#shared-connection-grid-admission)
+measures the service intervals and remaining limits.
 
 ## Backend selection and build
 
@@ -365,6 +373,23 @@ pending receive bytes before startup. Event capacity reserves all lifecycle and
 terminal events needed by admitted connections. Message events cannot consume
 that reserve. Inbound connections are refused before identity allocation when
 the connection or event budget is exhausted.
+
+On the Stage 2 branch, `PollEvents` runs callbacks first. Each native
+message taken consumes one of the caller's output slots remaining after
+already queued events, including when decode fails. This bounds payload
+dequeues across connections. It does not bound callback work, the scan of
+live connections or elapsed time. An empty span still pumps callbacks and
+reconciles closes. At saturation the next poll with space starts at the
+following connection in the snapshot. The cursor includes the generation.
+A missing generation falls back to normal traversal. This rotates access
+under load without a cross-peer ordering guarantee. Retained events and
+reliable messages within a peer keep their order.
+
+Native bytes still waiting for a slow reader stay in GNS and remain
+subject to backend limits and disconnect. On dequeue the adapter copies
+the payload once into an owning event, validates that variant and releases
+the native receipt before queuing. No borrowed storage escapes the call.
+The pending byte and event caps still apply to the owned event queue.
 
 Every receive is checked before allocation/exposure against the GNS native
 message maximum, envelope rules, active reliable/unreliable and decoded-message

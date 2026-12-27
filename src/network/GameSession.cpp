@@ -1,8 +1,10 @@
+#include "DecodedReplicationFrame.hpp"
 #include "gargantuan/network/GameSession.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 #include "../terrain/EditCoordinator.hpp"
 #include "SessionSendAllowance.hpp"
+#include "SessionInterest.hpp"
 #include "ReliableByteAdmission.hpp"
 #include "PooledReliableServiceFeedback.hpp"
 #include "PooledServiceDiagnostics.hpp"
@@ -355,8 +357,7 @@ namespace gargantuan::network {
 			std::uint64_t AcceptedStructuralSequence = 0;
 			std::map<ObjectId, PoseBinding> PossessionPoses;
 			std::set<ObjectId> MaterializedCharacters;
-			std::set<ObjectId> MaterializedRemotes;
-			std::set<ObjectId> RemoteMaterializedObjects;
+			detail::RemoteInterest Interest;
 			detail::SessionSendAllowance SendAllowance;
 			detail::PooledReliableServiceFeedback ReliableFeedback;
 			std::shared_ptr<detail::OrdinaryServicePolicy> OrdinaryPolicy;
@@ -421,6 +422,7 @@ namespace gargantuan::network {
 		GameSessionMetrics Metrics;
 		std::uint64_t CurrentTick = 0;
 		std::uint64_t TerrainTick = 0;
+		std::uint64_t LastGridServiceUs = 0, GridIntervalUs = 0;
 		std::uint64_t NextSessionEpoch = 1;
 		std::uint64_t NextReplicationEpoch = 1;
 		std::map<ConnectionId, Peer> Peers;
@@ -439,9 +441,9 @@ namespace gargantuan::network {
 		std::unique_ptr<PredictedCharacterNetwork> Prediction;
 		std::set<ObjectId> ServerCharacters;
 		std::set<ObjectId> TransferPoseSubjects;
-		std::set<ObjectId> ServerRemoteObjects;
 		std::set<ObjectId> ClientCharacterObjects;
-		std::set<ObjectId> ClientRemoteObjects;
+		std::set<ObjectId> PendingClientRemotes;
+		std::map<ObjectId, std::weak_ptr<RemoteBase>> BoundClientRemotes;
 		std::set<ObjectId> ClientMaterializedCharacters;
 		std::set<ObjectId> ClientKnownObjects;
 		std::set<ObjectId> PendingClientGuiCode;
@@ -529,13 +531,8 @@ namespace gargantuan::network {
 					ServerCharacters.insert(Id);
 				}
 			}
-			if (auto RemoteValue = std::dynamic_pointer_cast<RemoteBase>(Object)) {
-				const auto Id = RemoteValue->GetObjectId();
-				if (!ServerRemoteObjects.contains(Id)) {
-					if (!RemoteValue->BindRemoteManager(Remotes.get())) return false;
-					ServerRemoteObjects.insert(Id);
-				}
-			}
+			if (auto RemoteValue = std::dynamic_pointer_cast<RemoteBase>(Object))
+				return RemoteValue->BindRemoteManager(Remotes.get());
 			return true;
 		}
 
@@ -561,18 +558,18 @@ namespace gargantuan::network {
 					}
 				}
 			}
-			if (ServerRemoteObjects.erase(Id)) {
-				if (!Remotes->UnregisterRemote(Id)) {
+			// Unparenting preserves the owning DataModel and Remote lifetime.
+			// Accepted audience changes revoke access. Only actual destruction
+			// releases the source if Destroying was deferred.
+			if (Object->GetDestroyed() && Remotes->IsRegistered(Id)) {
+				const auto Remote = std::dynamic_pointer_cast<RemoteBase>(Object);
+				if (!Remote || !Remote->ReleaseRemoteManager(Remotes.get())) {
 					if (!PendingSessionFailure)
 						PendingSessionFailure = DisconnectInfo{
 							DisconnectReason::ResourceExhaustion,
 							"[Remote:Registry] failed to retire an authoritative Remote lifetime",
 						};
 					return;
-				}
-				for (auto &[Connection, PeerValue] : Peers) {
-					(void)Connection;
-					PeerValue.MaterializedRemotes.erase(Id);
 				}
 			}
 		}
@@ -622,10 +619,13 @@ namespace gargantuan::network {
 				Scheduler,
 				[this](ConnectionId Connection, ObjectId Object) {
 					const auto *View = Replication->GetView(Connection);
-					return Configuration.SpatialContent ? Replication->CanDeliverSpatialContent(Connection,Object) : View && View->Knows(Object);
+					return View && CanUseReplica(Connection, *View, Object);
 				},
 				[](ObjectId Object) { return ObjectRegistry::Get().Lookup(Object); }
 			);
+			Remotes->SetLiveAudience([this](ConnectionId Connection, ObjectId Object) {
+				return Relevance->AllowsRemote(Connection, Object);
+			});
 			Remotes->SetPlayerResolvers(
 				[this](const RemotePeerContext &Identity) { return ResolveRemotePlayer(Identity); },
 				[this](const Player &PlayerValue) { return ResolveRemotePeer(PlayerValue); }
@@ -718,6 +718,7 @@ namespace gargantuan::network {
 				PendingPeerFailures.try_emplace(FailedConnection, Information);
 			});
 			if (!Remotes->AddPeer(Connection, PeerValue.Replication, PeerValue.Limits) ||
+				!PeerValue.Interest.Attach(*Remotes, Connection) ||
 				InjectFailure(detail::GameSessionFailurePoint::RemoteManagerPeerCreation))
 				throw std::runtime_error("[Network:Session] Failed to attach client gameplay managers");
 			if (!Prediction->AddPeer(Connection) ||
@@ -769,33 +770,6 @@ namespace gargantuan::network {
 				throw std::runtime_error("[Network:Session] Injected Character-control attachment failure");
 			if (!SynchronizeClientGraph() || InjectFailure(detail::GameSessionFailurePoint::ClientGraphSynchronization))
 				throw std::runtime_error("[Network:Session] Client gameplay graph synchronization failed");
-		}
-
-		bool ApplyServerRemoteMaterialization(ConnectionId Connection, const ReplicationFrame &Frame) {
-			runtime_detail::WorkScope Work(runtime_detail::WorkPhase::RemoteMaterialization);
-			auto Peer = Peers.find(Connection);
-			if (Peer == Peers.end() || Peer->second.Phase != PeerPhase::Ready || !Remotes) return true;
-			for (const auto &Operation : Frame.Operations)
-				if (IsPublishReplication(Operation.Intent)) {
-					const auto Object = ReplicationObject(Operation.Intent);
-					if (!Peer->second.RemoteMaterializedObjects.contains(Object)) {
-						if (!Remotes->MarkMaterialized(Connection, Object)) return false;
-						Peer->second.RemoteMaterializedObjects.insert(Object);
-					}
-				}
-			const auto *View = Replication ? Replication->GetView(Connection) : nullptr;
-			if (!View) return false;
-			for (auto Iterator = Peer->second.RemoteMaterializedObjects.begin();
-				 Iterator != Peer->second.RemoteMaterializedObjects.end();) {
-				runtime_detail::CountWork(runtime_detail::WorkCounter::RemoteRegistryExamined);
-				if (View->Knows(*Iterator)) {
-					++Iterator;
-					continue;
-				}
-				if (!Remotes->MarkUnmaterialized(Connection, *Iterator)) return false;
-				Iterator = Peer->second.RemoteMaterializedObjects.erase(Iterator);
-			}
-			return true;
 		}
 
 		TransportOperationResult Start() {
@@ -897,9 +871,9 @@ namespace gargantuan::network {
 			Relevance.reset();
 			Replica.Reset();
 			ServerCharacters.clear();
-			ServerRemoteObjects.clear();
 			ClientCharacterObjects.clear();
-			ClientRemoteObjects.clear();
+			PendingClientRemotes.clear();
+			BoundClientRemotes.clear();
 			ClientMaterializedCharacters.clear();
 			ClientKnownObjects.clear();
 			PendingClientGuiCode.clear();
@@ -1029,12 +1003,13 @@ namespace gargantuan::network {
 			Slot = TerrainMotionAdmission;
 		}
 
-		bool QueueTerrainFrame(ConnectionId Connection, const Peer &Value, std::vector<std::byte> Frame) {
+		bool QueueTerrainFrame(ConnectionId Connection, const Peer &Value, std::vector<std::byte> Frame,
+			const std::optional<NetworkStatistics> *Sample = nullptr) {
 			if (Frame.empty() || !Scheduler.HasReliableCapacity(Connection, Frame.size())) return false;
 			const auto FrameBytes = Frame.size() + static_cast<std::size_t>(ReliableServiceEnvelopeBytes);
 			const auto NativeBudget = std::min(Value.Limits.MaximumQueuedReliableBytes,
 				std::max(FrameBytes, Value.Limits.MaximumQueuedReliableBytes / 2));
-			const auto Native = Transport->GetStatistics(Connection);
+			const auto Native = Sample ? *Sample : Transport->GetStatistics(Connection);
 			if (FrameBytes > NativeBudget || (Native && Native->QueuedReliableBytes &&
 				*Native->QueuedReliableBytes > NativeBudget - FrameBytes)) return false;
 			auto Intent = MakeNetworkMessageIntent(Connection, DeliveryMode::ReliableOrdered, TrafficClass::Control,
@@ -1096,20 +1071,50 @@ namespace gargantuan::network {
 			return Value.Grids==Lane ? &Value : nullptr;
 		}
 
-		void PumpGridLane(ConnectionId Connection, Peer &Value, bool Staged) {
+		void PumpGridLane(ConnectionId Connection, Peer &Value, bool Staged, GridProjectionBatch *Batch) {
 			const auto Lane=Staged ? Value.Staging->Grids : Value.Grids;
 			const auto Find=[&](ObjectId Id) -> std::shared_ptr<BlockGrid> {
 				const auto PeerValue=FindGridPeer(Connection,Lane,Staged);
 				return PeerValue ? ResolveGrid(Connection,*PeerValue,Id,Staged) : nullptr;
 			};
+			const auto Interest = GetGridInterest(Connection,Value,Staged);
+			std::size_t Budget = MaximumGridStreamFragment;
+			std::optional<NetworkStatistics> Native;
+			if (const auto Idle = Lane->PendingFragmentTicks(TerrainTick)) {
+				// Sample only a pending literal and reuse the same read for the hard queue limit.
+				Native = Transport->GetStatistics(Connection);
+				if (Native && Native->EstimatedSendRateBytesPerSecond) {
+					const auto Local = Scheduler.GetStatistics(Connection);
+					Budget = GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, *Idle, GridIntervalUs);
+				}
+			}
 			const auto Send=[&](const GridStreamMessage &Frame) {
 				auto PeerValue=FindGridPeer(Connection,Lane,Staged);
-				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame));
+				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame),
+					Frame.Kind == GridStreamKind::Fragment ? &Native : nullptr);
 			};
-			Lane->Pump(Find,Send,TerrainTick,GetGridInterest(Connection,Value,Staged));
+			Lane->Pump(Find,Send,TerrainTick,Interest,Batch,Budget);
 		}
 
-		void PumpGrids(ConnectionId Connection) {
+		void PumpGridPass() {
+			if (Configuration.Role == GameSessionRole::Server) {
+				const auto Now = ServiceTime();
+				GridIntervalUs = LastGridServiceUs && Now > LastGridServiceUs ? Now - LastGridServiceUs : 0;
+				LastGridServiceUs = Now;
+			}
+			GridProjectionBatch Prepared;
+			auto *Batch = Configuration.Role == GameSessionRole::Server && Peers.size() > 1 ? &Prepared : nullptr;
+			// Grid service can retire a peer. Reacquire the next connection after each call.
+			std::optional<ConnectionId> Previous;
+			for (;;) {
+				const auto Next = Previous ? Peers.upper_bound(*Previous) : Peers.begin();
+				if (Next == Peers.end()) break;
+				Previous = Next->first;
+				if (Next->second.Grids) PumpGrids(*Previous, Batch);
+			}
+		}
+
+		void PumpGrids(ConnectionId Connection, GridProjectionBatch *Batch) {
 			const auto It=Peers.find(Connection);
 			if (It==Peers.end()) return;
 			const auto Lane=It->second.Grids;
@@ -1117,7 +1122,7 @@ namespace gargantuan::network {
 			if (!Value) return;
 			try {
 				PumpDomainTerrain(Connection,*Value,Value->NamedTerrain,Value->AuthorizedSpatialRegion,Value->CurrentGrantGeneration,nullptr);
-				PumpGridLane(Connection,*Value,false);
+				PumpGridLane(Connection,*Value,false,Batch);
 				Value=FindGridPeer(Connection,Lane,false);
 				if (!Value) return;
 				// Reliable control order puts the challenge after the last fragment
@@ -1128,7 +1133,7 @@ namespace gargantuan::network {
 				if (Now<Value->Staging->Expires) {
 					PumpDomainTerrain(Connection,*Value,Value->Staging->Terrain,Value->Staging->Grant->Region,
 						Value->Staging->Frame.Serial,&Value->Staging->Frame.Bounds);
-					PumpGridLane(Connection,*Value,true);
+					PumpGridLane(Connection,*Value,true,Batch);
 				} else if (Configuration.Role==GameSessionRole::Server) {
 					if (!ReleaseTransferDomain(Connection,Value->Staging->Frame.Serial))
 						throw std::runtime_error("[Spatial:Network] Expired audience could not be released");
@@ -1464,29 +1469,6 @@ namespace gargantuan::network {
 			}
 		}
 
-		SerializationResult<SchedulerSubmitResult>
-		QueueStructuralFrame(const ReplicationFrame &Frame, std::vector<std::byte> Encoded,
-			ConnectionId Connection, const NetworkLimits &Limits, std::uint64_t RetirementToken = 0) {
-			runtime_detail::WorkProducerScope Producer(Frame.Kind == ReplicationMessageKind::Baseline ? runtime_detail::WorkProducer::Bootstrap :
-				runtime_detail::WorkProducer::Structural);
-			if (InjectFailure(detail::GameSessionFailurePoint::StructuralSchedulerAdmission))
-				return SchedulerSubmitResult{
-					SchedulerSubmitStatus::ReliableBacklogExhausted,
-					DisconnectInfo{
-						DisconnectReason::ResourceExhaustion,
-						"Injected reliable structural scheduler exhaustion",
-					},
-				};
-			if (!RetirementToken) return QueueEncodedReplicationFrame(Frame.Sequence, std::move(Encoded), Connection, Limits, Scheduler);
-			auto Intent = runtime_detail::MeasureWork(runtime_detail::WorkPhase::StructuralIntent, [&] {
-				return MakeNetworkMessageIntent(Connection, DeliveryMode::ReliableOrdered,
-					TrafficClass::StructuralReplication, ReliableReplicationOrder{Frame.Sequence}, std::move(Encoded), Limits);
-			});
-			if (!Intent || !detail::ReliableServiceFeedbackAccess::Attribute(*Intent, RetirementToken))
-				return SchedulerSubmitResult{SchedulerSubmitStatus::IntentRejected};
-			return runtime_detail::MeasureWork(runtime_detail::WorkPhase::StructuralSubmit, [&] { return Scheduler.Submit(std::move(*Intent)); });
-		}
-
 		void FailPeer(ConnectionId Connection, DisconnectReason Reason, std::string Diagnostic) {
 			RecordPooledLifecycle(detail::PooledLifecyclePoint::FailPeer, Connection, Reason);
 			if (Reason == DisconnectReason::ProtocolViolation) ++Metrics.ProtocolRejects;
@@ -1815,7 +1797,8 @@ namespace gargantuan::network {
 
 		void ApplyReplication(const ReceivedMessageEvent &Message) {
 			const auto DecodeStarted = std::chrono::steady_clock::now();
-			auto Frame = DecodeReplicationFrame(Message.Payload);
+			const detail::DecodedReplicationFrame Decoded(Message.Payload);
+			const auto &Frame = Decoded.Result();
 			const auto ApplyStarted = std::chrono::steady_clock::now();
 			Metrics.ClientStructuralBytesReceived += Message.Payload.size();
 			Metrics.ClientStructuralDecodeNanoseconds += static_cast<std::uint64_t>(
@@ -1867,7 +1850,7 @@ namespace gargantuan::network {
 			// Configuration callbacks may stop the session. Dispatch only after the applier
 			// has published its receiver, semantic snapshot and next sequence together.
 			const bool DeferSignals=Configuration.SpatialContent && ClientRuntimeAttached && Frame->Kind==ReplicationMessageKind::Incremental;
-			auto Result=DeferSignals ? Replica.ApplyFrameWithDeferredSignals(*Frame,Prepare) : Replica.ApplyFrame(*Frame,Prepare);
+			auto Result = Decoded.Apply(Replica, Prepare, DeferSignals);
 			if (DeferSignals && !Peers.contains(Message.Connection)) return;
 			Metrics.ClientStructuralApplyNanoseconds += static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ApplyStarted).count());
@@ -1917,7 +1900,7 @@ namespace gargantuan::network {
 					if (SpatialReplica && std::dynamic_pointer_cast<BlockGrid>(ReplicaObject)) GridMembershipChanged = true;
 					if (std::dynamic_pointer_cast<KinematicCharacter>(ReplicaObject))
 						ClientCharacterObjects.insert(Object);
-					if (std::dynamic_pointer_cast<RemoteBase>(ReplicaObject)) ClientRemoteObjects.insert(Object);
+					if (std::dynamic_pointer_cast<RemoteBase>(ReplicaObject)) PendingClientRemotes.insert(Object);
 					if (Configuration.HydratePlayerGuiCode) {
 						if (const auto Source = std::dynamic_pointer_cast<LuaSourceContainer>(ReplicaObject);
 							Source && !Source->GetGuiTemplateSourceId().empty()) PendingClientGuiCode.insert(Object);
@@ -1938,7 +1921,12 @@ namespace gargantuan::network {
 						if (LocalPeer->second.Staging) LocalPeer->second.Staging->Grids->Forget(Object);
 					}
 					ClientCharacterObjects.erase(Object);
-					ClientRemoteObjects.erase(Object);
+					const bool Unpublished = std::holds_alternative<UnpublishReplication>(Operation.Intent);
+					if (PendingClientRemotes.erase(Object) && !Remotes && Unpublished &&
+						(LocalPeer == Peers.end() || !LocalPeer->second.Interest.RememberLeave(Object))) {
+						FailSession({DisconnectReason::ResourceExhaustion, "Client Remote bootstrap history exhausted"});
+						return;
+					}
 					PendingClientGuiCode.erase(Object);
 					if (Prediction && ClientMaterializedCharacters.erase(Object) &&
 						!Prediction->MarkUnmaterialized(Object)) {
@@ -1948,7 +1936,7 @@ namespace gargantuan::network {
 						});
 						return;
 					}
-					if (Remotes && WasKnown && !Remotes->MarkUnmaterialized(Message.Connection, Object)) {
+					if (Remotes && WasKnown && !RetireClientObject(Message.Connection, Object, Unpublished)) {
 						FailSession({
 							DisconnectReason::ResourceExhaustion,
 							"Client Remote unmaterialization registration failed",
@@ -1973,7 +1961,7 @@ namespace gargantuan::network {
 					++Iterator;
 					continue;
 				}
-				if (Remotes && !Remotes->MarkUnmaterialized(Message.Connection, *Iterator)) {
+				if (Remotes && !RetireClientObject(Message.Connection, *Iterator)) {
 					FailSession({
 						DisconnectReason::ResourceExhaustion,
 						"Client materialization registry diverged from its replica",
@@ -1989,7 +1977,7 @@ namespace gargantuan::network {
 					return;
 				}
 				ClientCharacterObjects.erase(*Iterator);
-				ClientRemoteObjects.erase(*Iterator);
+				PendingClientRemotes.erase(*Iterator);
 				PendingClientGuiCode.erase(*Iterator);
 				Iterator = ClientKnownObjects.erase(Iterator);
 			}
@@ -2124,6 +2112,7 @@ namespace gargantuan::network {
 			}
 			auto &PeerValue = Iterator->second;
 			if (!Remotes->AddPeer(Connection, PeerValue.Replication, PeerValue.Limits) ||
+				!PeerValue.Interest.Attach(*Remotes, Connection) ||
 				!Authority->AddPeer(Connection)) {
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Server gameplay manager registration failed");
 				return;
@@ -2134,11 +2123,8 @@ namespace gargantuan::network {
 				return;
 			}
 			if (const auto *View = Replication->GetView(Connection)) {
-				PeerValue.RemoteMaterializedObjects = std::set<ObjectId>(
-					View->KnownObjects.begin(), View->KnownObjects.end()
-				);
-				for (const auto Object : PeerValue.RemoteMaterializedObjects)
-					if (!Remotes->MarkMaterialized(Connection, Object)) {
+				for (const auto Object : View->KnownObjects)
+					if (!PeerValue.Interest.Enter(*Remotes, Connection, Object)) {
 						FailPeer(
 							Connection,
 							DisconnectReason::ResourceExhaustion,
@@ -2372,22 +2358,9 @@ namespace gargantuan::network {
 				const auto *View = Replication->GetView(Connection);
 				if (!View) continue;
 				runtime_detail::CountWork(runtime_detail::WorkCounter::GraphPeers);
-				std::set<ObjectId> DesiredRemotes;
-				for (const auto Remote : ServerRemoteObjects) {
-					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphRemotes);
-					if (CanUseReplica(Connection,*View,Remote)) DesiredRemotes.insert(Remote);
-				}
-				bool PeerHealthy = true;
-				for (const auto Remote : PeerValue.MaterializedRemotes)
-					if (!DesiredRemotes.contains(Remote) && !Remotes->MarkUnmaterialized(Connection, Remote))
-						PeerHealthy = false;
-				for (const auto Remote : DesiredRemotes)
-					if (!PeerValue.MaterializedRemotes.contains(Remote)) {
-						if (!Remotes->MarkMaterialized(Connection, Remote) ||
-							!Remotes->PublishRemote(Connection, Remote, true))
-							PeerHealthy = false;
-					}
-				if (!PeerHealthy) {
+				if (!PeerValue.Interest.Synchronize(
+						*Remotes, Connection, *Replication, Configuration.SpatialContent
+					)) {
 					PendingPeerFailures.try_emplace(
 						Connection,
 						DisconnectInfo{
@@ -2397,22 +2370,14 @@ namespace gargantuan::network {
 					);
 					continue;
 				}
-				PeerValue.MaterializedRemotes = std::move(DesiredRemotes);
-
-				std::set<ObjectId> DesiredCharacters;
-				// Selection is speculative until its structural transaction is accepted.
-				// Retain the previous materialized candidates until committed knowledge
-				// removes their RootPart, otherwise cancelled Leaves advance only the
-				// server's GCHR epoch and permanently stale-drop subsequent client state.
-				auto CharacterCandidates = PeerValue.MaterializedCharacters;
-				const auto SelectedCharacters = Relevance->GetRuntimeCharacterCandidates(Connection);
-				CharacterCandidates.insert(SelectedCharacters.begin(), SelectedCharacters.end());
-				for (const auto Character : CharacterCandidates) {
+				// Re-evaluate live roots even on a quiet structural step. A
+				// speculative selection alone cannot retire an accepted actor.
+				const auto Eligible = [&](ObjectId Character) {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphCharacters);
 					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GraphSynchronization);
 					// The typed list is only an inspection hint. Removal before this
 					// peer's next 3E evaluation cannot restore an old registration.
-					if (!ServerCharacters.contains(Character)) continue;
+					if (!ServerCharacters.contains(Character)) return false;
 					auto CharacterValue = std::dynamic_pointer_cast<KinematicCharacter>(
 						ObjectRegistry::Get().Lookup(Character)
 					);
@@ -2422,27 +2387,23 @@ namespace gargantuan::network {
 					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphKnownChecks);
 					if (!Materialized) runtime_detail::CountWork(runtime_detail::WorkCounter::GraphIrrelevant);
 					runtime_detail::RecordWorkDisposition(runtime_detail::WorkPhase::GraphSynchronization, Materialized);
-					if (Materialized)
-						DesiredCharacters.insert(Character);
-				}
-				for (const auto Character : PeerValue.MaterializedCharacters)
-					if (!DesiredCharacters.contains(Character)) {
-						runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
-						if (!Authority->MarkUnmaterialized(Connection, Character, CurrentTick)) PeerHealthy = false;
-						else if (PeerValue.ControlledCharacter == Character) {
-							// MarkUnmaterialized revokes the native control lease. Clear the
-							// session's mirror so the same Player.Character can rebind when
-							// its RootPart becomes materialized again.
-							PeerValue.ControlledCharacter = {};
-							++Metrics.CharacterControlRevocations;
-						}
+					return Materialized;
+				};
+				const auto Leave = [&](ObjectId Character) {
+					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
+					if (!Authority->MarkUnmaterialized(Connection, Character, CurrentTick)) return false;
+					if (PeerValue.ControlledCharacter == Character) {
+						PeerValue.ControlledCharacter = {};
+						++Metrics.CharacterControlRevocations;
 					}
-				for (const auto Character : DesiredCharacters)
-					if (!PeerValue.MaterializedCharacters.contains(Character)) {
-						runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
-						if (!Authority->MarkMaterialized(Connection, Character, CharacterStateChannel(Character))) PeerHealthy = false;
-					}
-				if (!PeerHealthy) {
+					return true;
+				};
+				const auto Enter = [&](ObjectId Character) {
+					runtime_detail::CountWork(runtime_detail::WorkCounter::GraphChanges);
+					return Authority->MarkMaterialized(Connection, Character, CharacterStateChannel(Character));
+				};
+				if (!detail::SynchronizeCharacters(PeerValue.MaterializedCharacters,
+						Relevance->GetRuntimeCharacterCandidates(Connection), Eligible, Leave, Enter)) {
 					PendingPeerFailures.try_emplace(
 						Connection,
 						DisconnectInfo{
@@ -2452,7 +2413,6 @@ namespace gargantuan::network {
 					);
 					continue;
 				}
-				PeerValue.MaterializedCharacters = std::move(DesiredCharacters);
 
 				auto CharacterValue = LegacyCharacter(PeerValue.PlayerValue);
 				const auto Desired = CharacterValue && !HasTransfer(PeerValue) ? CharacterValue->GetObjectId() : ObjectId{};
@@ -2759,33 +2719,38 @@ namespace gargantuan::network {
 			}
 		}
 
+		bool RetireClientObject(ConnectionId Connection, ObjectId Object, bool Unpublished = false) {
+			const auto Binding = BoundClientRemotes.extract(Object);
+			if (Binding.empty()) return Remotes->MarkUnmaterialized(Connection, Object);
+			// Destruction can release a Remote before this accepted leave is
+			// observed. A retained client Instance must release the same binding.
+			const auto Remote = Binding.mapped().lock();
+			if (Remote && !Remote->ReleaseRemoteManager(Remotes.get())) return false;
+			return Remotes && Remotes->FinishReplicaRetirement(Connection, Object, Unpublished);
+		}
+
 		bool SynchronizeClientGraph() {
 			if (!Prediction || !Remotes || !PrimaryConnection) return false;
-			std::set<ObjectId> DesiredCharacters;
-			for (const auto Object : ClientCharacterObjects) {
-				auto CharacterValue = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
-				// Replicated-service Characters are shared templates, not runtime
-				// spatial candidates in the authoritative relevance graph. Keep
-				// their structural replica without advancing the peer GCHR epoch.
-				if (CharacterValue && CharacterValue->GetRootPart() &&
-					GetInstanceServicePolicy(*CharacterValue) != SchemaServicePolicy::Replicated)
-					DesiredCharacters.insert(Object);
-			}
-			for (const auto Object : ClientMaterializedCharacters)
-				if (!DesiredCharacters.contains(Object) && !Prediction->MarkUnmaterialized(Object)) return false;
-			for (const auto Object : DesiredCharacters)
-				if (!ClientMaterializedCharacters.contains(Object)) {
-					auto CharacterValue = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
-					if (!CharacterValue || !Prediction->MarkMaterialized(Object, CharacterValue)) return false;
-				}
-			ClientMaterializedCharacters = std::move(DesiredCharacters);
-			for (const auto Object : ClientRemoteObjects) {
+			const auto Eligible = [&](ObjectId Object) {
+				const auto Character = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
+				// Shared templates retain a structural replica without advancing GCHR.
+				return Character && Character->GetRootPart() &&
+					GetInstanceServicePolicy(*Character) != SchemaServicePolicy::Replicated;
+			};
+			const auto Enter = [&](ObjectId Object) {
+				const auto Character = std::dynamic_pointer_cast<KinematicCharacter>(Replica.Resolve(Object));
+				return Character && Prediction->MarkMaterialized(Object, Character);
+			};
+			if (!detail::SynchronizeCharacters(ClientMaterializedCharacters, ClientCharacterObjects, Eligible,
+					[&](ObjectId Object) { return Prediction->MarkUnmaterialized(Object); }, Enter)) return false;
+			for (const auto Object : PendingClientRemotes) {
 				auto RemoteValue = std::dynamic_pointer_cast<RemoteBase>(Replica.Resolve(Object));
-				if (!RemoteValue) continue;
-				if (!RemoteValue->BindRemoteManager(Remotes.get(), *PrimaryConnection, Object) ||
-					!Remotes->PublishRemote(*PrimaryConnection, Object, true))
+				if (!RemoteValue || !RemoteValue->BindRemoteManager(Remotes.get(), *PrimaryConnection, Object) ||
+					!Remotes->PublishRemote(*PrimaryConnection, Object, true) ||
+					!BoundClientRemotes.emplace(Object, RemoteValue).second)
 					return false;
 			}
+			PendingClientRemotes.clear();
 			return true;
 		}
 
@@ -3048,7 +3013,8 @@ namespace gargantuan::network {
 				BaselineApplied = false;
 				ClientCharacterObjects.clear();
 				ClientMaterializedCharacters.clear();
-				ClientRemoteObjects.clear();
+				PendingClientRemotes.clear();
+				BoundClientRemotes.clear();
 				ClientKnownObjects.clear();
 				PendingClientGuiCode.clear();
 				ClientGuiCharacter = {};
@@ -3087,6 +3053,8 @@ namespace gargantuan::network {
 				}
 			}
 		}
+#include "SessionStructural.inl"
+
 		void Step(std::uint64_t SimulationTick) {
 			if (Dispatching) return;
 			DispatchScope Dispatch(Dispatching);
@@ -3252,624 +3220,7 @@ namespace gargantuan::network {
 				}
 				if (!DrainFailures()) return;
 
-				if (ByteAdmission) {
-					if (!ByteAdmission->BeginStep(ServiceTime())) {
-						FailSession({DisconnectReason::ResourceExhaustion, "Reliable byte admission clock/ownership failed"});
-						return;
-					}
-					// Snapshot the whole admitted connection envelope, including bootstrap.
-					// Scheduler bytes have not reached the provider: count both, not either.
-					for (const auto &[Connection, PeerValue] : Peers) {
-						(void)PeerValue;
-						if (IsPooled()) {
-							auto Accepted = detail::ReliableServiceFeedbackAccess::Accepted(Scheduler, Connection);
-							if (!Accepted && PeerValue.Phase == PeerPhase::TransportConnected) Accepted = detail::ReliableServiceAcceptedBytes{};
-							const auto Sample = detail::ReliableServiceFeedbackAccess::Observe(*Transport, Connection);
-							if (!Accepted) {
-								FailSession({DisconnectReason::ResourceExhaustion, "Pooled acceptance accounting unavailable"}); return;
-							}
-							const auto ObservedNow = ServiceTime();
-							const auto Result = Peers.at(Connection).ReliableFeedback.Observe(Connection, *Accepted, Sample,
-								ObservedNow, ByteAdmission->DebtToken(Connection), ByteAdmission->Debt(Connection));
-							RecordCausalDelivery(Connection, Peers.at(Connection), Sample, Result.Valid);
-							RecordPooledObservation(Connection, *Accepted, Sample, Result, ObservedNow);
-							if (!Result.Valid || !ReturnStructuralNativeCapacity(Connection, Result) || (Result.RetiredBytes &&
-								!RetireStructural(Connection, Result.RetiredToken, Result.RetiredBytes)) || Result.Terminal) {
-								PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::TransportFailure,
-									Result.Terminal ? "[Network:PooledService] Native connection terminated before event delivery" :
-									"[Network:PooledService] Contradictory native service feedback"});
-							}
-							if (!ByteAdmission->ObserveService(Connection, detail::ReliableByteAdmission::ServiceObservation{
-								.ObservedAtMicroseconds = Result.ObservedAtMicroseconds, .Qualified = Result.Qualified,
-								.Available = Result.Valid && Result.Available,
-								.OrdinaryDebt = Peers.at(Connection).ReliableFeedback.OrdinaryDebt})) {
-								FailSession({DisconnectReason::ResourceExhaustion, "Pooled generation envelope failed"}); return;
-							}
-							continue;
-						}
-						const auto Backend = Transport->GetStatistics(Connection);
-						const auto Queued = Scheduler.GetStatistics(Connection);
-						std::optional<std::uint64_t> Exposure;
-						if (Backend && Backend->QueuedReliableBytes && Queued) {
-							Exposure = *Backend->QueuedReliableBytes;
-							SaturatingAdd(*Exposure, Queued->QueuedReliableBytes);
-							SaturatingAdd(*Exposure, Queued->QueuedReliableMessages * ReliableServiceEnvelopeBytes);
-						}
-						if (!ByteAdmission->Observe(Connection, Exposure)) {
-							FailSession({DisconnectReason::ResourceExhaustion, "Reliable byte admission connection envelope failed"});
-							return;
-						}
-					}
-					if (IsPooled() && (!DrainFailures() || !UpdateOrdinaryFunding())) {
-						FailSession({DisconnectReason::TransportFailure, "Pooled aggregate funding accounting failed"}); return;
-					}
-				}
-				Replication->ProcessPlanning(SimulationTick);
-				auto &StructuralConnections = StructuralConnectionsScratch;
-				StructuralConnections.clear();
-				if (StructuralConnections.capacity() < Peers.size()) StructuralConnections.reserve(Peers.size());
-				bool HasPendingBootstrap = false;
-				for (const auto &[Connection, PeerValue] : Peers) {
-					if (PeerValue.Phase != PeerPhase::TransportConnected && !HasCommittedTransfer(PeerValue))
-						StructuralConnections.push_back(Connection);
-					if (PeerValue.Phase != PeerPhase::TransportConnected)
-						runtime_detail::MaximumWork(runtime_detail::WorkCounter::JournalLagBeforeServiceMaximum,
-							Replication->GetJournalLag(Connection));
-					HasPendingBootstrap = HasPendingBootstrap || PeerValue.Phase == PeerPhase::BootstrapPending;
-				}
-				std::optional<ConnectionId> JournalStartConnection;
-				if (IsPooled() && !StructuralConnections.empty() && StructuralJournalFairnessCursor) {
-					const auto Found = std::lower_bound(StructuralConnections.begin(), StructuralConnections.end(),
-						*StructuralJournalFairnessCursor);
-					JournalStartConnection = Found == StructuralConnections.end() ? StructuralConnections.front() : *Found;
-				}
-				if (!StructuralConnections.empty()) {
-					std::size_t Start = 0;
-					if (StructuralFairnessCursor) {
-						auto Found = std::lower_bound(
-							StructuralConnections.begin(), StructuralConnections.end(), *StructuralFairnessCursor
-						);
-						Start = Found == StructuralConnections.end()
-									? 0
-									: static_cast<std::size_t>(Found - StructuralConnections.begin());
-					}
-					std::rotate(
-						StructuralConnections.begin(),
-						StructuralConnections.begin() + static_cast<std::ptrdiff_t>(Start),
-						StructuralConnections.end()
-					);
-					if (Start != 0) Replication->RecordPeerFairnessRotation();
-				}
-
-				std::optional<ConnectionId> LastServicedConnection;
-				std::optional<ConnectionId> LastGrantedConnection;
-				std::optional<ConnectionId> LastJournalServicedConnection;
-				std::size_t GlobalConsumed = 0;
-				std::size_t GlobalJournalConsumed = 0;
-				bool MadeProgress = false;
-				auto RefreshStructuralService = [&](ConnectionId Connection, Peer &PeerValue, bool BeforeEligibility) {
-					if (!IsPooled()) return true;
-					// The old loop did not reconcile a just-submitted peer again until
-					// the next step. Preserve that behavior and its lifecycle timestamps;
-					// this refresh must not introduce another grant for that peer here.
-					if (BeforeEligibility && PeerValue.StructuralSubmittedThisStep) return true;
-					const auto Now = ServiceTime();
-					const auto &Previous = PeerValue.ReliableFeedback.Previous;
-					if (Previous && Previous->ObservedAtMicroseconds <= Now &&
-						Now - Previous->ObservedAtMicroseconds <= Configuration.ReliableService->Pooled.FeedbackFreshnessMicroseconds)
-						return true;
-					// Query native evidence, never retimestamp the earlier envelope.
-					// Relevance/planning or a preceding peer's encoding may age it before
-					// eligibility; this same reconciliation also protects acceptance.
-					const auto Accepted = detail::ReliableServiceFeedbackAccess::Accepted(Scheduler, Connection);
-					if (!Accepted) {
-						PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::TransportFailure,
-							"[Network:PooledService] Acceptance accounting disappeared during preparation"}); return false;
-					}
-					const auto Sample = detail::ReliableServiceFeedbackAccess::Observe(*Transport, Connection);
-					const auto ObservedNow = ServiceTime();
-					const auto Result = PeerValue.ReliableFeedback.Observe(Connection, *Accepted, Sample,
-						ObservedNow, ByteAdmission->DebtToken(Connection), ByteAdmission->Debt(Connection));
-					RecordCausalDelivery(Connection, PeerValue, Sample, Result.Valid);
-					RecordPooledObservation(Connection, *Accepted, Sample, Result, ObservedNow);
-					if (!Result.Valid || !ReturnStructuralNativeCapacity(Connection, Result) || (Result.RetiredBytes &&
-						!RetireStructural(Connection, Result.RetiredToken, Result.RetiredBytes)) || Result.Terminal) {
-						PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::TransportFailure,
-							"[Network:PooledService] Native evidence failed during preparation"}); return false;
-					}
-					if (!ByteAdmission->RefreshService(Connection, detail::ReliableByteAdmission::ServiceObservation{
-						Result.ObservedAtMicroseconds, Result.Qualified, Result.Available, PeerValue.ReliableFeedback.OrdinaryDebt})) {
-						PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::TransportFailure,
-							"[Network:PooledService] Structural service evidence could not refresh"}); return false;
-					}
-					if (!UpdateOrdinaryFunding()) {
-						PendingSessionFailure = DisconnectInfo{DisconnectReason::TransportFailure,
-							"Pooled ordinary funding became invalid"}; return false;
-					}
-					return true;
-				};
-				auto SubmitStructural =
-					[&](ConnectionId Connection, Peer &PeerValue, ReplicationProduceResult &Produced) {
-						std::optional<detail::ReliableByteAdmission::Reservation> Receipt;
-						if (ByteAdmission) {
-							if (!RefreshStructuralService(Connection, PeerValue, false)) return false;
-							if (IsPooled()) {
-								// The encoded demand and its immediate eligibility check share
-								// one timestamp. Sampling twice can put eligibility before the
-								// exact demand by one microsecond in the evidence stream.
-								const auto AdmissionAt = ServiceTime();
-								(void)ByteAdmission->Allowance(Connection, AdmissionAt);
-								ByteAdmission->ObserveExactDemand(Connection,
-									Produced.EncodedFrame.size() + ReliableServiceEnvelopeBytes, AdmissionAt,
-									Produced.DiagnosticFingerprint);
-							}
-							Receipt = ByteAdmission->Reserve(Connection, Produced.EncodedFrame.size() + ReliableServiceEnvelopeBytes);
-							if (!Receipt) {
-								if (IsPooled() && Replication->DiscardSchedulerPreparation(Connection, Produced.Frame->Sequence).Succeeded()) {
-									ByteAdmission->DeferSize(Connection, Produced.EncodedFrame.size() + ReliableServiceEnvelopeBytes,
-										Produced.DiagnosticFingerprint);
-									PeerValue.ByteDeferredThisStep = true;
-									PeerValue.StructuralTransitionsConsumedThisStep += Produced.SelectedTransitions;
-									GlobalConsumed += Produced.SelectedTransitions;
-									LastServicedConnection = Connection;
-									return false;
-								}
-								// No yield or second producer exists between quote and reserve.
-								// A failed invariant is terminal, never acceptance without credit.
-								PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::ResourceExhaustion,
-									"Reliable structural byte reservation changed during preparation"});
-								return false;
-								}
-						}
-						const auto CausalBytes = Produced.EncodedFrame.size() + ReliableServiceEnvelopeBytes;
-						const bool CaptureCausalIdentity = detail::ActiveAdmissionEvidence || detail::ActiveStructuralCausalEvidence;
-						const auto CausalFingerprint = CaptureCausalIdentity
-							? Produced.DiagnosticFingerprint : std::array<std::uint64_t, 2>{};
-						const auto CausalAcceptedBefore = CaptureCausalIdentity
-							? detail::ReliableServiceFeedbackAccess::Accepted(Scheduler, Connection) : std::nullopt;
-						auto Queued = QueueStructuralFrame(*Produced.Frame, std::move(Produced.EncodedFrame), Connection,
-							PeerValue.Limits, IsPooled() && Receipt ? Receipt->Token : 0);
-						if (!Queued || !Queued->Accepted()) {
-							detail::RecordStructuralCausal({.Kind = detail::StructuralCausalKind::Rejected,
-								.Connection = Connection, .SourceScope = Runtime->DataModel->GetObjectId(),
-								.Sequence = Produced.Frame->Sequence.Value()});
-							if (Receipt) (void)ByteAdmission->Rollback(*Receipt);
-							PendingPeerFailures.try_emplace(
-								Connection,
-								Queued && Queued->TerminalDisconnect
-									? *Queued->TerminalDisconnect
-									: DisconnectInfo{
-										  DisconnectReason::ResourceExhaustion,
-										  "Structural transition was rejected by the reliable scheduler",
-									  }
-							);
-							return false;
-						}
-						// The scheduler has accepted the exact grant, but has not sent it.
-						// Preparation and a rolled-back reservation are not F1 drain time.
-						const auto GrantActivatedAt = IsPooled() && Receipt && PeerValue.Phase == PeerPhase::Ready
-							? ServiceTime() : std::numeric_limits<std::uint64_t>::max();
-						// Once queued, bytes are charged even if a later semantic invariant
-						// terminates the peer. Do not refund already accepted traffic.
-						// Bootstrap has no performance activation clock, but separated
-						// capacity still needs its exact token/byte offer before ACK.
-						const bool OfferPublished = !Receipt || !IsPooled() ||
-							(PeerValue.Phase != PeerPhase::Ready && !Configuration.ReliableService->Pooled.SeparateNativeCapacity) ||
-							PeerValue.ReliableFeedback.PublishOffer(Receipt->Token, Receipt->Bytes, GrantActivatedAt);
-						if (Receipt && (!ByteAdmission->Commit(*Receipt, GrantActivatedAt) ||
-							(IsPooled() && !Scheduler.ActivateReliableGrant(Connection, Receipt->Token, GrantActivatedAt)) ||
-							!OfferPublished)) {
-							PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::ResourceExhaustion,
-								"Reliable byte reservation commit failed"});
-							return false;
-						}
-						if (IsPooled() && Receipt && detail::ActivePooledService && detail::ActivePooledService->AcceptedGrant)
-							detail::ActivePooledService->AcceptedGrant(detail::ActivePooledService->Context,
-								Connection, Receipt->Token, Receipt->Bytes, GrantActivatedAt);
-						auto Committed = Replication->CommitSchedulerAcceptance(Connection, Produced.Frame->Sequence);
-						if (!Committed.Succeeded()) {
-							PendingPeerFailures.try_emplace(
-								Connection,
-								DisconnectInfo{
-									DisconnectReason::ResourceExhaustion,
-									"[Replication:StructuralScheduler] " + Committed.Error,
-								}
-							);
-							return false;
-						}
-						PeerValue.AcceptedStructuralSequence = Produced.Frame->Sequence.Value();
-						if (!PeerValue.PossessionPoses.empty())
-							for (const auto &Operation : Produced.Frame->Operations)
-								if (std::holds_alternative<UnpublishReplication>(Operation.Intent) ||
-									std::holds_alternative<DestroyReplication>(Operation.Intent))
-									RetirePossessionPoseBinding(Connection, PeerValue, ReplicationObject(Operation.Intent));
-						if (CaptureCausalIdentity) {
-							PeerValue.CausalGrantToken = Receipt ? Receipt->Token : 0;
-							PeerValue.CausalGrantSequence = Produced.Frame->Sequence.Value();
-							PeerValue.CausalGrantBytes = CausalBytes;
-							PeerValue.CausalGrantFingerprint = CausalFingerprint;
-							PeerValue.CausalAcceptedBefore = CausalAcceptedBefore ? CausalAcceptedBefore->Structural : 0;
-							PeerValue.CausalDeliveryObserved = false;
-							detail::RecordStructuralCausal({.Kind = detail::StructuralCausalKind::Accepted,
-								.Connection = Connection, .SourceScope = Runtime->DataModel->GetObjectId(),
-								.Sequence = Produced.Frame->Sequence.Value(),
-								.GrantToken = PeerValue.CausalGrantToken, .CompleteBytes = CausalBytes,
-								.Fingerprint = CausalFingerprint});
-						}
-						// Only an accepted GRPL Leave retires a recipient/object relationship.
-						// Preparation, credit deferral and rejected scheduler work do not.
-						if (runtime_detail::ActivePublicationLatency)
-							for (const auto &Operation : Produced.Frame->Operations)
-								if (std::holds_alternative<UnpublishReplication>(Operation.Intent) ||
-									std::holds_alternative<DestroyReplication>(Operation.Intent))
-									runtime_detail::RecordPublicationLatency({
-										.Stage = "RecipientRetired", .Connection = Connection,
-										.Object = ReplicationObject(Operation.Intent), .Tick = SimulationTick,
-									});
-						if (!ApplyServerRemoteMaterialization(Connection, *Produced.Frame)) {
-							PendingPeerFailures.try_emplace(
-								Connection,
-								DisconnectInfo{
-									DisconnectReason::ResourceExhaustion,
-									"Remote materialization could not follow structural commit",
-								}
-							);
-							return false;
-						}
-						PeerValue.StructuralSubmittedThisStep = true;
-						LastServicedConnection = Connection;
-						LastGrantedConnection = Connection;
-						// An accepted F1 grant is already on its finite first-send clock.
-						// Submit it before planning the next peer's large frame; the
-						// shared step allowance keeps normal scheduler precedence/bounds.
-						if (IsPooled() && Receipt && PeerValue.Phase == PeerPhase::Ready) {
-							auto Flushed = PeerValue.SendAllowance.Flush(Scheduler, Connection, PeerValue.Limits);
-							if (auto Failure = SchedulerFlushFailure(Flushed)) {
-								PendingPeerFailures.try_emplace(Connection, std::move(*Failure));
-								return false;
-							}
-						}
-						return true;
-					};
-
-				// A deferred bootstrap must not repeatedly miss its turn behind an
-				// already-ready peer's bulk journal. Reserve up to a quarter of the
-				// existing global cap, then run the ordinary rotating pass unchanged.
-				for (const bool BootstrapOnly : {true, false}) {
-					if (BootstrapOnly && !HasPendingBootstrap) continue;
-					const auto GlobalLimit = Configuration.StructuralReplication.MaximumTransitionsPerTick;
-					const auto BootstrapLimit = GlobalLimit - GlobalLimit / 4 >= Configuration.StructuralReplication.PeerQuantum
-						? GlobalLimit / 4 : 0;
-					const auto PassLimit = BootstrapOnly ? BootstrapLimit : GlobalLimit;
-					MadeProgress = true;
-					while (MadeProgress && GlobalConsumed < PassLimit) {
-						MadeProgress = false;
-						for (const auto Connection : StructuralConnections) {
-							if (PendingSessionFailure) { (void)DrainFailures(); return; }
-							auto Peer = Peers.find(Connection);
-							if (Peer == Peers.end() || PendingPeerFailures.contains(Connection)) continue;
-							if (Peer->second.ByteDeferredThisStep) continue;
-							if (BootstrapOnly && Peer->second.Phase != PeerPhase::BootstrapPending) continue;
-							auto &Consumed = Peer->second.StructuralTransitionsConsumedThisStep;
-							if (Consumed >= Configuration.StructuralReplication.MaximumTransitionsPerPeerTick) continue;
-							const auto Allowance = std::min({
-								Configuration.StructuralReplication.PeerQuantum,
-								Configuration.StructuralReplication.MaximumTransitionsPerPeerTick - Consumed,
-								PassLimit - GlobalConsumed,
-							});
-							if (Allowance == 0) break;
-							std::size_t AvailableFrameBytes = MaximumReplicationFrameBytes;
-							if (ByteAdmission) {
-								if (!Replication->HasPendingStructuralWork(Connection)) {
-									if (!ByteAdmission->NoWork(Connection, true, ServiceTime())) {
-										FailSession({DisconnectReason::ResourceExhaustion, "Reliable source-empty clock/ownership failed"}); return;
-									}
-									continue;
-								}
-								if (!RefreshStructuralService(Connection, Peer->second, true)) {
-									if (PendingSessionFailure) { (void)DrainFailures(); return; }
-									continue;
-								}
-								if (IsPooled() && !UpdateOrdinaryFunding()) {
-									FailSession({DisconnectReason::TransportFailure, "Pooled ordinary funding became invalid"}); return;
-								}
-								const auto Bytes = ByteAdmission->Allowance(Connection, ServiceTime());
-								if (Bytes < 36 + ReliableServiceEnvelopeBytes) continue;
-								AvailableFrameBytes = static_cast<std::size_t>(Bytes - ReliableServiceEnvelopeBytes);
-							}
-							auto DeferBytes = [&](const ReplicationProduceResult &Produced) {
-								if (!Produced.DeferredForBytes) return false;
-								ByteAdmission->DeferSize(Connection, Produced.RequiredFrameBytes + ReliableServiceEnvelopeBytes,
-									Produced.DiagnosticFingerprint);
-								Peer->second.ByteDeferredThisStep = true;
-								Consumed += Produced.SelectedTransitions;
-								GlobalConsumed += Produced.SelectedTransitions;
-								LastServicedConnection = Connection;
-								return true;
-							};
-							if (Peer->second.Phase == PeerPhase::BootstrapPending) {
-								if (!Replication->IsPlanningReady(Connection)) {
-									if (ByteAdmission) ByteAdmission->DeferSource(Connection);
-									continue;
-								}
-								const auto CriticalTransitions = Replication->GetPendingCriticalTransitionCount(Connection);
-								if (CriticalTransitions == 0) {
-									PendingPeerFailures.try_emplace(
-										Connection,
-										DisconnectInfo{
-											DisconnectReason::ResourceExhaustion,
-											"Structural bootstrap has no required transition",
-										}
-									);
-									continue;
-								}
-								if (CriticalTransitions > Allowance) {
-									if (ByteAdmission) ByteAdmission->DeferSource(Connection);
-									continue;
-								}
-								const auto ReplicationMetricsBefore = Replication->GetCumulativeMetrics();
-								auto Produced = Replication->ProducePendingBaseline(Connection, Allowance, SimulationTick,
-									Peer->second.Limits.MaximumReliableMessageBytes, AvailableFrameBytes);
-								if (DeferBytes(Produced)) continue;
-								const auto ReplicationMetricsAfter = Replication->GetCumulativeMetrics();
-								Metrics.BaselineSnapshotCpuNanoseconds +=
-									ReplicationMetricsAfter.SnapshotCaptureCpuNanoseconds -
-									ReplicationMetricsBefore.SnapshotCaptureCpuNanoseconds;
-								Metrics.BaselineDiscoveryCpuNanoseconds +=
-									ReplicationMetricsAfter.BaselineDiscoveryCpuNanoseconds -
-									ReplicationMetricsBefore.BaselineDiscoveryCpuNanoseconds;
-								Metrics.BaselineEncodeCpuNanoseconds +=
-									ReplicationMetricsAfter.BaselineEncodeCpuNanoseconds -
-									ReplicationMetricsBefore.BaselineEncodeCpuNanoseconds;
-								// A world revision can obsolete a queued bootstrap while its
-								// peer awaits bounded 3E service. Defer, never accept stale work.
-								if (Produced.Error == "No replication relevance changes are available") {
-									if (ByteAdmission) ByteAdmission->DeferSource(Connection);
-									continue;
-								}
-								if (!Produced.Succeeded() || !Produced.Frame) {
-									PendingPeerFailures.try_emplace(
-										Connection,
-										DisconnectInfo{
-											DisconnectReason::ResourceExhaustion,
-											"[Replication:StructuralScheduler] " + Produced.Error,
-										}
-									);
-									continue;
-								}
-								if (!SubmitStructural(Connection, Peer->second, Produced)) continue;
-								if (!QueueSession(
-										Connection,
-										GameSessionServerAccepted{
-											.Nonce = Peer->second.Nonce,
-											.SessionEpoch = Peer->second.SessionEpoch,
-											.Replication = Peer->second.Replication,
-											.Player = Peer->second.PlayerObject,
-											.PlayerId = Peer->second.PlayerId,
-											.Identity = IsAuthenticatedGameSessionVersion(Peer->second.ProtocolVersion)
-												? SessionIdentityKind::Authenticated : SessionIdentityKind::DevelopmentLocal,
-											.NegotiatedLimits = Peer->second.Limits,
-											.TerrainBinding = GetTerrainBinding(),
-											.RuntimeDistributionIdentity = Configuration.RuntimeDistributionIdentity,
-											.SpatialContent = Configuration.SpatialContent,
-											.AuthorizedSpatialRegion = Peer->second.AuthorizedSpatialRegion,
-											.Version = Peer->second.ProtocolVersion,
-										},
-										Peer->second.Limits
-									)) {
-									PendingPeerFailures.try_emplace(
-										Connection,
-										DisconnectInfo{
-											DisconnectReason::ResourceExhaustion,
-											"Server bootstrap acceptance could not be queued",
-										}
-									);
-									continue;
-								}
-								Peer->second.Phase = PeerPhase::Accepted;
-								++Metrics.AcceptedPeers;
-								Consumed += Produced.SelectedTransitions;
-								GlobalConsumed += Produced.SelectedTransitions;
-								MadeProgress = Produced.SelectedTransitions != 0;
-								continue;
-							}
-							auto ProduceRelevance = [&]() {
-								if (!Replication->HasPendingRelevance(Connection)) return false;
-								auto Produced = Replication->ProducePendingRelevance(Connection, Allowance, SimulationTick,
-									Peer->second.Limits.MaximumReliableMessageBytes, AvailableFrameBytes);
-								if (DeferBytes(Produced)) return true;
-								if (Produced.Succeeded() && Produced.Frame) {
-									if (SubmitStructural(Connection, Peer->second, Produced)) {
-										Consumed += Produced.SelectedTransitions;
-										GlobalConsumed += Produced.SelectedTransitions;
-										MadeProgress = Produced.SelectedTransitions != 0;
-										Peer->second.PreferPendingRelevance = false;
-									}
-									return true;
-								}
-								if (Produced.Error == "No replication relevance changes are available") return false;
-								PendingPeerFailures.try_emplace(
-									Connection,
-									DisconnectInfo{
-										DisconnectReason::ResourceExhaustion,
-										"[Replication:StructuralScheduler] " + Produced.Error,
-									}
-								);
-								return true;
-							};
-							auto ProduceJournal = [&]() {
-								auto &JournalConsumed = Peer->second.JournalRecordsConsumedThisStep;
-								const auto JournalAllowance = std::min(
-									Configuration.StructuralReplication.MaximumJournalRecordsPerPeerTick - JournalConsumed,
-									Configuration.StructuralReplication.MaximumJournalRecordsPerTick - GlobalJournalConsumed);
-								if (JournalAllowance == 0) {
-									if (Replication->GetJournalLag(Connection) != 0) SaturatingAdd(Metrics.JournalBudgetDeferrals, 1);
-									return false;
-								}
-								auto Produced = Replication->ProduceIncremental(Connection, Allowance,
-									Peer->second.Limits.MaximumReliableMessageBytes, JournalAllowance, AvailableFrameBytes);
-								JournalConsumed += Produced.JournalRecordsExamined;
-								GlobalJournalConsumed += Produced.JournalRecordsExamined;
-								if (DeferBytes(Produced)) return true;
-								if (Produced.JournalRecordsExamined != 0) {
-									LastServicedConnection = Connection;
-									LastJournalServicedConnection = Connection;
-								}
-								if (Produced.Succeeded() && Produced.Frame) {
-									if (SubmitStructural(Connection, Peer->second, Produced)) {
-										Consumed += Produced.SelectedTransitions;
-										GlobalConsumed += Produced.SelectedTransitions;
-										MadeProgress = Produced.SelectedTransitions != 0;
-										Peer->second.PreferPendingRelevance = true;
-									}
-									return true;
-								}
-								if (Produced.Error == "No replication changes are available" ||
-									Produced.Error == "No relevant replication changes are available")
-									return false;
-								PendingPeerFailures.try_emplace(
-									Connection,
-									DisconnectInfo{
-										DisconnectReason::ResourceExhaustion,
-										"[Replication:StructuralScheduler] " + Produced.Error,
-									}
-								);
-								return true;
-							};
-							if (Peer->second.PreferPendingRelevance) {
-								if (ProduceRelevance()) continue;
-								if (ProduceJournal()) continue;
-							} else {
-								if (ProduceJournal()) continue;
-								if (ProduceRelevance()) continue;
-							}
-							// No frame can mean exhausted journal allowance or unfinished
-							// planning. Neither may erase the exact candidate or fair wait.
-							if (ByteAdmission) {
-								if (!Replication->HasPendingStructuralWork(Connection)) {
-									if (!ByteAdmission->NoWork(Connection, true, ServiceTime())) {
-										FailSession({DisconnectReason::ResourceExhaustion, "Reliable source-empty clock/ownership failed"}); return;
-									}
-								} else ByteAdmission->DeferSource(Connection);
-							}
-						}
-					}
-				}
-				// Complete READY batches can keep the operation budget saturated for
-				// many ticks. Preserve independent progress for journal prefixes that
-				// provably cannot emit structural work, under the unchanged read caps.
-				if (ByteAdmission || GlobalConsumed >= Configuration.StructuralReplication.MaximumTransitionsPerTick) {
-					const auto JournalStart = JournalStartConnection
-						? static_cast<std::size_t>(std::ranges::find(StructuralConnections, *JournalStartConnection) - StructuralConnections.begin())
-						: std::size_t{0};
-					for (std::size_t Offset = 0; Offset < StructuralConnections.size(); ++Offset) {
-						const auto Connection = StructuralConnections[(JournalStart + Offset) % StructuralConnections.size()];
-						if (GlobalJournalConsumed >= Configuration.StructuralReplication.MaximumJournalRecordsPerTick) break;
-						auto Peer = Peers.find(Connection);
-						if (Peer == Peers.end() || PendingPeerFailures.contains(Connection) ||
-							Peer->second.Phase == PeerPhase::TransportConnected || Peer->second.Phase == PeerPhase::BootstrapPending) continue;
-						auto &Consumed = Peer->second.JournalRecordsConsumedThisStep;
-						const auto Allowance = std::min(Configuration.StructuralReplication.MaximumJournalRecordsPerPeerTick - Consumed,
-							Configuration.StructuralReplication.MaximumJournalRecordsPerTick - GlobalJournalConsumed);
-						if (!Allowance) continue;
-						auto Produced = Replication->ProduceIncremental(Connection, 0, Peer->second.Limits.MaximumReliableMessageBytes, Allowance);
-						Consumed += Produced.JournalRecordsExamined;
-						GlobalJournalConsumed += Produced.JournalRecordsExamined;
-						if (Produced.JournalRecordsExamined) LastJournalServicedConnection = Connection;
-						if (Produced.Error != "No replication changes are available" && Produced.Error != "No relevant replication changes are available")
-							PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::ResourceExhaustion,
-								"[Replication:StructuralScheduler] " + Produced.Error});
-					}
-				}
-				if (ByteAdmission) ByteAdmission->EndStep();
-				if (!StructuralConnections.empty()) {
-					if (IsPooled()) {
-						// Slot opportunity rotates only after accepted work. A shadow
-						// journal reader must not redirect the next free structural slot.
-						if (LastGrantedConnection) {
-							auto Last = std::ranges::find(StructuralConnections, *LastGrantedConnection);
-							StructuralFairnessCursor = ++Last == StructuralConnections.end() ? StructuralConnections.front() : *Last;
-						}
-						if (LastJournalServicedConnection) {
-							auto Last = std::ranges::find(StructuralConnections, *LastJournalServicedConnection);
-							StructuralJournalFairnessCursor = ++Last == StructuralConnections.end() ? StructuralConnections.front() : *Last;
-						}
-					} else {
-					auto Last = LastServicedConnection
-						? std::ranges::find(StructuralConnections, *LastServicedConnection) : StructuralConnections.begin();
-					// Coalesced/skipped records consume service even with no frame.
-					// Continue after the last reader when the journal budget binds.
-					if (GlobalJournalConsumed >= Configuration.StructuralReplication.MaximumJournalRecordsPerTick &&
-						LastJournalServicedConnection)
-						Last = std::ranges::find(StructuralConnections, *LastJournalServicedConnection);
-					if (Last == StructuralConnections.end() || ++Last == StructuralConnections.end())
-						StructuralFairnessCursor = StructuralConnections.front();
-					else
-						StructuralFairnessCursor = *Last;
-					}
-				}
-				if (GlobalConsumed >= Configuration.StructuralReplication.MaximumTransitionsPerTick &&
-					Replication->HasPendingStructuralWork())
-					Replication->RecordGlobalBudgetExhaustion();
-				Metrics.StructuralMaximumTransitionsSelectedPerTick = std::max<std::uint64_t>(
-					Metrics.StructuralMaximumTransitionsSelectedPerTick, GlobalConsumed
-				);
-				SaturatingAdd(Metrics.JournalRecordsExamined, GlobalJournalConsumed);
-				Metrics.JournalRecordsPerTickHighWater = std::max<std::uint64_t>(Metrics.JournalRecordsPerTickHighWater, GlobalJournalConsumed);
-				Metrics.JournalBacklogRecords = 0;
-				Metrics.JournalOldestBacklogEpisodeAgeTicks = 0;
-				Metrics.JournalStagingBytes = Peers.size() * (sizeof(std::size_t) + sizeof(std::optional<std::uint64_t>));
-				for (const auto Connection : StructuralConnections) {
-					auto Peer = Peers.find(Connection);
-					if (Peer != Peers.end()) {
-						Metrics.JournalRecordsPerPeerTickHighWater = std::max<std::uint64_t>(
-							Metrics.JournalRecordsPerPeerTickHighWater, Peer->second.JournalRecordsConsumedThisStep);
-						const auto Lag = Replication->GetJournalLag(Connection);
-						runtime_detail::MaximumWork(runtime_detail::WorkCounter::JournalLagAfterServiceMaximum, Lag);
-						SaturatingAdd(Metrics.JournalBacklogRecords, Lag);
-						auto &PendingSince = Peer->second.JournalPendingSinceTick;
-						if (Lag == 0) PendingSince.reset();
-						else {
-							if (!PendingSince) PendingSince = SimulationTick;
-							Metrics.JournalOldestBacklogEpisodeAgeTicks = std::max(Metrics.JournalOldestBacklogEpisodeAgeTicks,
-								SimulationTick >= *PendingSince ? SimulationTick - *PendingSince : 0);
-						}
-					}
-					if (Peer == Peers.end() || PendingPeerFailures.contains(Connection) ||
-						!Peer->second.StructuralSubmittedThisStep)
-						continue;
-					auto Flushed = Peer->second.SendAllowance.Flush(Scheduler, Connection, Peer->second.Limits);
-					if (auto Failure = SchedulerFlushFailure(Flushed))
-						PendingPeerFailures.try_emplace(Connection, std::move(*Failure));
-				}
-				Metrics.JournalBacklogRecordsHighWater = std::max(Metrics.JournalBacklogRecordsHighWater, Metrics.JournalBacklogRecords);
-				Metrics.JournalMaximumBacklogEpisodeAgeTicks = std::max(Metrics.JournalMaximumBacklogEpisodeAgeTicks, Metrics.JournalOldestBacklogEpisodeAgeTicks);
-				if (IsPooled()) {
-					for (auto &[Connection, PeerValue] : Peers) {
-						if (PeerValue.Phase != PeerPhase::Ready || PendingPeerFailures.contains(Connection)) continue;
-						const bool WorkReady = Replication->HasPendingRelevance(Connection) ||
-							Replication->IsPlanningReady(Connection) || Replication->GetJournalLag(Connection) != 0;
-						const auto CompletedAt = ServiceTime();
-						const auto ExecutionBefore = detail::ActivePooledService && detail::ActivePooledService->CaptureExecution
-							? detail::CapturePooledExecution(PeerValue.ReliableFeedback) : detail::PooledExecutionState{};
-						const bool Fits = PeerValue.ReliableFeedback.CompleteAdmissionOpportunity(CompletedAt, WorkReady);
-						const auto Accepted = detail::ReliableServiceFeedbackAccess::Accepted(Scheduler, Connection);
-						if (!Accepted) {
-							RecordPooledExecutionWithoutAcceptance(Connection, PeerValue.ReliableFeedback,
-								detail::PooledObservationPoint::AdmissionComplete, ExecutionBefore, CompletedAt, WorkReady);
-							FailSession({DisconnectReason::TransportFailure, "[Network:PooledService] Completed opportunity lost acceptance accounting"});
-							return;
-						}
-						const auto Result = PeerValue.ReliableFeedback.Observe(Connection, *Accepted, {}, CompletedAt,
-							ByteAdmission->DebtToken(Connection), ByteAdmission->Debt(Connection));
-						RecordPooledObservation(Connection, *Accepted, {}, Result, CompletedAt,
-							detail::PooledObservationPoint::AdmissionComplete, ExecutionBefore, !Fits, WorkReady);
-						if (!Fits)
-							PendingPeerFailures.try_emplace(Connection, DisconnectInfo{DisconnectReason::TransportFailure,
-								"[Network:PooledService] Structural retirement or completed admission opportunity exceeded its product budget"});
-					}
-				}
-				if (!DrainFailures()) return;
+				if (!ServiceStructuralFrames(SimulationTick)) return;
 				SynchronizeServerGraph();
 				if (!DrainFailures()) return;
 				Authority->Step(*Runtime->WorldRoot, std::max(SimulationTick, std::uint64_t{1}));
@@ -3896,13 +3247,7 @@ namespace gargantuan::network {
 			}
 			if (Configuration.Role == GameSessionRole::Server && Configuration.TerrainBootstrap) PumpServerTerrain();
 			if (Configuration.SpatialContent) {
-				std::optional<ConnectionId> Previous;
-				for (;;) {
-					const auto Next=Previous ? Peers.upper_bound(*Previous) : Peers.begin();
-					if (Next==Peers.end()) break;
-					Previous=Next->first;
-					if (Next->second.Grids) PumpGrids(*Previous);
-				}
+				PumpGridPass();
 				if (Status==GameSessionStatus::Closing || Status==GameSessionStatus::Closed) return;
 			}
 			if (Status == GameSessionStatus::Failed) return;

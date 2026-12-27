@@ -127,19 +127,19 @@
         "assets/classes/Instance.luau",
         "include/gargantuan/Log.hpp",
         "include/gargantuan/classes/generated/Instance.hpp",
+        "src/Engine.cpp",
         "src/Log.cpp",
         "src/Main.cpp",
         "src/classes/ImageLabel.cpp",
-        "src/classes/Instance.cpp",
+        "src/classes/InstanceDynamicState.cpp",
+        "src/classes/InstanceHierarchy.cpp",
+        "src/classes/InstanceProperties.cpp",
+        "src/classes/RemoteBase.cpp",
         "src/classes/ScrollingFrame.cpp",
         "src/classes/TextBox.cpp",
         "src/classes/TextButton.cpp",
         "src/classes/TextLabel.cpp",
-        "src/editor/EditorHostLoop.cpp",
-        "src/editor/EditorHostSchedule.hpp",
-        "src/editor/EditorPackaging.cpp",
-        "src/editor/EditorSchemaDiscovery.cpp",
-        "src/editor/EditorViewportPresentation.cpp"
+        "src/editor/EditorHostLoop.cpp"
       ],
       "Status": "Incomplete",
       "StatusLabel": "Current but incomplete",
@@ -897,6 +897,7 @@
         "src/Engine.cpp",
         "src/animation/AnimationRuntime.cpp",
         "src/animation/AnimationTrack.cpp",
+        "src/runtime/EngineSimulation.cpp",
         "tests/AnimationFoundationBenchmark.cpp",
         "tests/AnimationFoundationTests.cpp"
       ],
@@ -1127,7 +1128,7 @@
         "Subject": "Integrate prepared property batches, concrete defaults and authoritative reset"
       },
       "RelevantSourceSubsystem": [
-        "src/classes/Instance.cpp",
+        "src/classes/InstanceProperties.cpp",
         "src/editor/EditorHost.cpp",
         "tests/ConcretePropertyDefaultTests.cpp"
       ],
@@ -1207,6 +1208,7 @@
         "include/gargantuan/network/Scheduler.hpp",
         "src/content/docs/developing/networking-architecture.mdx",
         "src/network/ReplicaApplier.cpp",
+        "src/network/ReplicaTransaction.cpp",
         "src/network/ReplicationCoordinator.cpp",
         "src/network/ReplicationProtocol.cpp",
         "src/network/ReplicationTransport.cpp",
@@ -1225,6 +1227,8 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "src/network/BlockGridPeer.cpp",
+        "src/network/GameSession.cpp",
         "tests/blockgrid/gameplay/PoweredGate.luau"
       ],
       "Status": "Unverified",
@@ -1923,6 +1927,9 @@
       "RelevantSourceSubsystem": [
         "include/gargantuan/runtime/MutationGateway.hpp",
         "src/classes/Instance.cpp",
+        "src/classes/InstanceClone.cpp",
+        "src/classes/InstanceHierarchy.cpp",
+        "src/classes/InstancePublication.cpp",
         "src/editor/EditorAuthoring.cpp",
         "src/editor/EditorHost.cpp",
         "src/editor/EditorMutationCommands.cpp",
@@ -2168,7 +2175,22 @@
         "Subject": "Scale authoritative runtime publication and harden lifetime safety"
       },
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "include/gargantuan/classes/Instance.hpp",
+        "src/Engine.cpp",
+        "src/classes",
+        "src/classes/",
+        "src/classes/Instance.cpp",
+        "src/classes/InstanceClone.cpp",
+        "src/classes/InstanceDynamicState.cpp",
+        "src/classes/InstanceHierarchy.cpp",
+        "src/classes/InstanceHierarchy.hpp",
+        "src/classes/InstanceHierarchyPolicy.cpp",
+        "src/classes/InstanceLuau.cpp",
+        "src/classes/InstanceProperties.cpp",
+        "src/classes/InstancePublication.cpp",
+        "src/classes/InstanceQueries.cpp",
+        "src/classes/InstanceSchema.cpp",
+        "src/classes/InstanceSchema.hpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -2590,6 +2612,7 @@
         "include/gargantuan/network/Scheduler.hpp",
         "src/content/docs/developing/networking-architecture.mdx",
         "src/network/Scheduler.cpp",
+        "src/network/SessionStructural.inl",
         "tests/SchedulerContractTests.cpp",
         "tests/SimulatedTransportTests.cpp"
       ],
@@ -3485,10 +3508,12 @@
         "assets/classes",
         "assets/services",
         "include/gargantuan/classes/Instance.hpp",
+        "include/gargantuan/editor/PlaySession.hpp",
         "src/Engine.cpp",
         "src/Main.cpp",
         "src/content/docs/developing/engine-architecture.mdx",
         "src/content/docs/index.mdx",
+        "src/editor/EditorPlayCommands.cpp",
         "src/editor/PlaySession.cpp",
         "src/services/RunService.cpp",
         "tests/Foundation3LFinalAcceptance.md",
@@ -3508,7 +3533,8 @@
         "cmake/notices/FusionProvenance.md",
         "src/reactive/Graph.cpp",
         "src/reactive/ReactiveRuntime.cpp",
-        "src/scripting/ScriptEngine.cpp"
+        "src/scripting/ScriptEngine.cpp",
+        "src/scripting/ScriptScheduler.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -4695,7 +4721,7 @@
       "RelevantSourceSubsystem": [
         "assets/classes/LuaSourceContainer.luau",
         "src/assets/InstanceSerialization.cpp",
-        "src/classes/Instance.cpp",
+        "src/classes/InstanceClone.cpp",
         "src/classes/LuaSourceContainer.cpp",
         "src/editor/EditorHost.cpp",
         "src/runtime/MutationGateway.cpp",
@@ -4719,13 +4745,19 @@
         "Subject": "Scale authoritative runtime publication and harden lifetime safety"
       },
       "RelevantSourceSubsystem": [
+        "include/gargantuan/runtime/Limits.hpp",
         "include/gargantuan/scripting/ScriptSecurity.hpp",
+        "src/Engine.cpp",
         "src/classes/Script.cpp",
         "src/datatypes/Signal.cpp",
+        "src/scripting/ScriptScheduler.cpp",
         "src/scripting/ScriptSecurity.cpp",
+        "src/scripting/TaskScheduler.cpp",
         "src/scripting/ThreadEngine.cpp",
         "src/services/ProcessService.cpp",
-        "tests/ReactiveInstanceTests.cpp"
+        "tests/EngineFrameTests.cpp",
+        "tests/ReactiveInstanceTests.cpp",
+        "tests/RuntimeSchedulingTests.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -4961,7 +4993,8 @@
         "src/Engine.cpp",
         "src/classes/FileLink.cpp",
         "src/filesystem/SourceMount.cpp",
-        "src/services/AssetService.cpp"
+        "src/services/AssetService.cpp",
+        "tests/RuntimeSchedulingTests.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5185,7 +5218,8 @@
         "src/Engine.cpp",
         "src/content/ContentAvailability.cpp",
         "src/content/ResidencyDemandPolicy.cpp",
-        "src/network/GameSession.cpp"
+        "src/network/GameSession.cpp",
+        "src/runtime/EngineContent.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5212,7 +5246,8 @@
         "src/content/ResidencyDemandPolicy.cpp",
         "src/content/ResidencySpatialMetadata.cpp",
         "src/content/StreamingDiagnostics.cpp",
-        "src/editor/EditorHost.cpp"
+        "src/editor/EditorHost.cpp",
+        "src/runtime/EngineContent.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5736,6 +5771,21 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/FutureArchitecture/InstanceDecoupling.md",
+      "Purpose": "Instance decoupling roadmap",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "assets/classes/Instance.luau",
+        "include/gargantuan/classes/Instance.hpp",
+        "src/classes/Instance.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/FutureArchitecture/MinimumUsableGame.md",
       "Purpose": "Minimum usable game milestone",
       "LastMeaningfulUpdate": null,
@@ -5762,7 +5812,21 @@
         "Subject": "docs: add architecture and readiness audit"
       },
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "include/gargantuan/network/Statistics.hpp",
+        "src/network/BlockGridPeer.cpp",
+        "src/network/BlockGridPeer.hpp",
+        "src/network/GameNetworkingSocketsTransport.cpp",
+        "src/network/GameSession.cpp",
+        "src/network/Statistics.cpp",
+        "tests/CharacterNetworkingTests.cpp",
+        "tests/GameNetworkingSocketsTransportTests.cpp",
+        "tests/GnsAckCycleFixture.hpp",
+        "tests/NetworkingContractsTests.cpp",
+        "tests/ReliableServiceFeedbackFixture.hpp",
+        "tests/blockgrid/BlockGridServiceTrace.hpp",
+        "tests/blockgrid/BlockGridSessionTests.cpp",
+        "tests/blockgrid/BlockGridStreamTests.cpp",
+        "tests/blockgrid/ProjectionWorkload.inl"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5806,17 +5870,17 @@
         "src/network/GameSession.cpp",
         "src/network/RemoteManager.cpp",
         "src/network/ReplicaApplier.cpp",
+        "src/network/ReplicaTransaction.cpp",
         "src/network/ReplicationTransport.cpp",
         "src/network/Scheduler.cpp",
+        "src/network/SessionStructural.inl",
         "src/network/SpatialSessionMotion.inl",
         "tests/CharacterNetworkingBenchmark.cpp",
         "tests/ContentAvailabilityBenchmark.cpp",
         "tests/ContentScaleGameplay.hpp",
         "tests/Foundation3LFinalAcceptance.md",
         "tests/GameSessionBenchmark.cpp",
-        "tests/GameSessionGnsTests.cpp",
-        "tests/GameSessionTests.cpp",
-        "tests/GnsServiceFairnessTests.cpp"
+        "tests/GameSessionGnsTests.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5851,7 +5915,7 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "src/classes/Instance.cpp",
+        "src/classes/InstanceQueries.cpp",
         "src/runtime/ChangeJournal.cpp",
         "src/scripting/TaskScheduler.cpp",
         "tests/AttributesTagsProfile.cpp",
@@ -9109,6 +9173,34 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/InstanceDecoupling.md",
+      "Purpose": "Instance implementation split",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/classes",
+        "src/classes/Instance.cpp",
+        "src/classes/InstanceDynamicState.cpp",
+        "src/classes/WorldRoot.cpp",
+        "src/render/RenderPublisher.cpp",
+        "src/runtime/AttributeCandidate.hpp",
+        "src/runtime/AttributeValidation.cpp",
+        "tests/BenchmarkAllocationProbe.hpp",
+        "tests/InstanceBenchmark.cpp",
+        "tests/InstanceTests.cpp",
+        "tests/PreRunBootstrapTests.cpp",
+        "tests/PrepareSpatialOrdinaryOperations.py",
+        "tests/RendererFoundation2Benchmark.cpp",
+        "tests/Runtime6PhysicsListenerProbe.cpp",
+        "tests/cmake/registration/FoundationAndPopulation.cmake",
+        "tests/cmake/registration/WindowsRuntime.cmake"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/LargeWorldRenderCorrectness.md",
       "Purpose": "Large-world rendering correctness candidate",
       "LastMeaningfulUpdate": null,
@@ -9627,6 +9719,34 @@
       },
       "RelevantSourceSubsystem": [
         "tests/Runtime6RealisticPublicationProbe.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/RuntimeNetworkIntegration.md",
+      "Purpose": "Runtime and network integration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "cmake/GameNetworkingSockets.cmake",
+        "cmake/gns",
+        "cmake/registration/",
+        "include/gargantuan/network/GameplayInput.hpp",
+        "include/gargantuan/network/ReplicaApplier.hpp",
+        "include/gargantuan/network/Statistics.hpp",
+        "src/classes/InstancePublication.cpp",
+        "src/classes/WorldRoot.cpp",
+        "src/network/GameNetworkingSocketsTransport.cpp",
+        "src/network/GameSession.cpp",
+        "src/network/GameplayInput.cpp",
+        "src/network/ReplicaApplier.cpp",
+        "src/network/SessionStructural.inl",
+        "tests/GameSessionTests.cpp",
+        "tests/GameplayScalingFixture.hpp",
+        "tests/InstanceBenchmark.cpp"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -11254,7 +11374,8 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "Owning source not established; consult traceability matrix"
+        "include/gargantuan/runtime/Limits.hpp",
+        "src/runtime/Limits.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -11666,7 +11787,9 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
-        "src/Main.cpp"
+        "src/Engine.cpp",
+        "src/Main.cpp",
+        "tests/EngineFrameTests.cpp"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",
@@ -14454,6 +14577,7 @@
         "Subject": "Preserve Foundation3L acceptance and historical qualification provenance"
       },
       "RelevantSourceSubsystem": [
+        "src/network/SessionStructural.inl",
         "tests/PhysicalFarmAnalysisInventoryTests.ps1",
         "tests/PhysicalFarmNodeResourcesTests.ps1",
         "tests/PhysicalGameSessionFarmAcceptanceTests.ps1",

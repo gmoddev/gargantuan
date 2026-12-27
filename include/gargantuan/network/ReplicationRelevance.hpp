@@ -147,6 +147,8 @@ namespace gargantuan::network {
 		[[nodiscard]] bool VerifySpatialIndex() const;
 
 	  private:
+		friend class GameSession;
+		[[nodiscard]] bool AllowsRemote(ConnectionId Connection, ObjectId Object) const;
 		struct Implementation;
 		std::unique_ptr<Implementation> State;
 	};

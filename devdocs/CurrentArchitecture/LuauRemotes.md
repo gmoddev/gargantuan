@@ -83,6 +83,30 @@ semantic work. `RemoteManager::Pump` is the explicit runtime safe point that
 performs Remote/visibility/rate validation and invokes gameplay handlers. No
 GNS or simulator callback runs Luau directly.
 
+Server registration follows the live Remote in its owning DataModel.
+A same-scope move keeps the binding. An unparented Instance retains that
+owner, but the old audience loses access immediately. Delivery and Instance
+arguments require both accepted knowledge and a current entry in the live
+relevance index. This also covers moves under a server-only service or
+another player's private GUI. Destruction or final release clears the binding
+before completing pending invocations, including reentrant cleanup.
+
+An accepted Leave retires the peer's publication. An Unpublish destroys the
+local replica, cancels its pending work and removes handlers, permissions and
+sequence state. Only the previous publication number survives, keyed by the
+full source ObjectId in that peer generation. Re-entry increments the number
+on both endpoints. A move back before any accepted Leave keeps the same
+publication. A delivered Destroy discards the number.
+
+An Enter and Leave can both commit before graph service, and structural
+traffic can cross the Ready handshake. The session counts those completed
+lifetimes even when no gameplay manager has attached yet. Attachment imports
+only the numbers and confers no permission to deliver. Each bootstrap can
+track up to `MaximumSnapshotObjects` (65,536) different retired identities.
+A source can die while hidden without another message, so the client also
+bounds dormant numbers to 65,536 beyond live publications. Exhaustion
+terminates the affected connection. Disconnect drops the history.
+
 ## Developer-facing API
 
 ### Events

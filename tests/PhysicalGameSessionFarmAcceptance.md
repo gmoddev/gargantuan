@@ -241,8 +241,11 @@ non-scheduler control sends use their current phase; Remote/Character reliable
 messages require their production scheduler identity. No phase transition
 requires an empty queue, adds delay, or grants a fresh burst allowance.
 
-The finite-grant receipt observes the existing successful admission boundary
-in `GameSession::SubmitStructural`. Pre-Ready bootstrap grants carry the existing
+The finite-grant receipt observes local scheduler acceptance. In
+`src/network/SessionStructural.inl`, `SubmitStructural` reserves and queues
+the exact encoded frame. Only an accepted submission enters
+`AcceptStructural`, which activates the grant before committing membership.
+Pre-Ready bootstrap grants carry the existing
 sentinel activation and are recorded separately by exact token and complete-byte
 size. They retain first-send/ACK/retirement conservation but do not manufacture
 qualified F1 completion certificates. Every Ready qualified grant must match its
