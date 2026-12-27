@@ -1,0 +1,401 @@
+ID	Group	Sources	Exercise	Expected
+001	Lifecycle	I	Move a populated branch between cousins inside ChildAdded	Final parent is the second cousin exactly once and first cousin is empty
+002	Lifecycle	I	ChildRemoved reattaches the detached child to its former parent	Callback sees nil then exactly one live membership returns
+003	Lifecycle	I	AncestryChanged attempts to parent the moving node under its own grandchild	Nested cycle is rejected without corrupting the outer move
+004	Lifecycle	I	ChildAdded immediately destroys the entering root with a grandchild	No residual child and both entering identities retire
+005	Lifecycle	I	Destroying recursively destroys the same node	One dispatch, Destroyed already true, no recursion
+006	Lifecycle	I	Destroying one sibling destroys the next before ClearAllChildren reaches it	Each retires once, parent remains usable
+007	Lifecycle	I	Destroying callback creates a same-named replacement under a surviving folder	New identity survives and lookup resolves it alone
+008	Lifecycle	I	ChildRemoved clears remaining siblings during a direct detach	Detached original stays live and every remaining sibling dies
+009	Lifecycle	I	DescendantAdded observes adoption of a prebuilt three-level tree	Callback can resolve full tree and all identities on first notice
+010	Lifecycle	I	DescendantRemoved on an old branch reads new ancestry during cousin transfer	Removed leaf is outside old branch and inside new one
+011	Lifecycle	I	Give an adopted child its existing parent while counting hierarchy events	No false addition, removal or ancestry transition
+012	Lifecycle	I	Reparent root under itself after successful nil detach	Error leaves detached subtree intact and adoptable
+013	Lifecycle	I	Try a cycle while all nodes are detached then adopt valid tree	Rejected cycle leaves exactly the original directed edges
+014	Lifecycle	I	Traverse old GetChildren snapshot while detaching alternating same-name entries	Visits each original once and leaves only unselected identities
+015	Lifecycle	I	Capture GetDescendants before deleting a subtree and inserting its clone	Snapshot retains originals, fresh lookup contains replacements only
+016	Lifecycle	I	Reverse a chain via detach and reattach after GetAncestors	Old array stays nearest-first, new ancestry reverses
+017	Lifecycle	I	Ask both strict ancestry predicates of self in a duplicate-name chain	Self is excluded, adjacent nodes agree in opposite directions
+018	Lifecycle	I	Hide a Part behind a same-name Folder and search by exact and base class	Exact BasePart misses and WhichIsA finds the Part recursively
+019	Lifecycle	I	Search upward from a same-name nested leaf after a cross-parent move	Nearest matching ancestor changes, leaf never selects itself
+020	Lifecycle	I	Give siblings identical full display paths and use both as map keys	Lookup by fresh traversal resolves distinct original entries
+021	Lifecycle	I	Rename a registered service then add a child with its canonical name	Canonical service lookup remains bound to the service
+022	Lifecycle	I	Ask FindService and GetService for a name belonging only to a user Folder	No fake service is returned or inserted
+023	Lifecycle	I	Try constructing a protected service alongside a user folder of its name	Construction fails and singleton remains unchanged
+024	Lifecycle	I	Write ClassName to a valid sibling class while a change observer is armed	Read-only rejection leaves type and observer unchanged
+025	Lifecycle	I	Assign Destroyed true on a live parent with children	Fails without retiring parent or child
+026	Lifecycle	I	Rename again inside Name change delivery	Both committed names observed and final name is inner write
+027	Lifecycle	I	Reset Name from a property-change callback on a renamed Part	Effective class default restored through a second notification
+028	Lifecycle	I	Reset transient Parent on an adopted subtree	Rejected reset preserves edges and emits no structural event
+029	Lifecycle	I	Reset an inherited saved property on an altered subclass	Restores that concrete class default and signals once
+030	Lifecycle	I	Reset a misspelled property whose spelling matches a child	Rejects without altering child or native state
+031	Lifecycle	A	Set the same attribute to its current value from its own observer	Only one delivery, no runaway recursion
+032	Lifecycle	A	Remove an attribute inside the observer of its creation	Observers see value then absence with no residual key
+033	Lifecycle	A	Change case-only distinct attribute names from one another's callbacks	Signals remain keyed and both distinct values commit
+034	Lifecycle	A	Replace a boolean with numeric zero then the string zero	All distinct transitions persist and notify in order
+035	Lifecycle	A	Mutate a GetAttributes copy across a subsequent live update	No alias into instance or back into snapshot
+036	Lifecycle	A	Overwrite a valid transform attribute with a nonfinite component	Rejected without altering transform or observer count
+037	Lifecycle	A	Replace existing string with over-budget multibyte value	Byte rejection preserves old string and neighboring entries
+038	Lifecycle	A	Cross the 100-byte key bound with one multibyte code point	Short key usable and longer key rejected without prefix alias
+039	Lifecycle	A	Fill 64 names then delete one after a refused 65th insert	Old names preserved and newly freed slot reusable
+040	Lifecycle	A	Exceed aggregate limit using individually bounded strings	Atomic refusal, smaller replacement then insertion succeeds
+041	Lifecycle	A	Remove an absent watched key between two real edits	No missing-key notice, watcher still receives both edits
+042	Lifecycle	A	Try to store a live descendant as an attribute while moving it	Rejected object value leaves tree usable and key absent
+043	Lifecycle	T	Re-add a member after removing another member in reverse creation order	Query ordering follows identity independent of insertion
+044	Lifecycle	T	Intersect partially overlapping tags after duplicate add and absent remove	Only common members occur once with forward/reverse indexes agreeing
+045	Lifecycle	T	Destroy a tagged ancestor with independently tagged leaves then add replacements	Neither old generation nor inherited membership survives
+046	Lifecycle	T	Try embedded null between two valid tag fragments	No truncated membership is added and original names survive
+047	Lifecycle	T	Mix composed and decomposed UTF-8 tags on disjoint subtrees	Byte-distinct valid names remain independent
+048	Lifecycle	T	Remove all membership for one name then reuse that name on another node	No old member reappears, unrelated membership persists
+049	Lifecycle	I	Clone a root with a nonarchivable interior node above eligible children	Entire excluded branch absent and other branch independent
+050	Lifecycle	I	Clone a hierarchy while the original Name listener edits its sibling	Clone writes never reach original listeners or siblings
+051	Lifecycle	I,A	Clone attributes then delete key on source and change type on copy	Copies diverge independently with preserved initial value
+052	Lifecycle	I	Clone a subtree inside its own ChildAdded callback	Detached clone reflects committed child with fresh identities
+053	Lifecycle	I	Destroy the parent after detaching one branch in advance	Detached branch and its grandchildren survive intact
+054	Lifecycle	I	Destroy a detached formerly adopted tree and try to reparent its root	All descendants retired and no resurrection
+055	Lifecycle	I	Assign a retired parent to a live child of a different parent	No half-detach or membership loss on rejection
+056	Lifecycle	I	Attach a child named like a reflected property then mutate property	Property access remains distinct from explicit child lookup
+057	Lifecycle	I	Seed 51601 forest rotations with legal and cycle-producing moves	Every step agrees with independent parent and strict-ancestry model
+058	Lifecycle	A	Seed 51602 alternating sparse key writes, removals and repeated values	Per-name notifications and snapshots match transition model
+059	Lifecycle	T	Seed 51603 tag churn with destruction and replacement of slots	Each intersection matches live model including multiplicity
+060	Lifecycle	I	Seed 51604 clone, detach, clear and re-adopt bounded trees	Survivor membership and clone sizes agree with tracked identities
+061	Multiplayer	N	Fire reliable burst containing repeated tokens and a terminal marker	Healthy peer gets every submission in exact order including duplicates
+062	Multiplayer	N	Cross simultaneous bidirectional sends on the same event	Server receives sender context and client receives only its own payload stream
+063	Multiplayer	N	Send payload naming a different Player than authenticated sender	OnPlayerEvent first argument is genuine sender, payload stays distinct
+064	Multiplayer	N	Observe one send through both server signal variants	Peer tuple and player map to the same connection, arguments unchanged
+065	Multiplayer	N	Attempt to overwrite peer context Generation in a callback	Immutable context, subsequent delivery retains authentic identity
+066	Multiplayer	N	TryFireClient using a current slot with an obsolete generation	invalid_peer and no cross-generation delivery
+067	Multiplayer	N	Use previously valid Player target after its departure	invalid_peer without delivery to surviving peer
+068	Multiplayer	N	Send to connected Player before readiness then after activation	Only ready association accepts the command
+069	Multiplayer	N	Broadcast on bound event with zero recipients	Zero counts and empty reasons, throwing variant raises
+070	Multiplayer	N	Broadcast to two ready peers, mutate received tables at one	Two admissions with independent recipient copies
+071	Multiplayer	N	Client attempts server-only targeted dispatch to itself	Wrong domain raises even for Try, no delivery
+072	Multiplayer	N	Server attempts upstream TryFireServer during active connection	Script error and next legal send still works
+073	Multiplayer	N	Dispatch through new event before publication	Publication refusal without early delivery, published route subsequently works
+074	Multiplayer	N	Send invisible private Instance nested in a legal array	No private object delivered and whole message rejected
+075	Multiplayer	N	Send same visible Instance twice inside separate tables	Both resolve to same recipient-local identity and dictionary key
+076	Multiplayer	N	Destroy and recreate same-name published event while old reference retained	Old endpoint cannot deliver onto replacement route
+077	Multiplayer	N	Send leading, interior and trailing positional nil around false	Receiver arity and holes preserved
+078	Multiplayer	N	Send numeric string in positional and nested positions together	Legacy numeric position converts while nested value remains string
+079	Multiplayer	N	Send shared subtable along two paths then mutate first received path	Repeated subtrees arrive copied independently
+080	Multiplayer	N	Modify array, dictionary and buffer immediately after successful submission	Receiver sees all original values
+081	Multiplayer	N	Send two differently ordered UTF-8 dictionaries containing empty tables	Semantic values and multibyte keys agree and empty tables remain tables
+082	Multiplayer	N	Send nested Vector2, Vector3, Color3 and dimensions with negative offsets	Recipient sees distinct types, components and signs
+083	Multiplayer	N	Send rotated translated transform beside registered enum	Orientation, translation and enum identity survive
+084	Multiplayer	N	Submit cyclic table through a nested back edge	Refusal before delivery and valid next message unaffected
+085	Multiplayer	N	Submit sparse integer array ending well beyond first gap	No compacted or partial payload
+086	Multiplayer	N	Submit hybrid dictionary and integer array inside a dense array	Entire submission rejected without delivery
+087	Multiplayer	N	Submit nested table with metatable and benign data	Metatable disqualifies payload despite legal fields
+088	Multiplayer	N	Submit embedded null inside a string value followed by visible suffix	No truncated string delivery
+089	Multiplayer	N	Use null in dictionary key alongside its otherwise-valid prefix	Rejected without key collision or partial message
+090	Multiplayer	N	Send nonfinite nested number among finite siblings	No delivery of partially valid siblings
+091	Multiplayer	N	Cross 32-position boundary with trailing nil counted	32 delivered intact and 33 rejected
+092	Multiplayer	N	Cross eight nested tables by adding one empty leaf	Depth eight succeeds, ninth table rejected
+093	Multiplayer	N	Cross key byte limit with multibyte last character	256 bytes accepted, overrun rejected
+094	Multiplayer	N	Exceed total value count via many individually short arrays	Message rejected as a whole before delivery
+095	Multiplayer	N	Exceed full frame budget with multiple individually legal buffers	No partial frame submitted
+096	Multiplayer	N	Send datagram-sized overflow through unreliable event then small valid payload	Oversized submission refused, next small one accepted
+097	Multiplayer	N	Flood a short sequenced channel with rising sequence tokens	In healthy drained loopback no stale regression and final sample delivered
+098	Multiplayer	N	Interleave two sequenced remotes with different terminal tokens	Each channel independently reaches its own latest sample
+099	Multiplayer	N	Change server function handler from peer to player between calls	Only current handler runs and sees correct first argument
+100	Multiplayer	N	Invoke from server using explicit slot and generation with echoed tuple	Client sees payload only and result reaches correct request
+101	Multiplayer	N	Return nil as first and last successful TryInvoke results	Success flag disambiguates nil and preserves result count
+102	Multiplayer	N	Return false as sole handler result through ordinary Invoke	False is returned as application data
+103	Multiplayer	N	Throw in function handler then replace it and invoke again	First call terminal remote_error and next succeeds
+104	Multiplayer	N	Read reflected Player.Name from network-only player handler	Permission denied while table-key lookup remains usable
+105	Multiplayer	N	Try to alter a captured Folder from function handler	Mutation denied, old state survives and closure still usable
+106	Multiplayer	N	Invoke while unrelated local coroutine is pending	Other coroutine progresses before suspended call completes
+107	Multiplayer	N	Pass zero deadline with valid target	Argument rejected and handler never entered
+108	Multiplayer	N	Use nonfinite timeout while function session ready	Script error and no wait registered
+109	Multiplayer	N	Compare maximum legal deadline with a just over 30 second request	30 succeeds promptly, larger rejected without send
+110	Multiplayer	N	Withhold response beyond a short deadline then release late reply	One timeout only and no contamination of next call
+111	Multiplayer	N	Disconnect while a yielded request is outstanding	Caller terminates once with disconnect status
+112	Multiplayer	N	Return a cyclic table as a function result	Bounded terminal failure and no partial result
+113	Multiplayer	N	Run overlapping echo invocations with distinguishable values	Results stay correlated with original caller
+114	Multiplayer	N,A	Replay attribute type replacement then tombstone across one sync interval	Replica agrees with final server keys including removal
+115	Multiplayer	N,T	Replicate tag remove, add and destruction of former member together	Peer index exactly matches surviving tagged identities
+116	Multiplayer	N,I	Change replicated Part parent and name in the same update	Recipient resolves one unchanged identity at new path
+117	Multiplayer	N,I	Create subtree then destroy before next replication flush	No ghost descendants at peer and later insertion works
+118	Multiplayer	N,A,T	Late-join after preexisting dynamic state and previous edits	Snapshot includes current attributes and tags only
+119	Multiplayer	N	Seed 51605 mixed directional reliable sends across two peers	Independent recipient order and counts match submission ledger
+120	Multiplayer	N,A,T	Seed 51606 grouped replica edits, removals and renames with repeated sync	Every drained peer view matches authoritative surviving model
+121	Physics	W	Cast just short of a distant near face then lengthen segment	First misses and second returns face distance independent of direction magnitude
+122	Physics	W	Oblique ray at translated block away from origin	Hit position lies on segment and outward normal opposes ray
+123	Physics	W	Shoot through gap outside ball but within its bounding box	No false positive for ball while same-sized block hits
+124	Physics	W	Rotate long thin slab by quarter turn before next ray	Old footprint misses and new footprint hits
+125	Physics	W,P	Teleport part twice between queries without stepping	Only final location is queryable, no intermediate ghost
+126	Physics	W,P	Resize anchored blocker before simulation	Immediate query sees expanded extent and shrink restores miss
+127	Physics	W	SphereCast starting overlapped with first of two blockers	Initial overlap ignored, later blocker returned
+128	Physics	W	Sphere sweep grazing a box beyond centerline ray	Ray misses but swept radius catches side
+129	Physics	W	Turn capsule local Y horizontal across two heights	Only aligned long axis catches offset obstacle
+130	Physics	W	Capsule height equal to diameter against planar face	Sweep agrees with sphere of same radius
+131	Physics	W	Rotate a thin BoxCast across an off-axis obstacle	Rotated support reaches obstacle while unrotated shape misses
+132	Physics	W	Submit negative sweep radius with otherwise finite segment	Rejected before query and next ordinary ray unaffected
+133	Physics	W	Query with nonfinite direction component along zero-thickness projection	Error without producing a hit
+134	Physics	W	Request empty overlap and attempt to change Truncated	Empty immutable result and future queries unaffected
+135	Physics	W	Collect competing overlaps at MaxResults=1 then request complete list	One flagged truncation and complete stable identity order
+136	Physics	W	Use exact overlap count as MaxResults	Full count with no spurious truncation
+137	Physics	W	Cross allowed bounds using zero and 257 MaxResults	Both out-of-range requests rejected without poisoning valid calls
+138	Physics	W	Keep old overlap while deleting a hit and moving another away	Previous result retains membership, next sees neither
+139	Physics	W	Oriented box overlap intersects two separated diagonal targets	Both included while off-diagonal decoy excluded
+140	Physics	W	Capsule overlap with target near upper cap and another beyond full height	Only near cap target matches total-height convention
+141	Physics	D,W	Mutate source filter array after assignment	Copied roots still exclude original subtree
+142	Physics	D,W	Reparent a blocker out of an excluded branch before second cast	Filter tracks current ancestry and blocker becomes visible
+143	Physics	D,W	Include a nested branch excluding nearer unrelated obstruction	Further descendant wins regardless of distance to excluded object
+144	Physics	D,W	Assign holey filter over previously valid exclusion	Error and existing filter remains effective
+145	Physics	D,W	Assign filter with numeric entry plus dictionary key	Rejected with no partially installed roots
+146	Physics	D,W	Attempt to include retired filter root alongside live peer	Assignment rejected with valid filter unchanged
+147	Physics	D,W	Cross 128 root budget with an extra distinct folder	Exact bound works and overflow leaves old list
+148	Physics	D,W	Use high bit 15 in group and mask then clear mask	High-bit pair can hit and zero mask suppresses hit
+149	Physics	W,P	Query identical coordinates across Workspace and SpatialRegion	Each world returns only its own body
+150	Physics	B,W	Change selected view while two physical spaces overlap	Membership and ray identity remain world-local
+151	Physics	W	Request free capsule move at negative coordinates with oblique velocity	Full translation, no collision and velocity preserved
+152	Physics	W	Move kinematic capsule into flat floor while descending	Floor reported, downward penetration and inward velocity prevented
+153	Physics	W	Slide capsule obliquely into wall	Inward travel limited while tangent component advances
+154	Physics	W,P	Read mass on never-admitted Part then admit dynamic body	Zero before admission and positive after safe point
+155	Physics	W,P	Impulse pair with opposite vectors before same fixed step	Net velocity near zero in drag-free zero gravity
+156	Physics	W,P	Apply equal impulses on unequal-size same-shape bodies	Momentum agrees while heavier body is slower
+157	Physics	W,P	Apply impulse away from center and compare centered control	Off-center adds angular velocity, same linear response
+158	Physics	W,P	Set opposite angular velocities before one simulation boundary	Latest control wins, orientation remains finite
+159	Physics	W,P	Compare force applied once versus impulse scaled by fixed dt	Matching velocity after one step with no subsequent reapplication
+160	Physics	W,P	Advance equal bodies with positive and zero gravity scale	Only affected body gains downward speed
+161	Physics	W,P	Release overlapping sensor pair after initial contact	Exactly one begin and one end for monitored pair
+162	Physics	W	Replace valid Character root with unrelated live Part	Rejection preserves old root and its motion world
+163	Physics	B,W	Move effective root to explicit region without switching view	GetMotionWorld follows effective root
+164	Physics	W	Seed 51607 move or resize separated boxes and raycast parallel to principal axis	Nearest hits agree with independent interval intersection oracle
+165	Physics	W	Seed 51608 shuffle filter subtrees across overlaps and truncate	Untruncated membership matches model and truncation matches cardinality
+166	Persistence	N	Conditional create on existing key containing zero bytes	Conflict preserves empty buffer and revision
+167	Persistence	N	Submit buffer then overwrite local input before polling	Stored record matches original byte image
+168	Persistence	N	Read binary record twice and mutate the first returned buffer	Second read remains independent and first operation becomes Consumed
+169	Persistence	N	Replay stale revision after successful replacement	Conflict preserves newer record without revision rollback
+170	Persistence	N	Delete with stale revision then with current revision	First conflict leaves value, second removes and read returns Missing
+171	Persistence	N	Delete and recreate same key then reuse pre-delete revision	Old token cannot mutate replacement
+172	Persistence	N	Two puts contend for same observed positive revision	Exactly one succeeds and resulting data agrees with winner
+173	Persistence	N	Use leading-zero expected revision on a legal update	Noncanonical token refused with record intact
+174	Persistence	N	Poll missing record repeatedly then create the key	Old operation remains Missing, fresh read sees value
+175	Persistence	N	Poll successful mutation repeatedly across a later mutation	Original success and revision stay stable
+176	Persistence	N	Compare same key across two similarly named stores	No value or revision cross-talk
+177	Persistence	N	Use valid multibyte store name at byte limit then exceed it	No alias to short store and overrun refused
+178	Persistence	N	Use a key ending on 256-byte boundary then append one byte	Exact key survives and extended key refused
+179	Persistence	N	Submit timeout outside integer range on mutation	No write despite legal payload and key
+180	Persistence	N	Persist explicit null beside false, empty string and zero	All survive including null distinct from missing
+181	Persistence	N	Read empty array sentinel and empty object then grow each in its own shape	Both retain their intended kind across second put
+182	Persistence	N	Persist nested arrays with shared dictionary substructure	Value tree round-trips without alias to submitted table
+183	Persistence	N	Change nested document immediately after PutAsync	Stored value reflects submission, including removed field
+184	Persistence	N	Replace valid document with indirect cycle	Binding refuses, old document still readable
+185	Persistence	N	Attempt mixed-key nested document under valid siblings	Entire record remains absent
+186	Persistence	N	Submit gapped one-based array in document	Rejected without compacting holes
+187	Persistence	N	Attempt to persist nested buffer within a document	Refused while raw byte store still accepts the buffer
+188	Persistence	N	Try metatable-backed object with otherwise plain fields	No execution of metatable hooks and no stored record
+189	Persistence	N	Place live Instance inside document array	No runtime identity persisted
+190	Persistence	N	Store nonfinite number in deepest branch of valid tree	No partial write or corruption of previous revision
+191	Persistence	N	Cross 128-byte field-name limit with multibyte suffix	Legal name survives and oversized update fails
+192	Persistence	N	Use deeply nested document beyond twelve levels	Bounded refusal without partial record
+193	Persistence	N	Exceed 2048-value document budget with shallow arrays	No acceptance despite small byte footprint
+194	Persistence	N	Exceed accounted byte budget with multiple medium strings	Refusal independent of low value count
+195	Persistence	N	Reopen same document collection handle after conditional delete	New handle sees deletion and stale positive put conflicts
+196	Persistence	N	Poll successful document result after consumption	Consumed on subsequent polls while retained result remains usable
+197	Persistence	N	Seed 51609 conditionally create, replace and delete across a small keyset	Every observed value and conflict agrees with last acknowledged revision
+198	Persistence	N,A,T	Save and reopen same-name siblings with disjoint tags and attributes	Membership and typed state return on correct objects
+199	Persistence	N,I	Save tree with nonarchivable intermediate hiding eligible descendants	Excluded subtree absent after reopen and live source remains unchanged
+200	Persistence	N,W	Reopen Character with nested RootPart and same-name decoy	Reference remapped to exact descendant, transform remains coherent
+201	Persistence	N,B	Reopen grid containing rotated custom definition and two channel policies	Geometry and persistent overrides survive, transient state resets
+202	Persistence	N,B	Save moving assembly at stable pose then reopen	Saved pose and cells remain, motion mode Static
+203	Persistence	N,G	Reopen authored GUI containing calculated geometry and event listeners	Author values survive, transient layout and listeners absent before layout
+204	Persistence	N,W	Save Part with nondefault surface properties and active velocity	Surface values round-trip and running velocity does not resume
+205	Persistence	N,G	Reopen Sound with nondefault category and authored volume	Mix routing and volume survive independently of playback state
+206	Scheduling	D	Nest spawn between two markers surrounding a deferred call	Spawn executes inline before caller resumes, defer later
+207	Scheduling	D	Forward nil-bearing tuple through spawn and defer	Both preserve argument count and tail
+208	Scheduling	D	Schedule multiple zero timers in one turn	Equal wake callbacks run in submission order
+209	Scheduling	D	Queue due timer after deferred callback before same scheduler turn	Due timer runs first
+210	Scheduling	D	Use one-entry turn budget with both ready queues continuously populated	Timer and deferred work alternate without starvation
+211	Scheduling	D	Use four-entry turn with more timers than capacity and pending defers	Deferred queue gets its reserved share
+212	Scheduling	D	Enqueue a short recursive defer chain inside one scheduler step	Finite chain drains under sufficient budget within step
+213	Scheduling	D	Cancel a later deferred callback from an earlier one	True then victim absent while subsequent callback still executes
+214	Scheduling	D	Cancel long timer twice before deadline	True then false and no execution after deadline
+215	Scheduling	D	Self-cancel a running spawned coroutine	Returns false and current work proceeds
+216	Scheduling	D	Cancel finished spawn and an unscheduled suspended coroutine	Both false with no unintended resume
+217	Scheduling	D	Cancel waiting scheduled coroutine and resume manually	Queue root removed but coroutine locals and suspension point preserved
+218	Scheduling	D	Cancel a Signal Wait then fire the signal	Scheduler returns false and independent wait resumes exactly once
+219	Scheduling	D	Attempt NaN delay between valid timers	Rejected without perturbing good timers
+220	Scheduling	D	Wait on NaN inside yieldable thread	Immediate caught error with no residual scheduled wake
+221	Scheduling	D	Fill lowered pending capacity using timers then attempt defer	Shared cap rejects, canceling a timer allows immediate defer
+222	Scheduling	D	Configure warning below pending capacity and cross warning only	Work still accepted and drains fully
+223	Scheduling	D	Throw long error from deferred callback among good siblings	Bounded Runtime Task diagnostic and later work proceeds
+224	Scheduling	D	Use print on table with side-effecting tostring and overlong argument	No hook invocation, bounded record
+225	Scheduling	D	Send many maximum-length warn arguments	Record respects aggregate bound and diagnostic sink remains usable
+226	Scheduling	D	Fire a user signal recursively from its Once callback	One delivery only including inner fire
+227	Scheduling	D	Disconnect running listener then refire during callback	Current callback completes while nested and later dispatch omit it
+228	Scheduling	D	Connect new listener from a callback and send another pulse	Second pulse reaches new listener once with correct argument
+229	Scheduling	D	Resume multiple signal waiters with positional nil and false	All waiters receive exact arity once
+230	Scheduling	D	Try to fire engine-owned event then trigger real event	Spoof attempt fails, authoritative callback still runs
+231	Scheduling	D	Attempt overwrite Connected on live subscription	Read-only error, subscription still receives real pulse
+232	Scheduling	D,I	Start two yielding Scripts then interleave their continuations	Each script global retains its own instance
+233	Scheduling	I	Adopt queued Script from a running script	New script cannot run inside same step snapshot
+234	Scheduling	I	Destroy another Script before its initial queued turn	Victim never starts, unaffected later script starts
+235	Scheduling	I	Enable initially disabled queued Script before first turn	Runs once on eligible turn
+236	Scheduling	I	Toggle Enabled after initial run has completed	No surprise second start after multiple steps
+237	Scheduling	D	Require missing module through game alias then load existing neighbor	First raises, valid neighbor resolves in same script
+238	Scheduling	D	Require a Folder sharing a valid module's parent	Invalid target raises without executing unrelated module
+239	Scheduling	D	Catch syntax and runtime failures in distinct modules	Caller survives both errors and can schedule fresh work
+240	Scheduling	D	Try to create Compute pool using source strings in module map	Rejected before work can be submitted
+241	Scheduling	D	Compute job echoes input changed by caller immediately after submission	Returns original buffer snapshot and single-use terminal payload
+242	Scheduling	D	Compute module probes for game, Instance and task bindings	Isolated worker lacks all authoritative globals
+243	Scheduling	D	Seed 51610 mix timer, defer and cancellation under bounded turns	Every surviving token executes once, cancelled tokens absent
+244	Scheduling	R	Switch lazy computed branch then change old dependency only	Cached value and evaluation count reflect current dependencies only
+245	Scheduling	R	Throw inside nested Reactive.Batch with an observer	Writes remain, immediate read is current and delivery coalesces at safe point
+246	Terrain	V	Read negative-to-positive asymmetric half-open region and compare disjoint slices	Packed X-fast samples concatenate by row without seam or stride loss
+247	Terrain	V	Read fractional lattice corner then same rounded box	Fractional region refused while integral request works
+248	Terrain	V	Read reversed single axis amidst otherwise increasing corners	Bounded rejection and unchanged field revision
+249	Terrain	V	Read a region beyond advertised maximum samples	Rejected without changing accounting or pending work
+250	Terrain	V	Write an asymmetric nonuniform pattern spanning negative origins	After ready each singleton read equals its correct packed sample
+251	Terrain	V	Mutate submitted region buffer before completion	Final field matches admitted bytes
+252	Terrain	V	Write one byte short for valid extents	Refused without a partial sample or revision increase
+253	Terrain	V	Attempt guarded write using revision before an intervening brush	No stale overwrite and fresh state remains readable
+254	Terrain	V	Issue adjacent independent brush edits and retain both tickets	Distinct terminal receipts, both visible once ready
+255	Terrain	V	Cancel pending edit immediately then poll until terminal	If cancellation accepted no field change, otherwise commit accounted explicitly
+256	Terrain	V	Cancel completed ticket while another edit is pending	Cannot undo prior commit or cancel unrelated work
+257	Terrain	V	Fill ball centered on negative coordinate near lattice boundary	Center solid, symmetric interior agrees and distant corner stays air
+258	Terrain	V	Excavate center of thick solid leaving outer ring	Cavity changes while sampled outer shell remains solid
+259	Terrain	V	Paint interior of solid without reshaping it	Target material changes while signed densities remain unchanged
+260	Terrain	V	Smooth isolated asymmetric feature at bounded strength	Interior changes without writing outside requested region
+261	Terrain	V	Clear sub-box across origin surrounded by populated border	Canonical air inside and exterior samples preserved
+262	Terrain	V	Mutate returned ReadRegion bytes then re-read before edits	No alias into field, revision stays constant
+263	Terrain	V	Hold GetGridInfo across multiple completed edits	Old revision snapshot stays stable while new revision advances
+264	Terrain	V	Attempt mutation of resource accounting snapshot while edit pending	Read-only data and later pending counts drain
+265	Terrain	V	Check readiness far from edits on fully resident empty field	Valid remote area is still known air
+266	Terrain	V	Inspect unconfigured physical source status and attempt to add fields	Only false availability and immutable record
+267	Terrain	V	Try procedural configuration on already populated Field	Rejected without losing existing terrain
+268	Terrain	V	Configure same logical slot on two domains with shared provider	Second refused, first remains bound
+269	Terrain	V	Request procedural source with automatic demand disabled before observations	No unsolicited job and unserved area remains unavailable
+270	Terrain	V,B	Demand procedural volume with TakeSourceRequest(false)	Only physical VolumeV1 work with coherent half-open bounds and seed
+271	Terrain	V,B	Fail a claimed procedural request then check readiness	Failure remains closed and cannot masquerade as air
+272	Terrain	V,B	Retry failed demanded work then submit old token	Fresh token, stale result rejected without admission
+273	Terrain	V,B	Submit oversized sample buffer for a physical token	Refused and no ready coverage falsely reported
+274	Terrain	V,B	Observe procedural activity without logical edits	Request and preparation activity leave logical revision unchanged
+275	Terrain	V,B	Answer demanded volume requests with canonical air until ready	Coverage eventually true and ordinary read returns known air
+276	Terrain	B	Hold simultaneous observations over same area and release only one	Other observation remains active independently
+277	Terrain	B	Move live area and change priority then renew	Handle remains active over updated bounds with no second allocation
+278	Terrain	B	Request area with inverted axis then valid replacement	Invalid request denied without consuming capacity
+279	Terrain	B	Expire short collision observation and try to renew after expiry	Terminal life cannot silently reacquire demand
+280	Terrain	V	Seed 51611 bounded overlapping packed writes and clears across seams	Every drained field matches per-sample replacement model
+281	GuiInput	U	Arrange nested mixed-scale offset control in non-unit DPI and asymmetric safe area	Absolute geometry matches logical viewport then inset math
+282	GuiInput	U	Use off-center anchor and negative offsets in scaled parent	Anchor subtraction uses resolved child size
+283	GuiInput	U	Reorder tied siblings around negative LayoutOrder then relayout	List follows ascending order and stable tree ties
+284	GuiInput	U	Reparent one list item under another inside same panel	Only direct siblings consume list slots
+285	GuiInput	U	Toggle clipping on parent with protruding button and click outside parent	Clipped portion cannot activate, unclipped portion can
+286	GuiInput	U	Click fitted ImageButton in letterbox area	Full rectangle activates once
+287	GuiInput	U	Route pointer down through three nested interactive controls	Capture then target then bubble with stable target and correct current target
+288	GuiInput	U	Consume pointer during capture before it reaches child	No later target or bubble delivery
+289	GuiInput	U	Consume at target while observing ancestors	Capture remains visible but bubble suppressed
+290	GuiInput	U	Move control in pointer callback and query after reconciliation	Current event keeps original target and next layout reflects move
+291	GuiInput	U	Capture one pointer then move it outside while another pointer remains free	Only captured contact follows original receiver
+292	GuiInput	U	Explicitly release capture before moving over sibling	Sibling becomes eligible for subsequent event
+293	GuiInput	U	Move keyboard focus from text to image button then press Space	Only focused image button activates
+294	GuiInput	U	Release focus before Return then refocus and repeat	Only focused sequence activates button
+295	GuiInput	U	Change viewport aspect after anchored controls laid out	Reflow recomputes logical coordinates without accumulating drift
+296	GuiInput	G	Attempt writing AbsolutePosition on control with authored Position	Rejected, authored geometry preserved
+297	GuiInput	G	Set ViewportFrame camera to outside camera then valid descendant	Foreign camera rejected and child camera accepted
+298	GuiInput	G	Change viewport render scale at lower bound then below	Out-of-range refused and legal quarter scale remains
+299	GuiInput	G	Compare default image and text button interaction and selection after cloning	Both clones remain interactable and selectable
+300	GuiInput	G	Bind two keys to one facade name then unbind single ID twice	First true, second false, remaining binding works
+301	GuiInput	G	UnbindAction sharing name with authored action	Authored binding and evaluator still work
+302	GuiInput	G	Bind pointer delta with asymmetric scale and move twice within frame	Accumulated vector scales correctly then resets next frame
+303	GuiInput	G	Lose focus with a held mapped key	Physical and semantic active state clear without another key event
+304	GuiInput	G	Observe action edges over repeated key-down before key-up	One semantic begin and end for one press
+305	GuiInput	G	Use supported mouse button then movement type as button binding	Movement rejected and existing button unaffected
+306	GuiInput	G	Cross facade UTF-8 name length while retaining same byte prefix	64-byte name independent of rejected longer one
+307	GuiInput	G	Capture GetKeysPressed then release and press another key	Previous snapshot stable and new keys reflect transitions
+308	GuiInput	G	Combine two categories at different gains, mute master then restore	Category gains remain independent and unchanged
+309	GuiInput	G	Attempt invalid category gain while muted then unmute	Rejected, pre-mute level and master unaffected
+310	GuiInput	G,U	Seed 51612 pointer hits across moved overlapping controls and visibility toggles	Activations follow independent topmost visible layout model
+311	Lifetime	D,I	Destroy connecting Script after ordinary listener installed then pulse surviving publisher	Listener still runs with original context
+312	Lifetime	D,I	Disable Script with plain and scoped listener on surviving publisher	Only ordinary callback continues
+313	Lifetime	D,I	Destroy Script with pending Once on independent publisher	Exactly one later activation remains possible
+314	Lifetime	D,I	Retire Script after it enters Signal Wait then fire surviving event	Waiting continuation can still finish once
+315	Lifetime	D,I	Destroy publisher with retained live connection handle	Handle retired and no same-named replacement dispatch
+316	Lifetime	D	Disconnect same connection twice while another listener survives	Independent listener works and old handle stays disconnected
+317	Lifetime	R	Explicitly destroy scope twice with cleanup counter	Cleanup runs exactly once
+318	Lifetime	R	Retain state after explicit scope retirement	Reads and writes cannot revive state
+319	Lifetime	R	Destroy scope borrowing one target and owning another	Owned target destroyed, borrowed target survives without updates
+320	Lifetime	R	Disconnect property binding while source and target stay alive	Later writes ignored until explicit rebinding succeeds
+321	Lifetime	R	Remove one item from keyed collection and reinsert same ID later	Old item scope retired, reinsert gets fresh identity
+322	Lifetime	R	Toggle When output through truthy, false, truthy	One active item at most, retired output not resurrected
+323	Lifetime	R	Drop child from state-backed Children then destroy creating scope	Initially detached live child later destroyed by owner
+324	Lifetime	R,I	Destroy Script with cleanup and scope-owned live child	Implicit retirement suppresses user cleanup but destroys child
+325	Lifetime	R	Disconnect observer after immediate OnBind before queued delivery	No later delivery to retired observer
+326	Lifetime	G	Destroy playing Tween before completion	Silent cancellation and retired handle cannot replay
+327	Lifetime	G	Destroy Tween target while paused then inspect handle	Weak target clears and cancellation delivered once
+328	Lifetime	G	Destroy Tween from its own completion and retain connection	No duplicate completion, listener retires
+329	Lifetime	G	Cancel then replay after moving target manually	New initial value sampled and separate terminal notifications
+330	Lifetime	G	Replace one property of a multi-property Tween	Whole old playback cancelled, untouched property stops moving
+331	Lifetime	G,I	Retire Script owning active Tween on borrowed target	Silent retirement leaves no later samples
+332	Lifetime	B	Open four grid edits then try fifth and cancel one	Bounded refusal followed by immediate slot reuse
+333	Lifetime	B	Cancel batch containing multiple staged writes then reuse handle	No cells published and retired edit cannot commit
+334	Lifetime	B	Cancel traversal after first More page	Cursor cannot yield remaining cells, new traversal slot available
+335	Lifetime	B	Destroy grid with live staged edit then create namesake	Old edit cannot write replacement
+336	Lifetime	B	Exhaust per-audience collision observations and release one	Denial followed by one reusable slot
+337	Lifetime	B,I	Retire issuing Script with active collision observation	Demand capacity reusable by new execution
+338	Lifetime	D	Close Compute pool with retained handle then attempt new submit	No new work admitted, replacement pool usable
+339	Lifetime	D	Leave eight Compute jobs unconsumed and submit another	Bounded backpressure clears after consuming terminal job
+340	Lifetime	R	Seed 51613 repeatedly allocate and retire borrowed bindings and owned instances	Only live scopes can affect retained targets, retired children gone
+341	Interaction	B,W	Opt into world grid query with nearer grid and farther Part	Default hits Part, opted-in cast resolves grid and correct cell
+342	Interaction	B,W	Disable CanQuery on collidable occupied grid then re-enable it	World query omits disabled grid, restored hit resolves same grid
+343	Interaction	B,W	Raycast a noncolliding but queryable custom slab through upper and lower halves	Open half misses, lower hit visible despite no collision
+344	Interaction	B,W	Move and rotate grid around a negative cell at half-unit scale	Cell/world round trip and ray agree on transformed cell
+345	Interaction	B,W	Switch region view during grid edit in other world	Original domain owns new geometry and selected world cannot see it
+346	Interaction	B,W	Extract a selection at nontrivial grid transform	Sibling preserves world cell positions and source no longer hits
+347	Interaction	B,I	Merge compatible sibling into occupied destination conflict	Atomic denial preserves both identities, cells and revisions
+348	Interaction	B,I	Commit stale edit across another edit that sets channel state	No partial geometry, committed override survives
+349	Interaction	B	Copy overlapping strip with holes and OnCopy state	Uses original geometry including air and copied state
+350	Interaction	B	Move overlapping strip against coordinate order	Values shift once and vacated source clears without losing overlap
+351	Interaction	B	Write packed image to same-name but mismatched custom definition	Digest mismatch prevents any pasted prefix
+352	Interaction	B	Change orientation then definition key on stateful cell	Orientation preserves override, replacement resets it
+353	Interaction	B	Scan indexed channel while clearing overrides to default	New scan omits cleared cells, old view retains original revision
+354	Interaction	B	Compare face, edge and corner connectivity on diagonal bridges	Distinct components match geometric adjacency
+355	Interaction	B,I	Clone oriented stateful construction then change source definition	Copy-enabled state and original copied geometry stay independent
+356	Interaction	V,W	Raycast after terrain edit reaches collision-ready	Default excludes terrain, opt-in resolves canonical Terrain
+357	Interaction	V,W	Overlap a Part and terrain with MaxResults one	Terrain reported separately without truncating sole Part
+358	Interaction	V,W	Clear previously hit terrain and wait for collision retirement	No stale terrain hit after ready, unrelated Part still queryable
+359	Interaction	V,B	Edit identical lattice coordinates in separate spatial domains	Independent density, revisions and terrain identities
+360	Interaction	W,G	Play transform tween on anchored blocker then cast at new position	Query uses tweened pose after sample
+361	Interaction	G,W	Supply two transform aliases in one tween goal	Rejected without partial motion or ownership
+362	Interaction	G,W	Replace paused Position Tween with CFrame playback	Alias takeover cancels old owner and new transform commits
+363	Interaction	G,R	Try to tween property already owned by reactive binding	Second owner refused and binding continues
+364	Interaction	G,R	Try to bind while overlapping Tween paused	Paused claim excludes binding until cancellation
+365	Interaction	G,I	Apply external write during playback then step again	Immediate write valid and next sample reasserts planned trajectory
+366	Interaction	G,U	Tween GUI offsets to fractional midpoint and arrange	Rounded integer offsets propagate into absolute geometry
+367	Interaction	G,U	Start second zero-duration fade inside completion callback	Second value unchanged during first completion and committed later
+368	Interaction	R,I	Read FromProperty immediately after native rename then deliver observer	Demand read current before coalesced notification
+369	Interaction	R,I	Apply invalid later bound output then valid update	Last valid value retained and suspended binding requires replacement
+370	Interaction	R,U	Reorder keyed reactive button records and change labels	Existing button identities kept and order reflects new indexes
+371	Interaction	R,U	Introduce duplicate IDs after successful keyed output	Prior controls retained and later valid snapshot reconciles
+372	Interaction	R,G	Retarget paused reactive spring carrying velocity	Pause freezes position, resume evolves from retained state
+373	Interaction	R,G	Attempt CFrame spring alongside supported CFrame tween	Unsupported type rejected, tween remains usable
+374	Interaction	G,I	Provision two owners from same StarterGui template	Private cloned identities and edits do not cross owners
+375	Interaction	G,I	Respawn after altering persistent and ResetOnSpawn roots	Persistent edit survives while reset clone replaced from template
+376	Interaction	G,W	Keep Part under ViewportFrame then move it into world	Preview geometry cannot block world ray until adopted into world
+377	Interaction	G,W	Attach visual AttachmentMesh to a small Part without visual content	Accessory adds no physical query identity outside parent bounds
+378	Interaction	D,W	Set velocity from PreSimulation and inspect PostSimulation	Phase order and published motion reflect control in same simulated frame
+379	Interaction	D,A	Schedule attribute edit from signal callback and cancel before delivery	No attribute event until surviving scheduled mutation commits
+380	Interaction	B,A	Seed 51614 guarded construction transactions with mirrored attribute revision	Only successful commits move mirror and cell image together
+381	Extreme	A	Fill 64 per-name attribute watchers and rotate writes across all	Every observer stays isolated and receives expected transitions
+382	Extreme	T	Activate 1024 distinct names across many instances then recycle half	All legal names indexed without cross-generation leakage
+383	Extreme	T	Intersect 64 explicitly supplied names over complete and partial members	Only saturated member returned regardless of query order
+384	Extreme	B	Submit exactly 1024 distinct edit commands across leaf boundaries	One successful commit and all cells present
+385	Extreme	B	Fill 32768 cells in one half-open box straddling origin	Full volume counted by disjoint reads and outside shell empty
+386	Extreme	B	Read and replay 4096-cell patterned packed selection	Exact byte/geometry agreement including air and nonuniform palette
+387	Extreme	B	Define all 16 channels and set alternating defaults and overrides	Every per-channel read agrees after coordinated edits
+388	Extreme	W	Query exactly 256 separated bodies in one large overlap	Full distinct stable set with no truncation
+389	Extreme	D	Queue 4097 defers into default 4096-entry turn	First turn leaves one cancelable tail without dropping earlier entries
+390	Extreme	D	Run chain of 8192 self-enqueued defers through multiple turns	Exact final count with bounded stack and no starvation of timer
+391	Extreme	D	Round-trip full 1 MiB Compute buffer with sentinels at page seams	Output retains all sentinels and exact length
+392	Extreme	N	Round-trip maximum 64 KiB byte-store value with all byte patterns	All bytes, size and positive revision preserved
+393	Extreme	N	Send 16 KiB UTF-8 string ending at codepoint boundary on reliable event	Full string reaches receiver once without clipping
+394	Extreme	N	Deliver 128 repeated visible Instance references on one event	All resolve to the intended recipient-local identity
+395	Extreme	N	Send maximum 64 KiB buffer via reliable function and echo it	Uncorrupted request and result, distinct buffer ownership
+396	Extreme	G	Reserve 1024 simultaneous Tween playback slots on distinct targets	All terminal values and completions accounted after drain
+397	Extreme	G	Exercise 512 facade bindings over 128 action names	All IDs unique and independently removable
+398	Extreme	R	Map and reverse 4096 live keyed entries at collection limit	All identities retained and indexes update without duplicate factory calls
+399	Extreme	G	Advance maximum 1000 repeat reverse Tween with small positive duration	One completion and exact return to starting value
+400	Extreme	B	Create 1024 custom definition keys and resolve far-apart entries	Distinct definitions addressable by all keys with stable digests
