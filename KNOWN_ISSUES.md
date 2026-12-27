@@ -52,6 +52,21 @@ attachment, nested sources, replacement, removal, failed import and server
 eligibility after project reload. The [mount policy](devdocs/CurrentArchitecture/SourceMount.md)
 and ordinary Script eligibility checks still apply.
 
+## Runtime / receiver retirement during attribute delivery
+
+**Fixed on the Instance decoupling branch, pending integration.** At
+`d402e06b0`, a listener could destroy its receiver during an attribute
+change. Retirement cleared the attribute signal map, which could release
+the last signal owner while dispatch was still using its callback snapshot.
+On affected builds, native callers can keep the signal handle alive until
+the write returns.
+
+[Attribute delivery](src/classes/InstanceDynamicState.cpp) now holds the
+selected signal until dispatch returns or unwinds. It creates no signal
+on an unobserved write. [Instance tests](tests/InstanceTests.cpp) exercise
+retirement, release of the last external handle, the rest of the snapshot
+and final signal release.
+
 ## EditorHost / inconsistent package completion
 
 **Fixed on the command separation candidate, pending integration.**
@@ -1251,7 +1266,7 @@ See the receipt and final-source CI checks before merging; Studio is unchanged.
 - Relevant code: `tools/classgen.luau`, `src/classes/TextLabel.cpp`,
   `src/classes/ImageLabel.cpp`, `src/classes/TextBox.cpp`,
   `src/classes/TextButton.cpp`, `src/classes/ScrollingFrame.cpp`,
-  `src/classes/Instance.cpp::ResetPropertyToDefault`,
+  `src/classes/InstanceProperties.cpp::ResetPropertyToDefault`,
   `src/editor/EditorSchemaDiscovery.cpp::GetEditorSchema`.
 - Architecture:
   [Concrete-class property defaults](devdocs/FutureArchitecture/ConcreteClassPropertyDefaults.md).
@@ -1341,7 +1356,7 @@ repository's subsystem-oriented logging convention rather than copied verbatim.
 - Relevant code:
   - `assets/classes/Instance.luau`
   - `include/gargantuan/classes/generated/Instance.hpp`
-  - `src/classes/Instance.cpp`
+  - `src/classes/InstanceHierarchy.cpp`
 
 The current hierarchy API exposes `DescendantRemoved` after removal, but no
 `DescendantRemoving` signal for observers that need to inspect the prior
