@@ -292,7 +292,7 @@ integration releases it.
    [original 60 s criterion and drain](../../../tests/terrain/GroundworkConvergenceFixture.hpp#L183-L245).
    It excludes automatic controller traffic. Report this separately from managed gameplay.
 4. **W1 outcome.** Reproduce
-   [the actual edited journey](../../Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L12-L40)
+   [the actual edited journey](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L12-L40)
    at 512 and 1,024 m. Use the
    [recorded profile](SourceVisualHierarchyReview.md#the-matched-w1-result), identical initial saves,
    full tools, UI, trees, grid and buildings, and the same sequence of cold hold, walk/sprint, build,
@@ -313,7 +313,7 @@ The tracked tree has fixture code and the
 private campaign snapshots, exact launch environment, per-frame receipts and authored modules have not
 been established as available inputs here. Use a labeled synthetic or new-content comparison if
 necessary. Claim exact replay only with the original
-[identity evidence](../../Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L124-L141).
+[identity evidence](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L124-L141).
 A new engine binary requires its own baseline even with identical game inputs.
 
 ## Profiling controls
@@ -343,7 +343,7 @@ clean uninstrumented control first. Avoid GUI launches on the development deskto
   full info and explicit observed settings as separate controls. Keep probe cadence identical across
   support arms. Record `TakeSourceRequest` attempts, physical-only polls, nil/Busy/Stale/failure,
   old-generation drops, retries, VM handles and retained bytes. The
-  [retained producer notes](../../Validation/EngineIntegration1/Groundwork/SourceProducerPipeline.md#L95-L158)
+  [retained producer notes](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/SourceProducerPipeline.md#L95-L158)
   explain why these can differ from native worker counts. Verify the actual script.
 
 ### Separate timing and diagnostic arms
@@ -420,7 +420,7 @@ existing spans where they answer the question. Some of the proposed counters nee
    view activation, diagnostics and old-frame lifetimes. Creator code owns numerical inputs and
    pacing. Use the
    [maintained revalidation triggers](../../../docs/architecture/groundwork/Assumptions.md) and
-   [known integration gaps](../../../KNOWN_ISSUES.md#L867-L874).
+   [known integration gaps](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/KNOWN_ISSUES.md#L867-L874).
 3. Check the W2 edit path, W3 grid, W4 numerical transfer, W5 memory/save and W6 detail boundaries
    separately. Include [logical source](../../../tests/blockgrid/LogicalBlockGridSourceTests.cpp) and
    [aggregation](../../../tests/blockgrid/LogicalVisualAggregationTests.cpp) controls when sharing

@@ -1012,44 +1012,44 @@ Use [Core](../../../docs/invariants/Core.md#terrain-ownership-and-publication),
 [contents versus residency](../../../docs/adr/TerrainResidencySeparation.md#decision),
 [source identity and durability](../../../docs/adr/SourceBackedSpatialResidency.md),
 [visual policy](../../../docs/adr/LargeWorldVisualResidency.md#runtime-policy-boundary) and the
-[hierarchy contract](../../../docs/adr/HierarchicalLogicalVisualSources.md#L8-L40) together. The
+[hierarchy contract](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/docs/adr/HierarchicalLogicalVisualSources.md#L8-L40) together. The
 [integration selection](../../../docs/adr/EngineIntegration1LegacySelection.md) keeps a single Legacy
 service, typed collection, shared reads, ordinary overlap, batching capability and idle immediate
 admission. It excludes the Progressive dispatcher, its pump and credits, and the five physical-busy
 exceptions. The
-[older progressive availability decision](../../Validation/EngineIntegration1/Groundwork/ProgressiveAcceptance.md#L1-L19)
+[older progressive availability decision](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/ProgressiveAcceptance.md#L1-L19)
 concerns what coverage qualifies. Its
-[earlier route notes](../../Validation/EngineIntegration1/Groundwork/ProgressiveAcceptance.md#L61-L76)
+[earlier route notes](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/ProgressiveAcceptance.md#L61-L76)
 still preserve the strict elevated miss. Seeing partial commits does not identify a scheduler.
 
 Three differences affect how to read earlier records.
 
-- [Selected functionality](../../CurrentArchitecture/EngineIntegration1.md#L71-L95) spans several
+- [Selected functionality](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/EngineIntegration1.md#L71-L95) spans several
   **profiles**. It does not turn on every preserved branch. Read actual environment and game policy.
   The two-millisecond statement describes an entry gate.
-  [SourceBackedTerrain's two handoffs](../../CurrentArchitecture/SourceBackedTerrain.md#L230-L244)
+  [SourceBackedTerrain's two handoffs](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/SourceBackedTerrain.md#L230-L244)
   describe an earlier width. [SourceVisualWork](../../../src/terrain/SourceVisualWork.hpp#L42-L81)
   allows 4/8/16 claims, independently sized preparation batches and, only at the top qualifying width,
   128 MiB extra source preparation under the same payload ceiling.
-- [Older 512/1,024 descriptions](../../CurrentArchitecture/SourceVisualResidency.md#L46-L56),
-  [joint stage prose](../../CurrentArchitecture/SourceVisualResidency.md#L384-L392),
-  [VisualMemoryPolicy](../../CurrentArchitecture/VisualMemoryPolicy.md#L49-L73) and
-  [Journey20's 547-draw need](../../Validation/TerrainDisplayCountCalibration.md#L1-L23) are unsafe as
+- [Older 512/1,024 descriptions](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/SourceVisualResidency.md#L46-L56),
+  [joint stage prose](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/SourceVisualResidency.md#L384-L392),
+  [VisualMemoryPolicy](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/VisualMemoryPolicy.md#L49-L73) and
+  [Journey20's 547-draw need](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/TerrainDisplayCountCalibration.md#L1-L23) are unsafe as
   present combined limits. Use
-  [current resource distinctions](../../../docs/architecture/ResourceLimits.md#L16-L20) and the
-  reserve, install and frame paths above. [Journey25](../../../KNOWN_ISSUES.md#L449-L464) exceeded 64
+  [current resource distinctions](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/docs/architecture/ResourceLimits.md#L16-L20) and the
+  reserve, install and frame paths above. [Journey25](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/KNOWN_ISSUES.md#L449-L464) exceeded 64
   MiB at 71,106,340 bytes.
-  [The fallback record](../../Validation/TerrainPublicationBudgetRecovery.md#L80-L126) explains why
+  [The fallback record](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/TerrainPublicationBudgetRecovery.md#L80-L126) explains why
   requested, chosen and current draws must all be measured. Its extension ceiling belongs to that
   checkpoint.
-- [Groundwork assumptions](../../../docs/architecture/groundwork/Assumptions.md#L15-L28) distinguish
+- [Groundwork assumptions](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/docs/architecture/groundwork/Assumptions.md#L15-L28) distinguish
   Native30 built from `53e0620fa` plus captured inputs, later reconciliation and the consumed
-  Authored22 archive. [Composed05](../../CurrentArchitecture/EngineIntegration1.md#L139-L178) at
+  Authored22 archive. [Composed05](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/EngineIntegration1.md#L139-L178) at
   `84fce4fa6` adds actual narrower evidence, including a traced Linux source rerun with 861,806
   records and zero drops, a Windows test-stack correction at `ab3581114` and Legacy 512 m horizon /
   2,048 m Flight functional traversal. The same-path saved reopen and relocated fresh-profile Player
   are distinct. Original failures stand. This establishes neither strict convergence nor performance
-  on `516bcad13`. [Integration 2](../../CurrentArchitecture/EngineIntegration2.md#L49-L79) also
+  on `516bcad13`. [Integration 2](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/EngineIntegration2.md#L49-L79) also
   distinguishes pacing during a pending hold and renewed binary qualification.
 
 ### The matched W1 result
@@ -1061,7 +1061,7 @@ Three differences affect how to read earlier records.
 is empty. This says nothing about equality to the game campaign. W1 points to the visual facade.
 Attribute work on both sides of it.
 
-[Final reassessment, journeys 277–280](../../Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L12-L55)
+[Final reassessment, journeys 277–280](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L12-L55)
 used full Hybrid, seed 871904, 8 Compute VMs / 16 slots, 4 native workers, physical 256, admission 16
 / collection 4, Terrain/scenery resident 768/64 MiB, prepared Terrain/world 128/136 MiB, 1 GiB source
 CPU envelope, result cache 0, TV1 off. Requested 32 m/s. Paired entries below are outward / return
@@ -1082,13 +1082,13 @@ ring and 384 KiB support log. One serial pair per distance. The 412.37 MiB exces
 process memory, insufficient evidence of a leak.
 
 **The 112 ms synchronous demand inside a 137 ms step is Progressive.**
-[W1 identifies the arm](World.md#L17-L25) and only its maximum matches
-[the overlapping spans](../../Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L83-L90).
+[W1 identifies the arm](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/FutureArchitecture/Performance/World.md#L17-L25) and only its maximum matches
+[the overlapping spans](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L83-L90).
 No Legacy file-level cost follows. Roughly 98% pending-edit incidence and combined root-wait reason 1
 warrant finer breakdowns. Neither identifies the blocker.
-[Failures, suspension and disposition](../../Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L65-L112)
+[Failures, suspension and disposition](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServiceResults.md#L65-L112)
 and the
-[campaign register](../../Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md#L5-L28) close
+[campaign register](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md#L5-L28) close
 that policy series. Preserve the failed strict benchmarks and original pause failure. Do not
 synthesize a new baseline by combining binaries, different landings or trace sizes.
 
@@ -1100,16 +1100,16 @@ Native numbers. Identify evidence by document, journey and source.
 
 | Evidence at its recorded revision | Consequence for this review |
 | --- | --- |
-| [Lifecycle review](../../../KNOWN_ISSUES.md#L526-L531), [TerrainFoundation / RegionalExecution at 3bd7bb7cc](../../Validation/EngineIntegration1/Groundwork/StreamingServicePolicy.md#L26-L48) and [renderer handoff](../../Validation/RendererArchitectureAudit20261203.md#L82-L86) | The combined Tile hotspot, missing matched representation comparison, positive **and negative** dependencies and conditional coarse support still matter. No new false-ready finding follows from those reviews. Retain actual requested/chosen witnesses. |
-| [Journey02, d64c9ce78](../../Validation/VisualPreparationCoverProgress.md#L1-L31) repeated one generation 1,013 times with alternating faces. [Journey05](../../Validation/VisualPreparationCoverProgress.md#L187-L209) instead had 964 unique addresses in 964 late extractions. | Keep future and actual covers distinct. Count repeats by generation **and signature**. Many legitimate refinements and distinct extractions can coexist with little published progress. |
-| [Native12, 256-11](../../CurrentArchitecture/DetachedVisualTileConversion.md#L9-L29) saw 53.8504 ms including synchronous decode/conversion for 64 tiles. [Native21 High192](../../CurrentArchitecture/SourceBackedTerrain.md#L260-L280) saw 3,502 Publish spans, 4.663 s cumulative, 34.523 ms worst with rollback. | Detached conversion and direct coarse-face lookup already address those specific paths. Investigate current capture, balance, retirement and commit costs separately. |
-| [Native32 Hybrid256](../../../KNOWN_ISSUES.md#L579-L596) included 100.362 ms Terrain polling in 107.409 ms step. A separate 1,024 m scenery spike took 37 ms. [Native43](../../../KNOWN_ISSUES.md#L489-L500) records a typed collection correction. | Repeated proofs have precedent. Current query memoization, typed owners and other changes require new baselines. Keep scenery separate. |
-| [Native71/73 reviews](../../Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md#L1109-L1175) isolated old-resource coupling. Selection reached 143.689 ms in a failed short run. [Native76](../../Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md#L1018-L1045) had 415 accepted outputs, zero complete roots, idle Main maximum 2.5119 ms and four explained two-level mismatches. | Trace missing live seed and blocking cohort, admitted versus CPU-only work and unexplained rejections. A fallback `WorkLimit` label alone cannot establish scratch exhaustion. The frontier, local reads and support worklist already exist. |
-| [Observer withdrawal, journey 266](../../Validation/EngineIntegration1/Groundwork/Assumptions.md#L81-L88) removed 1,311 height records in a clear. | Count wait-only, numerical, usable published and obsolete records separately and measure actual reuse after reentry. The observation provides no ready count or evidence that keeping everything would help. |
-| [Earlier overlap](../../Validation/EngineIntegration1/Groundwork/PerformanceComparisons.md#L22-L39) cut deferrals 1,338 → 192 with essentially unchanged speed and adverse tails. [Native27](../../Validation/EngineIntegration1/Groundwork/StreamingServicePolicy.md#L100-L116) shortened median held-volume refusal → acceptance 484 → 84 ms, yet far/revisit had 9/11 draws. Two completed Plans held 16 MiB each for about five seconds. | Preserve queue, terminal hold, first eligible retry, actual installation and first useful cover clocks. Faster intake, larger quotas or extra workers alone have weak support. |
-| [TV1 review](../../Validation/EngineIntegration1/Groundwork/StreamingServicePolicy.md#L296-L329) reports 76.2% lower upload bytes and 75.3% less conversion at 1,024 m. Separate actual-source 512 m full coverage took 91.3211 / 95.9412 s. | Upstream Plan, Build and legal mixed publication remained. Keep TV1 off for causal work. No TV2 adoption. |
-| [W2](World.md#w2-shorten-edit-to-usable-collision-and-display), [procedural route](../../Validation/ProceduralThroughput.md#L26-L47) and [separate cook pair](../DetachedCollisionPreparation.md#L136-L148) | Short-route admission-to-ready median fell 5.55 s → 55.5 ms across multiple changes. In the second comparison Main collision p95 fell 25.21 → 0.68 ms. Worker cook 25.96, Main publication 13.50 and grouped mesh/material 13.26 ms p95 can overlap. Blending and optional visuals also changed. Neither experiment measures hierarchy savings. |
-| [W3–W6](World.md#L73-L134), [terrain views](../../Validation/TerrainCampaign.md#L20-L27) and [thin tunnel](../../Validation/TerrainLodQualification.md#L19-L26) | Scenery's 57.723 ms maximum predates immutable retention. Known air and storage indexing already exist. Defer transfer and codec changes until measured separately. Earlier 6.3% plateau and 3.5–7.1% cave triangle savings came with higher cold upload. Raw 2:1 missed a tunnel. Preserve silhouettes, shadows, seams and near recovery. |
+| [Lifecycle review](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/KNOWN_ISSUES.md#L526-L531), [TerrainFoundation / RegionalExecution at 3bd7bb7cc](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServicePolicy.md#L26-L48) and [renderer handoff](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/RendererArchitectureAudit20261203.md#L82-L86) | The combined Tile hotspot, missing matched representation comparison, positive **and negative** dependencies and conditional coarse support still matter. No new false-ready finding follows from those reviews. Retain actual requested/chosen witnesses. |
+| [Journey02, d64c9ce78](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/VisualPreparationCoverProgress.md#L1-L31) repeated one generation 1,013 times with alternating faces. [Journey05](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/VisualPreparationCoverProgress.md#L187-L209) instead had 964 unique addresses in 964 late extractions. | Keep future and actual covers distinct. Count repeats by generation **and signature**. Many legitimate refinements and distinct extractions can coexist with little published progress. |
+| [Native12, 256-11](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/DetachedVisualTileConversion.md#L9-L29) saw 53.8504 ms including synchronous decode/conversion for 64 tiles. [Native21 High192](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/CurrentArchitecture/SourceBackedTerrain.md#L260-L280) saw 3,502 Publish spans, 4.663 s cumulative, 34.523 ms worst with rollback. | Detached conversion and direct coarse-face lookup already address those specific paths. Investigate current capture, balance, retirement and commit costs separately. |
+| [Native32 Hybrid256](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/KNOWN_ISSUES.md#L579-L596) included 100.362 ms Terrain polling in 107.409 ms step. A separate 1,024 m scenery spike took 37 ms. [Native43](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/KNOWN_ISSUES.md#L489-L500) records a typed collection correction. | Repeated proofs have precedent. Current query memoization, typed owners and other changes require new baselines. Keep scenery separate. |
+| [Native71/73 reviews](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md#L1109-L1175) isolated old-resource coupling. Selection reached 143.689 ms in a failed short run. [Native76](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/CurrentAcceptance.md#L1018-L1045) had 415 accepted outputs, zero complete roots, idle Main maximum 2.5119 ms and four explained two-level mismatches. | Trace missing live seed and blocking cohort, admitted versus CPU-only work and unexplained rejections. A fallback `WorkLimit` label alone cannot establish scratch exhaustion. The frontier, local reads and support worklist already exist. |
+| [Observer withdrawal, journey 266](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/Assumptions.md#L81-L88) removed 1,311 height records in a clear. | Count wait-only, numerical, usable published and obsolete records separately and measure actual reuse after reentry. The observation provides no ready count or evidence that keeping everything would help. |
+| [Earlier overlap](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/PerformanceComparisons.md#L22-L39) cut deferrals 1,338 → 192 with essentially unchanged speed and adverse tails. [Native27](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServicePolicy.md#L100-L116) shortened median held-volume refusal → acceptance 484 → 84 ms, yet far/revisit had 9/11 draws. Two completed Plans held 16 MiB each for about five seconds. | Preserve queue, terminal hold, first eligible retry, actual installation and first useful cover clocks. Faster intake, larger quotas or extra workers alone have weak support. |
+| [TV1 review](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/EngineIntegration1/Groundwork/StreamingServicePolicy.md#L296-L329) reports 76.2% lower upload bytes and 75.3% less conversion at 1,024 m. Separate actual-source 512 m full coverage took 91.3211 / 95.9412 s. | Upstream Plan, Build and legal mixed publication remained. Keep TV1 off for causal work. No TV2 adoption. |
+| [W2](World.md#w2-shorten-edit-to-usable-collision-and-display), [procedural route](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/ProceduralThroughput.md#L26-L47) and [separate cook pair](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/FutureArchitecture/DetachedCollisionPreparation.md#L136-L148) | Short-route admission-to-ready median fell 5.55 s → 55.5 ms across multiple changes. In the second comparison Main collision p95 fell 25.21 → 0.68 ms. Worker cook 25.96, Main publication 13.50 and grouped mesh/material 13.26 ms p95 can overlap. Blending and optional visuals also changed. Neither experiment measures hierarchy savings. |
+| [W3–W6](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/FutureArchitecture/Performance/World.md#L73-L134), [terrain views](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/TerrainCampaign.md#L20-L27) and [thin tunnel](https://github.com/gmoddev/gargantuan/blob/516bcad13c34a3f14db32d4efd5ac5b5423325fc/devdocs/Validation/TerrainLodQualification.md#L19-L26) | Scenery's 57.723 ms maximum predates immutable retention. Known air and storage indexing already exist. Defer transfer and codec changes until measured separately. Earlier 6.3% plateau and 3.5–7.1% cave triangle savings came with higher cold upload. Raw 2:1 missed a tunnel. Preserve silhouettes, shadows, seams and near recovery. |
 
 See the [roadmap](SourceVisualHierarchyRoadmap.md) for the tests and measurements that could change
 this ranking.

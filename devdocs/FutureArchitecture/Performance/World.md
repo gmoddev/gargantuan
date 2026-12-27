@@ -16,6 +16,10 @@ qualify a new binary.
 
 ## W1. Localize terrain demand and publication
 
+See the [source visual hierarchy review](SourceVisualHierarchyReview.md) and
+[consolidation roadmap](SourceVisualHierarchyRoadmap.md) for the call paths,
+characterization cases and measurements to run before changing selection.
+
 Both 1,024 m runs finished. Legacy traveled outward at 21.23 m/s against
 32 requested, with 46.09 ms late CPU step p99. Progressive reached 18.89 m/s,
 80.68 ms p99 and 412.37 MiB more peak private memory. Both had zero positive
