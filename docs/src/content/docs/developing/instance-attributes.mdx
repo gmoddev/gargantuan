@@ -18,6 +18,10 @@ integers, finite numbers, bounded UTF-8 strings, `Vector2`, `Vector3`, `Color3`,
 `UDim`, `UDim2`, and finite `CFrame`. Nil removes a value. Tables, blobs, enums,
 object references, functions, userdata, and native pointers are rejected.
 
+Luau assignment preserves the value's type: a numeric-looking string such as `"0"`
+remains a string. Changing numeric `0` to string `"0"` commits a distinct value
+and emits a change notification.
+
 Attributes are persisted in project JSON, included in snapshots, represented by
 dedicated ordered `AttributeUpdate` journal records, and applied by loopback
 replication. Studio reads its replicated cache and sends edits through

@@ -3337,6 +3337,34 @@ namespace {
 		Check(journal.ReadSince(0).empty(), "stale attribute target produces no journal record");
 	}
 
+	void TestAttributeLuauTypePreservation() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto Target = std::make_shared<Folder>();
+		Target->SetName("TypedAttributeTarget");
+		Target->SetParent(Game);
+		auto ScriptValue = std::make_shared<Script>();
+		ScriptValue->SetSource(R"(
+			local Target = script.Parent:FindFirstChild("TypedAttributeTarget")
+			local Seen = {}
+			Target:GetAttributeChangedSignal("Typed"):Connect(function()
+				table.insert(Seen, type(Target:GetAttribute("Typed")))
+			end)
+			Target:SetAttribute("Typed", false)
+			Target:SetAttribute("Typed", 0)
+			Target:SetAttribute("Typed", "0")
+			assert(type(Target:GetAttribute("Typed")) == "string")
+			assert(type(Target:GetAttributes().Typed) == "string")
+			assert(#Seen == 3 and Seen[1] == "boolean" and Seen[2] == "number" and Seen[3] == "string")
+		)");
+		ScriptValue->SetParent(Game);
+		ScriptEngine Engine(Game);
+		Engine.RunBootstrapScript(ScriptValue);
+		Check(ScriptValue->Status == ScriptStatus::Finished &&
+			Target->GetAttributeValue("Typed") == std::optional<WireValue>(std::string("0")),
+			"Luau preserves numeric-looking attribute strings and all typed notifications");
+	}
+
 	void TestInstanceTags() {
 		using namespace gargantuan;
 		auto &journal = ChangeJournal::Get();
@@ -10017,6 +10045,7 @@ int main(int ArgumentCount, char **Arguments) {
 	TestScriptSecurityModel();
 	TestMutationGateway();
 	TestInstanceAttributes();
+	TestAttributeLuauTypePreservation();
 	TestInstanceTags();
 	TestBoundedJournalCursor();
 	TestJournalCursorRangeReference();

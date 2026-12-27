@@ -69,7 +69,7 @@ namespace gargantuan {
 		std::optional<WireValue> ReadAttributeWireValue(lua_State *L, int index) {
 			if (lua_isnoneornil(L, index)) return std::nullopt;
 			if (lua_isboolean(L, index)) return WireValue(lua_toboolean(L, index) != 0);
-			if (lua_isnumber(L, index)) return WireValue(static_cast<double>(lua_tonumber(L, index)));
+			if (lua_type(L, index) == LUA_TNUMBER) return WireValue(static_cast<double>(lua_tonumber(L, index)));
 			if (lua_isstring(L, index)) {
 				size_t length = 0;
 				const char *value = lua_tolstring(L, index, &length);
