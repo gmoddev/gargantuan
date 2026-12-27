@@ -9,17 +9,19 @@ Use this list when choosing work after a refactor or reviewing a new feature.
 It ranks **potential recoverable cost** across the Engine. The first question
 for each item is whether the cost still occurs on the integrated revision.
 
-**First pass after networking and Instance changes land**
+**Next measurements after local integration**
 
-1. Repeat [one changed property](Performance/Network.md#n1-localize-incremental-replica-validation)
-   with a fixed delta and a growing world. Compare no-op, real change and
-   removal separately. Retire any copy, lookup or validation work already
-   eliminated. Keep the full validator as the reference.
-2. Compare [ordinary Instance writes](Performance/Runtime.md#r1-reduce-ordinary-mutation-and-publication-cost)
-   with and without observers. Separate setter cost from publication,
-   physics drain and time to draw. Check that a faster query survives a real
-   script workload.
-3. Put those results back into a [mixed multiplayer replay](Performance/Network.md#n2-bound-activation-and-structural-publication-bursts).
+The [four-build comparison](../Validation/RuntimeNetworkIntegration.md)
+includes #42 throughout. The results apply to these local builds.
+
+1. Investigate [full-world preflight](Performance/Network.md#n1-localize-incremental-replica-validation)
+   on real changes. One Name update still validated 8,193 objects after
+   copying a single property map. Use the complete validator as the
+   reference and retain the separate repeat and removal controls.
+2. Follow [ordinary writes](Performance/Runtime.md#r1-reduce-ordinary-mutation-and-publication-cost)
+   through physics, publication and physical draw. Faster recursive
+   queries and Luau writes did not deliver a uniform frame improvement.
+3. Extend the [mixed multiplayer replay](Performance/Network.md#n2-bound-activation-and-structural-publication-bursts).
    Follow one peer from input to authoritative movement to visible response
    during reload. If local work fell but player stalls remain, follow N3
    and N5. For streaming hitches, start at W1 with the selected Legacy policy.
@@ -44,7 +46,7 @@ or percentiles. The stable IDs stay with their subject when reordering.
 
 | Rank | Workload and investigation | Evidence | Reason to investigate |
 | ---: | --- | --- | --- |
-| 1 | [N1 · One property changes in a large replica](Performance/Network.md#n1-localize-incremental-replica-validation) | Timed | 3L saw 70–78 ms in preflight alone at 8,193 identities. Count identities touched per change. |
+| 1 | [N1 · One property changes in a large replica](Performance/Network.md#n1-localize-incremental-replica-validation) | Timed | After the local refactors, one change at 8,193 identities still spent 20.27 ms in preflight at the median. |
 | 2 | [R1 · Dense ordinary Instance writes](Performance/Runtime.md#r1-reduce-ordinary-mutation-and-publication-cost) | Timed | 50K dense setters averaged 103 ms. Follow writes through signals, journal, physics and draw. |
 | 3 | [W1 · Moving through a large edited world](Performance/World.md#w1-localize-terrain-demand-and-publication) | Timed | 46 ms late CPU step p99 in the 1,024 m Legacy route. Localize repeated demand and cover checks. |
 | 4 | [N2 · Join, reload and activation bursts](Performance/Network.md#n2-bound-activation-and-structural-publication-bursts) | Timed | Five of eight runs per arm missed a 250 ms ACK gap goal. Reduce consecutive expensive service turns. |
@@ -70,7 +72,7 @@ or percentiles. The stable IDs stay with their subject when reordering.
 
 | Rank | Workload and investigation | Evidence | Reason to investigate |
 | ---: | --- | --- | --- |
-| 17 | [N5 · Grid projection and movement proofs](Performance/Network.md#n5-reuse-equivalent-grid-and-collision-preparation) | Inspect | One missed proof can defer another check by six ticks. Compare unrelated edits and identical peer coverage. |
+| 17 | [N5 · Grid projection and movement proofs](Performance/Network.md#n5-reuse-equivalent-grid-and-collision-preparation) | Mixed | Identical views now share projection work. Test partial overlap and changed grants under loss after #42. |
 | 18 | [W3 · Changed BlockGrid scenery](Performance/World.md#w3-rebuild-only-changed-scenery) | Mixed | Immutable tiles address an older hitch. Isolate rebuilds after real selection changes. |
 | 19 | [G4 · GPU resources and uploads](Performance/Rendering.md#g4-attribute-device-memory-and-texture-traffic) | Mixed | 4K TAA history alone costs about 190 MiB. Measure staging, coexistence and retirement under pressure. |
 | 20 | [G5 · Lighting and full-screen passes](Performance/Rendering.md#g5-reduce-pass-cost-at-equivalent-quality) | Mixed | Woodland recipes differed by almost 6 ms with visible tradeoffs. Isolate pass work at equal quality. |

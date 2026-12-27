@@ -22,7 +22,9 @@ The [validation record](../Validation/InstanceDecoupling.md) links the
 characterization suite, paired measurements, tradeoffs and outstanding
 verification. The [implementation map](../CurrentArchitecture/FoundationRuntime.md#instance-implementation-boundaries)
 describes the current files. This roadmap records the sequence and the
-scope decisions on `refactor/instance-decoupling`.
+scope decisions on `refactor/instance-decoupling`. The
+[combined qualification](../Validation/RuntimeNetworkIntegration.md)
+rechecks this work with networking and #42 against the same main baseline.
 
 The file moves came first. Helper extractions and optimization trials were
 tested independently. Further separation put native descriptor construction

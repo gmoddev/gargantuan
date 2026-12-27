@@ -171,8 +171,10 @@ Stage 1 and checkpoint A passed on `refactor/network-stage-one` at
 `refactor/network-preflight` at `08c8c6a12`. Items 4–6 and checkpoint B
 passed on `refactor/network-stage-two` at `b881acb4c`. Item 7 is stacked
 on that tip on `refactor/network-stage-three`. The results below retire
-the temporary plan. They describe local branches. Public multiplayer
-Player distribution remains gated.
+the temporary plan. They describe local branches. The later
+[combined qualification](../Validation/RuntimeNetworkIntegration.md)
+compares both refactors, including #42 in every timing build. Public
+multiplayer Player distribution remains gated.
 
 A distant edit could delay movement even with zero grid payload in the
 four-controller study. Main separately took the mapped controller and
