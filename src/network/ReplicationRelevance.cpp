@@ -1069,6 +1069,18 @@ namespace gargantuan::network {
 			: std::span<const ObjectId>{Peer->second.RuntimeCharacterCandidates};
 	}
 
+	bool ReplicationRelevance::AllowsRemote(ConnectionId Connection, ObjectId Object) const {
+		// Descendant signals update the live index before a scheduled Leave.
+		// Absence includes server-only services. A private GUI may change owner
+		// while the old peer still has structural knowledge.
+		const auto Location = State->ObjectLocations.find(Object);
+		if (!State->Healthy || Location == State->ObjectLocations.end()) return false;
+		const auto Owner = Location->second.GuiOwner;
+		if (!Owner.IsValid()) return true;
+		const auto Peer = State->Peers.find(Connection);
+		return Peer != State->Peers.end() && Peer->second.LocalPlayer == Owner;
+	}
+
 	bool ReplicationRelevance::IsRuntimeRelevant(ConnectionId Connection, ObjectId Object) const {
 		auto Peer = State->Peers.find(Connection);
 		return Peer != State->Peers.end() && State->SpatialObjects.contains(Object) &&

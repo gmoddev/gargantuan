@@ -6,6 +6,7 @@
 #include "../src/runtime/PublicationLatencyDiagnostics.hpp"
 #include <steam/isteamnetworkingutils.h>
 #include <steam/steamnetworkingsockets.h>
+#include <steam/steamnetworkingsockets_flat.h>
 #include <stdexcept>
 
 // Included after the existing real-transport pair fixture. Shares its bounded
@@ -23,12 +24,17 @@ struct OwnedPair {
 	PairFixture Pair = StartPair({.MaximumConnections = 1, .SendRate = 16 * 1024 * 1024});
 	~OwnedPair() { StopPair(Pair); }
 };
+// Match the transport adapter's flat calls. Pinned GNS builds without
+// RTTI on Linux, including the utility that injects receive faults.
 struct Impairment {
 	Impairment() = default;
 	~Impairment() {
-		SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0);
-		SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_FakePacketLag_Recv, 0);
-		SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketDup_Recv, 0);
+		SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0);
+		SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLag_Recv, 0);
+		SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketDup_Recv, 0);
 	}
 };
 inline Feedback Sample(PairFixture &Pair) {
@@ -76,27 +82,27 @@ struct NativePair {
 	HSteamNetConnection Receiver = k_HSteamNetConnection_Invalid;
 	NativePair() {
 		Require(Sockets != nullptr, "native GNS interface available");
-		Require(Sockets->CreateSocketPair(&Sender, &Receiver, true, nullptr, nullptr),
+		Require(SteamAPI_ISteamNetworkingSockets_CreateSocketPair(Sockets, &Sender, &Receiver, true, nullptr, nullptr),
 			"native network-loopback socket pair created");
 		const auto Deadline = std::chrono::steady_clock::now() + 2s;
 		bool Connected = false;
 		while (std::chrono::steady_clock::now() < Deadline) {
 			SteamNetConnectionInfo_t SenderInfo{}, ReceiverInfo{};
-			Connected = Sockets->GetConnectionInfo(Sender, &SenderInfo) &&
-				Sockets->GetConnectionInfo(Receiver, &ReceiverInfo) &&
+			Connected = SteamAPI_ISteamNetworkingSockets_GetConnectionInfo(Sockets, Sender, &SenderInfo) &&
+				SteamAPI_ISteamNetworkingSockets_GetConnectionInfo(Sockets, Receiver, &ReceiverInfo) &&
 				SenderInfo.m_eState == k_ESteamNetworkingConnectionState_Connected &&
 				ReceiverInfo.m_eState == k_ESteamNetworkingConnectionState_Connected;
 			if (Connected) break;
-			Sockets->RunCallbacks();
+			SteamAPI_ISteamNetworkingSockets_RunCallbacks(Sockets);
 			std::this_thread::sleep_for(1ms);
 		}
 		Require(Connected, "native sender and receiver connected before service activation");
 	}
 	~NativePair() {
 		if (Sockets && Sender != k_HSteamNetConnection_Invalid)
-			(void)Sockets->CloseConnection(Sender, 0, "attribution test cleanup", false);
+			(void)SteamAPI_ISteamNetworkingSockets_CloseConnection(Sockets, Sender, 0, "attribution test cleanup", false);
 		if (Sockets && Receiver != k_HSteamNetConnection_Invalid)
-			(void)Sockets->CloseConnection(Receiver, 0, "attribution test cleanup", false);
+			(void)SteamAPI_ISteamNetworkingSockets_CloseConnection(Sockets, Receiver, 0, "attribution test cleanup", false);
 	}
 };
 
@@ -112,7 +118,7 @@ inline std::int64_t NativeSend(NativePair &Pair, std::size_t Bytes, std::uint64_
 	if (Token) Require(SteamNetworkingSocketsLib::GargantuanBeginReliableRetirementAttribution(Token),
 		"attribution scope begins");
 	int64 MessageNumber = -1; // GNS's output-pointer type differs from std::int64_t on Linux.
-	const auto Result = Pair.Sockets->SendMessageToConnection(
+	const auto Result = SteamAPI_ISteamNetworkingSockets_SendMessageToConnection(Pair.Sockets,
 		Pair.Sender, Payload.data(), static_cast<std::uint32_t>(Payload.size()),
 		k_nSteamNetworkingSend_Reliable, &MessageNumber);
 	if (Token) SteamNetworkingSocketsLib::GargantuanEndReliableRetirementAttribution();
@@ -124,10 +130,11 @@ inline GargantuanReliableServiceSnapshot WaitNativeRetirement(NativePair &Pair, 
 	GargantuanReliableServiceSnapshot Current;
 	const auto Deadline = std::chrono::steady_clock::now() + 8s;
 	while (std::chrono::steady_clock::now() < Deadline) {
-		Pair.Sockets->RunCallbacks();
+		SteamAPI_ISteamNetworkingSockets_RunCallbacks(Pair.Sockets);
 		for (;;) {
 			SteamNetworkingMessage_t *MessageValue = nullptr;
-			const auto Count = Pair.Sockets->ReceiveMessagesOnConnection(Pair.Receiver, &MessageValue, 1);
+			const auto Count = SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(
+				Pair.Sockets, Pair.Receiver, &MessageValue, 1);
 			if (Count <= 0) break;
 			if (MessageValue) MessageValue->Release();
 		}
@@ -199,7 +206,8 @@ inline bool Run() {
 	});
 	Case("RepeatedRetransmission", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss injection enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss injection enabled");
 		Send(Pair, 16 * 1024);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 5s, [&] {
 			const auto Value = Sample(Pair);
@@ -211,7 +219,8 @@ inline bool Run() {
 			Lost.ReliableStreamBytesRetransmitted >= 2 * Lost.UniqueReliableStreamBytesFirstSent &&
 			Lost.UniqueReliableStreamBytesFirstSent > 16 * 1024,
 			"repeated retry adds physical cost without unique first-send or ACK progress");
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
 		const auto Final = Complete(Pair, 16 * 1024 + 32);
 		Require(Final.UniqueReliableStreamBytesFirstSent == Lost.UniqueReliableStreamBytesFirstSent,
 			"ACK after retry counts the unique range once");
@@ -219,7 +228,8 @@ inline bool Run() {
 	});
 	Case("DelayedAck", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueInt32(k_ESteamNetworkingConfig_FakePacketLag_Recv, 200), "delay enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueInt32(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLag_Recv, 200), "delay enabled");
 		Send(Pair, 64 * 1024);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 60ms, [] { return false; });
 		const auto Waiting = Sample(Pair);
@@ -230,7 +240,8 @@ inline bool Run() {
 	});
 	Case("DuplicatePacketsAndAcks", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketDup_Recv, 100), "duplicate packet injection enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketDup_Recv, 100), "duplicate packet injection enabled");
 		Send(Pair, 32 * 1024);
 		const auto Final = Complete(Pair, 32 * 1024 + 32);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 250ms, [] { return false; });
@@ -241,7 +252,8 @@ inline bool Run() {
 	});
 	Case("TeardownAndGenerationReset", [] {
 		OwnedPair Owner; auto &Pair = Owner.Pair; Impairment Settings;
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss enabled");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 100), "loss enabled");
 		Send(Pair, 64 * 1024);
 		Pump(*Pair.Server, *Pair.Client, Pair.ServerEvents, Pair.ClientEvents, 40ms, [] { return false; });
 		const auto Before = Sample(Pair);
@@ -252,7 +264,8 @@ inline bool Run() {
 		Require(Terminal && Terminal->State == ConnectionState::Closed && !Terminal->ReliablePayloadBytesAcked &&
 			!Terminal->PendingReliableStreamBytes && !Terminal->SentUnackedReliableStreamBytes, "purge has terminal snapshot without false ACK");
 		Monotonic(Before, *Terminal);
-		Require(SteamNetworkingUtils()->SetGlobalConfigValueFloat(k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
+		Require(SteamAPI_ISteamNetworkingUtils_SetGlobalConfigValueFloat(
+			SteamNetworkingUtils(), k_ESteamNetworkingConfig_FakePacketLoss_Recv, 0), "loss removed");
 		Pair.Client->Stop({DisconnectReason::LocalShutdown, "Replace feedback client"});
 		Pair.Client = std::make_unique<GameNetworkingSocketsTransport>();
 		Pair.ServerEvents.clear(); Pair.ClientEvents.clear();
@@ -363,9 +376,11 @@ inline bool Run() {
 		const auto Deadline = std::chrono::steady_clock::now() + 2s;
 		GargantuanReliableServiceSnapshot After = Retired;
 		while (std::chrono::steady_clock::now() < Deadline) {
-			Pair.Sockets->RunCallbacks();
+			SteamAPI_ISteamNetworkingSockets_RunCallbacks(Pair.Sockets);
 			SteamNetworkingMessage_t *MessageValue = nullptr;
-			if (Pair.Sockets->ReceiveMessagesOnConnection(Pair.Receiver, &MessageValue, 1) > 0 && MessageValue) MessageValue->Release();
+			if (SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(
+				Pair.Sockets, Pair.Receiver, &MessageValue, 1) > 0 && MessageValue)
+				MessageValue->Release();
 			After = NativeSample(Pair);
 			if (!After.PendingReliableStreamBytes && !After.SentUnackedReliableStreamBytes) break;
 			std::this_thread::sleep_for(1ms);
@@ -693,8 +708,8 @@ inline bool Run() {
 		std::array<char, 115> Payload{};
 		const auto Accepted = GargantuanReliableServiceClock();
 		Require(GargantuanBeginReliableSubmissionMetadata(false, 1, 1, Accepted), "native ordinary submission metadata begins");
-		const auto Submitted = Pair.Sockets->SendMessageToConnection(Pair.Sender, Payload.data(),
-			static_cast<std::uint32_t>(Payload.size()), k_nSteamNetworkingSend_Reliable, nullptr);
+		const auto Submitted = SteamAPI_ISteamNetworkingSockets_SendMessageToConnection(Pair.Sockets,
+			Pair.Sender, Payload.data(), static_cast<std::uint32_t>(Payload.size()), k_nSteamNetworkingSend_Reliable, nullptr);
 		GargantuanEndReliableRetirementAttribution();
 		Require(Submitted == k_EResultOK, "real UDP ordinary message accepted");
 		GargantuanReliableServiceSnapshot Snapshot;

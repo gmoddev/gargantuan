@@ -8,6 +8,7 @@
 
 namespace gargantuan::network {
 	class RemoteManager;
+	class GameSession;
 	enum class RemoteManagerRole : std::uint8_t;
 }
 
@@ -27,6 +28,10 @@ namespace gargantuan {
 		[[nodiscard]] std::optional<network::ConnectionId> GetDefaultServerConnection() const;
 		[[nodiscard]] ObjectId GetNetworkObjectId() const;
 		[[nodiscard]] virtual network::RemoteInstanceKind GetRemoteKind() const = 0;
+
+	  private:
+		friend class network::GameSession;
+		bool ReleaseRemoteManager(network::RemoteManager *Expected = nullptr);
 
 	  protected:
 		// Returns the native connection and the first argument after the target.

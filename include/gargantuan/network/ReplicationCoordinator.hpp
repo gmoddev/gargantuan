@@ -22,7 +22,10 @@ namespace gargantuan {
 }
 
 namespace gargantuan::network {
-	namespace detail { class GameSessionTestAccess; }
+	namespace detail {
+		class GameSessionTestAccess;
+		struct AcceptedMembership;
+	}
 	inline constexpr std::size_t MaximumRelevanceTransitionsPerFrame = 4'096;
 	inline constexpr std::size_t DefaultStructuralTransitionsPerPeerTick = 512;
 	inline constexpr std::size_t DefaultStructuralTransitionsPerTick = 8'192;
@@ -177,6 +180,7 @@ namespace gargantuan::network {
 
 	class ReplicationCoordinator {
 		friend class detail::GameSessionTestAccess;
+		friend struct detail::AcceptedMembership;
 	  public:
 		using InitialRelevancePolicy = std::function<bool(ObjectId)>;
 		explicit ReplicationCoordinator(
@@ -416,7 +420,12 @@ namespace gargantuan::network {
 		);
 		void RefreshPendingMetrics(ReplicationMetrics &Snapshot) const;
 		void CompactPendingQueues(PeerState &Peer);
-		void ApplyPreparedCommit(PeerState &Peer, PreparedStructuralCommit Commit);
+		void ApplyPreparedCommit(
+			PeerState &Peer, PreparedStructuralCommit Commit, detail::AcceptedMembership *Membership = nullptr
+		);
+		ReplicationScheduleResult CommitAccepted(
+			ConnectionId Connection, ReliableReplicationSequence Sequence, detail::AcceptedMembership *Membership
+		);
 		void RecordCausalPreparation(const PeerState &Peer, const PreparedStructuralCommit &Commit,
 			std::span<const std::byte> Encoded) const;
 		void RecordCausalPendingReplacement(const PeerState &Peer,

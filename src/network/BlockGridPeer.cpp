@@ -3,6 +3,8 @@
 #include "BlockGridPeer.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
+#include "gargantuan/network/ReliableServiceProfile.hpp"
+#include "gargantuan/network/Statistics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -360,7 +362,71 @@ namespace gargantuan::network {
 			}
 		}
 	}
-	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest) {
+	std::optional<GridReplicaContent> PrepareGridReplica(const BlockGrid &Grid,
+		const blockgrid::ReplicaCoverage &Coverage, const blockgrid::SharedAssetPins *Audience, GridProjectionBatch *Batch) {
+		const auto &Field = Grid.GetField();
+		const auto Capture = [&] {
+			return CaptureGridReplica(Field, Coverage, [&](const blockgrid::Field &Schema) {
+				return blockgrid::AdmitsAssetPins(Schema, Audience);
+			});
+		};
+		// Asset admission depends on the recipient's selected schema and pins.
+		// A field without asset bindings cannot select an asset-bearing schema.
+		if (!Batch || Field.HasAssetBindings()) return Capture();
+		const auto Id = Grid.GetObjectId();
+		const auto Membership = Grid.GetDomainMembershipRevision();
+		if (!Id.IsValid() || !Membership) return Capture();
+		const auto Revision = Field.GetPublicRevision();
+		const auto Configuration = Grid.GetConfigurationRevision();
+		if (Batch->Source == Id && Batch->Revision == Revision && Batch->Membership == Membership &&
+			Batch->Configuration == Configuration && Batch->View.Coverage && *Batch->View.Coverage == Coverage)
+			return Batch->View;
+
+		auto Result = Capture();
+		Batch->View = {};
+		if (Result) {
+			const auto Bytes = Result->Bytes->capacity() + Result->Records->capacity() * sizeof(blockgrid::ReplicaPageRange)
+				+ Result->Coverage->Origins.capacity() * sizeof(blockgrid::Cell);
+			if (Bytes <= GridProjectionBatch::MaximumBufferBytes)
+				*Batch = {Id, Revision, Membership, Configuration, *Result};
+		}
+		return Result;
+	}
+
+	std::optional<std::uint64_t> BlockGridPeer::PendingFragmentTicks(std::uint64_t Tick) const {
+		if (!Server || !Active || !Active->Offered || Active->Cursor == Active->Offer.Size - Active->Offer.Suffix)
+			return std::nullopt;
+		return Tick - Active->ProgressTick;
+	}
+
+	std::size_t GridFragmentBudget(const NetworkStatistics &Native, std::size_t ScheduledBytes,
+		std::uint64_t TicksSinceProgress, std::uint64_t IntervalMicroseconds) {
+		if (!Native.EstimatedSendRateBytesPerSecond || !Native.QueuedReliableBytes) return MaximumGridStreamFragment;
+
+		// Offer one observed service interval of link capacity. During rapid
+		// catch-up, tiny slices can outlive the grant and be canceled unpublished.
+		// Preserve the original fragment size below one eighth of a full fragment.
+		const auto Rate = *Native.EstimatedSendRateBytesPerSecond;
+		const auto Elapsed = std::min<std::uint64_t>(IntervalMicroseconds, 1'000'000);
+		const auto Slice = static_cast<std::size_t>(Rate * Elapsed / 1'000'000);
+		if (Slice < MaximumGridStreamFragment / 8) return MaximumGridStreamFragment;
+
+		// Account for previous reliable work and reserve codec and service headers.
+		constexpr std::size_t Headers = 128 + ReliableServiceEnvelopeBytes;
+		constexpr std::size_t MinimumLiteral = 512;
+		std::size_t Available = Rate / 15;
+		Available -= std::min(Available, *Native.QueuedReliableBytes);
+		Available -= std::min(Available, ScheduledBytes);
+		Available -= std::min(Available, Headers);
+
+		// Avoid tiny frames. Under sustained competing traffic give a stalled
+		// transfer a small opportunity every eight ticks, still subject to all hard caps.
+		if (Available < MinimumLiteral) return TicksSinceProgress >= 8 ? MinimumLiteral : 0;
+		return std::min({Slice, Available, MaximumGridStreamFragment});
+	}
+
+	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest,
+		GridProjectionBatch *Batch, std::size_t FragmentBudget) {
 		Prune(Find);
 		if (Active && Tick - Active->ProgressTick > 600)
 			throw std::runtime_error("[BlockGrid:Network] Grid transfer timed out");
@@ -459,9 +525,7 @@ namespace gargantuan::network {
 				std::optional<GridReplicaContent> Next;
 				if (Ready) {
 					if (SameContent) Next=Entry.Known;
-					else Next=CaptureGridReplica(Field,Coverage,[&](const blockgrid::Field& Schema) {
-						return blockgrid::AdmitsAssetPins(Schema,SharedAssets.get());
-					});
+					else Next=PrepareGridReplica(*Grid,Coverage,SharedAssets.get(),Batch);
 				}
 				if (!Next) {
 					if (Entry.Unavailable) {
@@ -536,9 +600,7 @@ namespace gargantuan::network {
 			Grid->GetConfigurationRevision()==Transfer.Offer.Configuration && Grid->EnsureAssetBindings() &&
 			(SameController || *Transfer.Content.Coverage==Desired) && Transfer.Offer.Fence==CurrentFence(Transfer.Offer.Scope.Grid,*Grid,Find);
 		if (Current && Grid->GetField().GetPublicRevision()!=Transfer.SourceRevision) {
-			const auto Updated=CaptureGridReplica(Grid->GetField(),*Transfer.Content.Coverage,[&](const blockgrid::Field& Schema) {
-				return blockgrid::AdmitsAssetPins(Schema,SharedAssets.get());
-			});
+			const auto Updated=PrepareGridReplica(*Grid,*Transfer.Content.Coverage,SharedAssets.get(),Batch);
 			Current=Updated && Updated->Digest==Transfer.Content.Digest;
 			if (Current) Transfer.SourceRevision=Grid->GetField().GetPublicRevision();
 			else if (Updated && SameController && Transfer.Offered && Transfer.Offer.RetainsController &&
@@ -570,11 +632,11 @@ namespace gargantuan::network {
 			return;
 		}
 		const auto End = Transfer.Offer.Size - Transfer.Offer.Suffix;
-		if (Transfer.Cursor == End) return;
+		if (Transfer.Cursor == End || !FragmentBudget) return;
 		auto Fragment = Transfer.Offer;
 		Fragment.Kind = GridStreamKind::Fragment;
 		Fragment.Offset = static_cast<std::uint32_t>(Transfer.Cursor);
-		const auto Count = std::min<std::size_t>(MaximumGridStreamFragment, NextGridLiteral(Transfer.Offer,Transfer.Cursor).second);
+		const auto Count = std::min({MaximumGridStreamFragment, FragmentBudget, NextGridLiteral(Transfer.Offer,Transfer.Cursor).second});
 		Fragment.Fragment = std::span(*Transfer.Content.Bytes).subspan(Transfer.Cursor, Count);
 		if (Queue(Fragment)) {
 			Transfer.Cursor = NextGridLiteral(Transfer.Offer,Transfer.Cursor+Count).first;

@@ -22,6 +22,7 @@
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <type_traits>
@@ -359,6 +360,7 @@ namespace gargantuan::network {
 		std::deque<std::uint32_t> FreeSlots;
 		std::deque<TransportEvent> Events;
 		std::size_t PendingReceiveBytes = 0;
+		ConnectionId NextReceiver;
 
 		void Observe(ConnectionId Id, const char *Stage, std::span<const std::byte> Payload = {},
 			int Delivery = -1, int Traffic = -1, std::int64_t Number = -1,
@@ -697,7 +699,9 @@ namespace gargantuan::network {
 			if (PayloadBytes == 0 || PayloadBytes > MessageLimit ||
 				PayloadBytes > Limits.MaximumDecodedMessageBytes ||
 				PayloadBytes > Limits.MaximumReceiveBytesPerTick) return std::nullopt;
-			ReceivedMessageEvent Result{
+			// Validate the owning variant. Converting an event lvalue here
+			// would allocate and copy its entire payload a second time.
+			TransportEvent Result = ReceivedMessageEvent{
 				.Connection = Id,
 				.Delivery = Delivery,
 				.Traffic = Traffic,
@@ -705,15 +709,15 @@ namespace gargantuan::network {
 				.Payload = std::vector<std::byte>(Frame.begin() + AdapterEnvelopeBytes, Frame.end()),
 			};
 			if (!IsValidTransportEvent(Result, Limits)) return std::nullopt;
-			return Result;
+			return std::get<ReceivedMessageEvent>(std::move(Result));
 		}
 
-		void DrainMessages(ConnectionId Id) {
+		void DrainMessages(ConnectionId Id, std::size_t &Remaining) {
 			auto Connection = Connections.find(Id);
 			if (Connection == Connections.end() || Connection->second.State != ConnectionState::Connected) return;
 			std::uint32_t Count = 0;
 			std::size_t Bytes = 0;
-			while (Count < Limits.MaximumMessagesPerTick && Bytes < Limits.MaximumReceiveBytesPerTick) {
+			while (Remaining && Count < Limits.MaximumMessagesPerTick && Bytes < Limits.MaximumReceiveBytesPerTick) {
 				SteamNetworkingMessage_t *Message = nullptr;
 				const auto Result = SteamAPI_ISteamNetworkingSockets_ReceiveMessagesOnConnection(
 					GlobalState().Interface,
@@ -726,6 +730,9 @@ namespace gargantuan::network {
 					FailConnection(Id, DisconnectReason::TransportFailure, "GNS receive operation failed");
 					break;
 				}
+				const auto Release = [](SteamNetworkingMessage_t *Value) noexcept { Value->Release(); };
+				std::unique_ptr<SteamNetworkingMessage_t, decltype(Release)> Owner(Message, Release);
+				--Remaining; // Charge even a rejected message before decoding.
 				// Disabled observers read no extra clocks. Selection peeks only the
 				// fixed adapter/RPC prefix before DecodeMessage copies the payload.
 				// The steady timestamp is after ReceiveMessagesOnConnection and
@@ -751,7 +758,7 @@ namespace gargantuan::network {
 				if (Event && detail::ActiveGnsService) Observe(Id, "GnsReceive", Event->Payload,
 					static_cast<int>(Event->Delivery), static_cast<int>(Event->Traffic), Message->m_nMessageNumber,
 					SteamAPI_ISteamNetworkingUtils_GetLocalTimestamp(SteamNetworkingUtils()) - Message->m_usecTimeReceived);
-				Message->Release();
+				Owner.reset();
 				if (!Event) {
 					FailConnection(Id, DisconnectReason::ProtocolViolation, "Malformed GNS adapter message");
 					break;
@@ -948,6 +955,7 @@ namespace gargantuan::network {
 			}
 			Rollback.PendingHandle = k_HSteamNetConnection_Invalid;
 		}
+		State->NextReceiver = {};
 		State->Started = true;
 		Rollback.Committed = true;
 		return Operation(TransportOperationStatus::Succeeded);
@@ -1248,10 +1256,25 @@ namespace gargantuan::network {
 				(void)Record;
 				Connections.push_back(Id);
 			}
-			for (const auto Id : Connections) {
+			// Only dequeue what this caller can consume after older events.
+			// A full reader resumes at the next exact peer generation. A retired
+			// cursor is harmless. Callbacks and close reconciliation always run.
+			auto Remaining = Output.size() - std::min(Output.size(), State->Events.size());
+			if (Remaining && State->NextReceiver.IsValid()) {
+				const auto First = std::find(Connections.begin(), Connections.end(), State->NextReceiver);
+				std::rotate(Connections.begin(), First, Connections.end());
+				State->NextReceiver = {};
+			}
+			for (std::size_t Index = 0; Index < Connections.size(); ++Index) {
+				const auto Id = Connections[Index];
 				const auto Handle = GargantuanCallsiteTimingEnabled() && State->Connections.contains(Id) ? State->Connections.at(Id).Handle : 0;
 				{ GargantuanServiceCallsiteSpan Call(GargantuanServiceCallsite::PollObserve, Handle); State->Observe(Id, "GnsPoll"); }
-				{ GargantuanServiceCallsiteSpan Call(GargantuanServiceCallsite::PollReceive, Handle); State->DrainMessages(Id); }
+				if (Remaining) {
+					GargantuanServiceCallsiteSpan Call(GargantuanServiceCallsite::PollReceive, Handle);
+					State->DrainMessages(Id, Remaining);
+					if (!Remaining)
+						State->NextReceiver = Index + 1 < Connections.size() ? Connections[Index + 1] : Connections.front();
+				}
 				{ GargantuanServiceCallsiteSpan Call(GargantuanServiceCallsite::PollReconcile, Handle); (void)State->ReconcileClose(Id); }
 			}
 		}
@@ -1293,6 +1316,8 @@ namespace gargantuan::network {
 			) == k_EResultOK) {
 			if (Status.m_cbPendingReliable >= 0)
 				Result.QueuedReliableBytes = static_cast<std::size_t>(Status.m_cbPendingReliable);
+			if (Status.m_nSendRateBytesPerSecond > 0)
+				Result.EstimatedSendRateBytesPerSecond = static_cast<std::uint32_t>(Status.m_nSendRateBytesPerSecond);
 			if (Status.m_nPing >= 0)
 				Result.EstimatedRoundTripTime = std::chrono::milliseconds(Status.m_nPing);
 		}

@@ -1,4 +1,5 @@
 #include "gargantuan/runtime/AttributeValidation.hpp"
+#include "AttributeCandidate.hpp"
 
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
@@ -51,16 +52,51 @@ namespace gargantuan {
 		return encodedBytes;
 	}
 
-	std::size_t ValidateAttributeCollection(const std::map<std::string, WireValue> &attributes) {
-		if (attributes.size() > MaximumAttributesPerInstance) throw std::invalid_argument("Instance exceeds its attribute count limit");
-		std::size_t aggregateBytes = 0;
-		for (const auto &[name, value] : attributes) {
-			ValidateAttributeName(name);
-			aggregateBytes += name.size() + ValidateAttributeValue(value);
-			if (aggregateBytes > MaximumAttributeBytesPerInstance ||
-				aggregateBytes > MaximumReplicatedAttributeBytesPerInstance)
-				throw std::invalid_argument("Instance exceeds its aggregate attribute byte limit");
+	namespace {
+		std::size_t ValidateCollection(const std::map<std::string, WireValue> &Attributes, const auto &Measure) {
+			if (Attributes.size() > MaximumAttributesPerInstance)
+				throw std::invalid_argument("Instance exceeds its attribute count limit");
+			std::size_t Bytes = 0;
+			for (const auto &[Name, Value] : Attributes) {
+				ValidateAttributeName(Name);
+				Bytes += Name.size() + Measure(Value);
+				if (Bytes > MaximumAttributeBytesPerInstance || Bytes > MaximumReplicatedAttributeBytesPerInstance)
+					throw std::invalid_argument("Instance exceeds its aggregate attribute byte limit");
+			}
+			return Bytes;
 		}
-		return aggregateBytes;
+	}
+
+	std::size_t ValidateAttributeCollection(const std::map<std::string, WireValue> &Attributes) {
+		return ValidateCollection(Attributes, ValidateAttributeValue);
+	}
+
+	AttributeCandidate::AttributeCandidate(
+		const Storage &Current, std::string_view Name, const std::optional<WireValue> &Value
+	) {
+		ValidateAttributeName(Name);
+		const auto EncodedBytes = Value ? ValidateAttributeValue(*Value) : 0;
+
+		Key.assign(Name);
+		const auto Found = Current.find(Key);
+		if (Value) {
+			if (Found != Current.end() && Found->second == *Value) return;
+		} else if (Found == Current.end()) {
+			return;
+		}
+
+		auto &Next = Values.emplace(Current);
+		if (!Value) {
+			Next.erase(Key);
+			(void)ValidateAttributeCollection(Next);
+			return;
+		}
+
+		// The replacement is a copy of the value validated above. Reuse its
+		// encoded size only for that entry in this one collection check.
+		const auto &Replacement = Next.insert_or_assign(Key, *Value).first->second;
+		(void)ValidateCollection(Next, [&](const WireValue &Entry) {
+			return &Entry == &Replacement ? EncodedBytes : ValidateAttributeValue(Entry);
+		});
 	}
 }

@@ -4,6 +4,7 @@
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 
 #include "gargantuan/classes/Instance.hpp"
+#include "gargantuan/runtime/ProtocolInput.hpp"
 
 #include <algorithm>
 #include <array>
@@ -302,6 +303,12 @@ namespace gargantuan::network {
 			  ResolveObject(std::move(ResolveObject)),
 			  GetTime(GetTime ? std::move(GetTime) : [] { return std::chrono::steady_clock::now(); }) {}
 
+		// An accepted frame advances publication history even if its audience
+		// has since changed. Delivery always requires current permission too.
+		bool CanAddress(ConnectionId Connection, ObjectId Object) const {
+			return IsVisible && IsVisible(Connection, Object) && (!LiveAudience || LiveAudience(Connection, Object));
+		}
+
 		bool ArgumentsValid(
 			ConnectionId Connection,
 			std::span<const RemoteValue> Arguments,
@@ -314,7 +321,7 @@ namespace gargantuan::network {
 				const auto *Reference = std::get_if<WireObjectReference>(&Argument);
 				if (!Reference) return true;
 				const auto Object = Reference->Object.ToObjectId();
-				const auto InstanceValue = Object.IsValid() && IsVisible && IsVisible(Connection, Object) &&
+				const auto InstanceValue = Object.IsValid() && CanAddress(Connection, Object) &&
 					ResolveObject ? ResolveObject(Object) : nullptr;
 				if (!InstanceValue || InstanceValue->IsDestroying() || InstanceValue->GetDestroyed()) {
 					SaturatingIncrement(Metrics.VisibilityRejections);
@@ -344,7 +351,7 @@ namespace gargantuan::network {
 			if (Peer == Peers.end() || Registered == Remotes.end()) return false;
 			if (!Peer->second.PublishedRemotes.contains(Remote) || !Peer->second.MaterializedObjects.contains(Remote))
 				return false;
-			if (!IsVisible || !IsVisible(Connection, Remote)) return false;
+			if (!CanAddress(Connection, Remote)) return false;
 			if (Kind) *Kind = Registered->second;
 			if (Publication) {
 				auto Current = Peer->second.Publications.find(Remote);
@@ -809,6 +816,7 @@ namespace gargantuan::network {
 		RemoteManagerRole Role;
 		INetworkScheduler &Scheduler;
 		VisibilityCheck IsVisible;
+		VisibilityCheck LiveAudience;
 		ObjectResolver ResolveObject;
 		OutgoingReferenceMapper MapOutgoingReference;
 		Clock GetTime;
@@ -902,7 +910,52 @@ namespace gargantuan::network {
 			   State->Remotes.emplace(Remote, Kind).second;
 	}
 
+	bool RemoteManager::IsRegistered(ObjectId Remote) const {
+		return State->Remotes.contains(Remote);
+	}
+
+	bool RemoteManager::VisitRegistrations(ConnectionId Connection, const std::function<void(ObjectId, bool)> &Visit) const {
+		const auto Peer = State->Peers.find(Connection);
+		if (Peer == State->Peers.end()) return false;
+		for (const auto &[Id, Kind] : State->Remotes) {
+			(void)Kind;
+			Visit(Id, Peer->second.PublishedRemotes.contains(Id));
+		}
+		return true;
+	}
+
+	void RemoteManager::SetLiveAudience(VisibilityCheck Audience) {
+		State->LiveAudience = std::move(Audience);
+	}
+
+	bool RemoteManager::AdvancePublication(RemotePublicationId &Publication) {
+		if (!Publication.IsValid()) Publication = RemotePublicationId(1);
+		else if (const auto Next = Publication.TryNext()) Publication = *Next;
+		else return false;
+		return true;
+	}
+
+	bool RemoteManager::SeedPublication(ConnectionId Connection, ObjectId Remote, RemotePublicationId Last) {
+		const auto Peer = State->Peers.find(Connection);
+		return Peer != State->Peers.end() && Peer->second.Publications.emplace(Remote, Last).second;
+	}
+
+	bool RemoteManager::RetireAccepted(ConnectionId Connection, ObjectId Object, bool Pending) {
+		// A source release or spatial revoke can retire the binding before
+		// its accepted Leave. Only the session can reconcile that ordering.
+		const auto Peer = State->Peers.find(Connection);
+		if (Peer == State->Peers.end()) return false;
+		// An Enter and Leave can both commit before the next graph service.
+		if (Pending && IsRegistered(Object) && !Peer->second.PublishedRemotes.contains(Object) &&
+			!AdvancePublication(Peer->second.Publications[Object])) return false;
+		return !Peer->second.MaterializedObjects.contains(Object) || MarkUnmaterialized(Connection, Object);
+	}
+
 	bool RemoteManager::UnregisterRemote(ObjectId Remote) {
+		return ReleaseRegistration(Remote, std::nullopt);
+	}
+
+	bool RemoteManager::ReleaseRegistration(ObjectId Remote, std::optional<ConnectionId> ReplicaPeer) {
 		if (State->Remotes.erase(Remote) == 0) return false;
 		std::vector<Implementation::PendingCompletion> Completions;
 		State->EventHandlers.erase(Remote);
@@ -942,7 +995,9 @@ namespace gargantuan::network {
 			Iterator = State->IncomingRequests.erase(Iterator);
 		}
 		for (auto &[Connection, Peer] : State->Peers) {
-			Peer.Publications.erase(Remote);
+			// A replica's Destroying signal can run before the session learns
+			// whether this was a permanent Destroy or a reversible Unpublish.
+			if (ReplicaPeer != Connection) Peer.Publications.erase(Remote);
 			State->RetireDispatch(Peer, Remote);
 		}
 		for (auto Iterator = State->Deferred.begin(); Iterator != State->Deferred.end();) {
@@ -959,6 +1014,21 @@ namespace gargantuan::network {
 		return true;
 	}
 
+	bool RemoteManager::FinishReplicaRetirement(ConnectionId Connection, ObjectId Remote, bool Unpublished) {
+		auto Peer = State->Peers.find(Connection);
+		if (Peer == State->Peers.end() || Peer->second.PublishedRemotes.contains(Remote)) return false;
+		auto &Publications = Peer->second.Publications;
+		if (!Unpublished) {
+			Publications.erase(Remote);
+			return true;
+		}
+		// Retain only the number. A hidden object can die without another
+		// message. Bound dormant lifetimes separately from live publications,
+		// and fail closed rather than recycle a still-addressable generation.
+		return Publications.contains(Remote) &&
+			Publications.size() <= Peer->second.PublishedRemotes.size() + MaximumSnapshotObjects;
+	}
+
 	bool RemoteManager::PublishRemote(ConnectionId Connection, ObjectId Remote, bool Materialized) {
 		auto Peer = State->Peers.find(Connection);
 		if (Peer == State->Peers.end() || !State->Remotes.contains(Remote) || !State->IsVisible ||
@@ -966,16 +1036,9 @@ namespace gargantuan::network {
 			return false;
 		const bool Inserted = Peer->second.PublishedRemotes.insert(Remote).second;
 		if (Inserted) {
-			auto &Publication = Peer->second.Publications[Remote];
-			if (!Publication.IsValid())
-				Publication = RemotePublicationId(1);
-			else {
-				auto Next = Publication.TryNext();
-				if (!Next) {
-					Peer->second.PublishedRemotes.erase(Remote);
-					return false;
-				}
-				Publication = *Next;
+			if (!AdvancePublication(Peer->second.Publications[Remote])) {
+				Peer->second.PublishedRemotes.erase(Remote);
+				return false;
 			}
 			Peer->second.NextOutgoingSequence.erase(Remote);
 			Peer->second.LatestIncomingSequence.erase(Remote);
@@ -1393,7 +1456,7 @@ namespace gargantuan::network {
 				for (const auto Object : Iterator->Dependencies) {
 					if (Peer->second.MaterializedObjects.contains(Object)) continue;
 					Ready = false;
-					if (!Runtime->IsVisible(Connection, Object)) {
+					if (!Runtime->CanAddress(Connection, Object)) {
 						InvalidDependency = true;
 						break;
 					}

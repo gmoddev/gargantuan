@@ -16,20 +16,26 @@ stops at different boundaries for simulated and real peers.
 
 **Why first.** In the [3L client stop gate](../../CurrentArchitecture/ContentAvailabilityFoundation3L_3.md#client-stop-gate-preserve-validation-define-the-required-seam),
 one changed Name across 8,193 identities took 87.30–94.65 ms in ten samples.
-Validation LoadSnapshot took 70.49–77.85 ms. At the roadmap baseline,
-[ReplicaApplier](../../../src/network/ReplicaApplier.cpp) copies semantic state and builds
-indices even for tiny increments. Recheck each phase after integration, including
-sibling reservation, repeated writes, validation handoff and batched removals.
-Retain any qualified reductions and pursue only work still charged.
+Validation LoadSnapshot took 70.49–77.85 ms. The
+[local comparison after #42](../../Validation/RuntimeNetworkIntegration.md#stabilizing-property-publication)
+measured 80.29 → 25.68 ms median total with both refactors. The
+[transaction](../../../src/network/ReplicaTransaction.cpp) stages one property
+map for this case and reuses the identity index on a stable layout.
+Sibling reservation reduced parenting cost. Exact repeats can avoid the
+load. A **real change** still preflights all 8,193 identities (20.27 ms
+median) before [live apply](../../../src/network/ReplicaApplier.cpp).
+Prioritize construction, parenting and release in this remaining path.
 
 1. Run `gargantuan_replication_benchmark --incremental-scaling`. The
    [fixture](../../../tests/ReplicationBenchmark.cpp) changes one fixed-width value ten
    times then destroys an object in four worlds of 65, 513, 2,049 and 8,193
-   identities. Report destroy separately. Add identical writes, references,
-   reparenting, wide siblings and mixed frames. Count copies, indexed and
-   preflight identities, receiver visits, allocations, destruction and live work.
-2. Isolate copy-on-write candidate storage from validation. Compare a private
-   overlay of changed objects and dependent edges with full preflight as oracle.
+   identities. Keep single removal separate. Use `--transaction-scaling`
+   for repeats, reparenting and 32 removals, and `--property-preflight`
+   for one versus 128 Part updates. Add reference changes and mixed frames.
+   Count copied, indexed and preflight identities, receiver visits, allocations,
+   destruction and live work.
+2. Separate the remaining world-sized staging and validation costs. Compare a
+   dependency-aware candidate with full preflight as the reference.
    Include incoming references, native setter effects, removal subtrees,
    class and schema constraints. Fall back to the complete transaction whenever
    the affected set or a setter's behavior cannot be proved.
@@ -63,22 +69,28 @@ and startup journal limits. Recheck real recipients.
 
 ## N3. Protect gameplay service under mixed traffic
 
-Reproduce the loaded peer alongside healthy peers, with movement, construction,
-critical ACKs, RPCs and bulk reload. In [scheduling](../../../src/network/Scheduler.cpp)
-and [GNS transport](../../../src/network/GameNetworkingSocketsTransport.cpp), count unused
-eligible service, poll batches, lock time, copies, retry age and backend
-backlog. Trace birth, eligibility, acceptance, wire, apply, callback and
-presentation independently. Compare a proposed rotation in shadow mode,
-then bounded drains and a shared per-step allowance. Stop on worse slow-peer
-progress, out-of-order dependency, stale callback or a longer movement hold.
+The [integrated service comparison](../../Validation/RuntimeNetworkIntegration.md#motion-during-edits)
+separates an unaffected peer from one receiving dense edits. Pacing
+reduced shared 60 Hz tails. Fast catch-up and the worst edit remain
+concerns. Extend the replay to construction, critical ACKs, RPCs and
+bulk reload. Trace eligibility, acceptance, wire, apply, callback and
+presentation independently. Stop on worse slow-peer progress,
+out-of-order dependency, stale callback or a longer movement hold.
 
-Isolate three sources of wasted work before changing the queue policy.
-
-- A caller's event cap need not bound the per-connection drain inside a
-  single poll. Measure total receives and time holding the adapter lock.
-- With a budget of 64 callbacks, two frozen queues of 63 and 1 can use
-  just 33 slots under the [single pass](../../../src/network/RemoteManager.cpp). Test
-  another fair pass over the same eligible prefixes, excluding new arrivals.
+- [GNS transport](../../../src/network/GameNetworkingSocketsTransport.cpp)
+  now charges native receives to the remaining event slots and resumes
+  at the next peer generation. Follow the work left in native queues.
+  Measure time holding the adapter lock and the number of calls to
+  drain a burst, including the [serial catch-up case](../../Validation/RuntimeNetworkIntegration.md#serial-tail-on-the-retained-build).
+  Repeat the [skipped polls](../../Validation/RuntimeNetworkIntegration.md#controlled-input-burst)
+  with independently paced clients. Record native arrivals, wait time
+  before server poll, time to fresh consumption and the number of
+  commands coalesced or limited under the existing caps.
+- The [dispatch shadow](../NetworkingAndSecurity.md#item-5--service-and-dispatch-shadows)
+  found that redistributing spare slots would exceed the existing
+  [per-peer allowance](../../../src/network/RemoteManager.cpp). Preserve
+  that limit and frozen eligibility. Any change to [scheduler order](../../../src/network/Scheduler.cpp)
+  needs explicit evidence that the promoted state is already materialized.
 - Count searches for queued sequenced messages superseded by newer ones.
   Only test an index if lookup dominates under churn. Key by connection
   generation and the complete order domain. Exercise cancellation and expiry.
@@ -120,24 +132,23 @@ revision alone says nothing about other actors moving.
 ## N5. Reuse equivalent grid and collision preparation
 
 [Native requests](../../CurrentArchitecture/SpatialMovementAdmission.md) already share matching captures.
-Count duplicate page selection, encoding and digest work across peers
-downstream in [BlockGrid](../../../src/network/BlockGridPeer.cpp). Contrast identical and
-disjoint views, then nearby and unrelated edits. Measure proof renewal,
-blocked motion ticks and displacement in the [network fixture](../../../tests/SpatialConstructionNetworkPerformance.cpp)
-and [motion admission path](../../../src/network/SpatialSessionMotion.inl).
+On this branch [BlockGrid](../../../src/network/BlockGridPeer.cpp) also
+shares one bounded immutable projection within a spatial pass for
+identical authorized coverage without asset bindings. Four identical
+views cost 1.068 → 0.646 ms in the
+[initial comparison](../../Validation/RuntimeNetworkIntegration.md#structural-callbacks-and-grid-service).
+One and four distinct views showed little change. Profile overlapping
+views, asset-bound fields and invalidation under churn before expanding
+retention. Require benefit after charging peak capacity and eviction.
 
-At this baseline [GameSession](../../../src/network/GameSession.cpp) checks motion before
-pumping the active grid. The server can schedule the next check six terrain
-ticks out before a digest exists. Trace the first denial, fresh proof, offer,
-echo and displacement. Compare one bounded retry after service when proof
-becomes current. Keep the original denial whenever proof is missing.
-
-Compare bounded immutable reuse keyed by exact coverage, content, source
-generation, configuration, motion and fence. Separately test whether more
-local invalidation can prove unchanged dependencies. Keep grants, receipts,
-acknowledgements and movement authority per peer. Exercise eviction, world
-replacement, disconnect and an edit just inside coverage. Reject stale
-admission or churn that costs more than rebuilding.
+Main already includes #42. The [motion admission path](../../../src/network/SpatialSessionMotion.inl)
+can recheck on grid progress and prepare a challenge behind a replacement.
+It retains the exact installed proof through unrelated edits. Trace denial,
+fresh proof, offer, echo and displacement under loss, changed grants and
+real edits inside coverage using the [network fixture](../../../tests/SpatialConstructionNetworkPerformance.cpp).
+Keep grants, receipts, acknowledgements, placement and movement authority
+per peer. Preserve denial whenever proof is missing. Exercise eviction,
+world replacement and disconnect.
 
 ## N6. Avoid wasted structural encoding on retries
 
@@ -145,7 +156,7 @@ The [3L trace](../../CurrentArchitecture/ReplicationDerivationAssessment3L.md#en
 attributed 4.48% of busy time in 200-peer load and 6.46% in 500-peer reload
 to two encodes together. **That diagnosis has changed.** At this baseline
 [GameSession](../../../src/network/GameSession.cpp) moves prepared bytes through its
-structural queue. The [frame-taking helper](../../../src/network/ReplicationTransport.cpp)
+[structural queue](../../../src/network/SessionStructural.inl). The [frame-taking helper](../../../src/network/ReplicationTransport.cpp)
 still encodes in some tests. Confirm which entry point a benchmark exercises.
 
 Count produced, discarded and retried bytes per accepted byte under
