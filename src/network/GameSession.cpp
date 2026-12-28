@@ -3372,6 +3372,9 @@ namespace gargantuan::network {
 	void detail::GameSessionTestAccess::SetFailurePoint(GameSession &Session, detail::GameSessionFailurePoint Point) {
 		Session.State->FailurePoint = Point;
 	}
+	void detail::GameSessionTestAccess::FailPeerForTest(GameSession &Session, ConnectionId Connection) {
+		Session.State->FailPeer(Connection, DisconnectReason::LocalShutdown, "Test peer retirement");
+	}
 
 	TransportOperationResult GameSession::Start() {
 		return State->Start();
