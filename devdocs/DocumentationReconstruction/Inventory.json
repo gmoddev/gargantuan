@@ -9159,6 +9159,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GameSessionMinimalRemoteEvent.md",
+      "Purpose": "One-object content-scale Remote health diagnosis",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/api/networking-and-persistence.mdx",
+        "src/network/RemoteManager.cpp",
+        "tests/ContentScaleFixture.hpp",
+        "tests/GameSessionBenchmark.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GameSessionOwnershipConsolidation.md",
       "Purpose": "GameSession ownership consolidation checkpoint",
       "LastMeaningfulUpdate": null,
