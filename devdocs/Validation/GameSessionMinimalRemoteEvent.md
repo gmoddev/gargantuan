@@ -37,6 +37,7 @@ above. The experimental binary was built only on the remote worker.
 
 ```sh
 ./gargantuan_game_session_benchmark --content-scale 32 /prior/Package1 local
+GARGANTUAN_QUALIFIED_SCALE=1 ./gargantuan_game_session_benchmark --content-scale 32 /prior/Package1 local
 ./gargantuan_game_session_benchmark --content-differential /prior/Package1 local 25 8 32
 ./gargantuan_game_session_benchmark --content-scale 32 /prior/Package50 local
 ./gargantuan_game_session_benchmark --content-scale 32 /packages/Package100 local
@@ -47,6 +48,7 @@ above. The experimental binary was built only on the remote worker.
 | Original, one object, unpaced | Fail, 0/1 | Eviction had zero Remote events and `actionEventStalled=1`; root-motion gates passed. |
 | Experimental immediate event retry, one object, unpaced | Fail, 0/1 | Load had 220 rejected local retries; eviction did not complete the RemoteFunction. |
 | Experimental 50 ms event retry, one object, unpaced | Fail, 0/2 | Eviction had 128 event ACKs and no action/event stall, but only 61–68 of 100 RPC samples at the 1200-tick bound. |
+| Experimental qualified flag without frame pacing, one object | Fail, 0/1 | Baseline reached 1200 ticks in 714 ms with 7 RPC samples, no RPC errors, and no event rate-limit retries. |
 | Experimental diagnostic logging, one object, unpaced | Fail, 0/1 | Eviction had 128 event ACKs, zero reported RPC errors, and only 56 RPC samples at the bound. No RPC failure callback was printed. |
 | Original, one object, paced differential | Pass, 1/1 | Four phases each had 100 RPC samples, 100 event ACKs, zero RPC errors, and healthy service gates. |
 | Experimental, one object, paced differential | Pass, 1/1 | Same four-phase result, with zero local rate-limit retries. |
@@ -96,6 +98,7 @@ SHA-256 hashes identify key logs:
 | `Candidate-1-1.log` | `389C6D337500AE83DAD59708E39B6E76E5F8E22990A519D2D3E5649F6BA1AAAC` |
 | `Candidate2-1.log` | `009365D322C2A43FDB45A3CCBF7EBEECCD788F2AE41B8F5C40EE01155C450B01` |
 | `Candidate2-Min1-2.log` | `5C9C02B083685D47A80ED44BA5B134263D1395747F318CA6EC4D9D548B3A7181` |
+| `Candidate2-Qualified1.log` | `4CAEE86BE6924563E898C497571A30D70690E79E07DCFCF096FB748A3E4A286D` |
 | `Candidate3-Min1-1.log` | `B9A4C53CA7854183FF251F565FF44B5003191B9B04C2CD942BCDC218653518FB` |
 | `Original-Min1-Paced.log` | `A4E85BBAB91FB8FABBA4D0ABE563885C2F1331511964A2D4C6B639DC9AFF6F37` |
 | `Candidate3-Min1-Paced.log` | `89B796704F2B3591CC3F817C1E049A56F2F13DD7E6262F524524A00351C8FF4A` |
