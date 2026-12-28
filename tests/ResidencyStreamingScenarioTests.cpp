@@ -381,8 +381,31 @@ namespace {
 				Server.Step(Runtime.GetSimulationTick());
 				Replacement.Step(Runtime.GetSimulationTick());
 			};
-			Until(AdvanceReplacement, [&] { return Replacement.GetStatus() == GameSessionStatus::Ready &&
-				ReplacementRuntime && !Runtime.Players->GetPlayers().empty(); }, "replacement session did not become ready");
+			try {
+				Until(AdvanceReplacement, [&] { return Replacement.GetStatus() == GameSessionStatus::Ready &&
+					ReplacementRuntime && !Runtime.Players->GetPlayers().empty(); }, "replacement session did not become ready");
+			} catch (const std::runtime_error &Error) {
+				if (std::string_view(Error.what()) == "replacement session did not become ready") {
+					const auto Peers = Server.GetPeerIdentities();
+					const auto ServerMetrics = Server.GetMetrics();
+					const auto ReplacementMetrics = Replacement.GetMetrics();
+					const auto FailureReason = Replacement.GetFailureReason();
+					std::cerr << "[Content:StreamingScenario] reconnectCycle=" << Cycle + 1
+						<< " replacementStatus=" << static_cast<int>(Replacement.GetStatus())
+						<< " replacementFailureReason=" << (FailureReason ? static_cast<int>(*FailureReason) : -1)
+						<< " replacementFailure=" << Replacement.GetFailure()
+						<< " replacementRuntime=" << static_cast<bool>(ReplacementRuntime)
+						<< " replacementClientModel=" << static_cast<bool>(Replacement.GetClientDataModel())
+						<< " replacementHandshakeTimeouts=" << ReplacementMetrics.HandshakeTimeouts
+						<< " serverPlayers=" << Runtime.Players->GetPlayers().size()
+						<< " serverPeers=" << Peers.size()
+						<< " serverReadyPeers=" << std::ranges::count_if(Peers, [](const auto &Peer) { return Peer.Ready; })
+						<< " serverHandshakeTimeouts=" << ServerMetrics.HandshakeTimeouts
+						<< " serverReadyEvents=" << ServerMetrics.ReadyPeers
+						<< " simulationTick=" << Runtime.GetSimulationTick() << '\n';
+				}
+				throw;
+			}
 			const auto ReplacementPlayer = Runtime.Players->GetPlayers().back();
 			auto ReplacementCharacter = std::make_shared<KinematicCharacter>();
 			auto ReplacementRoot = std::make_shared<Part>();
