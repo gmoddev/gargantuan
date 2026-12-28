@@ -5834,6 +5834,34 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/FutureArchitecture/OversizedFileAuditRoadmap.md",
+      "Purpose": "Gargantuan oversized-file audit and staged plan",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "cmake/gns/ApplyReliableServiceFeedback.cmake",
+        "src/assets/InstanceSerialization.cpp",
+        "src/assets/third_party/stb_image.h",
+        "src/classes/WorldRoot.cpp",
+        "src/data/PublicApi.json",
+        "src/gui/GuiRuntime.cpp",
+        "src/host/server/PhysicalScaleQualification.hpp",
+        "src/meshoptimizer.h",
+        "src/network/CharacterNetwork.cpp",
+        "src/network/GameSession.cpp",
+        "src/network/ReplicationCoordinator.cpp",
+        "src/network/ReplicationPlanning.hpp",
+        "src/packaging/PackageBuilder.cpp",
+        "src/render/RenderProjection.cpp",
+        "src/render/RenderPublisher.cpp",
+        "src/render/passes/OpaquePass.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/FutureArchitecture/Performance/Delivery.md",
       "Purpose": "Assets, tools and persistence",
       "LastMeaningfulUpdate": null,
@@ -9088,6 +9116,21 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/FoundationTestBaseline.md",
+      "Purpose": "Foundation test baseline before fixture extraction",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/FoundationTests.cpp",
+        "tests/cmake/registration/FoundationAndPopulation.cmake",
+        "tests/cmake/registration/NativeCases.cmake"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GASFoundation1.md",
       "Purpose": "GAS Foundation 1 qualification",
       "LastMeaningfulUpdate": null,
@@ -9363,6 +9406,34 @@
         "tests/SpatialConstructionStepProfile.py",
         "tests/SpatialTransferTests.cpp",
         "tests/terrain/TerrainCoordinatorTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/OversizedSourceInventory.md",
+      "Purpose": "Source inventory for oversized-file review",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "cmake/gns/ApplyReliableServiceFeedback.cmake",
+        "src/animation/AnimationRuntime.cpp",
+        "src/assets/AssetImporter.cpp",
+        "src/assets/GltfImporter.cpp",
+        "src/assets/InstanceSerialization.cpp",
+        "src/assets/third_party/stb_image.h",
+        "src/classes/WorldRoot.cpp",
+        "src/content/ContentAvailability.cpp",
+        "src/data/PublicApi.json",
+        "src/editor/EditorHost.cpp",
+        "src/editor/EditorViewport.cpp",
+        "src/gui/GuiRuntime.cpp",
+        "src/host/player/PlayerHost.cpp",
+        "src/host/server/PhysicalScaleQualification.hpp",
+        "src/host/server/ServerHost.cpp",
+        "src/network/CharacterNetwork.cpp"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
