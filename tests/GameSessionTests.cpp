@@ -813,7 +813,8 @@ namespace {
 		(void)Server.Poll();
 		(void)Client.Poll();
 		{
-			runtime_detail::WorkCapture Capture(ServerWork);
+			runtime_detail::WorkCapture Capture(ServerWork, GameplayWorkloadAllocationCount,
+				GameplayWorkloadAllocationBytes);
 			Server.Step(Tick);
 		}
 		Client.Step(Tick);
@@ -842,7 +843,14 @@ namespace {
 		~ReplicaCallbackProbe() { runtime_detail::ActivePublicationLatency = Previous; }
 	};
 
-	void MeasureReplicaGraph() {
+	void MeasureReplicaGraph(bool Detail = false) {
+		if (Detail) {
+#if defined(GARGANTUAN_GAMEPLAY_WORKLOAD_ALLOCATIONS)
+			std::cout << "[Replication:StepDetail] allocationCapture=scalar-new\n";
+#else
+			std::cout << "[Replication:StepDetail] allocationCapture=disabled\n";
+#endif
+		}
 		AdmissionFixture Fixture(600);
 		auto Ground = std::make_shared<Part>();
 		Ground->SetAnchored(true);
@@ -924,6 +932,19 @@ namespace {
 					<< " retries=" << Count(runtime_detail::WorkCounter::EncodeRetries)
 					<< " remotes=" << Count(runtime_detail::WorkCounter::GraphRemotes)
 					<< " registry=" << Count(runtime_detail::WorkCounter::RemoteRegistryExamined) << '\n';
+				if (Detail) {
+					for (std::size_t Phase = 0; Phase < runtime_detail::WorkPhaseNames.size(); ++Phase) {
+						const auto &Value = ServerWork[Phase];
+						if (!Value.Calls) continue;
+						std::cout << "[Replication:StepPhase] mode=" << Mode << " tick=" << Index
+							<< " phase=" << runtime_detail::WorkPhaseNames[Phase]
+							<< " calls=" << Value.Calls << " ns=" << Value.Nanoseconds
+							<< " exclusiveNs=" << Value.ExclusiveNanoseconds
+							<< " allocations=" << Value.Allocations
+							<< " allocatedBytes=" << Value.AllocatedBytes
+							<< " units=" << Value.Units << '\n';
+					}
+				}
 			}
 			const auto Distance = glm::distance(Owner->GetPosition(), Start);
 			std::cout << "[Replication:Mode] mode=" << Mode << " displacement=" << Distance
@@ -4909,8 +4930,9 @@ int main(int ArgumentCount, char **Arguments) {
 			return 0;
 		}
 #endif
-		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--replica-graph") {
-			MeasureReplicaGraph();
+		if (ArgumentCount == 2 && (std::string_view(Arguments[1]) == "--replica-graph" ||
+			std::string_view(Arguments[1]) == "--replica-graph-detail")) {
+			MeasureReplicaGraph(std::string_view(Arguments[1]) == "--replica-graph-detail");
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
