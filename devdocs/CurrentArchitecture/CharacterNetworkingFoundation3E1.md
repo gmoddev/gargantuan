@@ -109,6 +109,9 @@ epoch. The old control epoch cannot authorize an action after the loss.
 Character control and removes GCHR/prediction state, terminates Remote state,
 removes relevance and replication state, cancels the scheduler connection,
 removes the authoritative Player, and finally closes the transport connection.
+`RetirePeerRegistrations` holds the existing manager and scheduler release order
+between lookup removal and the potentially reentrant `PlayerRemoving` callback.
+It also releases a partially admitted peer's exact scheduler generation.
 It does not fail unrelated server peers. `FailSession` first enters `Closing`,
 releases every callback, peer, manager, replica, presentation track, prediction
 history, pending action, LocalPlayer binding, and raw runtime pointer, stops the
@@ -136,7 +139,8 @@ trusted structural replica and LocalPlayer
 Any failure runs the same rollback. A source-private one-shot test seam injects
 failure after transport start, scheduler registration, replication creation,
 LocalPlayer resolution, both gameplay peer registrations, callback attachment,
-graph synchronization, ClientReady serialization, and ClientReady admission.
+graph synchronization, ClientReady serialization, ClientReady admission, and
+client ordinary policy registration after the provisional Ready state is set.
 It is not installed as a public header, runtime option, protocol field, or Luau
 surface.
 

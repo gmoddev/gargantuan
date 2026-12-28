@@ -9102,12 +9102,45 @@
     },
     {
       "Path": "devdocs/Validation/GameSessionContentScaleRootMotion.md",
-      "Purpose": "GameSession content-scale root-motion fixture regression",
+      "Purpose": "Content-scale root-motion phase regression",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "assets/animated-beacon.gltf",
+        "src/animation/AnimationRuntime.cpp",
+        "tests/GameSessionBenchmark.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GameSessionOwnershipConsolidation.md",
+      "Purpose": "GameSession ownership consolidation checkpoint",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/network/GameSession.cpp",
+        "src/network/GameSessionTestAccess.hpp",
+        "tests/GameSessionTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GameSessionStepAttribution.md",
+      "Purpose": "GameSession Step cost attribution",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/network/GameSession.cpp",
+        "src/network/GameSessionTestAccess.hpp",
         "tests/GameSessionBenchmark.cpp",
-        "samples/FirstCompleteGame/assets/animated-beacon.gltf"
+        "tests/GameSessionTests.cpp",
+        "tools/perf/AnalyzeGameSessionStep.py"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
