@@ -277,6 +277,9 @@ a goal; each migration must verify claims against current code and tests.
   [current networking](../src/content/docs/developing/current-networking.mdx)
   and D03 qualification contracts.
 - [Roadmap](../src/content/docs/developing/roadmap.mdx) is non-normative ordering.
+- [Oversized-file audit and staged plan](../../devdocs/FutureArchitecture/OversizedFileAuditRoadmap.md)
+  ranks source and test ownership risks at `21ffd12168c` and routes the approved
+  Foundation baseline; later fixture and production slices require separate review.
 - [Architectural discipline and subsystem boundaries](../../devdocs/FutureArchitecture/ArchitecturalDisciplineAndSubsystemBoundaries.md)
   is future design input for dependency enforcement, admission, service/resource
   envelopes, trusted 3M demand policy, and later hardening/topology.
