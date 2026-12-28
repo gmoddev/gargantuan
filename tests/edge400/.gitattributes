@@ -1,0 +1,9 @@
+# Preserve the bytes of the blind design, including its original CRLF line endings.
+Plan.tsv -text whitespace=cr-at-eol
+Sources.md -text whitespace=cr-at-eol
+Freeze.txt -text whitespace=cr-at-eol
+*.luau text eol=lf
+*.py text eol=lf
+*.cpp text eol=lf
+*.hpp text eol=lf
+*.cmake text eol=lf

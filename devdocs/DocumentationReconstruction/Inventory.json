@@ -6048,7 +6048,9 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "tests/ReplicationBenchmark.cpp",
-        "tests/RuntimeWorkTraceTests.cpp"
+        "tests/RuntimeWorkTraceTests.cpp",
+        "tests/edge400/Findings.md",
+        "tests/edge400/README.md"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -14788,6 +14790,71 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "tests/StandalonePlayerSettings.py"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/edge400/Findings.md",
+      "Purpose": "Functional edge case investigation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/assets/InstanceSerialization.cpp",
+        "src/classes/Instance.cpp",
+        "src/classes/InstanceLuau.cpp",
+        "src/classes/RemoteBase.cpp",
+        "src/content/docs/api/instances-and-services.mdx",
+        "src/content/docs/api/networking-and-persistence.mdx",
+        "src/content/docs/api/world-and-rendering.mdx",
+        "src/content/docs/developing/instance-attributes.mdx",
+        "src/datatypes/Signal.cpp",
+        "src/network/GameSession.cpp",
+        "src/physics/Box3DAdvancedQueries.inl",
+        "src/physics/Box3DPhysicsBackend.cpp",
+        "src/terrain/EditCoordinator.cpp"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/edge400/Freeze.txt",
+      "Purpose": "Frozen UTC 2026-12-26T09:50:20.2267820Z",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/edge400/README.md",
+      "Purpose": "Engine edge cases",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/edge400/Run.py",
+        "tools/classgen"
+      ],
+      "Status": "Incomplete",
+      "StatusLabel": "Current but incomplete",
+      "ProposedAction": "Retain exact qualification/tool contract; scope certification to recorded source and evidence",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "tests/edge400/Sources.md",
+      "Purpose": "Blind design for Engine at 516bcad13c34a3f14db32d4efd5ac5b5423325fc",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs"
       ],
       "Status": "Incomplete",
       "StatusLabel": "Current but incomplete",
