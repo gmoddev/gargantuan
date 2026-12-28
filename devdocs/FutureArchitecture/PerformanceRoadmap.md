@@ -9,6 +9,31 @@ Use this list when choosing work after a refactor or reviewing a new feature.
 It ranks **potential recoverable cost** across the Engine. The first question
 for each item is whether the cost still occurs on the integrated revision.
 
+## Independent functional guard on merged main
+
+The [frozen 400-case suite](../../tests/edge400/README.md) and its
+[original findings](../../tests/edge400/Findings.md) now run on merged main
+`b36abd32dbd9eb2240a9ddba0cb128855307d7a0`. The original `516bcad13`
+baseline had 395 pass, 5 fail; integrated `2adc8b5af` had 396 pass, 4 fail.
+Case 076 was resolved before the four fixes for 034, 127, 152, and 153;
+049, 199, and 254 required documented fixture corrections without changing
+the frozen plan. On merged main, the corrected suite passed **400/400**, and
+three runs of the eight focused numbered cases passed **24/24**, with no blocked
+cases. The plan SHA-256 remains
+`DC3E3E13680904F5F46B0C64D724DA314CEDBB417C2720DB1B5BE6C302DC8727`.
+The complete result table SHA-256 is
+`F4521A05CFD6DA05E96A0C65F1AB49C6EB5D98B6514E237777D0AFAD13C2005E`;
+the focused table SHA-256 is
+`61DEB368F61A0C7D48DA1CFDEAEA2B589A76BF3BB0601ECDB3DCA7E68E44CEEF`.
+Raw logs and manifests are under
+`C:\Sandbox\Codex\Artifacts\EdgeSuiteMain\{Full400,Focused24}` on the
+remote worker. The runner uses headless local fixtures and simulated transport.
+These functional results guard future changes to mutation, session lifetime,
+physics queries and motion, Terrain edits, and GUI scheduling. They measure no
+per-frame cost, hardware latency, throughput or memory pressure, so they do not
+change the cost-based ranking below. The four production corrections and limits
+are in [stabilization evidence](../Validation/EngineEdgeCaseStabilization.md).
+
 **Next measurements after local integration**
 
 The [four-build comparison](../Validation/RuntimeNetworkIntegration.md)

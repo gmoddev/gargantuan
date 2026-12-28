@@ -42,6 +42,8 @@
                     if (!std::isfinite(Fraction) || Fraction < 0 || Fraction > 1) {
                         C.Result->Status=PhysicsOperationStatus::BackendFailure; return 0;
                     }
+                    // Box3D reports an initial overlap at fraction zero with no usable normal.
+                    if (Fraction == 0.0f) return -1.0f;
                     PhysicsRaycastHit Hit{*Owner, {float(Point.x),float(Point.y),float(Point.z)}, Box3DConversions::FromBox3(Normal), Fraction*C.Distance};
                     const float NormalLength=glm::length(Hit.Normal);
                     if (!IsFinite(Hit.Position) || !IsFinite(Hit.Normal) || !std::isfinite(NormalLength) || NormalLength < MinimumRaycastDistance) {
