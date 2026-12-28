@@ -9101,6 +9101,20 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GameSessionAttributeMapCopies.md",
+      "Purpose": "Attribute map copies in catalog refresh",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/content/docs/developing/instance-attributes.mdx",
+        "tests/ReplicationTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GameSessionAttributeRefresh.md",
       "Purpose": "Attribute-heavy catalog refresh",
       "LastMeaningfulUpdate": null,
@@ -9165,7 +9179,9 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/content/docs/developing/instance-attributes.mdx",
+        "src/network/Replication.cpp",
         "src/network/ReplicationCoordinator.cpp",
+        "src/runtime/AttributeValidation.cpp",
         "tests/GameSessionTests.cpp",
         "tests/ReplicationTests.cpp"
       ],
