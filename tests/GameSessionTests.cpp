@@ -2957,6 +2957,137 @@ end)
 		ServerRuntime.Destroy();
 	}
 
+	void TestReentrantPeerRetirement() {
+		auto Network = SimulatedNetwork::Create({.BaseLatency = 1ms});
+		auto ServerWorld = std::make_shared<DataModel>();
+		HeadlessRenderer ServerRenderer(Vector2(64, 64));
+		Engine ServerRuntime(ServerWorld, &ServerRenderer, nullptr,
+			EngineProviderConfiguration{.AudioEnabled = false, .Mode = RuntimeMode::NetworkServer});
+		ServerRuntime.ProcessService->Alive = true;
+		GameSession Server(Network->CreateTransport(),
+			Configuration(GameSessionRole::Server, "reentrant-peer-retirement"), &ServerRuntime);
+		struct ClientOwner {
+			std::unique_ptr<GameSession> Session;
+			std::unique_ptr<HeadlessRenderer> Renderer;
+			std::unique_ptr<Engine> Runtime;
+			ConnectionId Connection;
+			ObjectId PlayerObject;
+		};
+		std::array<ClientOwner, 3> Clients;
+		const auto FirstNonce = Configuration(GameSessionRole::Client).ClientNonce;
+		Check(Server.Start().Succeeded(), "reentrant retirement server starts");
+		for (std::size_t Index = 0; Index < Clients.size(); ++Index) {
+			auto ClientConfiguration = Configuration(GameSessionRole::Client, "reentrant-peer-retirement");
+			ClientConfiguration.ClientNonce = FirstNonce + Index;
+			Clients[Index].Session = std::make_unique<GameSession>(Network->CreateTransport(), ClientConfiguration);
+			Check(Clients[Index].Session->Start().Succeeded(), "reentrant retirement client starts");
+		}
+		std::uint64_t Tick = 1;
+		auto Frame = [&] {
+			Network->Pump();
+			(void)Server.Poll();
+			for (auto &Client : Clients) {
+				if (Client.Session->GetStatus() == GameSessionStatus::Closed ||
+					Client.Session->GetStatus() == GameSessionStatus::Failed) continue;
+				(void)Client.Session->Poll();
+				if (Client.Session->GetStatus() == GameSessionStatus::Closed ||
+					Client.Session->GetStatus() == GameSessionStatus::Failed) continue;
+				if (!Client.Runtime && Client.Session->GetClientDataModel()) {
+					Client.Renderer = std::make_unique<HeadlessRenderer>(Vector2(64, 64));
+					Client.Runtime = std::make_unique<Engine>(Client.Session->GetClientDataModel(),
+						Client.Renderer.get(), nullptr,
+						EngineProviderConfiguration{.AudioEnabled = false, .Mode = RuntimeMode::NetworkClient});
+					Client.Runtime->ProcessService->Alive = true;
+					Check(Client.Session->AttachClientRuntime(*Client.Runtime),
+						"reentrant retirement client attaches its trusted runtime");
+				}
+				if (Client.Runtime) Client.Runtime->Step();
+			}
+			ServerRuntime.Step();
+			Server.Step(Tick);
+			for (auto &Client : Clients)
+				if (Client.Session->GetStatus() != GameSessionStatus::Closed &&
+					Client.Session->GetStatus() != GameSessionStatus::Failed) Client.Session->Step(Tick);
+			++Tick;
+			(void)Network->Advance(20ms);
+		};
+		for (int Attempt = 0; Attempt < 160 && Server.GetMetrics().ReadyPeers != 3; ++Attempt) Frame();
+		Check(Server.GetMetrics().ReadyPeers == 3, "three peers reach Ready before nested retirement");
+		if (Server.GetMetrics().ReadyPeers != 3) throw std::runtime_error("three-peer retirement fixture was not Ready");
+		for (const auto &Identity : Server.GetPeerIdentities()) {
+			if (Identity.Nonce < FirstNonce || Identity.Nonce >= FirstNonce + Clients.size())
+				throw std::runtime_error("unexpected reentrant retirement peer nonce");
+			auto &Client = Clients[static_cast<std::size_t>(Identity.Nonce - FirstNonce)];
+			Client.Connection = Identity.Connection;
+			const auto PlayerValue = Server.GetAcceptedPlayer(Identity.Connection);
+			if (!PlayerValue || !Identity.Ready) throw std::runtime_error("ready peer lacks its Player");
+			Client.PlayerObject = PlayerValue->GetObjectId();
+		}
+		for (const auto &Client : Clients)
+			Check(Client.Connection.IsValid() && Client.Runtime &&
+					detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Client.Connection).has_value(),
+				"each ready peer has an exact scheduler owner");
+		std::vector<ObjectId> RemovingOrder;
+		auto PlayerRemoving = ServerRuntime.Players->PlayerRemoving->Connect(
+			[&](const std::shared_ptr<Player> &Value) {
+				const auto Object = Value->GetObjectId();
+				RemovingOrder.push_back(Object);
+				if (Object == Clients[0].PlayerObject) {
+					const auto Active = detail::GameSessionTestAccess::GetConnections(Server);
+					Check(!Server.GetAcceptedPlayer(Clients[0].Connection) &&
+						!detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Clients[0].Connection) &&
+						Server.GetAcceptedPlayer(Clients[1].Connection) &&
+						Server.GetAcceptedPlayer(Clients[2].Connection) && Active.size() == 2 &&
+						std::ranges::find(Active, Clients[1].Connection) != Active.end() &&
+						std::ranges::find(Active, Clients[2].Connection) != Active.end(),
+						"first callback sees its retired ownership and both other peers");
+					detail::GameSessionTestAccess::FailPeerForTest(Server, Clients[1].Connection);
+					detail::GameSessionTestAccess::FailPeerForTest(Server, Clients[0].Connection);
+				} else if (Object == Clients[1].PlayerObject) {
+					const auto Active = detail::GameSessionTestAccess::GetConnections(Server);
+					Check(!Server.GetAcceptedPlayer(Clients[0].Connection) &&
+						!Server.GetAcceptedPlayer(Clients[1].Connection) &&
+						!detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Clients[1].Connection) &&
+						Server.GetAcceptedPlayer(Clients[2].Connection) && Active.size() == 1 &&
+						Active.front() == Clients[2].Connection,
+						"nested callback sees both retired peers and the survivor");
+					detail::GameSessionTestAccess::FailPeerForTest(Server, Clients[1].Connection);
+				}
+			});
+		Clients[0].Session->Stop();
+		(void)Network->Advance(2ms);
+		Network->Pump();
+		(void)Server.Poll();
+		Check(RemovingOrder == std::vector{Clients[0].PlayerObject, Clients[1].PlayerObject} &&
+			Server.GetMetrics().PlayersRemoved == 2 && Server.GetPeerIdentities().size() == 1 &&
+			ServerRuntime.Players->GetPlayers().size() == 1,
+			"transport closure and nested retirement emit one ordered callback per removed peer");
+		for (const auto Index : {0u, 1u})
+			Check(!Server.GetAcceptedPlayer(Clients[Index].Connection) &&
+				!detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Clients[Index].Connection),
+				"retired peer has no Player association or scheduler owner");
+		detail::GameSessionTestAccess::FailPeerForTest(Server, Clients[0].Connection);
+		detail::GameSessionTestAccess::FailPeerForTest(Server, Clients[1].Connection);
+		Check(RemovingOrder.size() == 2 && Server.GetAcceptedPlayer(Clients[2].Connection) &&
+			detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Clients[2].Connection).has_value(),
+			"repeated retirement is callback-idempotent and preserves the survivor");
+		auto Survivor = std::make_shared<Folder>();
+		Survivor->SetName("ReentrantSurvivor");
+		Survivor->SetParent(ServerWorld->GetService("ReplicatedStorage"));
+		for (int Attempt = 0; Attempt < 60; ++Attempt) Frame();
+		const auto ClientStorage = Clients[2].Session->GetClientDataModel()->GetService("ReplicatedStorage");
+		Check(Server.GetStatus() == GameSessionStatus::Listening &&
+			Clients[2].Session->GetStatus() == GameSessionStatus::Ready &&
+			ClientStorage->FindFirstChild("ReentrantSurvivor", false) &&
+			Server.GetPeerIdentities().size() == 1 && RemovingOrder.size() == 2,
+			"surviving peer accepts a new structural publication after nested retirement");
+		PlayerRemoving->Disconnect();
+		for (auto &Client : Clients) Client.Session->Stop();
+		Server.Stop();
+		for (auto &Client : Clients) if (Client.Runtime) Client.Runtime->Destroy();
+		ServerRuntime.Destroy();
+	}
+
 	void TestAcceptedConnectionChurn() {
 		SimulatedTransportConfiguration TransportConfiguration;
 		TransportConfiguration.BaseLatency = 1ms;
@@ -4938,6 +5069,10 @@ end)
 int main(int ArgumentCount, char **Arguments) {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--reentrant-peer-retirement") {
+			TestReentrantPeerRetirement();
+			return Failures == 0 ? 0 : 1;
+		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--remote-retirement") {
 			TestAcceptedRemoteRetirement();
 			TestRemoteInterestBoundaries();
@@ -5152,6 +5287,7 @@ int main(int ArgumentCount, char **Arguments) {
 		TestRejectedStructuralAdmissionIsPeerTerminal(true);
 		TestProductionLifecycleComposition(true, true);
 		TestProductionLifecycleComposition(false, true);
+		TestReentrantPeerRetirement();
 		TestAcceptedConnectionChurn();
 		for (int Cycle = 0; Cycle < 100; ++Cycle)
 			TestProductionLifecycleComposition();
