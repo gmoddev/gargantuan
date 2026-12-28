@@ -211,6 +211,11 @@ while T:GetSourceInfo().VisualReady==0 do
   if ZIndex%4==0 then task.wait() end
  end
  local Good,Reason=T:CompleteSourceRequest(R.Token,Data)
+  while not Good and Reason=="Busy" do
+   assert(os.clock()<Deadline,"public visual completion remained Busy")
+   task.wait()
+   Good,Reason=T:CompleteSourceRequest(R.Token,Data)
+  end
  assert(Good,Reason) Requests+=1
  local Replay,ReplayWhy=T:CompleteSourceRequest(R.Token,Data)
  assert(not Replay and ReplayWhy=="Stale","visual payload replay admitted")
