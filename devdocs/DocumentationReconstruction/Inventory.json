@@ -9116,6 +9116,22 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/FoundationTerrainFixtureExtraction.md",
+      "Purpose": "Foundation Terrain Workspace fixture extraction",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/FoundationTerrainWorkspaceTests.cpp",
+        "tests/FoundationTestShared.hpp",
+        "tests/FoundationTests.cpp",
+        "tests/cmake/registration/FoundationAndPopulation.cmake"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/FoundationTestBaseline.md",
       "Purpose": "Foundation test baseline before fixture extraction",
       "LastMeaningfulUpdate": null,
