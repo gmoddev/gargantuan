@@ -9101,6 +9101,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GameSessionCatalogRefresh.md",
+      "Purpose": "Catalog refresh during GameSession Step",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/ReplicationTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GameSessionContentScaleRootMotion.md",
       "Purpose": "Content-scale root-motion phase regression",
       "LastMeaningfulUpdate": null,
