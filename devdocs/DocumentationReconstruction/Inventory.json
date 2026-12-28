@@ -9114,6 +9114,21 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GameSessionReentrantRetirement.md",
+      "Purpose": "Concurrent peer retirement regression",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/network/GameSession.cpp",
+        "src/network/GameSessionTestAccess.hpp",
+        "tests/GameSessionTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GameplayFoundation7.md",
       "Purpose": "Gameplay Foundation 7",
       "LastMeaningfulUpdate": null,
