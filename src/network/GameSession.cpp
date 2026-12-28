@@ -2918,6 +2918,24 @@ namespace gargantuan::network {
 			}
 		}
 
+		void RetirePeerRegistrations(ConnectionId Connection, const Peer &PeerValue) {
+			// The session lookup is gone. Release each owner before PlayerRemoving can run callbacks.
+			ConnectionsByPlayer.erase(PeerValue.PlayerObject);
+			ServerPossessionInput.RemovePeer(Connection);
+			if (ByteAdmission) ByteAdmission->Remove(Connection);
+			if (Peers.empty()) {
+				StructuralFairnessCursor.reset();
+				StructuralJournalFairnessCursor.reset();
+				StructuralConnectionsScratch.clear();
+			}
+			if (Authority) (void)Authority->RemovePeer(Connection, std::max(CurrentTick, std::uint64_t{1}));
+			if (Prediction) (void)Prediction->RemovePeer(Connection);
+			if (Remotes) (void)Remotes->RemovePeer(Connection);
+			if (Relevance) (void)Relevance->RemovePeer(Connection);
+			if (Replication) (void)Replication->RemovePeer(Connection);
+			(void)Scheduler.CancelConnection(Connection);
+		}
+
 		void TearDownPeer(ConnectionId Connection) {
 			RecordPooledLifecycle(detail::PooledLifecyclePoint::PeerTeardown, Connection, DisconnectReason::LocalShutdown);
 			auto Iterator = Peers.find(Connection);
@@ -2968,20 +2986,7 @@ namespace gargantuan::network {
 			if (PeerValue.Grids) PeerValue.Grids->Retire();
 			if (PeerValue.TerrainPending && PeerValue.TerrainPending->Sending)
 				PeerValue.TerrainPending->Sending->Stop.request_stop();
-			ConnectionsByPlayer.erase(PeerValue.PlayerObject);
-			ServerPossessionInput.RemovePeer(Connection);
-			if (ByteAdmission) ByteAdmission->Remove(Connection);
-			if (Peers.empty()) {
-				StructuralFairnessCursor.reset();
-				StructuralJournalFairnessCursor.reset();
-				StructuralConnectionsScratch.clear();
-			}
-			if (Authority) (void)Authority->RemovePeer(Connection, std::max(CurrentTick, std::uint64_t{1}));
-			if (Prediction) (void)Prediction->RemovePeer(Connection);
-			if (Remotes) (void)Remotes->RemovePeer(Connection);
-			if (Relevance) (void)Relevance->RemovePeer(Connection);
-			if (Replication) (void)Replication->RemovePeer(Connection);
-			(void)Scheduler.CancelConnection(Connection);
+			RetirePeerRegistrations(Connection, PeerValue);
 			if (Configuration.Role == GameSessionRole::Server && PeerValue.PlayerValue) {
 				if (auto *Policy = Runtime->GetResidencyDemandPolicy()) {
 					const auto PlayerObject = PeerValue.PlayerValue->GetObjectId();
@@ -3335,7 +3340,8 @@ namespace gargantuan::network {
 			}
 			ClientRuntimeAttached = true;
 			PeerValue.Phase = PeerPhase::Ready;
-			if (!ArmOrdinaryPolicy(*PrimaryConnection, PeerValue)) {
+			if (InjectFailure(detail::GameSessionFailurePoint::ClientOrdinaryPolicyRegistration) ||
+				!ArmOrdinaryPolicy(*PrimaryConnection, PeerValue)) {
 				FailSession({DisconnectReason::ResourceExhaustion, "Client ordinary source policy registration failed"});
 				return false;
 			}
@@ -3365,6 +3371,9 @@ namespace gargantuan::network {
 
 	void detail::GameSessionTestAccess::SetFailurePoint(GameSession &Session, detail::GameSessionFailurePoint Point) {
 		Session.State->FailurePoint = Point;
+	}
+	void detail::GameSessionTestAccess::FailPeerForTest(GameSession &Session, ConnectionId Connection) {
+		Session.State->FailPeer(Connection, DisconnectReason::LocalShutdown, "Test peer retirement");
 	}
 
 	TransportOperationResult GameSession::Start() {

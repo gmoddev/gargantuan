@@ -36,6 +36,16 @@ are in [stabilization evidence](../Validation/EngineEdgeCaseStabilization.md).
 
 **Next measurements after local integration**
 
+The [main-based GameSession Step attribution](../Validation/GameSessionStepAttribution.md)
+measured a one-peer 128-RemoteEvent rename burst: catalog refresh used
+47.2–50.3% of exclusive Step time and incremental preparation 30.3–33.0%
+across five runs; graph synchronization and scheduler flush each used under
+0.5%. A separate 32-peer local content load converged every peer within
+nine ticks and observed a 12-tick worst Character callback gap. Its later
+root-motion gate failed, so the four-phase benchmark remains unqualified.
+Investigate avoidable template reconstruction before changing Step order;
+these simulated workloads do not replace N3's physical worst-peer gate.
+
 The [four-build comparison](../Validation/RuntimeNetworkIntegration.md)
 includes #42 throughout. The results apply to these local builds.
 

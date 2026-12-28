@@ -513,7 +513,11 @@ namespace {
 			if (RootStates == 0 || PhaseRootCellCrossings == 0)
 				throw std::runtime_error("root-motion spatial crossing or GCHR publication stalled");
 			if (RootAfter.Accepted == RootBefore.Accepted || RootAfter.Rejected != RootBefore.Rejected)
-				throw std::runtime_error("Animator root motion did not commit cleanly during scale phase");
+				throw std::runtime_error("Animator root motion did not commit cleanly during scale phase=" +
+					std::string(Phase) + " acceptedBefore=" + std::to_string(RootBefore.Accepted) +
+					" acceptedAfter=" + std::to_string(RootAfter.Accepted) +
+					" rejectedBefore=" + std::to_string(RootBefore.Rejected) +
+					" rejectedAfter=" + std::to_string(RootAfter.Rejected));
 			// Authority processes owner input after the relevance safe point. Check
 			// there, not against intentionally dirty transforms at end-of-tick.
 			detail::GameSessionTestAccess::RequestSpatialValidation(Server);
