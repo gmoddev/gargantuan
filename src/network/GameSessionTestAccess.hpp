@@ -118,6 +118,7 @@ namespace gargantuan::network::detail {
 		ClientGraphSynchronization,
 		ClientReadySerialization,
 		ClientReadySchedulerAdmission,
+		ClientOrdinaryPolicyRegistration,
 		StructuralSchedulerAdmission,
 	};
 
