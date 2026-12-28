@@ -1342,6 +1342,56 @@ namespace {
 			"large Attribute fixture accepts a bounded string value");
 		Expected["Profile3"] = LargeValue;
 		CheckRevision(6);
+		for (int Index = 0; Index < 4097; ++Index)
+			FolderValue->SetName("BoundedLargeRevision" + std::to_string(Index));
+		ExpectedName = "BoundedLargeRevision4096";
+		Check(FolderValue->ApplyAttributeMutation("Profile4", WireValue(404),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts an edit after a bounded journal read");
+		Expected["Profile4"] = WireValue(404);
+		CheckRevision(7);
+	}
+
+	void TestAttributePublicationPreservesObjectReference() {
+		auto World = std::make_shared<DataModel>();
+		auto Target = std::make_shared<Part>();
+		Target->SetParent(World);
+		auto Referrer = std::make_shared<WeldConstraint>();
+		Referrer->SetPart0(Target);
+		Referrer->SetParent(World);
+		Check(Referrer->ApplyAttributeMutation("Revision", WireValue(1),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"reference fixture accepts its initial Attribute");
+		ReplicationCoordinator Prepared(World);
+		ReplicationCoordinator Uncached(World, {}, false);
+		auto Initial = Prepared.AddPeer({501, 1}, ReplicationEpoch(1));
+		const auto *Before = Initial.Succeeded()
+			? FindPreparedPublish(*Initial.Frame, Referrer->GetObjectId()) : nullptr;
+		Check(Before, "referenced object has an initial immutable publication");
+		if (!Before) return;
+		auto PriorTemplate = Before->Template;
+		const WireValue ExpectedReference(WireObjectReference{
+			WireObjectId::FromObjectId(Target->GetObjectId())});
+		Check(PriorTemplate->Publication.Properties.contains("Part0") &&
+			PriorTemplate->Publication.Properties.at("Part0") == ExpectedReference,
+			"initial publication includes the native object reference");
+		Check(Referrer->ApplyAttributeMutation("Revision", WireValue(2),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"reference fixture accepts a sparse Attribute update");
+		auto Existing = Prepared.ProduceIncremental({501, 1});
+		auto Fresh = Prepared.AddPeer({502, 1}, ReplicationEpoch(1));
+		auto Reference = Uncached.AddPeer({502, 1}, ReplicationEpoch(1));
+		Check(Existing.Succeeded() && Fresh.Succeeded() && Reference.Succeeded(),
+			"Attribute revision with a native reference reaches existing and fresh peers");
+		if (!Existing.Succeeded() || !Fresh.Succeeded() || !Reference.Succeeded()) return;
+		const auto *After = FindPreparedPublish(*Fresh.Frame, Referrer->GetObjectId());
+		auto FreshBytes = EncodeReplicationFrame(*Fresh.Frame);
+		auto ReferenceBytes = EncodeReplicationFrame(*Reference.Frame);
+		Check(After && FreshBytes && ReferenceBytes && *FreshBytes == *ReferenceBytes &&
+			After->Template->Publication.Properties == PriorTemplate->Publication.Properties &&
+			After->Template->Publication.Attributes.at("Revision") == WireValue(2) &&
+			PriorTemplate->Publication.Attributes.at("Revision") == WireValue(1),
+			"Attribute refresh preserves native reference, uncached bytes and the prior revision");
 	}
 
 	void TestStructuralTemplateDifferential() {
@@ -1680,6 +1730,7 @@ int main() {
 	TestRevisionedStructuralMaterialization();
 	TestNameOnlyCatalogRevision();
 	TestLargeAttributeCatalogRevision();
+	TestAttributePublicationPreservesObjectReference();
 	TestStructuralTemplateDifferential();
 
 	auto Game = std::make_shared<DataModel>();
