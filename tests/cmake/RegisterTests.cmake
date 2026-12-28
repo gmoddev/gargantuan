@@ -37,6 +37,7 @@ include(tests/cmake/registration/NativeCases.cmake)
 include(tests/cmake/registration/LifecycleCases.cmake)
 include(tests/cmake/registration/NetworkCases.cmake)
 include(tests/cmake/registration/GnsCases.cmake)
+include(tests/edge400/EdgeCases.cmake)
 
 if(GARGANTUAN_WITH_FILAMENT)
 	add_test(NAME gargantuan_filament_renderer COMMAND gargantuan_filament_renderer_tests)
