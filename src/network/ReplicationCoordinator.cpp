@@ -96,14 +96,19 @@ namespace gargantuan::network {
 		}
 
 		std::shared_ptr<const StructuralMaterializationTemplate>
-		MakeTemplateFromPublication(ObjectId World, std::uint64_t StructuralRevision, PublishReplication Publication) {
-			if (!IsValidPublishReplication(Publication))
-				throw std::invalid_argument("Authoritative structural template is invalid");
+		MakeTemplateFromValidatedPublication(ObjectId World, std::uint64_t StructuralRevision,
+			PublishReplication Publication) {
 			const auto Key = StructuralMaterializationTemplateKey{World, Publication.Object, StructuralRevision};
 			const auto Bytes = RetainedTemplateBytes(Publication);
 			return std::make_shared<const StructuralMaterializationTemplate>(
 				StructuralMaterializationTemplate{Key, std::move(Publication), Bytes}
 			);
+		}
+		std::shared_ptr<const StructuralMaterializationTemplate>
+		MakeTemplateFromPublication(ObjectId World, std::uint64_t StructuralRevision, PublishReplication Publication) {
+			if (!IsValidPublishReplication(Publication))
+				throw std::invalid_argument("Authoritative structural template is invalid");
+			return MakeTemplateFromValidatedPublication(World, StructuralRevision, std::move(Publication));
 		}
 
 		std::shared_ptr<const StructuralMaterializationTemplate>
@@ -716,7 +721,12 @@ namespace gargantuan::network {
 						if (Revision.HasName) Publication.Name = Live->GetName();
 						if (Revision.HasAttribute)
 							Publication.Attributes = Live->GetAttributeValues(ScriptSecurityContext::CoreTrusted());
-						Template = MakeTemplateFromPublication(WorldGeneration, Revision.Sequence, std::move(Publication));
+						// The prior publication was validated, and Instance commits validate the complete
+						// Attribute map. A Name change can exceed the protocol string limit, so it
+						// still requires the full publication check.
+						Template = Revision.HasName
+							? MakeTemplateFromPublication(WorldGeneration, Revision.Sequence, std::move(Publication))
+							: MakeTemplateFromValidatedPublication(WorldGeneration, Revision.Sequence, std::move(Publication));
 					} else
 						Template = MakeTemplate(WorldGeneration, Revision.Sequence, CaptureSnapshotObject(Live));
 					Replacements.emplace(Object, CatalogEntry(
