@@ -878,6 +878,13 @@ namespace {
 			throw std::runtime_error("Replica graph fixture failed to reach Ready");
 		auto &Client = Fixture.Client;
 		const auto Stale = Client.GetMetrics().ClientCharacterStaleStatesDropped;
+		struct StepDetailSample {
+			std::string_view Mode;
+			int Tick;
+			runtime_detail::WorkSample Work;
+		};
+		std::vector<StepDetailSample> DetailSamples;
+		if (Detail) DetailSamples.reserve(6 * 120);
 		std::shared_ptr<Folder> Transient;
 		unsigned Paired = 0;
 		const auto Owner = Fixture.ServerRuntime.Players->GetPlayers().at(0)->GetCharacter().value();
@@ -932,25 +939,26 @@ namespace {
 					<< " retries=" << Count(runtime_detail::WorkCounter::EncodeRetries)
 					<< " remotes=" << Count(runtime_detail::WorkCounter::GraphRemotes)
 					<< " registry=" << Count(runtime_detail::WorkCounter::RemoteRegistryExamined) << '\n';
-				if (Detail) {
-					for (std::size_t Phase = 0; Phase < runtime_detail::WorkPhaseNames.size(); ++Phase) {
-						const auto &Value = ServerWork[Phase];
-						if (!Value.Calls) continue;
-						std::cout << "[Replication:StepPhase] mode=" << Mode << " tick=" << Index
-							<< " phase=" << runtime_detail::WorkPhaseNames[Phase]
-							<< " calls=" << Value.Calls << " ns=" << Value.Nanoseconds
-							<< " exclusiveNs=" << Value.ExclusiveNanoseconds
-							<< " allocations=" << Value.Allocations
-							<< " allocatedBytes=" << Value.AllocatedBytes
-							<< " units=" << Value.Units << '\n';
-					}
-				}
+				if (Detail) DetailSamples.push_back({Mode, Index, ServerWork});
 			}
 			const auto Distance = glm::distance(Owner->GetPosition(), Start);
 			std::cout << "[Replication:Mode] mode=" << Mode << " displacement=" << Distance
 				<< " paired=" << Paired - PriorPairs << '\n';
 			Check(!Move || Distance > 0.25f, "real client input moves the authoritative Character during the workload");
 			Check(!Bulk || Paired > PriorPairs, "bulk edits exercise a following GCHR callback in the same Poll");
+		}
+		for (const auto &Sample : DetailSamples) {
+			for (std::size_t Phase = 0; Phase < runtime_detail::WorkPhaseNames.size(); ++Phase) {
+				const auto &Value = Sample.Work[Phase];
+				if (!Value.Calls) continue;
+				std::cout << "[Replication:StepPhase] mode=" << Sample.Mode << " tick=" << Sample.Tick
+					<< " phase=" << runtime_detail::WorkPhaseNames[Phase]
+					<< " calls=" << Value.Calls << " ns=" << Value.Nanoseconds
+					<< " exclusiveNs=" << Value.ExclusiveNanoseconds
+					<< " allocations=" << Value.Allocations
+					<< " allocatedBytes=" << Value.AllocatedBytes
+					<< " units=" << Value.Units << '\n';
+			}
 		}
 		std::cout << "[Replication:Pairs] callbacks=" << Paired << " handled=" << Client.GetMetrics().ClientCharacterMessagesHandled
 			<< " stale=" << Client.GetMetrics().ClientCharacterStaleStatesDropped - Stale
