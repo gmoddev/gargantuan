@@ -61,6 +61,8 @@ def ReadTrial(Path):
         if any(Key not in Rows or "SessionStep" not in Rows[Key] or Key not in GraphRows for Key in Keys):
             raise ValueError(f"{Path}: incomplete {Mode} Step trace")
         Durations = [Rows[Key]["SessionStep"]["ns"] for Key in Keys]
+        CallbackDelays = [int(GraphRows[Key]["callbackNs"]) for Key in Keys
+                          if int(GraphRows[Key]["callbackNs"]) > 0]
         Totals = defaultdict(lambda: defaultdict(int))
         for Key in Keys:
             for Phase, Values in Rows[Key].items():
@@ -78,7 +80,10 @@ def ReadTrial(Path):
             "TopExclusivePhases": Ranked[:12],
             "PhaseTotals": PhaseTotals,
             "PairedCallbacks": int(ModeRows[Mode]["paired"]),
-            "PairedCallbackTicks": sum(int(GraphRows[Key]["callbackNs"]) > 0 for Key in Keys),
+            "PairedCallbackTicks": len(CallbackDelays),
+            "CallbackP50Ns": Percentile(CallbackDelays, 0.50) if CallbackDelays else None,
+            "CallbackP99Ns": Percentile(CallbackDelays, 0.99) if CallbackDelays else None,
+            "CallbackMaxNs": max(CallbackDelays, default=None),
             "MaximumJournalLag": max(int(GraphRows[Key]["journalLag"]) for Key in Keys),
         }
     return Result
