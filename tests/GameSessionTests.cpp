@@ -1607,6 +1607,11 @@ namespace {
 			Check(Fixture.ServerRuntime.Players->GetPlayers().empty() &&
 				std::ranges::count(Fixture.Provider->Released, RequestId) == 1,
 				"disconnect cancels verification and ignores stale approval after replacement");
+			Check(!Fixture.Server.GetAcceptedPlayer(OriginalConnection) &&
+				!detail::GameSessionTestAccess::GetSchedulerStatistics(Fixture.Server, OriginalConnection) &&
+				std::ranges::none_of(detail::GameSessionTestAccess::GetConnections(Fixture.Server),
+					[OriginalConnection](ConnectionId Connection) { return Connection == OriginalConnection; }),
+				"retired partial admission releases its exact scheduler and peer generation");
 			Replacement.Stop();
 		}
 		{
@@ -2403,6 +2408,7 @@ end)
 			std::pair{GameSessionFailurePoint::ClientGraphSynchronization, "client graph synchronization"},
 			std::pair{GameSessionFailurePoint::ClientReadySerialization, "ClientReady serialization"},
 			std::pair{GameSessionFailurePoint::ClientReadySchedulerAdmission, "ClientReady scheduler admission"},
+			std::pair{GameSessionFailurePoint::ClientOrdinaryPolicyRegistration, "client ordinary policy registration"},
 		};
 		for (const auto &[Point, Name] : Cases) {
 			auto Network = SimulatedNetwork::Create({.BaseLatency = 1ms});
@@ -2418,7 +2424,10 @@ end)
 			GameSession Server(
 				Network->CreateTransport(), Configuration(GameSessionRole::Server, "bootstrap-failure"), &ServerRuntime
 			);
-			GameSession Client(Network->CreateTransport(), Configuration(GameSessionRole::Client, "bootstrap-failure"));
+			auto ClientConfiguration = Configuration(GameSessionRole::Client, "bootstrap-failure");
+			if (Point == GameSessionFailurePoint::ClientOrdinaryPolicyRegistration)
+				ClientConfiguration.DeclareNormalOrdinaryService = true;
+			GameSession Client(Network->CreateTransport(), ClientConfiguration);
 			GameSessionTestAccess::SetFailurePoint(Client, Point);
 			Check(Server.Start().Succeeded(), "failure-matrix server starts");
 			const auto ClientStart = Client.Start();
@@ -2429,7 +2438,9 @@ end)
 
 			std::unique_ptr<HeadlessRenderer> ClientRenderer;
 			std::unique_ptr<Engine> ClientRuntime;
+			std::optional<ConnectionId> CandidateConnection;
 			for (std::uint64_t Tick = 1; Tick <= 100 && Client.GetStatus() != GameSessionStatus::Failed; ++Tick) {
+				if (!CandidateConnection) CandidateConnection = Client.GetPrimaryConnection();
 				Advance(Network, Server, Client, Tick);
 				if (!ClientRuntime && Client.GetClientDataModel()) {
 					ClientRenderer = std::make_unique<HeadlessRenderer>(Vector2(64, 64));
@@ -2454,6 +2465,14 @@ end)
 					!Client.GetPrimaryConnection() && Client.GetMetrics().ReadyPeers == 0,
 				"every injected client bootstrap failure rolls back replica visibility and readiness"
 			);
+			Check(
+				GameSessionTestAccess::GetConnections(Client).empty() &&
+					(!CandidateConnection || !GameSessionTestAccess::GetSchedulerStatistics(Client, *CandidateConnection)),
+				"every injected client bootstrap failure releases its exact peer and scheduler registration"
+			);
+			if (ClientRuntime)
+				Check(!ClientRuntime->Players->GetLocalPlayer(),
+					"failed client Ready attachment leaves no trusted LocalPlayer");
 			Check(
 				Client.Start().Status == TransportOperationStatus::InvalidState,
 				"a failed GameSession is terminal and cannot restart partially destroyed resources"
@@ -2986,6 +3005,16 @@ end)
 		auto ServerConfiguration = Configuration(GameSessionRole::Server, "session-churn");
 		GameSession Server(ServerTransport, ServerConfiguration, &ServerRuntime);
 		Check(Server.Start().Succeeded(), "connection churn server starts");
+		ConnectionId RetiringConnection;
+		std::uint64_t RetirementCallbacks = 0;
+		const auto PlayerRemoving = ServerRuntime.Players->PlayerRemoving->Connect(
+			[&](const std::shared_ptr<Player> &) {
+				++RetirementCallbacks;
+				Check(detail::GameSessionTestAccess::GetConnections(Server).empty() &&
+						!detail::GameSessionTestAccess::GetSchedulerStatistics(Server, RetiringConnection) &&
+						!Server.GetAcceptedPlayer(RetiringConnection),
+					"PlayerRemoving observes retired peer lookup and network registrations");
+			});
 		std::uint64_t Tick = 1;
 		for (std::uint64_t Cycle = 1; Cycle <= 100; ++Cycle) {
 			auto ClientTransport = Network->CreateTransport();
@@ -3001,12 +3030,24 @@ end)
 				Client.Step(Attempt);
 			}
 			Check(Server.GetMetrics().AcceptedPeers == Cycle, "connection churn peer is admitted");
+			const auto Identities = Server.GetPeerIdentities();
+			Check(Identities.size() == 1, "connection churn exposes one accepted peer");
+			if (Identities.empty()) throw std::runtime_error("connection churn has no accepted peer");
+			const auto Connection = Identities.front().Connection;
+			RetiringConnection = Connection;
+			Check(detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Connection).has_value(),
+				"accepted connection owns a scheduler registration");
 			Client.Stop();
 			(void)Network->Advance(2ms);
 			Network->Pump();
 			(void)Server.Poll();
 			Server.Step(Tick++);
-			Check(ServerRuntime.Players->GetPlayers().empty(), "connection churn removes its authoritative Player");
+			Check(ServerRuntime.Players->GetPlayers().empty() && RetirementCallbacks == Cycle,
+				"connection churn removes its authoritative Player and emits one retirement callback");
+			Check(Server.GetPeerIdentities().empty() && detail::GameSessionTestAccess::GetConnections(Server).empty() &&
+					!Server.GetAcceptedPlayer(Connection) &&
+					!detail::GameSessionTestAccess::GetSchedulerStatistics(Server, Connection),
+				"retired connection releases the exact peer, Player association, and scheduler registration");
 		}
 		const auto Metrics = Server.GetMetrics();
 		std::cout << "[Network:SessionTest] churnAccepted=" << Metrics.AcceptedPeers
