@@ -845,7 +845,8 @@ namespace {
 
 	enum class GraphEditPattern { Names, Attributes, MixedProperties };
 
-	void MeasureReplicaGraph(bool Detail = false, GraphEditPattern Pattern = GraphEditPattern::Names) {
+	void MeasureReplicaGraph(bool Detail = false, GraphEditPattern Pattern = GraphEditPattern::Names,
+		std::size_t AttributeCount = 1, bool RemoveAttributes = false) {
 		if (Detail) {
 #if defined(GARGANTUAN_GAMEPLAY_WORKLOAD_ALLOCATIONS)
 			std::cout << "[Replication:StepDetail] allocationCapture=scalar-new\n";
@@ -870,9 +871,19 @@ namespace {
 		for (int Index = 0; Index < 128; ++Index) {
 			auto Remote = std::make_shared<RemoteEvent>();
 			Remote->SetName("Global" + std::to_string(Index));
+			if (AttributeCount > 1)
+				for (std::size_t AttributeIndex = 0; AttributeIndex < AttributeCount; ++AttributeIndex)
+					Check(Remote->ApplyAttributeMutation("Profile" + std::to_string(AttributeIndex), WireValue(0),
+						ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+						"large replica graph fixture seeds a valid Attribute map");
 			Remote->SetParent(Fixture.ServerWorld);
 			Events.push_back(Remote);
 		}
+		if (AttributeCount > 1)
+			for (std::size_t AttributeIndex = 0; AttributeIndex < AttributeCount; ++AttributeIndex)
+				Check(Target->ApplyAttributeMutation("Profile" + std::to_string(AttributeIndex), WireValue(0),
+					ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+					"large replica graph fixture seeds the property target");
 		Fixture.AwaitRequest();
 		Fixture.Provider->Complete(0, PlayerIdentity{"test-provider", "replica-graph"});
 		for (int Index = 0; Index < 180; ++Index) Fixture.AdvanceTick(true);
@@ -904,17 +915,28 @@ namespace {
 					for (std::size_t EventIndex = 0; EventIndex < Events.size(); ++EventIndex) {
 						const auto &Event = Events[EventIndex];
 						if (Pattern == GraphEditPattern::Attributes ||
-							(Pattern == GraphEditPattern::MixedProperties && EventIndex % 2 != 0))
-							Check(Event->ApplyAttributeMutation("Profile", WireValue(Index % 2),
+							(Pattern == GraphEditPattern::MixedProperties && EventIndex % 2 != 0)) {
+							const auto AttributeName = AttributeCount == 1 ? "Profile"
+								: "Profile" + std::to_string((RemoveAttributes ? Index / 2 : Index) % AttributeCount);
+							const std::optional<WireValue> Value = RemoveAttributes && Index % 2 == 0
+								? std::nullopt : std::optional<WireValue>(WireValue(AttributeCount == 1 ? Index % 2 : Index + 1));
+							Check(Event->ApplyAttributeMutation(AttributeName, Value,
 								ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
-								"replica graph attribute workload accepts a changed value");
+								"replica graph attribute workload accepts the sparse edit");
+						}
 						else Event->SetName(Index % 2 ? "Changed" : "Bulk");
 					}
 				if (Mode == "property") {
 				if (Pattern == GraphEditPattern::Names) Target->SetName(Index % 2 ? "First" : "Other");
-				else Check(Target->ApplyAttributeMutation("Profile", WireValue(Index % 2),
-					ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
-					"replica graph property workload accepts a changed value");
+					else {
+						const auto AttributeName = AttributeCount == 1 ? "Profile"
+							: "Profile" + std::to_string((RemoveAttributes ? Index / 2 : Index) % AttributeCount);
+						const std::optional<WireValue> Value = RemoveAttributes && Index % 2 == 0
+							? std::nullopt : std::optional<WireValue>(WireValue(AttributeCount == 1 ? Index % 2 : Index + 1));
+						Check(Target->ApplyAttributeMutation(AttributeName, Value,
+							ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+							"replica graph property workload accepts the sparse edit");
+					}
 				}
 				if (Mode == "churn" && Index % 10 == 0) {
 					if (Transient) {
@@ -957,8 +979,11 @@ namespace {
 				if (Detail) DetailSamples.push_back({Mode, Index, ServerWork});
 			}
 			const auto Distance = glm::distance(Owner->GetPosition(), Start);
+			const auto Metrics = Fixture.Server.GetMetrics();
 			std::cout << "[Replication:Mode] mode=" << Mode << " displacement=" << Distance
-				<< " paired=" << Paired - PriorPairs << '\n';
+				<< " paired=" << Paired - PriorPairs
+				<< " templateBytes=" << Metrics.StructuralTemplateBytes
+				<< " referenceIndexBytes=" << Metrics.CatalogReferenceIndexBytes << '\n';
 			Check(!Move || Distance > 0.25f, "real client input moves the authoritative Character during the workload");
 			Check(!Bulk || Paired > PriorPairs, "bulk edits exercise a following GCHR callback in the same Poll");
 		}
@@ -5142,6 +5167,19 @@ int main(int ArgumentCount, char **Arguments) {
 					Argument == "--replica-graph-mixed-properties-detail" ? GraphEditPattern::MixedProperties
 				: GraphEditPattern::Names;
 			MeasureReplicaGraph(Argument.ends_with("-detail"), Pattern);
+			return Failures == 0 ? 0 : 1;
+		}
+		if (ArgumentCount == 4 &&
+			(std::string_view(Arguments[1]) == "--replica-graph-large-attributes" ||
+				std::string_view(Arguments[1]) == "--replica-graph-large-attributes-detail")) {
+			const std::string_view Count = Arguments[2];
+			const std::string_view Edit = Arguments[3];
+			if ((Count != "16" && Count != "64") ||
+				(Edit != "sparse" && Edit != "remove" && Edit != "mixed"))
+				throw std::invalid_argument("large Attribute graph requires 16 or 64 keys and sparse, remove or mixed edits");
+			MeasureReplicaGraph(std::string_view(Arguments[1]).ends_with("-detail"),
+				Edit == "mixed" ? GraphEditPattern::MixedProperties : GraphEditPattern::Attributes,
+				Count == "16" ? 16 : 64, Edit == "remove");
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
