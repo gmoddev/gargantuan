@@ -1138,6 +1138,65 @@ namespace {
 		);
 	}
 
+	void TestNameOnlyCatalogRevision() {
+		auto World = std::make_shared<DataModel>();
+		auto FolderValue = std::make_shared<Folder>();
+		FolderValue->SetName("BeforeRename");
+		FolderValue->SetParent(World);
+		Check(FolderValue->ApplyAttributeMutation("Stable", WireValue(7), ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success, "name revision fixture accepts a retained attribute");
+		(void)World->Tags.Add(World->GetObjectId(), FolderValue->GetObjectId(), "StableTag",
+			ScriptSecurityContext::CoreTrusted());
+		ReplicationCoordinator Prepared(World);
+		ReplicationCoordinator Uncached(World, {}, false);
+		auto Existing = Prepared.AddPeer({301, 1}, ReplicationEpoch(1));
+		const auto *Before = Existing.Succeeded() ? FindPreparedPublish(*Existing.Frame, FolderValue->GetObjectId())
+			: nullptr;
+		Check(Existing.Succeeded() && Before, "name revision fixture admits its existing peer");
+		if (!Existing.Succeeded() || !Before) return;
+		const auto OriginalTemplate = Before->Template;
+		FolderValue->SetName("IntermediateRename");
+		FolderValue->SetName("FinalRename");
+		auto ExistingUpdate = Prepared.ProduceIncremental({301, 1});
+		auto Renamed = Prepared.AddPeer({302, 1}, ReplicationEpoch(1));
+		auto RenamedUncached = Uncached.AddPeer({302, 1}, ReplicationEpoch(1));
+		const auto *After = Renamed.Succeeded() ? FindPreparedPublish(*Renamed.Frame, FolderValue->GetObjectId())
+			: nullptr;
+		auto RenamedBytes = Renamed.Succeeded() ? EncodeReplicationFrame(*Renamed.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing renamed frame"));
+		auto UncachedBytes = RenamedUncached.Succeeded() ? EncodeReplicationFrame(*RenamedUncached.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing uncached renamed frame"));
+		Check(ExistingUpdate.Succeeded() && Renamed.Succeeded() && RenamedUncached.Succeeded() &&
+			After && RenamedBytes && UncachedBytes && *RenamedBytes == *UncachedBytes &&
+			OriginalTemplate->Publication.Name == "BeforeRename" &&
+			After->Template->Publication.Name == "FinalRename" &&
+			After->Template->Publication.Attributes.contains("Stable") &&
+			std::ranges::find(After->Template->Publication.Tags, "StableTag") !=
+				After->Template->Publication.Tags.end(),
+			"coalesced rename retains structural data, old revision, and peer progress");
+		FolderValue->SetName("MixedRename");
+		Check(FolderValue->ApplyAttributeMutation("Stable", WireValue(8), ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success, "mixed name revision fixture accepts attribute change");
+		auto MixedUpdate = Prepared.ProduceIncremental({301, 1});
+		auto Mixed = Prepared.AddPeer({303, 1}, ReplicationEpoch(1));
+		auto MixedUncached = Uncached.AddPeer({303, 1}, ReplicationEpoch(1));
+		const auto *MixedPublish = Mixed.Succeeded() ? FindPreparedPublish(*Mixed.Frame, FolderValue->GetObjectId())
+			: nullptr;
+		auto MixedBytes = Mixed.Succeeded() ? EncodeReplicationFrame(*Mixed.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing mixed frame"));
+		auto MixedUncachedBytes = MixedUncached.Succeeded() ? EncodeReplicationFrame(*MixedUncached.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing uncached mixed frame"));
+		Check(MixedUpdate.Succeeded() && Mixed.Succeeded() && MixedUncached.Succeeded() && MixedPublish &&
+			MixedBytes && MixedUncachedBytes && *MixedBytes == *MixedUncachedBytes &&
+			MixedPublish->Template->Publication.Name == "MixedRename" &&
+			MixedPublish->Template->Publication.Attributes.at("Stable") == WireValue(8),
+			"mixed rename and attribute revision reaches peers and matches uncached publication");
+	}
+
 	void TestStructuralTemplateDifferential() {
 		auto World = std::make_shared<DataModel>();
 		std::vector<std::shared_ptr<Folder>> Folders;
@@ -1472,6 +1531,7 @@ int main() {
 	TestClientReplicaIdentityObservations();
 	TestSourceOwnedAdmissionEmptiness();
 	TestRevisionedStructuralMaterialization();
+	TestNameOnlyCatalogRevision();
 	TestStructuralTemplateDifferential();
 
 	auto Game = std::make_shared<DataModel>();
