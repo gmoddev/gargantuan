@@ -5132,12 +5132,16 @@ int main(int ArgumentCount, char **Arguments) {
 		if (ArgumentCount == 2 && (std::string_view(Arguments[1]) == "--replica-graph" ||
 			std::string_view(Arguments[1]) == "--replica-graph-detail" ||
 			std::string_view(Arguments[1]) == "--replica-graph-attributes" ||
-			std::string_view(Arguments[1]) == "--replica-graph-mixed-properties")) {
+			std::string_view(Arguments[1]) == "--replica-graph-attributes-detail" ||
+			std::string_view(Arguments[1]) == "--replica-graph-mixed-properties" ||
+			std::string_view(Arguments[1]) == "--replica-graph-mixed-properties-detail")) {
 			const std::string_view Argument = Arguments[1];
-			const auto Pattern = Argument == "--replica-graph-attributes" ? GraphEditPattern::Attributes
-				: Argument == "--replica-graph-mixed-properties" ? GraphEditPattern::MixedProperties
+			const auto Pattern = Argument == "--replica-graph-attributes" ||
+				Argument == "--replica-graph-attributes-detail" ? GraphEditPattern::Attributes
+				: Argument == "--replica-graph-mixed-properties" ||
+					Argument == "--replica-graph-mixed-properties-detail" ? GraphEditPattern::MixedProperties
 				: GraphEditPattern::Names;
-			MeasureReplicaGraph(Argument == "--replica-graph-detail", Pattern);
+			MeasureReplicaGraph(Argument.ends_with("-detail"), Pattern);
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
