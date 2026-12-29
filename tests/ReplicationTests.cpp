@@ -1266,6 +1266,84 @@ namespace {
 			"bounded multi-batch rename and mixed property history preserves final publication and old revision");
 	}
 
+	void TestLargeAttributeCatalogRevision() {
+		auto World = std::make_shared<DataModel>();
+		auto FolderValue = std::make_shared<Folder>();
+		FolderValue->SetParent(World);
+		for (int Index = 0; Index < 64; ++Index)
+			Check(FolderValue->ApplyAttributeMutation("Profile" + std::to_string(Index), WireValue(Index),
+				ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+				"large Attribute catalog fixture accepts a bounded initial map");
+		ReplicationCoordinator Prepared(World);
+		ReplicationCoordinator Uncached(World, {}, false);
+		auto Existing = Prepared.AddPeer({401, 1}, ReplicationEpoch(1));
+		const auto *Initial = Existing.Succeeded()
+			? FindPreparedPublish(*Existing.Frame, FolderValue->GetObjectId()) : nullptr;
+		Check(Existing.Succeeded() && Initial, "large Attribute catalog fixture admits its existing peer");
+		if (!Initial) return;
+		auto Expected = FolderValue->GetAttributeValues(ScriptSecurityContext::CoreTrusted());
+		std::string ExpectedName = FolderValue->GetName();
+		auto PriorTemplate = Initial->Template;
+		auto PriorAttributes = Expected;
+		auto PriorName = ExpectedName;
+		auto CheckRevision = [&](int Step) {
+			auto Update = Prepared.ProduceIncremental({401, 1});
+			const ConnectionId Connection{static_cast<std::uint32_t>(401 + Step), 1};
+			auto Peer = Prepared.AddPeer(Connection, ReplicationEpoch(1));
+			auto Reference = Uncached.AddPeer(Connection, ReplicationEpoch(1));
+			Check(Update.Succeeded() && Peer.Succeeded() && Reference.Succeeded(),
+				"large Attribute revision reaches the existing peer and admits matching new peers");
+			if (!Update.Succeeded() || !Peer.Succeeded() || !Reference.Succeeded()) return;
+			const auto *Publish = FindPreparedPublish(*Peer.Frame, FolderValue->GetObjectId());
+			Check(Publish, "large Attribute revision publishes the touched object");
+			if (!Publish) return;
+			auto PeerBytes = EncodeReplicationFrame(*Peer.Frame);
+			auto ReferenceBytes = EncodeReplicationFrame(*Reference.Frame);
+			Check(PeerBytes && ReferenceBytes && *PeerBytes == *ReferenceBytes &&
+				Publish->Template->Publication.Attributes == Expected &&
+				Publish->Template->Publication.Name == ExpectedName &&
+				PriorTemplate->Publication.Attributes == PriorAttributes &&
+				PriorTemplate->Publication.Name == PriorName,
+				"large sparse Attribute revision matches uncached bytes and preserves the prior publication");
+			PriorTemplate = Publish->Template;
+			PriorAttributes = Expected;
+			PriorName = ExpectedName;
+		};
+		Check(FolderValue->ApplyAttributeMutation("Profile0", WireValue(100),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts a sparse update");
+		Expected["Profile0"] = WireValue(100);
+		CheckRevision(1);
+		Check(FolderValue->ApplyAttributeMutation("Profile63", std::nullopt,
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts removal");
+		Expected.erase("Profile63");
+		CheckRevision(2);
+		Check(FolderValue->ApplyAttributeMutation("Profile63", WireValue(163),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts reinsertion at its count limit");
+		Expected["Profile63"] = WireValue(163);
+		CheckRevision(3);
+		FolderValue->SetName("MixedLargeRevision");
+		ExpectedName = "MixedLargeRevision";
+		Check(FolderValue->ApplyAttributeMutation("Profile1", WireValue(101),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts a mixed Name and Attribute revision");
+		Expected["Profile1"] = WireValue(101);
+		CheckRevision(4);
+		Check(FolderValue->ApplyAttributeMutation("Profile2", WireValue(202),
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts a revision after mixed history");
+		Expected["Profile2"] = WireValue(202);
+		CheckRevision(5);
+		const WireValue LargeValue(std::string(3000, 'A'));
+		Check(FolderValue->ApplyAttributeMutation("Profile3", LargeValue,
+			ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+			"large Attribute fixture accepts a bounded string value");
+		Expected["Profile3"] = LargeValue;
+		CheckRevision(6);
+	}
+
 	void TestStructuralTemplateDifferential() {
 		auto World = std::make_shared<DataModel>();
 		std::vector<std::shared_ptr<Folder>> Folders;
@@ -1601,6 +1679,7 @@ int main() {
 	TestSourceOwnedAdmissionEmptiness();
 	TestRevisionedStructuralMaterialization();
 	TestNameOnlyCatalogRevision();
+	TestLargeAttributeCatalogRevision();
 	TestStructuralTemplateDifferential();
 
 	auto Game = std::make_shared<DataModel>();
