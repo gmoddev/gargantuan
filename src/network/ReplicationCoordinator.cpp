@@ -60,6 +60,23 @@ namespace gargantuan::network {
 			};
 		}
 
+		PublishReplication CopyPublicationWithAttributes(const PublishReplication &Previous,
+			std::map<std::string, WireValue> Attributes) {
+			return {
+				Previous.Object,
+				Previous.ClassSchemaId,
+				Previous.DefinitionVersion,
+				Previous.Parent,
+				Previous.ClassName,
+				Previous.Name,
+				Previous.Properties,
+				std::move(Attributes),
+				Previous.Extensions,
+				Previous.CustomProperties,
+				Previous.Tags,
+			};
+		}
+
 		std::size_t DynamicWireValueBytes(const WireValue &Value) {
 			return std::visit(
 				[](const auto &Item) -> std::size_t {
@@ -717,11 +734,14 @@ namespace gargantuan::network {
 					if (AtJournalTail && Revision.PublicationOnly && Previous != Catalog.end() &&
 						!RetiredObjects.contains(Object) &&
 						Live->GetReplicationScopeId() == WorldGeneration) {
-						auto Publication = Previous->second->Publication;
+						const auto &Prior = Previous->second->Publication;
+						auto Publication = Revision.HasAttribute
+							? CopyPublicationWithAttributes(Prior,
+								Live->GetAttributeValues(ScriptSecurityContext::CoreTrusted()))
+							: Prior;
 						if (Revision.HasName) Publication.Name = Live->GetName();
-						if (Revision.HasAttribute)
-							Publication.Attributes = Live->GetAttributeValues(ScriptSecurityContext::CoreTrusted());
-						// The prior publication was validated, and Instance commits validate the complete
+						// Copy the live map once into the new immutable publication. The prior
+						// publication was validated, and Instance commits validate the complete
 						// Attribute map. A Name change can exceed the protocol string limit, so it
 						// still requires the full publication check.
 						Template = Revision.HasName
