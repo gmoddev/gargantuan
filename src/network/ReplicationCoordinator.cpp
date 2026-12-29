@@ -662,7 +662,9 @@ namespace gargantuan::network {
 			try {
 				struct TouchedRevision {
 					std::uint64_t Sequence;
-					bool NameOnly;
+					bool PublicationOnly;
+					bool HasName;
+					bool HasAttribute;
 				};
 				std::map<ObjectId, TouchedRevision> Touched;
 				auto CandidateNameBegin = NameCoalescingBegin;
@@ -672,6 +674,7 @@ namespace gargantuan::network {
 					const auto *Name = std::get_if<PropertyUpdatedChange>(&Record.Payload);
 					const bool IsReplicatedName = Name && Name->Replicated && !Name->DeclaringClassSchemaId &&
 						Name->PropertyName == "Name" && std::holds_alternative<std::string>(Name->Value);
+					const bool IsAttribute = std::holds_alternative<AttributeUpdatedChange>(Record.Payload);
 					if (!IsReplicatedName) CandidateNameBegin = Record.Sequence + 1;
 					const bool AffectsTemplate = std::visit(
 						[](const auto &Change) {
@@ -683,10 +686,13 @@ namespace gargantuan::network {
 					);
 					if (AffectsTemplate) {
 						const auto [Entry, Added] = Touched.try_emplace(Record.Object,
-							TouchedRevision{Record.Sequence, IsReplicatedName});
+							TouchedRevision{Record.Sequence, IsReplicatedName || IsAttribute,
+								IsReplicatedName, IsAttribute});
 						if (!Added) {
 							Entry->second.Sequence = Record.Sequence;
-							Entry->second.NameOnly &= IsReplicatedName;
+							Entry->second.PublicationOnly &= IsReplicatedName || IsAttribute;
+							Entry->second.HasName |= IsReplicatedName;
+							Entry->second.HasAttribute |= IsAttribute;
 						}
 					}
 				}
@@ -703,11 +709,13 @@ namespace gargantuan::network {
 					}
 					const auto Previous = Catalog.find(Object);
 					std::shared_ptr<const StructuralMaterializationTemplate> Template;
-					if (AtJournalTail && Revision.NameOnly && Previous != Catalog.end() &&
+					if (AtJournalTail && Revision.PublicationOnly && Previous != Catalog.end() &&
 						!RetiredObjects.contains(Object) &&
 						Live->GetReplicationScopeId() == WorldGeneration) {
 						auto Publication = Previous->second->Publication;
-						Publication.Name = Live->GetName();
+						if (Revision.HasName) Publication.Name = Live->GetName();
+						if (Revision.HasAttribute)
+							Publication.Attributes = Live->GetAttributeValues(ScriptSecurityContext::CoreTrusted());
 						Template = MakeTemplateFromPublication(WorldGeneration, Revision.Sequence, std::move(Publication));
 					} else
 						Template = MakeTemplate(WorldGeneration, Revision.Sequence, CaptureSnapshotObject(Live));

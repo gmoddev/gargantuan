@@ -1195,6 +1195,54 @@ namespace {
 			MixedPublish->Template->Publication.Name == "MixedRename" &&
 			MixedPublish->Template->Publication.Attributes.at("Stable") == WireValue(8),
 			"mixed rename and attribute revision reaches peers and matches uncached publication");
+		Check(FolderValue->ApplyAttributeMutation("Stable", WireValue(11), ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success, "attribute-only revision fixture accepts an update");
+		auto AttributeUpdate = Prepared.ProduceIncremental({301, 1});
+		auto AttributePeer = Prepared.AddPeer({305, 1}, ReplicationEpoch(1));
+		auto AttributeUncached = Uncached.AddPeer({305, 1}, ReplicationEpoch(1));
+		const auto *AttributePublish = AttributePeer.Succeeded()
+			? FindPreparedPublish(*AttributePeer.Frame, FolderValue->GetObjectId()) : nullptr;
+		auto AttributeBytes = AttributePeer.Succeeded() ? EncodeReplicationFrame(*AttributePeer.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing attribute frame"));
+		auto AttributeUncachedBytes = AttributeUncached.Succeeded() ? EncodeReplicationFrame(*AttributeUncached.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing uncached attribute frame"));
+		Check(AttributeUpdate.Succeeded() && AttributePeer.Succeeded() && AttributeUncached.Succeeded() &&
+			std::ranges::any_of(AttributeUpdate.Frame->Operations, [&](const ReplicationOperation &Operation) {
+				const auto *Update = std::get_if<AttributeReplicationUpdate>(&Operation.Intent);
+				return Update && Update->Object == FolderValue->GetObjectId() &&
+					Update->AttributeName == "Stable" && Update->Value == WireValue(11);
+			}) &&
+			AttributePublish && AttributeBytes && AttributeUncachedBytes && *AttributeBytes == *AttributeUncachedBytes &&
+			AttributePublish->Template->Publication.Name == "MixedRename" &&
+			AttributePublish->Template->Publication.Attributes.at("Stable") == WireValue(11) &&
+			MixedPublish->Template->Publication.Attributes.at("Stable") == WireValue(8),
+			"attribute-only revision reaches existing peer and preserves the previous immutable publication");
+		Check(FolderValue->ApplyAttributeMutation("Stable", std::nullopt, ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success, "attribute revision fixture accepts removal");
+		auto RemovedUpdate = Prepared.ProduceIncremental({301, 1});
+		auto RemovedPeer = Prepared.AddPeer({306, 1}, ReplicationEpoch(1));
+		auto RemovedUncached = Uncached.AddPeer({306, 1}, ReplicationEpoch(1));
+		const auto *RemovedPublish = RemovedPeer.Succeeded()
+			? FindPreparedPublish(*RemovedPeer.Frame, FolderValue->GetObjectId()) : nullptr;
+		auto RemovedBytes = RemovedPeer.Succeeded() ? EncodeReplicationFrame(*RemovedPeer.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing removed attribute frame"));
+		auto RemovedUncachedBytes = RemovedUncached.Succeeded() ? EncodeReplicationFrame(*RemovedUncached.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing uncached removed attribute frame"));
+		Check(RemovedUpdate.Succeeded() && RemovedPeer.Succeeded() && RemovedUncached.Succeeded() &&
+			std::ranges::any_of(RemovedUpdate.Frame->Operations, [&](const ReplicationOperation &Operation) {
+				const auto *Update = std::get_if<AttributeReplicationUpdate>(&Operation.Intent);
+				return Update && Update->Object == FolderValue->GetObjectId() &&
+					Update->AttributeName == "Stable" && !Update->Value;
+			}) && RemovedPublish && RemovedBytes &&
+			RemovedUncachedBytes && *RemovedBytes == *RemovedUncachedBytes &&
+			!RemovedPublish->Template->Publication.Attributes.contains("Stable") &&
+			RemovedPublish->Template->Publication.Name == "MixedRename" &&
+			AttributePublish->Template->Publication.Attributes.at("Stable") == WireValue(11),
+			"attribute removal matches uncached publication without modifying the previous revision");
 		for (int Index = 0; Index < 4097; ++Index)
 			FolderValue->SetName("BoundedRename" + std::to_string(Index));
 		Check(FolderValue->ApplyAttributeMutation("Stable", WireValue(9), ScriptSecurityContext::CoreTrusted()) ==
