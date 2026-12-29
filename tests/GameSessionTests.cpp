@@ -843,7 +843,9 @@ namespace {
 		~ReplicaCallbackProbe() { runtime_detail::ActivePublicationLatency = Previous; }
 	};
 
-	void MeasureReplicaGraph(bool Detail = false) {
+	enum class GraphEditPattern { Names, Attributes, MixedProperties };
+
+	void MeasureReplicaGraph(bool Detail = false, GraphEditPattern Pattern = GraphEditPattern::Names) {
 		if (Detail) {
 #if defined(GARGANTUAN_GAMEPLAY_WORKLOAD_ALLOCATIONS)
 			std::cout << "[Replication:StepDetail] allocationCapture=scalar-new\n";
@@ -899,8 +901,21 @@ namespace {
 			const auto PriorPairs = Paired;
 			for (int Index = 0; Index < 120; ++Index) {
 				if (Bulk)
-					for (const auto &Event : Events) Event->SetName(Index % 2 ? "Changed" : "Bulk");
-				if (Mode == "property") Target->SetName(Index % 2 ? "First" : "Other");
+					for (std::size_t EventIndex = 0; EventIndex < Events.size(); ++EventIndex) {
+						const auto &Event = Events[EventIndex];
+						if (Pattern == GraphEditPattern::Attributes ||
+							(Pattern == GraphEditPattern::MixedProperties && EventIndex % 2 != 0))
+							Check(Event->ApplyAttributeMutation("Profile", WireValue(Index % 2),
+								ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+								"replica graph attribute workload accepts a changed value");
+						else Event->SetName(Index % 2 ? "Changed" : "Bulk");
+					}
+				if (Mode == "property") {
+				if (Pattern == GraphEditPattern::Names) Target->SetName(Index % 2 ? "First" : "Other");
+				else Check(Target->ApplyAttributeMutation("Profile", WireValue(Index % 2),
+					ScriptSecurityContext::CoreTrusted()) == MutationStatus::Success,
+					"replica graph property workload accepts a changed value");
+				}
 				if (Mode == "churn" && Index % 10 == 0) {
 					if (Transient) {
 						Transient->Destroy();
@@ -5115,8 +5130,14 @@ int main(int ArgumentCount, char **Arguments) {
 		}
 #endif
 		if (ArgumentCount == 2 && (std::string_view(Arguments[1]) == "--replica-graph" ||
-			std::string_view(Arguments[1]) == "--replica-graph-detail")) {
-			MeasureReplicaGraph(std::string_view(Arguments[1]) == "--replica-graph-detail");
+			std::string_view(Arguments[1]) == "--replica-graph-detail" ||
+			std::string_view(Arguments[1]) == "--replica-graph-attributes" ||
+			std::string_view(Arguments[1]) == "--replica-graph-mixed-properties")) {
+			const std::string_view Argument = Arguments[1];
+			const auto Pattern = Argument == "--replica-graph-attributes" ? GraphEditPattern::Attributes
+				: Argument == "--replica-graph-mixed-properties" ? GraphEditPattern::MixedProperties
+				: GraphEditPattern::Names;
+			MeasureReplicaGraph(Argument == "--replica-graph-detail", Pattern);
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
