@@ -2335,6 +2335,33 @@ namespace gargantuan::network {
 		auto ProvenOversizedNames = [&]() {
 			if (!IncrementalEncodingOptimizationsEnabled || FrozenQuote || !PolicyManaged ||
 				MaximumTransitions <= 1 || Records.size() <= 1) return false;
+			// The full proof can only succeed when selected Name bytes alone
+			// exceed the frame limit. Bound every possible selected/coalesced
+			// Name first; short, all-Name batches need no validation pass.
+			if (Records.size() <= 256) {
+				std::size_t UpperNameBytes = 0;
+				bool ProvenFit = true;
+				for (const auto *Record : Records) {
+					const auto *Name = std::get_if<PropertyUpdatedChange>(&Record->Payload);
+					if (!Name || !Name->Replicated || Name->DeclaringClassSchemaId || Name->PropertyName != "Name" ||
+						!std::holds_alternative<std::string>(Name->Value)) {
+						ProvenFit = false;
+						break;
+					}
+					auto Bytes = std::get<std::string>(Name->Value).size();
+					if (Record->Sequence >= NameCoalescingBegin) {
+						const auto Current = Catalog.find(Record->Object);
+						if (Current != Catalog.end())
+							Bytes = std::max(Bytes, Current->second->Publication.Name.size());
+					}
+					if (Bytes > MaximumFrameBytes - UpperNameBytes) {
+						ProvenFit = false;
+						break;
+					}
+					UpperNameBytes += Bytes;
+				}
+				if (ProvenFit) return false;
+			}
 			runtime_detail::CountWork(runtime_detail::WorkCounter::NamePreflightProofCalls);
 			if (Validation.Catalog.Scope != CatalogCursor.Scope ||
 				Validation.Catalog.NextSequence != CatalogCursor.NextSequence) {
