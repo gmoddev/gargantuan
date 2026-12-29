@@ -96,8 +96,7 @@ namespace gargantuan::network {
 		}
 
 		std::shared_ptr<const StructuralMaterializationTemplate>
-		MakeTemplate(ObjectId World, std::uint64_t StructuralRevision, SnapshotObject Object) {
-			auto Publication = MakePublish(std::move(Object));
+		MakeTemplateFromPublication(ObjectId World, std::uint64_t StructuralRevision, PublishReplication Publication) {
 			if (!IsValidPublishReplication(Publication))
 				throw std::invalid_argument("Authoritative structural template is invalid");
 			const auto Key = StructuralMaterializationTemplateKey{World, Publication.Object, StructuralRevision};
@@ -105,6 +104,11 @@ namespace gargantuan::network {
 			return std::make_shared<const StructuralMaterializationTemplate>(
 				StructuralMaterializationTemplate{Key, std::move(Publication), Bytes}
 			);
+		}
+
+		std::shared_ptr<const StructuralMaterializationTemplate>
+		MakeTemplate(ObjectId World, std::uint64_t StructuralRevision, SnapshotObject Object) {
+			return MakeTemplateFromPublication(World, StructuralRevision, MakePublish(std::move(Object)));
 		}
 
 		void SaturatingAdd(std::uint64_t &Value, std::uint64_t Added) {
@@ -656,14 +660,19 @@ namespace gargantuan::network {
 				}
 			}
 			try {
-				std::map<ObjectId, std::uint64_t> Touched;
+				struct TouchedRevision {
+					std::uint64_t Sequence;
+					bool NameOnly;
+				};
+				std::map<ObjectId, TouchedRevision> Touched;
 				auto CandidateNameBegin = NameCoalescingBegin;
 				std::set<ObjectId> PendingRetired;
 				for (const auto &Pinned : Read.Records) {
 					const auto &Record = *Pinned;
 					const auto *Name = std::get_if<PropertyUpdatedChange>(&Record.Payload);
-					if (!Name || !Name->Replicated || Name->DeclaringClassSchemaId || Name->PropertyName != "Name" ||
-						!std::holds_alternative<std::string>(Name->Value)) CandidateNameBegin = Record.Sequence + 1;
+					const bool IsReplicatedName = Name && Name->Replicated && !Name->DeclaringClassSchemaId &&
+						Name->PropertyName == "Name" && std::holds_alternative<std::string>(Name->Value);
+					if (!IsReplicatedName) CandidateNameBegin = Record.Sequence + 1;
 					const bool AffectsTemplate = std::visit(
 						[](const auto &Change) {
 							using Type = std::decay_t<decltype(Change)>;
@@ -672,18 +681,38 @@ namespace gargantuan::network {
 						},
 						Record.Payload
 					);
-					if (AffectsTemplate) Touched[Record.Object] = Record.Sequence;
+					if (AffectsTemplate) {
+						const auto [Entry, Added] = Touched.try_emplace(Record.Object,
+							TouchedRevision{Record.Sequence, IsReplicatedName});
+						if (!Added) {
+							Entry->second.Sequence = Record.Sequence;
+							Entry->second.NameOnly &= IsReplicatedName;
+						}
+					}
 				}
+				// A live snapshot can include commits beyond this bounded read. Reuse
+				// previous publication data only when no later journal work exists.
+				const bool AtJournalTail = !Read.Records.empty() && Read.Records.size() < MaximumWireJournalRecords &&
+					Read.Cursor.NextSequence == ChangeJournal::Get().CreateCursor(CatalogCursor.Scope).NextSequence;
 				std::map<ObjectId, CatalogEntry> Replacements;
-				for (const auto &[Object, StructuralRevision] : Touched) {
+				for (const auto &[Object, Revision] : Touched) {
 					auto Live = ObjectRegistry::Get().Lookup(Object);
 					if (!Live || Live->GetDestroyed() || Live->IsDestroying()) {
 						PendingRetired.insert(Object);
 						continue;
 					}
 					const auto Previous = Catalog.find(Object);
+					std::shared_ptr<const StructuralMaterializationTemplate> Template;
+					if (AtJournalTail && Revision.NameOnly && Previous != Catalog.end() &&
+						!RetiredObjects.contains(Object) &&
+						Live->GetReplicationScopeId() == WorldGeneration) {
+						auto Publication = Previous->second->Publication;
+						Publication.Name = Live->GetName();
+						Template = MakeTemplateFromPublication(WorldGeneration, Revision.Sequence, std::move(Publication));
+					} else
+						Template = MakeTemplate(WorldGeneration, Revision.Sequence, CaptureSnapshotObject(Live));
 					Replacements.emplace(Object, CatalogEntry(
-						MakeTemplate(WorldGeneration, StructuralRevision, CaptureSnapshotObject(Live)),
+						std::move(Template),
 						Previous != Catalog.end() ? Previous->second.Retention : nullptr));
 				}
 				const auto NewRetirements = std::ranges::count_if(PendingRetired,
