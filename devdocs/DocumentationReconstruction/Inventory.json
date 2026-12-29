@@ -9188,6 +9188,21 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GameSessionIncrementalPreparation.md",
+      "Purpose": "GameSession incremental preparation after catalog refresh",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/network/ReplicationCoordinator.cpp",
+        "tests/GameSessionTests.cpp",
+        "tests/ReplicationTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GameSessionMinimalRemoteEvent.md",
       "Purpose": "One-object content-scale Remote health diagnosis",
       "LastMeaningfulUpdate": null,

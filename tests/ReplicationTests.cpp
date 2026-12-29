@@ -1195,6 +1195,27 @@ namespace {
 			MixedPublish->Template->Publication.Name == "MixedRename" &&
 			MixedPublish->Template->Publication.Attributes.at("Stable") == WireValue(8),
 			"mixed rename and attribute revision reaches peers and matches uncached publication");
+		for (int Index = 0; Index < 4097; ++Index)
+			FolderValue->SetName("BoundedRename" + std::to_string(Index));
+		Check(FolderValue->ApplyAttributeMutation("Stable", WireValue(9), ScriptSecurityContext::CoreTrusted()) ==
+			MutationStatus::Success, "bounded journal fixture accepts a later attribute change");
+		FolderValue->SetName("AfterBoundedJournal");
+		auto Bounded = Prepared.AddPeer({304, 1}, ReplicationEpoch(1));
+		auto BoundedUncached = Uncached.AddPeer({304, 1}, ReplicationEpoch(1));
+		const auto *BoundedPublish = Bounded.Succeeded() ? FindPreparedPublish(*Bounded.Frame, FolderValue->GetObjectId())
+			: nullptr;
+		auto BoundedBytes = Bounded.Succeeded() ? EncodeReplicationFrame(*Bounded.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing bounded frame"));
+		auto BoundedUncachedBytes = BoundedUncached.Succeeded() ? EncodeReplicationFrame(*BoundedUncached.Frame)
+			: SerializationResult<std::vector<std::byte>>(SerializationFailure(
+				SerializationErrorCode::InternalFailure, "missing uncached bounded frame"));
+		Check(Bounded.Succeeded() && BoundedUncached.Succeeded() && BoundedPublish && BoundedBytes &&
+			BoundedUncachedBytes && *BoundedBytes == *BoundedUncachedBytes &&
+			BoundedPublish->Template->Publication.Name == "AfterBoundedJournal" &&
+			BoundedPublish->Template->Publication.Attributes.at("Stable") == WireValue(9) &&
+			MixedPublish->Template->Publication.Name == "MixedRename",
+			"bounded multi-batch rename and mixed property history preserves final publication and old revision");
 	}
 
 	void TestStructuralTemplateDifferential() {
