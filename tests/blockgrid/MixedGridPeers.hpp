@@ -25,8 +25,13 @@ namespace gargantuan::gridtest {
 		std::shared_ptr<DataModel> Client;
 
 	  public:
-		std::size_t Bytes{}, Fragments{}, Installs{};
+		std::size_t Bytes{}, Fragments{}, Installs{}, Cancellations{}, Retaining{};
 		std::uint64_t Tick{};
+		bool HoldConfirmation{};
+		bool HoldFragment{};
+		std::size_t Refusals{};
+		std::size_t BudgetReads{};
+		std::optional<std::size_t> Forecast;
 
 		GridRecipient(network::ReplicationCoordinator &Coordinator, network::ConnectionId Id,
 					  std::uint64_t Epoch, const std::vector<Grid> &Owners)
@@ -56,17 +61,31 @@ namespace gargantuan::gridtest {
 			const Peer::Resolve Source = [&](ObjectId Id) { return Lookup(Id, true); };
 			const Peer::Resolve Target = [&](ObjectId Id) { return Lookup(Id, false); };
 			const auto Pass = [&](Peer &Receiver, const Peer::Resolve &Find, const network::GridStreamMessage &Message) {
+				if (HoldConfirmation && Message.Kind == network::GridStreamKind::Installed) return false;
+				if (HoldFragment && Message.Kind == network::GridStreamKind::Fragment) {
+					++Refusals;
+					return false;
+				}
 				const auto Packet = network::EncodeGridStream(Message);
 				const auto Parsed = network::DecodeGridStream(Packet);
 				Check(Parsed.has_value(), "mixed grid stream decode");
 				Bytes += Packet.size();
 				Fragments += Parsed->Kind == network::GridStreamKind::Fragment;
 				Installs += Parsed->Kind == network::GridStreamKind::Installed;
+				Cancellations += Parsed->Kind == network::GridStreamKind::Forget;
+				Retaining += Parsed->Kind == network::GridStreamKind::Offer && Parsed->RetainsController;
 				Receiver.Receive(*Parsed, Find, Tick);
 				return true;
 			};
 			In.Pump(Target, [&](const auto &M) { return Pass(Out, Source, M); }, Tick);
-			Out.Pump(Source, [&](const auto &M) { return Pass(In, Target, M); }, Tick, Interest, Batch, Budget);
+			Out.Pump(Source, [&](const auto &M) { return Pass(In, Target, M); }, Tick, Interest, Batch, Budget, [&] {
+				++BudgetReads;
+				return Forecast.value_or(Budget);
+			});
+		}
+
+		bool AdmitsEmpty(std::size_t I, const SpatialDestinationBounds &Bounds) const {
+			return Out.GetBinding(Sources.at(I)->GetObjectId(), *Sources[I], true, Bounds).has_value();
 		}
 
 		bool Current(std::size_t I) const {

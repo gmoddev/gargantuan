@@ -14,6 +14,65 @@ namespace gargantuan::blockgrid {
 			for (int Z=R.Min.Z;Z<R.MaxExclusive.Z;++Z) for (int Y=R.Min.Y;Y<R.MaxExclusive.Y;++Y)
 				for (int X=R.Min.X;X<R.MaxExclusive.X;++X) Visit(Cell{X,Y,Z});
 		}
+
+		using Pages = std::map<Cell, ChannelData::Page, CellOrder>;
+		using PageChanges = std::array<std::unique_ptr<Pages>, MaximumChannels>;
+
+		std::shared_ptr<ChannelState> WithChanges(const ChannelState &Source, PageChanges &ChangedPages) {
+			auto Next = std::make_shared<ChannelState>(Source);
+			for (std::size_t Id = 0; Id < Source.Channels.size(); ++Id) if (ChangedPages[Id]) {
+				auto &Channel = Next->Channels[Id];
+				auto Directory = Channel.Pages ? std::make_shared<ChannelData::Directory>(*Channel.Pages)
+											   : std::make_shared<ChannelData::Directory>();
+				Next->Overrides -= Channel.Count;
+				for (auto &[Base, Page] : *ChangedPages[Id]) {
+					if (auto Old = Directory->find(Base); Old != Directory->end()) Channel.Count -= Old->second->size();
+					Channel.Count += Page.size();
+					if (Page.empty()) Directory->erase(Base);
+					else (*Directory)[Base] = std::make_shared<const ChannelData::Page>(std::move(Page));
+				}
+				Channel.Pages = Directory->empty() ? nullptr : std::move(Directory);
+				Next->Overrides += Channel.Count;
+			}
+			if (Next->Overrides > MaximumOverrides)
+				throw std::length_error("[BlockGrid:Limit] State override capacity exhausted");
+			return Next;
+		}
+
+		// A single replacement can only erase overrides. Filter the sparse
+		// pages that meet the box instead of materializing every CellState.
+		std::shared_ptr<ChannelState> ClearOverrides(const ChannelState &Source, Region Box,
+													 std::span<const std::uint8_t> Reset) {
+			PageChanges Changes;
+			bool Changed = false;
+			const auto Lo = Box.Min, Hi = Box.MaxExclusive, Start = LeafOrigin(Lo);
+			const auto Width = Hi.X - Lo.X, Height = Hi.Y - Lo.Y;
+			constexpr int Side = LeafSide;
+			for (std::size_t Id = 0; Id < Source.Channels.size(); ++Id) {
+				const auto &Directory = Source.Channels[Id].Pages;
+				if (!Directory) continue;
+				for (int Z = Start.Z; Z < Hi.Z; Z += Side)
+					for (int Y = Start.Y; Y < Hi.Y; Y += Side)
+						for (int X = Start.X; X < Hi.X; X += Side) {
+							const Cell Key{X, Y, Z};
+							const auto It = Directory->find(Key);
+							if (It == Directory->end()) continue;
+							const auto Cleared = [&](ChannelData::Entry Entry) {
+								const auto P = OffsetCell(Key, Entry.Index);
+								if (P.X < Lo.X || P.Y < Lo.Y || P.Z < Lo.Z || P.X >= Hi.X || P.Y >= Hi.Y || P.Z >= Hi.Z)
+									return false;
+								return Reset[P.X - Lo.X + Width * (P.Y - Lo.Y + Height * (P.Z - Lo.Z))] != 0;
+							};
+							const auto &Before = *It->second;
+							if (std::ranges::none_of(Before, Cleared)) continue;
+							if (!Changes[Id]) Changes[Id] = std::make_unique<Pages>();
+							auto &After = Changes[Id]->emplace(Key, Before).first->second;
+							std::erase_if(After, Cleared);
+							Changed = true;
+						}
+			}
+			return Changed ? WithChanges(Source, Changes) : nullptr;
+		}
 	}
 	void ValidateChannel(const ChannelSpec& S) {
 			const auto Lower=[](char C){return C>='a' && C<='z';};
@@ -199,25 +258,50 @@ namespace gargantuan::blockgrid {
 		return Result;
 	}
 	bool Field::ApplyOperations(std::span<const Operation> Commands,const Admission& BeforeCommit) {
-		// A single packed rectangle has no overlaps and is already in CellOrder.
-		// Without overrides, changing a definition cannot reset any channel state.
-		// Keep the exact ordered single-cell delta observed by admission callbacks.
-		if (Commands.size() == 1 && !GetOverrideCount()) {
-			if (const auto *Packed = std::get_if<PackedWrite>(&Commands.front())) {
-				const auto Count = Volume(Packed->Destination);
-				if (Packed->Values.size() != Count)
+		// Single rectangles have no overlaps and are already in CellOrder.
+		// Only definition changes can reset channels. A rotation retains them.
+		if (Commands.size() == 1) {
+			const auto *Packed = std::get_if<PackedWrite>(&Commands.front());
+			const auto *Fill = std::get_if<Write>(&Commands.front());
+			if (Packed || (Fill && GetOverrideCount())) {
+				const auto Bounds = Packed ? Packed->Destination : Fill->Bounds;
+				const auto Count = Volume(Bounds);
+				if (Packed && Packed->Values.size() != Count)
 					throw std::invalid_argument("[BlockGrid:Packed] Incorrect packed cell count");
 				std::vector<Write> Writes;
 				std::size_t Index = 0;
-				Each(Packed->Destination, [&](Cell P) {
-					const auto Value = Packed->Values[Index++];
+				std::vector<std::uint8_t> Reset;
+				const bool Overrides = GetOverrideCount() != 0;
+				Cell Base{};
+				const Leaf *Page = nullptr;
+				Each(Bounds, [&](Cell P) {
+					const auto I = Index++;
+					const auto Value = Packed ? Packed->Values[I] : Fill->Value;
 					if (!IsValid(Value)) throw std::invalid_argument("[BlockGrid:Definition] Invalid definition or orientation");
-					if (Get(P) != Value) Writes.push_back({SingleCell(P), Value});
+					// Volume validated the entire box. Adjacent visits share an
+					// immutable leaf, including an absent page of implicit air.
+					const auto Key = LeafOrigin(P);
+					if (!I || Key != Base) {
+						Base = Key;
+						const auto It = Leaves.find(Key);
+						Page = It == Leaves.end() ? nullptr : It->second.get();
+					}
+					const auto Before = Page ? Page->Get(P.X - Base.X, P.Y - Base.Y, P.Z - Base.Z) : Block{};
+					if (Before == Value) return;
+					Writes.push_back({SingleCell(P), Value});
+					if (Overrides && Before.Definition && Before.Definition != Value.Definition) {
+						if (Reset.empty()) Reset.resize(Count);
+						Reset[I] = 1;
+					}
 				});
 				if (Writes.empty()) return false;
 				if (Revision == std::numeric_limits<std::uint64_t>::max())
 					throw std::length_error("[BlockGrid:Limit] State patch capacity exceeded");
-				return ApplyChecked(Writes, BeforeCommit, State ? State->MaxEncodedBytes() : 0);
+				auto Next = Reset.empty() ? nullptr : ClearOverrides(*State, Bounds, Reset);
+				const auto *Result = Next ? Next.get() : State.get();
+				const bool Changed = ApplyChecked(Writes, BeforeCommit, Result ? Result->MaxEncodedBytes() : 0);
+				if (Changed && Next) State = std::move(Next);
+				return Changed;
 			}
 		}
 		if (!GetOverrideCount() && std::ranges::all_of(Commands,[](const auto& Op){return std::holds_alternative<Write>(Op);})) {
@@ -233,8 +317,7 @@ namespace gargantuan::blockgrid {
 		if (Changes.empty()) return false;
 		if (Changes.size()>MaximumEditVisits || Revision==std::numeric_limits<std::uint64_t>::max())
 			throw std::length_error("[BlockGrid:Limit] State patch capacity exceeded");
-		using Pages=std::map<Cell,ChannelData::Page,CellOrder>;
-		std::array<std::unique_ptr<Pages>,MaximumChannels> ChangedPages;
+		PageChanges ChangedPages;
 		std::vector<Write> Writes;
 		std::optional<Cell> Previous;
 		bool StateChanged=false,PublicChanged=false;
@@ -265,24 +348,7 @@ namespace gargantuan::blockgrid {
 				PublicChanged|=Channel.Spec.RelevantPeers;
 			}
 		}
-		std::shared_ptr<ChannelState> Next;
-		if (StateChanged) {
-			Next=std::make_shared<ChannelState>(*State);
-			for (std::uint8_t Id=0;Id<GetChannelCount();++Id) if (ChangedPages[Id]) {
-				auto& Channel=Next->Channels[Id];
-				auto Directory=Channel.Pages?std::make_shared<ChannelData::Directory>(*Channel.Pages):std::make_shared<ChannelData::Directory>();
-				Next->Overrides-=Channel.Count;
-				for (auto& [Base,Page]:*ChangedPages[Id]) {
-					if (auto Old=Directory->find(Base);Old!=Directory->end()) Channel.Count-=Old->second->size();
-					Channel.Count+=Page.size();
-					if (Page.empty()) Directory->erase(Base);
-					else (*Directory)[Base]=std::make_shared<const ChannelData::Page>(std::move(Page));
-				}
-				Channel.Pages=Directory->empty()?nullptr:std::move(Directory);
-				Next->Overrides+=Channel.Count;
-			}
-			if (Next->Overrides>MaximumOverrides) throw std::length_error("[BlockGrid:Limit] State override capacity exhausted");
-		}
+		auto Next = StateChanged ? WithChanges(*State, ChangedPages) : nullptr;
 		const auto StateBytes=Next?Next->MaxEncodedBytes():State?State->MaxEncodedBytes():0;
 		if (Writes.empty() && StateBytes+EncodedBytes>MaximumEncodedBytes) throw std::length_error("[BlockGrid:Limit] Dataset capacity exhausted");
 		const bool GeometryChanged=!Writes.empty() && ApplyChecked(Writes,BeforeCommit,StateBytes);

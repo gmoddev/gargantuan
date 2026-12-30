@@ -62,7 +62,8 @@ namespace gargantuan::network {
 		void Prune(const Resolve &Find);
 		void Receive(const GridStreamMessage &Message, const Resolve &Find, std::uint64_t Tick);
 		void Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest={},
-			GridProjectionBatch *Batch=nullptr, std::size_t FragmentBudget=MaximumGridStreamFragment);
+			GridProjectionBatch *Batch=nullptr, std::size_t FragmentBudget=MaximumGridStreamFragment,
+			const std::function<std::size_t()> &FirstFragmentBudget={});
 		[[nodiscard]] std::optional<std::uint64_t> PendingFragmentTicks(std::uint64_t Tick) const;
 		[[nodiscard]] bool IsInstalled(ObjectId Source, const BlockGrid &Grid) const;
 		[[nodiscard]] std::optional<SpatialAppliedBinding> GetBinding(ObjectId Source, const BlockGrid &Grid, bool Empty) const;
@@ -94,6 +95,7 @@ namespace gargantuan::network {
 			std::size_t Cursor{};
 			std::uint64_t ProgressTick{};
 			std::uint64_t SourceRevision{};
+			std::optional<AssetContentId> ControllerDigest;
 			bool Offered{}, Installed{}, Publishing{};
 		};
 		bool Server;

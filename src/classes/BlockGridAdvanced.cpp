@@ -21,6 +21,7 @@ namespace gargantuan::blockgrid::binding {
 		constexpr std::size_t MiB=1024*1024,GlobalPinLimit=128*MiB,VmPinLimit=64*MiB;
 		std::atomic_size_t PinnedBytes{};
 		constexpr char EditName[]="Gargantuan.BlockGridEdit",CursorName[]="Gargantuan.BlockGridTraversal";
+		constexpr char FloodName[] = "Gargantuan.PixelFlood";
 		void Table(lua_State* L,int I) {
 			if (!lua_istable(L,I)) throw std::invalid_argument("[BlockGrid:Argument] Expected a table");
 		}
@@ -119,12 +120,21 @@ namespace gargantuan::blockgrid::binding {
 		std::size_t Charge{},Visits{};
 		std::shared_ptr<EditRequest> Edit;
 		std::unique_ptr<Field> Shadow;
+		std::unique_ptr<PixelFlood> Flood;
 		std::unique_ptr<Traversal> Scan;
 		std::optional<PixelGrid> Layer;
+		// Access checks the revision before each operation. One-shot tools
+		// only need to read the live field during that native call. Copy its
+		// directory only for staged writes or a material local to this edit.
+		const Field& Source(const BlockGrid& Grid) const { return Shadow ? *Shadow : Grid.GetField(); }
+		Field& Staged(const BlockGrid& Grid) {
+			if (!Shadow) Shadow = std::make_unique<Field>(Grid.GetField());
+			return *Shadow;
+		}
 		~Handle(){Close(PageStatus::Cancelled);}
 		void Close(PageStatus Reason) {
 			if (Status!=PageStatus::More) return;
-			Status=Reason; Scan.reset(); Shadow.reset(); Edit.reset();
+			Status=Reason; Scan.reset(); Flood.reset(); Shadow.reset(); Edit.reset();
 			if (Charge) { PinnedBytes.fetch_sub(Charge,std::memory_order_relaxed); Charge=0; }
 		}
 		void Inspect(Clock::time_point Now) {
@@ -176,9 +186,11 @@ namespace gargantuan::blockgrid::binding {
 			Charge(*H,*Set,ChargeBytes); Set->Handles.push_back(H);
 			return H;
 		}
+		Handle& CheckedHandle(lua_State *L, const char *Name) {
+			return **static_cast<std::shared_ptr<Handle> *>(luaL_checkudata(L, 1, Name));
+		}
 		Handle& From(lua_State* L,bool Edit) {
-			auto* Value=static_cast<std::shared_ptr<Handle>*>(luaL_checkudata(L,1,Edit?EditName:CursorName));
-			auto& H=**Value;
+			auto& H=CheckedHandle(L,Edit?EditName:CursorName);
 			if (!Edit) H.Inspect(Clock::now());
 			return H;
 		}
@@ -210,16 +222,15 @@ namespace gargantuan::blockgrid::binding {
 		enum class Action { Set,Remove,Fill,Clear,Value,Copy,Move,Packed };
 		Block StagedBlock(lua_State* L,BlockGrid& Grid,Handle& H,int Key,int Orientation) {
 			const auto Name=StringAt(L,Key);
-			if (!H.Shadow->FindDefinitionId(Name)) {
+			if (!H.Source(Grid).FindDefinitionId(Name)) {
 				if (H.Edit->Materials.size()>=MaximumNewMaterials) throw std::length_error("[BlockGrid:Limit] Too many new material bindings in one edit");
 				auto Spec=Grid.ResolveMaterialAlias(Name);
-				(void)H.Shadow->Define(Spec);
+				(void)H.Staged(Grid).Define(Spec);
 				H.Edit->Materials.push_back(std::move(Spec));
 			}
-			return ReadBlock(L,*H.Shadow,Key,Orientation);
+			return ReadBlock(L,H.Source(Grid),Key,Orientation);
 		}
 		PackedWrite ParsePacked(lua_State* L,Region R,BlockGrid& Grid,Handle& H,std::size_t Limit) {
-			const auto& F=*H.Shadow;
 			const auto N=Volume(R,Limit);
 			Fields(L,4,{"Size","Bindings","Palette","Cells","Revision"});
 			lua_rawgetfield(L,4,"Size");
@@ -237,6 +248,7 @@ namespace gargantuan::blockgrid::binding {
 				Keys.insert(B.Definition); Palette.push_back(B);lua_pop(L,3);
 			}
 			lua_pop(L,1);lua_rawgetfield(L,4,"Bindings");const auto Map=lua_gettop(L);Table(L,Map);
+			const auto& F=H.Source(Grid); // Palette resolution can stage new bindings.
 			lua_pushnil(L);
 			while (lua_next(L,Map)) {
 				const auto Id=F.GetDefinitionId(StringAt(L,-2));
@@ -281,6 +293,39 @@ namespace gargantuan::blockgrid::binding {
 			}
 		}
 		int Commit(lua_State *L) { return CommitEdit(L, From(L, true)); }
+		int StepFlood(lua_State *L) {
+			auto &H = CheckedHandle(L, FloodName);
+			try {
+				const auto Budget = Integer(L, 2, 1, 1024);
+				EditWriter Writer(L, H, EditWriter::Mode::Immediate);
+				const auto Work = H.Flood->Step(Writer.Source(), Budget);
+				lua_createtable(L, 0, 4);
+				PushText(L, H.Flood->Ready() ? "Ready" : "More"); lua_setfield(L, -2, "Status");
+				PushText(L, H.Token); lua_setfield(L, -2, "Revision");
+				lua_pushnumber(L, Work); lua_setfield(L, -2, "Work");
+				lua_pushnumber(L, H.Flood->Changed()); lua_setfield(L, -2, "Changed");
+				lua_setreadonly(L, -1, true);
+				return 1;
+			} catch (...) {
+				CancelEdit(H);
+				throw;
+			}
+		}
+		int CommitFlood(lua_State *L) {
+			auto &H = CheckedHandle(L, FloodName);
+			try {
+				EditWriter Writer(L, H, EditWriter::Mode::Immediate);
+				Writer.Append(std::move(*H.Flood));
+				return CommitEdit(L, H);
+			} catch (...) {
+				CancelEdit(H);
+				throw;
+			}
+		}
+		int CancelFlood(lua_State *L) {
+			CancelEdit(CheckedHandle(L, FloodName));
+			return 0;
+		}
 		int Step(lua_State* L) {
 			auto& H=From(L,false); const auto Budget=Integer(L,2,1,1024);
 			Page P{H.Status};
@@ -309,11 +354,22 @@ namespace gargantuan::blockgrid::binding {
 		auto H = Open(L, Grid, true, Grid.GetField().GetSnapshotBytes() + MiB);
 		H->Edit = std::make_shared<EditRequest>();
 		H->Edit->ExpectedRevision = H->Token;
-		H->Shadow = std::make_unique<Field>(Grid.GetField());
 		return H;
 	}
 
 	void CancelEdit(Handle &H) { H.Close(PageStatus::Cancelled); }
+
+	int PushFlood(lua_State *L, std::shared_ptr<Handle> Edit, const PixelGrid &Layer, Pixel Seed, Block Ink, bool Diagonal) {
+		// Queue, two bit sets and optional packed rectangle fit within the
+		// normal edit scratch reservation. Expiry releases them with the pin.
+		static_assert(sizeof(PixelFlood) + MaximumEditVisits * (sizeof(std::uint16_t) + sizeof(Block)) +
+			2 * MaximumCommands * sizeof(Operation) <= MiB);
+		if (Edit->Shadow)
+			Charge(*Edit, *ScriptEngine::Get(L)->BlockGridHandles, Edit->Shadow->GetSnapshotBytes() + MiB);
+		Edit->Flood = std::make_unique<PixelFlood>(Layer, Seed, Ink, Diagonal);
+		return PushHandle(L, std::move(Edit), FloodName, {
+			{"Step", Checked<StepFlood>}, {"Commit", Checked<CommitFlood>}, {"Cancel", Checked<CancelFlood>}});
+	}
 
 	int CommitEdit(lua_State *L, Handle &H) {
 		try {
@@ -336,7 +392,7 @@ namespace gargantuan::blockgrid::binding {
 		if (!Remaining()) throw std::length_error("[BlockGrid:Limit] Edit visit capacity exhausted");
 	}
 
-	const Field &EditWriter::Source() const { return *Session.Shadow; }
+	const Field &EditWriter::Source() const { return Session.Source(*Grid); }
 	std::size_t EditWriter::Remaining() const { return MaximumEditVisits - Session.Visits; }
 	Block EditWriter::Material(int Key, int Orientation) { return StagedBlock(L, *Grid, Session, Key, Orientation); }
 
@@ -352,6 +408,12 @@ namespace gargantuan::blockgrid::binding {
 
 	void EditWriter::Append(Operation Op, std::size_t Visits) { Stage(std::span(&Op, 1), Visits); }
 
+	void EditWriter::Append(PixelFlood &&Fill) {
+		const auto Visits = Fill.Visits();
+		auto Commands = std::move(Fill).Finish();
+		Stage(Commands, Visits);
+	}
+
 	void EditWriter::Draw(std::span<const Write> Runs) {
 		std::size_t Visits = 0;
 		for (const auto &Run : Runs) Visits += Volume(Run.Bounds, Remaining() - Visits);
@@ -366,11 +428,11 @@ namespace gargantuan::blockgrid::binding {
 		if (Visits > Remaining()) throw std::length_error("[BlockGrid:Limit] Edit visit capacity exhausted");
 		// Only a batch has a later operation that can read this result. An
 		// immediate tool submits once to the same guarded, validating gateway.
-		if (Use == Mode::Batch) (void)Session.Shadow->ApplyOperations(Commands);
+		if (Use == Mode::Batch) (void)Session.Staged(*Grid).ApplyOperations(Commands);
 		else if (!Pending.empty()) throw std::logic_error("[BlockGrid:Edit] Immediate tool already submitted");
 		Pending.insert(Pending.end(), std::make_move_iterator(Commands.begin()), std::make_move_iterator(Commands.end()));
 		Session.Visits += Visits;
-		Charge(Session, *ScriptEngine::Get(L)->BlockGridHandles, Session.Shadow->GetSnapshotBytes() + MiB);
+		Charge(Session, *ScriptEngine::Get(L)->BlockGridHandles, Source().GetSnapshotBytes() + MiB);
 	}
 }
 

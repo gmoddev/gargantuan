@@ -31,7 +31,7 @@ To build against the face, check `Hit.AdjacentCell` and use `Wall:PlaceBlock(Hit
 
 ## Try mining and placement
 
-The Grid Workshop sample in `samples/GridWorkshop` creates a playable quarry. Run its project builder with a matching Engine build, open the project and press Play. Face the stone wall. E mines, B places a brick against the exposed face and R replaces a block. The separate pixel meter shows progress. The sample checks a fresh server ray before each edit and keeps the gameplay hardness table in Luau.
+The Grid Workshop sample in `samples/GridWorkshop` creates a playable quarry. Run its project builder with a matching Engine build, open the project and press Play. Turn the character to aim at the stone wall. The gold brackets mark the predicted cell. Read its wear and hardness below the sight. E mines, B places a brick against the exposed face and R replaces a block. Try E, E, B at spawn. A separate pixel meter shows the last player's progress. The sample checks a fresh server ray before each edit and keeps the gameplay hardness table in Luau.
 
 ## Work in local coordinates
 
@@ -67,7 +67,64 @@ For a brush, call `Canvas:PickPixel(Origin, Direction)` with a world-space segme
 
 Only an authoritative Script can paint. A client should check `Canvas:IsRegionAvailable(Min, MaxExclusive)` before reading a streamed area. A server accepting input from players must check their permission and the intended board and region before applying an edit.
 
+For a wide mural, split the address space into tiles. A small window can straddle a seam while both sides change together. This server example paints across the boundary between columns 127 and 128.
+
+```luau
+local V = Vector2.new
+local Grid = Instance.new("BlockGrid")
+Grid.CanCollide = false
+Grid.Parent = game.Workspace
+local Board = PixelGrid.tiled(Grid, Vector3.new(-512, 0, 0), V(1024, 300), V(128, 128))
+local Index, LocalPixel = Board:Locate(V(128, 9))
+local Tile = Board:GetTile(Index)
+local Brush = Board:GetWindow(V(126, 9), V(130, 10))
+local Stroke = Brush:BeginEdit(Board:GetRevision())
+Stroke:DrawLine(V(0, 0), V(3, 0), "Brick")
+Stroke:Commit()
+assert(Tile:GetPixel(LocalPixel).Definition == "Brick")
+```
+
 See the [PixelGrid operations](../api/block-grid-and-spatial-domains.mdx#pixelgrid-views) and the working `samples/PixelGrid/Harbor.server.luau` example.
+
+## Spread a bucket fill across frames
+
+For a large area, start one [incremental fill](../api/block-grid-and-spatial-domains.mdx#incremental-flood-fill). Keep the revision from targeting. If another player edits the same owner, let the caller choose a fresh target. This helper returns the result of `pcall` so the game can handle that conflict.
+
+```luau
+local function PaintArea(View, Seed, Ink, Revision, StillPainting)
+	return pcall(function()
+		local Job = View:BeginFloodFill(Seed, Ink, nil, false, Revision)
+		while StillPainting() do
+			local Progress = Job:Step(512)
+			if Progress.Status == "Ready" then
+				return Job:Commit()
+			end
+			task.wait()
+		end
+		Job:Cancel()
+		return nil
+	end)
+end
+```
+
+The last commit still runs in one call. Use a smaller `GetWindow` if committing a complex pattern takes too long. The window edges bound the fill.
+
+## Keep distant grids legible
+
+An offline server Script can opt a world into distance-based drawing. Configure it once during startup, alongside any Terrain settings. Each call replaces the policy and omitted options take their defaults.
+
+```luau
+game.Workspace:ConfigureVisuals({
+	Enabled = true,
+	BlockGridLod = true,
+	LodEnterDistance = 128,
+	LodExitDistance = 96,
+})
+```
+
+At the far threshold a ready page can draw adjacent identical faces together. It switches back below the near threshold. A board keeps the walls of its holes, its front and its back. A quarry keeps exposed steps and cavities. Busy patterns, partial shapes and transparent materials can retain fine geometry. This trades a small additional mesh cache and preparation work for fewer distant triangles. Measure the trade in your scene.
+
+Painting, ray targeting, collision and saves still use the original cells. Keep checking streamed coverage before reads. A distant drawing gives no permission to edit. The setting lives for the session and this configuration call requires offline authority.
 
 ## Define an oriented block
 

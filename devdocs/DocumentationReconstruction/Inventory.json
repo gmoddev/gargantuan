@@ -1228,12 +1228,15 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/blockgrid/PixelGrid.cpp",
+        "src/blockgrid/PixelGrid.hpp",
         "src/blockgrid/State.cpp",
         "src/classes/BlockGridAdvanced.cpp",
         "src/classes/BlockGridManipulation.cpp",
         "src/network/BlockGridPeer.cpp",
         "src/network/GameSession.cpp",
+        "src/render/BlockGridVisualAggregation.cpp",
         "src/scripting/LibPixelGrid.cpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
         "tests/blockgrid/MixedGridTests.cpp",
         "tests/blockgrid/PixelGridRasterTests.cpp",
         "tests/blockgrid/PixelGridTests.cpp",
@@ -9607,6 +9610,34 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/PixelGridWorkshop.md",
+      "Purpose": "PixelGrid and BlockGrid working together",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/blockgrid/PixelGrid.cpp",
+        "src/blockgrid/ReplicaPages.cpp",
+        "src/blockgrid/State.cpp",
+        "src/classes/BlockGridAdvanced.cpp",
+        "src/content/docs/api/block-grid-and-spatial-domains.mdx",
+        "src/floodfill.cpp",
+        "src/host/server/FarmAdmissionEvidence.hpp",
+        "src/network/BlockGridPeer.cpp",
+        "src/render/BlockGridPublication.cpp",
+        "src/render/BlockGridVisualAggregation.cpp",
+        "tests/blockgrid/BlockGridFieldTests.cpp",
+        "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/GridWorkshopSessionTests.cpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/MixedGridSessionTests.cpp",
+        "tests/blockgrid/MixedGridTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/PreRunAuthoring20261030.md",
       "Purpose": "PreRun authoring native checkpoint — 2026-10-30",
       "LastMeaningfulUpdate": null,
@@ -14702,6 +14733,7 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/GridWorkshopSessionTests.cpp",
         "tests/blockgrid/gameplay/MiningCompetition.luau"
       ],
       "Status": "Current",

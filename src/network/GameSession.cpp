@@ -1078,22 +1078,27 @@ namespace gargantuan::network {
 				return PeerValue ? ResolveGrid(Connection,*PeerValue,Id,Staged) : nullptr;
 			};
 			const auto Interest = GetGridInterest(Connection,Value,Staged);
-			std::size_t Budget = MaximumGridStreamFragment;
 			std::optional<NetworkStatistics> Native;
-			if (const auto Idle = Lane->PendingFragmentTicks(TerrainTick)) {
-				// Sample only a pending literal and reuse the same read for the hard queue limit.
-				Native = Transport->GetStatistics(Connection);
-				if (Native && Native->EstimatedSendRateBytesPerSecond) {
-					const auto Local = Scheduler.GetStatistics(Connection);
-					Budget = GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, *Idle, GridIntervalUs);
+			bool Sampled = false;
+			// An optional joint camera/air delta may need the same estimate
+			// before offering it. Reuse the read for hard admission in this pass.
+			const auto Estimate = [&](std::uint64_t Idle) {
+				if (!Sampled) {
+					Native = Transport->GetStatistics(Connection);
+					Sampled = true;
 				}
-			}
+				if (!Native || !Native->EstimatedSendRateBytesPerSecond) return MaximumGridStreamFragment;
+				const auto Local = Scheduler.GetStatistics(Connection);
+				return GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, Idle, GridIntervalUs);
+			};
+			const auto Idle = Lane->PendingFragmentTicks(TerrainTick);
+			const auto Budget = Idle ? Estimate(*Idle) : MaximumGridStreamFragment;
 			const auto Send=[&](const GridStreamMessage &Frame) {
 				auto PeerValue=FindGridPeer(Connection,Lane,Staged);
 				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame),
-					Frame.Kind == GridStreamKind::Fragment ? &Native : nullptr);
+					Sampled ? &Native : nullptr);
 			};
-			Lane->Pump(Find,Send,TerrainTick,Interest,Batch,Budget);
+			Lane->Pump(Find,Send,TerrainTick,Interest,Batch,Budget,[&] { return Estimate(0); });
 		}
 
 		void PumpGridPass() {

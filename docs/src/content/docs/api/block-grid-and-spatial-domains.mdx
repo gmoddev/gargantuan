@@ -73,6 +73,18 @@ Use nil for either air to fill or erasure of a matched definition. Erasure has n
 | `"XZ"` | (U, 0, V) |
 | `"YZ"` | (0, U, V) |
 
+For a larger logical rectangle choose `PixelGrid.tiled(Grid, Origin, Size, TileSize, Plane?)`. Both sizes are positive integer Vector2 values. The two far corners must fit inside the signed BlockGrid coordinate range. Each nominal tile has at most 32,768 pixels. The owner allocates occupied cells as usual. Creating the layout allocates no tiles or cells.
+
+| Tiled view operation | Result |
+| --- | --- |
+| `GetSize()`, `GetTileSize()`, `GetTileCount()` | Logical dimensions, nominal tile dimensions and tile counts on each axis. |
+| `Locate(P)` | Two results, a zero-based Vector2 tile index and the Vector2 pixel inside that tile. |
+| `GetTile(Index)` | Ordinary live PixelGrid. The last column and row clip to the board edge. |
+| `GetWindow(Min, MaxExclusive)` | Ordinary live PixelGrid of at most 32,768 pixels. The half-open window can cross seams. Use its `BeginEdit` for one atomic operation across tiles. |
+| `IsPixelAvailable(P)` | True for an installed occupied or empty cell. Also available on ordinary views. |
+
+Tiled views support `GetRevision`, the four coordinate conversions, both picks, `GetPixel`, `SetPixel`, `RemovePixel`, `GetValue`, `SetValue`, `PlacePixel`, `BreakPixel` and `ReplacePixel` in board coordinates. Use a tile or window for bulk reads, drawing, cursors and batches. Its coordinates start at zero. Separate commits can interleave and share the owner's revision. Check it again before acting on a previous hit. Storage, physics, streaming and per-operation limits remain in force.
+
 Pixel coordinates are zero-based integer Vector2 values. Rectangles include the minimum and exclude the maximum on both axes. Empty rectangles, partial out-of-bounds shapes and transfers that would cross the view edge raise errors. Views follow the owner's current transform and become unusable when it is destroyed. Define materials, channels and collision policy on the BlockGrid.
 
 | View query | Result |
@@ -108,7 +120,21 @@ All operations below are available on the view directly and on the handle return
 
 `Ink` accepts a definition key or explicit `nil` to erase. Rotation uses the BlockGrid's local Up and Front faces. Changing a definition resets channel values to defaults. Reorienting the same definition preserves them.
 
-Pixel edits share BlockGrid's per-edit limits of 1,024 commands and 32,768 cell visits. A straight run costs one command and a visit per pixel. Diagonal lines, outlines and circles can emit multiple runs. A bucket costs one command and visits the entire view. Copy and move each charge twice the source area. Views on the same grid share four edit slots and four cursor slots with the BlockGrid in each VM. The same expiry rules and storage and collision budgets apply. Keep edits short and retry a stale decision only after reading fresh state.
+Pixel edits share BlockGrid's per-edit limits of 1,024 commands and 32,768 cell visits. A straight run costs one command and a visit per pixel. Diagonal lines, outlines and circles can emit multiple runs. Synchronous `FloodFill` costs one command and visits the entire view. Copy and move each charge twice the source area. Views on the same grid share four edit slots and four cursor slots with the BlockGrid in each VM. The same expiry rules and storage and collision budgets apply. Keep edits short and retry a stale decision only after reading fresh state.
+
+### Incremental flood fill
+
+Use `View:BeginFloodFill(Seed, Ink, Rotation?, Diagonal?, ExpectedRevision?)` on an ordinary view, tile or window. It opens its own edit with the same matching rules as `FloodFill`. An explicit `nil` ink erases. Pass the revision observed when targeting the seed to reject an outdated start.
+
+| Method | Behavior |
+| --- | --- |
+| `Step(Budget)` | Accepts an integer from 1 through 1,024. Returns a read-only table with `Status` (`"More"` or `"Ready"`), the original `Revision`, this call's `Work` and the cumulative matched pixels that will change in `Changed`. A repeated ready step has zero work. |
+| `Commit()` | Requires `"Ready"`. Checks the owner and revision again, submits one atomic edit and returns its revision. A no-op preserves the revision. |
+| `Cancel()` | Releases the job without publishing. Safe to repeat. |
+
+A work unit tests one queued pixel and up to eight neighbors, or prepares one output position. At most twice the view area is needed across all steps. Yield between steps when appropriate. A fill charges the entire view against the ordinary edit visit budget. Commit still performs synchronous storage and collision admission. No intermediate geometry is visible.
+
+A stale step or commit, invalid budget, early commit, or admission failure closes the job. Owner configuration changes and expiry also invalidate it. Active edits expire after five seconds idle or thirty seconds total. Cancel abandoned jobs promptly.
 
 ## Connectivity and simulation
 

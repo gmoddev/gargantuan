@@ -287,6 +287,15 @@ network messages are unchanged. Availability is still decided for the actual
 3D request. A geometric segment pick can identify a coordinate on an empty or
 unavailable board without reading any cell content.
 
+[PixelTiles](../../src/blockgrid/PixelGrid.hpp) shares that mapping and owner
+with ordinary views. It checks both endpoints before mapping, including the
+fixed axis, and never multiplies the two logical dimensions. Integer division
+locates a tile. The index is checked before computing its origin. Edge tiles
+clip to the remaining extent. A tile or explicit cross-tile window constructs
+the same bounded PixelGrid. The layout has no independent field, cursor,
+region operation or revision. A window batch can paint across a seam atomically.
+Separate commits retain their usual conflict and failure boundaries.
+
 Connectivity and indexed-state cursors project seeds and bounds into one
 layer, require coverage there and reuse the BlockGrid snapshot and work
 budgets. The cursor retains the coordinate mapping by value so the final
@@ -299,25 +308,53 @@ as BlockGrid writes. The iterative bucket marks horizontal spans in a private
 packed snapshot of the staged field. Its full-area charge bounds both scratch
 space and work, even for eight-connected checkerboards.
 
+An independent `BeginFloodFill` uses the same owner, pin, lifetime and
+gateway as a batch. A bounded queue and two bit sets separate discovered
+pixels from matched pixels, including a one-cell nonmatching boundary.
+Each step revalidates authority and the original revision before reading
+the live field. A step charges one unit per inspected position or prepared
+output. A horizontal span of length 32,768 cannot run in a single unit.
+At most two passes over the area are needed. A filled box becomes one write.
+A sparse perimeter can stage individual positions when they require less
+work and storage, fit the command limit and have no override state. Other
+shapes pack their bounding box with original values in gaps. The synchronous
+span implementation remains available inside explicit batches. Final
+admission is atomic and synchronous. The handle owns all scratch data,
+including any private material, through completion, cancellation or expiry.
+
 Ordinary point and box writes use the existing direct BlockGrid methods.
 Composed operations and explicit batches use the shared
 [edit writer](../../src/classes/BlockGridAdvanced.cpp), including pin accounting,
 owner and lifetime checks, material resolution and revision conflict handling.
-Each batch stage updates a private field for later operations. A one-shot
-tool builds the same request without applying it twice. The handle closes
+Each batch stage updates a private field for later operations. The writer
+checks the original revision even before its first write. It copies the
+directory on the first batch stage or when resolving a new material. An
+immediate tool using existing bindings reads the field only during the
+native call. Both paths reserve the same pin allowance. The handle closes
 before submitting its one guarded request to the mutation gateway. Failed
 stages cancel the whole edit.
-For a single packed write without channel overrides, [field admission](../../src/blockgrid/State.cpp)
-validates the entire input and emits the changed cells directly in Z, Y, X
-order. A generic state plan remains necessary for mixed or overlapping commands
-and for fields with overrides.
+For one packed write, or one rectangular write on a field with overrides,
+[field admission](../../src/blockgrid/State.cpp) checks each input in Z, Y, X
+order. Adjacent reads reuse an immutable leaf. Only occupied cells changing
+definition mark the bounded reset mask. A rotation keeps the existing channel
+values. The writer filters sparse override pages against that mask and builds
+the new channel directories before geometry admission. A rejection leaves both
+the geometry and the channels untouched. Mixed and overlapping commands still
+use the general state planner. The field tests compare ordered admission,
+snapshot and public projections against that planner across signed leaf edges.
 
 [Raster comparisons](../../tests/blockgrid/PixelGridRasterTests.cpp) use
 independent distance and queue models. [Runtime checks](../../tests/blockgrid/PixelGridTests.cpp)
 cover Luau, provider denial, field round trips, render publication and regional
 replica installation. The optional Release `--profile` invocation prints sample
 count, median and p95 microseconds for single-cell edits, diagonal strokes,
-bucket fills and packed replacements. `--preview` emits
+bucket fills and packed replacements. `--profile-small` varies owner size
+from four to 1,024 leaves for direct, guarded, batched, wear and brush edits.
+`--profile-channels` exercises writes beside retained channel overrides.
+`--profile-flood` compares immediate and incremental fills of a solid,
+perimeter, diagonal checkerboard and isolated pixel. The sliced measurement
+includes progress calls and records the longest step and commit separately.
+`--preview` emits
 the [Harbor sample](../../samples/PixelGrid/Harbor.server.luau) as a P3 image of
 the stored colors before lighting. With a Vulkan display, `--vulkan` checks
 that a hole visibly changes the rendered scene and repainting it exactly
@@ -384,14 +421,37 @@ Asset-backed fields publish private 32³ render pages under the original grid's
 ObjectId. Native 8³ semantic leaves remain the sole cell owners; render pages
 are derived meshes, never Instances, collision owners or persistence records.
 The renderer consumes their immutable mesh/material bindings through a separate
-BlockGrid draw list. Transform-only updates reuse every page mesh. The ordinary
-untextured isolated-cube patch path remains in place.
+BlockGrid draw list. Transform-only updates reuse every page mesh. With the
+default policy untextured owners retain their single mesh and isolated-cube
+patch path.
+
+With `Enabled` and `BlockGridLod` set, tint-only owners can use the same
+private pages and distance selection. Asset-backed grids reserve capacity
+first. Each aligned 8³ leaf can touch only one page. Its count gives a
+conservative upper bound for optional paging. Large sparse owners can
+retain the single-mesh path even when the exact page count would fit.
+Switching policy retires obsolete bindings and republishes the required
+geometry even if the field revision stayed constant.
+
+[Surface aggregation](../../src/render/BlockGridVisualAggregation.cpp) bounds
+its face masks and one-cell halo to the occupied box of a pinned page. This
+turns a 32 by 32 by 1 layer into two broad faces and edge strips where the
+blocks agree. Volumes use all six directions and retain cavities. A halo
+crosses page boundaries to hide shared faces. Logical sources still provide
+the complete validated 34³ input. Matching definition, orientation and
+material sampling remain necessary for aggregation. The fine pass can
+exclude internal faces of full leaves containing only built-in cubes.
+The optional pass keeps fine geometry for partial or uncertain surfaces
+and discards any candidate that fails to reduce upload bytes.
 
 After a geometry revision changes, extraction scans the native leaf directory
 and compares immutable leaf identities with a pinned prior snapshot. This is
 O(number of source leaves), not constant-time semantic edit processing. Geometry
 generation and upload are restricted to changed pages and face-neighbor pages
-whose boundary leaves changed. Occlusion queries read the complete same-grid
+whose boundary leaves changed. For one known point delta since publication,
+only a change on the actual page face invalidates the neighboring page.
+A batch or revision gap restores conservative leaf-based invalidation.
+Occlusion queries read the complete same-grid
 field across private page boundaries. Independent grid Instances retain their
 separate visibility and transform semantics. Definition or hydrated resource
 changes conservatively invalidate all affected grid pages.
@@ -411,6 +471,14 @@ page aggregation, interior/edge/corner invalidation, internal boundary culling,
 unchanged reuse, full resync and visibility retirement. The campaign qualification
 report records executed build/test results separately; source assertions alone
 are not a performance or graphical qualification.
+
+[Mixed grid distance tests](../../tests/blockgrid/MixedGridLodTests.cpp)
+expand near and far quads back to unit faces and compare positions, normals
+and tints across mining and policy transitions. The optional `--profile`
+mode reports publication and projection microseconds, vertex and index
+bytes, and predicted fine and distant triangles using ready CPU resources.
+The optional `--vulkan` mode compares a second, fine-only viewport with
+the same camera and counts actual distant draws.
 
 Its foliage regression independently checks noncolliding opaque, cutout and
 transparent cube neighbors at the x31/32 page boundary through add/remove edits.
@@ -452,9 +520,25 @@ During one spatial server pass with multiple connections, [GameSession](../../sr
 
 The single entry holds the digest and shared read-only bytes, page ranges and coverage. Its three vector capacities together may retain at most 64 KiB plus fixed object and ownership overhead. A different eligible request replaces the entry or clears it on denial or excessive size. Larger admitted manifests still stream normally. The entry expires at pass end. Individual transfers and baselines can keep their references under the existing per-peer limits. Grants, placement, fences, motion, reuse plans, cursors, install acknowledgements and collision receipts remain specific to each peer.
 
-A movement receipt requires an installed window covering the landing, current placement, motion and native membership, and a verified collider inventory. A new controller rectangle is delivered first. While it remains current, an in-flight transfer can finish its bounded set of secondary focus pages as a camera moves. The next transfer selects the latest focus. The receipt hashes only the page-aligned footprint needed for the landing, so unrelated completed or in-flight camera refreshes preserve that receipt. A changed footprint, source content, configuration, domain membership or bilateral fence is rechecked before a fresh installation can authorize movement. A native same-domain split, extraction or merge stamps both participants. Their cells can arrive in different frames. Movement waits for matching installations on both visible shells, including participants of a later overlapping transfer. A structurally withheld participant keeps the paired proof unavailable and its identity stays private. The server retains simulation authority.
+A movement receipt requires an installed window covering the landing, current placement, motion and native membership, and a verified collider inventory. The new controller rectangle always has priority. When moving between empty footprints, an already acknowledged set of camera pages can stay in that same transfer. The current grant must select the identical origins, both manifests must fit one 16 KiB fragment, and the configuration, lifetime and motion must still match. Asset-bound grids and bilateral transfers follow the ordinary path. The server computes the new rectangle separately to validate later edits. An unchanged public source needs just a rectangle delta. When the source has changed, only a small field (conservative snapshot charge up to 64 KiB) can try a fresh combined projection. Both footprints must have no occupied records. The new camera bytes must fit with the rectangle in one contiguous literal under the current service estimate. Otherwise the server sends the rectangle first. Neither path authorizes the new footprint before confirmation. While it remains current, an in-flight transfer can finish its bounded set of secondary focus pages as a camera moves. The next transfer selects the latest focus. The receipt hashes only the page-aligned footprint needed for the landing, so unrelated completed or in-flight camera refreshes preserve that receipt. A changed footprint, source content, configuration, domain membership or bilateral fence is rechecked before a fresh installation can authorize movement. A native same-domain split, extraction or merge stamps both participants. Their cells can arrive in different frames. Movement waits for matching installations on both visible shells, including participants of a later overlapping transfer. A structurally withheld participant keeps the paired proof unavailable and its identity stays private. The server retains simulation authority.
 
 Before grid service runs, a public field revision can change outside the controlled area. For an already verified rectangle, the server compares its exact public projection with the receipt for the installed serial, including implicit air, schema and motion and fence stamps. Equality keeps that controller available while a changed camera page still needs delivery. A different projection clears the installation stamp on the cached digest. The server may reuse that digest for an [ordinary movement challenge](SpatialMovementAdmission.md#ordinary-controlled-motion). The peer must confirm the replacement before movement can use it. If only supplemental cells change again during an already offered refresh, an unpaired grid may finish that bounded snapshot while the controller stays current. The server keeps the earlier source revision and checks the latest view on the next delivery. A changed controller still revokes the transfer.
+
+The first acknowledged rectangle-only installation supplies the server with the exact controller digest. The server caches it with the installed serial, public revision, motion revision and fence even if the player has never requested movement. This lets two successive edits on a distant board coalesce without clearing an unchanged controller. A camera-inclusive digest cannot seed that comparison. A changed controller cell or public channel still invalidates the old projection. Movement still needs its own matching peer confirmation and current native collision.
+
+A fully queued camera refresh can cross a movement request. If the old controller is still current, the same focus pages remain selected and the new footprint contains only air, the server allows one tick after the final submission for the installation reply. It sends no further bytes for the old request and grants no new bounds. If the reply is missing at the next pass, the ordinary withdrawal proceeds. Changed ownership, changed assembly, an occupied destination, asset bindings, a bilateral transfer or removal of the focus excludes this wait.
+
+When that crossing occurs one pass **before** completion, the server can
+finish the last camera fragment in the pass that would otherwise withdraw it.
+The grant checks above still apply. The source revision must match, the
+installed, offered and requested focus origins must agree, and every occupied
+page must belong to that focus. The entire offered view must fit 16 KiB.
+Only one contiguous remainder inside the page records may go out, with
+enough credit for the whole remainder. This excludes header changes, new
+controller pages and partial continuations. Refusal leaves the progress
+tick unchanged. Success allows the same single reply interval. The new
+landing still needs its own confirmed installation. See the crossing cases
+in [MixedGridTests](../../tests/blockgrid/MixedGridTests.cpp).
 
 The receiver publishes a field and its projected motion together. A property callback can retire the grid or close the session. After callbacks finish, the receiver checks the same live subscription, membership, content revision, placement and native collision before acknowledging that installation. Current and staged subscriptions retire their content when their audience ends.
 
@@ -462,7 +546,7 @@ The `gargantuan_blockgrid_field`, `gargantuan_blockgrid_regional_stream` and nat
 
 #### Grid fragment admission
 
-GameSession sizes the next GBGS literal before queueing it. The server
+GameSession sizes the next GBGS literal before queueing it. For a proposed joint camera edit and air rectangle, it also estimates one interval before sending the offer, using the same status sample for admission. A later rate or backlog change can still split or defer the actual literal. The server
 measures the time between grid passes once per step. With a positive
 transport rate and a measured pending reliable byte count, it offers
 at most one interval of link capacity. Elapsed time is clamped to one

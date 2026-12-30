@@ -433,6 +433,33 @@ G:ConfigureVisualSource({Kind="Authored",Version="rebound-map",SourceGrid=Map,Mi
 			Bulk:WritePacked(A,Max,Buffer)
 			Bulk:Commit()
 			assert(Destination:GetBlock(A).Definition==Alias and not pcall(function() Destination:GetDefinitionDigest(Other) end))
+			local Paint=Instance.new("BlockGrid")
+			Paint.Parent=game.Workspace
+			local Start,End=Vector2.new(0,0),Vector2.new(1,1)
+			local View=PixelGrid.new(Paint,A,Vector2.new(3,1))
+			local Before=View:GetRevision()
+			local Digest=Buffer.Bindings[Alias]
+			Buffer.Bindings[Alias]="stale"
+			assert(not pcall(function() View:WritePacked(Start,End,Buffer) end))
+			assert(View:GetRevision()==Before and not pcall(function() Paint:GetDefinitionDigest(Alias) end))
+			Buffer.Bindings[Alias]=Digest
+			View:WritePacked(Start,End,Buffer)
+			assert(View:GetPixel(Start).Definition==Alias and Paint:GetDefinitionDigest(Alias)==Digest)
+			View:FloodFill(Vector2.new(1,0),Other)
+			assert(View:GetPixel(Start).Definition==Alias and View:GetPixel(Vector2.new(2,0)).Definition==Other)
+			local Empty=Instance.new("BlockGrid")
+			Empty.Parent=game.Workspace
+			local Tiny=PixelGrid.new(Empty,A,End)
+			local Cancelled=Tiny:BeginFloodFill(Start,Other)
+			assert(Cancelled:Step(1).Status=="Ready")
+			Cancelled:Cancel()
+			assert(not pcall(function() Empty:GetDefinitionDigest(Other) end))
+			local Fill=Tiny:BeginFloodFill(Start,Alias)
+			assert(Fill:Step(1).Status=="Ready" and not pcall(function() Empty:GetDefinitionDigest(Alias) end))
+			Fill:Commit()
+			assert(Tiny:GetPixel(Start).Definition==Alias and Empty:GetDefinitionDigest(Alias)==Digest)
+			Empty:Destroy()
+			Paint:Destroy()
 			G:RemoveBlock(A)
 			local Rev=G:GetRevision()
 			for _, Bad in {{Shape="Mesh",Mesh=Mesh},{Shape="Mesh",Mesh=Large,Collision="None"},

@@ -7,16 +7,54 @@
 #include <stdexcept>
 
 namespace gargantuan::blockgrid {
-	PixelGrid::PixelGrid(Cell Origin, Pixel Size, PixelPlane Plane) : Origin(Origin), Size(Size), Plane(Plane) {
+	PixelLayout::PixelLayout(Cell Origin, Pixel Size, PixelPlane Plane) : Origin(Origin), Size(Size), Plane(Plane) {
 		if (!ValidCell(Origin) || Size.X <= 0 || Size.Y <= 0 ||
-			Size.X > static_cast<int>(MaximumEditVisits) || Size.Y > static_cast<int>(MaximumEditVisits))
+			Size.X > 2 * CoordinateLimit || Size.Y > 2 * CoordinateLimit || !ValidCell(Map({Size.X - 1, Size.Y - 1})))
 			throw std::invalid_argument("[PixelGrid:Bounds] Expected a supported origin and positive size");
+	}
+
+	PixelGrid::PixelGrid(Cell Origin, Pixel Size, PixelPlane Plane) : PixelLayout(Origin, Size, Plane) {
 		(void)Volume(Bounds());
 	}
 
-	bool PixelGrid::Contains(Pixel P) const { return P.X >= 0 && P.Y >= 0 && P.X < Size.X && P.Y < Size.Y; }
+	PixelTiles::PixelTiles(Cell Origin, Pixel Size, Pixel TileSize, PixelPlane Plane)
+		: PixelLayout(Origin, Size, Plane), TileSize(TileSize) {
+		if (TileSize.X <= 0 || TileSize.Y <= 0 ||
+			static_cast<std::size_t>(TileSize.X) > MaximumEditVisits / TileSize.Y)
+			throw std::invalid_argument("[PixelGrid:Bounds] Expected a positive tile within the edit limit");
+	}
 
-	Cell PixelGrid::Map(Pixel P) const {
+	Pixel PixelTiles::GetTileCount() const {
+		return {1 + (Size.X - 1) / TileSize.X, 1 + (Size.Y - 1) / TileSize.Y};
+	}
+
+	PixelGrid PixelTiles::GetTile(Pixel Index) const {
+		const auto Count = GetTileCount();
+		if (Index.X < 0 || Index.Y < 0 || Index.X >= Count.X || Index.Y >= Count.Y)
+			throw std::out_of_range("[PixelGrid:Bounds] Tile outside logical view");
+		const Pixel Offset{Index.X * TileSize.X, Index.Y * TileSize.Y};
+		return {Map(Offset), {std::min(Size.X - Offset.X, TileSize.X), std::min(Size.Y - Offset.Y, TileSize.Y)}, Plane};
+	}
+
+	PixelGrid PixelTiles::GetWindow(Pixel Min, Pixel End) const {
+		if (!Contains(Min) || End.X <= Min.X || End.Y <= Min.Y || End.X > Size.X || End.Y > Size.Y)
+			throw std::out_of_range("[PixelGrid:Bounds] Expected a nonempty window inside the logical view");
+		return {Map(Min), {End.X - Min.X, End.Y - Min.Y}, Plane};
+	}
+
+	Pixel PixelTiles::TileIndex(Pixel Point) const {
+		if (!Contains(Point)) throw std::out_of_range("[PixelGrid:Bounds] Pixel outside logical view");
+		return {Point.X / TileSize.X, Point.Y / TileSize.Y};
+	}
+
+	Pixel PixelTiles::WithinTile(Pixel Point) const {
+		if (!Contains(Point)) throw std::out_of_range("[PixelGrid:Bounds] Pixel outside logical view");
+		return {Point.X % TileSize.X, Point.Y % TileSize.Y};
+	}
+
+	bool PixelLayout::Contains(Pixel P) const { return P.X >= 0 && P.Y >= 0 && P.X < Size.X && P.Y < Size.Y; }
+
+	Cell PixelLayout::Map(Pixel P) const {
 		switch (Plane) {
 		case PixelPlane::XY: return {Origin.X + P.X, Origin.Y + P.Y, Origin.Z};
 		case PixelPlane::XZ: return {Origin.X + P.X, Origin.Y, Origin.Z + P.Y};
@@ -25,12 +63,12 @@ namespace gargantuan::blockgrid {
 		throw std::invalid_argument("[PixelGrid:Plane] Expected XY, XZ or YZ");
 	}
 
-	Cell PixelGrid::ToCell(Pixel P) const {
+	Cell PixelLayout::ToCell(Pixel P) const {
 		if (!Contains(P)) throw std::out_of_range("[PixelGrid:Bounds] Pixel outside the view");
 		return Map(P);
 	}
 
-	std::optional<Pixel> PixelGrid::FromCell(Cell P) const {
+	std::optional<Pixel> PixelLayout::FromCell(Cell P) const {
 		if (!ValidCell(P)) return {};
 		const Pixel Local{Plane == PixelPlane::YZ ? P.Y - Origin.Y : P.X - Origin.X,
 						  Plane == PixelPlane::XY ? P.Y - Origin.Y : P.Z - Origin.Z};
@@ -154,5 +192,96 @@ namespace gargantuan::blockgrid {
 			}
 		}
 		return Patch;
+	}
+
+	PixelFlood::PixelFlood(PixelGrid Layer, Pixel Seed, Block Ink, bool Diagonal)
+		: Layer(Layer), First(Seed), Ink(Ink),
+		  Diagonal(Diagonal), Area(Volume(Layer.Bounds())) {
+		static_assert(MaximumEditVisits <= 65536);
+		(void)Layer.ToCell(Seed);
+		Last = {Seed.X + 1, Seed.Y + 1};
+		Queue.reserve(Area);
+		Enqueue(Seed.Y * Layer.GetSize().X + Seed.X);
+	}
+
+	void PixelFlood::Enqueue(int Index) {
+		if (!Seen[Index]) {
+			Seen.set(Index);
+			Queue.push_back(static_cast<std::uint16_t>(Index));
+		}
+	}
+
+	std::size_t PixelFlood::Step(const Field &Source, std::size_t Budget) {
+		if (!Budget || Budget > 1024) throw std::invalid_argument("[PixelGrid:Budget] Expected 1 through 1024");
+		const auto Size = Layer.GetSize();
+		std::size_t Work = 0;
+		while (!Ready() && Work < Budget) {
+			++Work;
+			if (State == Phase::Sparse) {
+				// Sparse stage. The queue contains the boundary too. Only
+				// matched entries produce writes, one per distinct pixel.
+				const int I = Queue[Head++];
+				if (Matched[I]) Commands.emplace_back(Write{
+					SingleCell(Layer.ToCell({I % Size.X, I / Size.X})), Ink});
+				if (Head == Queue.size()) State = Phase::Ready;
+				continue;
+			}
+			if (State == Phase::Pack) {
+				const auto I = static_cast<int>(Patch->Values.size());
+				const auto Width = Last.X - First.X;
+				const Pixel P{First.X + I % Width, First.Y + I / Width};
+				Patch->Values.push_back(Matched[P.Y * Size.X + P.X] ? Ink : Source.Get(Layer.ToCell(P)));
+				if (Patch->Values.size() == PatchSize) State = Phase::Ready;
+				continue;
+			}
+
+			const int I = Queue[Head++];
+			const Pixel P{I % Size.X, I / Size.X};
+			const auto Value = Source.Get(Layer.ToCell(P));
+			if (Head == 1) Target = Value;
+			if (Value == Target && Value != Ink) {
+				Matched.set(I);
+				++Count;
+				First = {std::min(First.X, P.X), std::min(First.Y, P.Y)};
+				Last = {std::max(Last.X, P.X + 1), std::max(Last.Y, P.Y + 1)};
+				if (P.X) Enqueue(I - 1);
+				if (P.X + 1 < Size.X) Enqueue(I + 1);
+				const auto Row = [&](int Center) {
+					Enqueue(Center);
+					if (Diagonal && P.X) Enqueue(Center - 1);
+					if (Diagonal && P.X + 1 < Size.X) Enqueue(Center + 1);
+				};
+				if (P.Y) Row(I - Size.X);
+				if (P.Y + 1 < Size.Y) Row(I + Size.X);
+			}
+			if (Head == Queue.size()) {
+				const auto Box = Layer.Bounds(First, Last);
+				PatchSize = Volume(Box);
+				// Even an identical seed goes through the guarded gateway, as a
+				// single unchanged cell. A solid rectangle needs no packed buffer.
+				if (!Count || Count == PatchSize) {
+					State = Phase::Ready;
+				} else if (Count <= MaximumCommands && !Source.GetOverrideCount() &&
+					Queue.size() < PatchSize && Count * sizeof(Operation) < PatchSize * sizeof(Block)) {
+					// A thin perimeter can enclose the entire view. Prefer the
+					// sparse form only when both work and storage decrease.
+					Commands.reserve(Count);
+					Head = 0;
+					State = Phase::Sparse;
+				} else {
+					Patch.emplace(PackedWrite{Box});
+					Patch->Values.reserve(PatchSize);
+					State = Phase::Pack;
+				}
+			}
+		}
+		return Work;
+	}
+
+	std::vector<Operation> PixelFlood::Finish() && {
+		if (!Ready()) throw std::logic_error("[PixelGrid:Pending] Finish stepping the fill before committing");
+		if (Patch) Commands.emplace_back(std::move(*Patch));
+		else if (Commands.empty()) Commands.emplace_back(Write{Layer.Bounds(First, Last), Ink});
+		return std::move(Commands);
 	}
 }

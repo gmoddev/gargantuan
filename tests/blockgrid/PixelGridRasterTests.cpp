@@ -39,6 +39,25 @@ namespace {
 		return Result;
 	}
 
+	void TileCoverage(PixelPlane Plane) {
+		const Pixel Size{523, 263}, Extent{127, 65};
+		const PixelTiles Map({-832, -567, -317}, Size, Extent, Plane);
+		const auto Count = Map.GetTileCount();
+		Check(Count == Pixel{5, 5}, "rounded tile count");
+		std::size_t Total = 0;
+		for (int Y = 0; Y < Count.Y; ++Y) for (int X = 0; X < Count.X; ++X) {
+			const auto Tile = Map.GetTile({X, Y});
+			Total += Volume(Tile.Bounds());
+			for (int V = 0; V < Tile.GetSize().Y; ++V) for (int U = 0; U < Tile.GetSize().X; ++U) {
+				const Pixel P{X * Extent.X + U, Y * Extent.Y + V};
+				const auto Cell = Tile.ToCell({U,V});
+				Check(Map.TileIndex(P) == Pixel{X,Y} && Map.WithinTile(P) == Pixel{U,V}, "wrong tile address");
+				Check(Map.ToCell(P) == Cell && Map.FromCell(Cell) == P, "tile and layout disagree");
+			}
+		}
+		Check(Total == std::size_t(Size.X * Size.Y), "tile coverage has gaps or overlaps");
+	}
+
 	void Lines(PixelPlane Plane) {
 		constexpr int Width = 11, Height = 9, Count = Width * Height;
 		const PixelGrid Canvas({-8, -1, -7}, {Width, Height}, Plane);
@@ -108,6 +127,30 @@ namespace {
 		}
 	}
 
+	void Incremental(const Field &Source, const PixelGrid &Canvas, Pixel Seed, Block Brush, bool Diagonal,
+					 const std::vector<Block> &Expected, unsigned Budget) {
+		const auto Size = Canvas.GetSize();
+		PixelFlood Job(Canvas, Seed, Brush, Diagonal);
+		std::size_t Work = 0, Changed = 0;
+		while (!Job.Ready()) {
+			const auto Slice = Job.Step(Source, Budget);
+			Work += Slice;
+			Check(Slice && Slice <= Budget && Work <= 2 * Expected.size(), "fill exceeded bounded work");
+		}
+		Check(Job.Step(Source, 1) == 0 && Job.Visits() == Expected.size(), "ready job did additional work");
+		Field Result = Source;
+		const auto Reported = Job.Changed();
+		const auto OperationList = std::move(Job).Finish();
+		Check(!OperationList.empty() && OperationList.size() <= MaximumCommands, "invalid flood command count");
+		const auto Applied = Result.ApplyOperations(OperationList);
+		for (int I = 0; I < Size.X * Size.Y; ++I) {
+			const auto Cell = Canvas.ToCell({I % Size.X, I / Size.X});
+			Changed += Source.Get(Cell) != Expected[I];
+			Check(Result.Get(Cell) == Expected[I], "incremental fill differs from queue oracle");
+		}
+		Check(Changed == Reported && Applied == bool(Changed), "incremental fill count or no-op");
+	}
+
 	void Fills(PixelPlane Plane) {
 		constexpr Pixel Size{23, 15};
 		const PixelGrid Canvas({-13, -9, -17}, Size, Plane);
@@ -129,6 +172,7 @@ namespace {
 			const auto Before = Model;
 			ReferenceFill(Model, Size, Seed, Brush, Diagonal);
 			Check(Patch.Values == Model && Patch.Destination == Canvas.Bounds(), "fill disagrees with queue oracle");
+			Incremental(Live, Canvas, {Seed % Size.X, Seed / Size.X}, Brush, Diagonal, Model, 1 + Step % 37);
 			const Operation Paint[]{std::move(Patch)};
 			Check(Live.ApplyOperations(Paint) == (Before != Model), "incorrect no-op result");
 			for (int I = 0; I < Size.X * Size.Y; ++I)
@@ -142,11 +186,22 @@ namespace {
 		Check(Full.ApplyOperations(Seed), "checkerboard setup");
 		ReferenceFill(Checker, Large.GetSize(), 0, Ink, true);
 		Check(Large.Flood(Full, {}, Ink, true).Values == Checker, "maximum diagonal fill");
+		Incremental(Full, Large, {}, Ink, true, Checker, 113);
+		const PixelGrid Long({-1024, 9, 17}, {32768, 1}, Plane);
+		Incremental({}, Long, {32767, 0}, Ink, false, std::vector<Block>(32768, Ink), 1);
+		Field Ring;
+		const auto Outline = Large.Outline({}, Large.GetSize(), {Brick});
+		Check(Ring.Apply(Outline), "sparse perimeter setup");
+		std::vector<Block> Perimeter(32768);
+		for (int I = 0; I < 32768; ++I)
+			if (!(I % 256) || I % 256 == 255 || I < 256 || I >= 32768 - 256) Perimeter[I] = Ink;
+		Incremental(Ring, Large, {}, Ink, false, Perimeter, 127);
 	}
 }
 
 int main() try {
 	for (const auto Plane : {PixelPlane::XY, PixelPlane::XZ, PixelPlane::YZ}) {
+		TileCoverage(Plane);
 		Lines(Plane);
 		Shapes(Plane);
 		Fills(Plane);

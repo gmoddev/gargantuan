@@ -21,6 +21,7 @@ namespace gargantuan::blockgrid::binding {
 	// Both Luau edit types share one owner, pin budget, revision check and commit path.
 	struct Handle;
 	std::shared_ptr<Handle> OpenEdit(lua_State *L, Instance *Object, int ExpectedRevision);
+	int PushFlood(lua_State *L, std::shared_ptr<Handle> Edit, const PixelGrid &Layer, Pixel Seed, Block Ink, bool Diagonal);
 	void CancelEdit(Handle &Edit);
 	int CommitEdit(lua_State *L, Handle &Edit);
 
@@ -34,6 +35,7 @@ namespace gargantuan::blockgrid::binding {
 		void SetValue(Cell Position);
 		void WritePacked(Region Bounds);
 		void Append(Operation Op, std::size_t Visits);
+		void Append(PixelFlood &&Fill);
 		void Draw(std::span<const Write> Runs);
 
 	  private:

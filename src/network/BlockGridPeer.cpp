@@ -13,6 +13,14 @@
 
 namespace gargantuan::network {
 	namespace {
+		// Explicit origins exclude the controller rectangle. The manifest
+		// stores one range per occupied page after its coverage and schema.
+		bool OnlyFocusPages(const GridReplicaContent &View) {
+			return std::ranges::all_of(*View.Records, [&](const auto &Page) {
+				return std::ranges::binary_search(View.Coverage->Origins, Page.Origin, blockgrid::CellOrder{});
+			});
+		}
+
 		AssetContentId ReceiptContent(const AssetContentId& Cells,std::uint64_t Motion,std::uint64_t Fence) {
 			std::array<std::uint8_t,32+16> Bytes{};
 			std::ranges::copy(Cells.Bytes,Bytes.begin());
@@ -264,7 +272,21 @@ namespace gargantuan::network {
 		Found->second.MotionRevision = M.MotionRevision;
 		Found->second.LocalMembership=Found->second.WireMembership=M.Membership;
 		Found->second.Placement = M.Placement;
-		if (M.RetainsController && Found->second.ReceiptSerial==Found->second.LastSerial)
+		// A confirmed rectangle-only transfer is already the exact projection
+		// GetFootprint would capture. Seed its comparison cache even when no
+		// movement challenge has run before a supplemental edit. Never use a
+		// camera-inclusive digest as evidence about the controller rectangle.
+		const auto& Coverage=Found->second.Known.Coverage;
+		if (Coverage && Coverage->Rectangle && !Coverage->Whole && (Coverage->Origins.empty() || Active->ControllerDigest)) {
+			auto& Installed=Found->second;
+			Installed.ReceiptRectangle=Coverage->Rectangle;
+			Installed.ReceiptSerial=M.Serial;
+			Installed.ReceiptFieldRevision=Active->SourceRevision;
+			Installed.ReceiptMotionRevision=M.MotionRevision;
+			Installed.ReceiptFenceGeneration=M.Fence.Generation;
+			Installed.ReceiptDigest=ReceiptContent(Active->ControllerDigest.value_or(Installed.Known.Digest),
+				M.MotionRevision,M.Fence.Generation);
+		} else if (M.RetainsController && Found->second.ReceiptSerial==Found->second.LastSerial)
 			Found->second.ReceiptSerial=M.Serial;
 		Found->second.LastSerial = M.Serial;
 		Found->second.Fence=M.Fence;
@@ -426,7 +448,7 @@ namespace gargantuan::network {
 	}
 
 	void BlockGridPeer::Pump(const Resolve &Find, const Send &Queue, std::uint64_t Tick,const GridInterest& Interest,
-		GridProjectionBatch *Batch, std::size_t FragmentBudget) {
+		GridProjectionBatch *Batch, std::size_t FragmentBudget,const std::function<std::size_t()> &FirstFragmentBudget) {
 		Prune(Find);
 		if (Active && Tick - Active->ProgressTick > 600)
 			throw std::runtime_error("[BlockGrid:Network] Grid transfer timed out");
@@ -509,12 +531,24 @@ namespace gargantuan::network {
 				const auto &Field = Grid->GetField();
 				const auto Revision = Field.GetPublicRevision();
 				auto Coverage=SelectGridCoverage(Field,Grid->GetCFrame(),Grid->GetCellSize(),Interest);
-				if (Interest.ControlledMotion && Coverage.Rectangle &&
-					(!Entry.Known.Coverage || Entry.Known.Coverage->Rectangle!=Coverage.Rectangle))
-					Coverage.Origins.clear();
 				const auto Fence=CurrentFence(Id,*Grid,Find);
 				const auto Membership=Grid->GetDomainMembershipRevision();
 				const bool SameLifetime=Membership==Entry.WireMembership;
+				std::vector<blockgrid::Cell> MatchingFocus;
+				if (Interest.ControlledMotion && Coverage.Rectangle &&
+					(!Entry.Known.Coverage || Entry.Known.Coverage->Rectangle!=Coverage.Rectangle)) {
+					// Always prepare the footprint first. Limit speculative capture
+					// of edited pages to small sources with the same authorized focus.
+					if (!Interest.Destination && !Fence.Generation && Entry.Fence==Fence && SameLifetime &&
+						(Entry.SourceRevision==Revision || Field.GetSnapshotBytes()<=GridProjectionBatch::MaximumBufferBytes) &&
+						Grid->GetConfigurationRevision()==Entry.Configuration &&
+						Grid->GetAssemblyRevision()==Entry.MotionRevision && !Field.HasAssetBindings() &&
+						Entry.Known.Coverage && Entry.Known.Coverage->Rectangle &&
+						Entry.Known.Coverage->Origins==Coverage.Origins && Entry.Known.Bytes &&
+						Entry.Known.Bytes->size()<=MaximumGridStreamFragment)
+						MatchingFocus=std::move(Coverage.Origins);
+					Coverage.Origins.clear();
+				}
 				const bool SameSelection=Entry.Known.Coverage && *Entry.Known.Coverage==Coverage;
 				const bool SameContent=SameSelection && Entry.SourceRevision==Revision;
 				const bool Ready=Grid->EnsureAssetBindings();
@@ -546,6 +580,19 @@ namespace gargantuan::network {
 					}
 					return;
 				}
+				std::optional<AssetContentId> ControllerDigest;
+				std::optional<GridReplicaContent> EditedView;
+				if (!MatchingFocus.empty() && Next->Records->empty()) {
+					const blockgrid::ReplicaCoverage Combined{.Origins=std::move(MatchingFocus),.Rectangle=Coverage.Rectangle};
+					auto View=PrepareGridReplica(*Grid,Combined,SharedAssets.get(),Batch);
+					if (View && View->Bytes->size()<=MaximumGridStreamFragment && OnlyFocusPages(Entry.Known)) {
+						if (Entry.SourceRevision!=Revision) EditedView=std::move(View);
+						else {
+							ControllerDigest=Next->Digest;
+							Next=std::move(View);
+						}
+					}
+				}
 				Entry.Unavailable = false;
 				Entry.DeniedCoverage.reset();
 				const bool SameProjection=Entry.Known.Bytes && Next->Digest==Entry.Known.Digest;
@@ -559,17 +606,25 @@ namespace gargantuan::network {
 				if (!Motion) continue;
 				if ((!SameProjection || !SameLifetime) && Entry.Revision==std::numeric_limits<std::uint64_t>::max())
 					throw std::overflow_error("[BlockGrid:Network] View revision exhausted");
-				auto Offer = MakeGridOffer(
-					{Epoch, Id, Domain, GrantGeneration},
-					Entry.Subscription,
-					Token(),
-					Entry.Revision+unsigned(!SameProjection || !SameLifetime),
-					Grid->GetConfigurationRevision(),
-					PlacementDigest(*Grid, Motion->Pose),
-					*Motion,
-					*Next,
-					&Entry.Known
-				);
+				const auto Serial=Token();
+				const auto Placement=PlacementDigest(*Grid,Motion->Pose);
+				const auto Describe=[&](const GridReplicaContent &Target) {
+					return MakeGridOffer({Epoch,Id,Domain,GrantGeneration},Entry.Subscription,Serial,
+						Entry.Revision+unsigned(!SameProjection || !SameLifetime),Grid->GetConfigurationRevision(),
+						Placement,*Motion,Target,&Entry.Known);
+				};
+				auto Offer=Describe(*Next);
+				if (EditedView) {
+					auto Joint=Describe(*EditedView);
+					// No extra literal ranges ahead of controller confirmation. The
+					// next pass still enforces the actual budget and queue limits.
+					if (Joint.Reuse.empty() && Joint.Size-Joint.Prefix-Joint.Suffix<=
+						(FirstFragmentBudget ? std::min(FirstFragmentBudget(),FragmentBudget) : FragmentBudget)) {
+						ControllerDigest=Next->Digest;
+						Next=std::move(EditedView);
+						Offer=std::move(Joint);
+					}
+				}
 				Offer.Fence=Fence;
 				Offer.Membership=Membership;
 				Offer.RetainsController=Interest.ControlledMotion && !Interest.Destination && SameLifetime && Entry.Known.Coverage &&
@@ -578,7 +633,7 @@ namespace gargantuan::network {
 					Offer.Placement==Entry.Placement && Fence==Entry.Fence && HasCurrentController(Entry,Field);
 				Active=std::make_shared<Transfer>(
 					Transfer{.Offer=Offer,.Content=std::move(*Next),.Cursor=NextGridLiteral(Offer,Offer.Prefix).first,
-						.ProgressTick=Tick,.SourceRevision=Revision}
+						.ProgressTick=Tick,.SourceRevision=Revision,.ControllerDigest=ControllerDigest}
 				);
 				LastServed = Id;
 				Entry.MotionTick = Tick;
@@ -596,19 +651,55 @@ namespace gargantuan::network {
 		const auto Desired=SelectGridCoverage(Grid->GetField(),Grid->GetCFrame(),Grid->GetCellSize(),
 			ControllerOffer?GridInterest{.ControlledMotion=Interest.ControlledMotion}:Interest);
 		const bool SameController=ControllerOffer && Desired.Rectangle==Transfer.Content.Coverage->Rectangle;
-		bool Current=Grid->GetDomainMembershipRevision()==Transfer.Offer.Membership &&
+		const bool SameOwner=Grid->GetDomainMembershipRevision()==Transfer.Offer.Membership &&
 			Grid->GetConfigurationRevision()==Transfer.Offer.Configuration && Grid->EnsureAssetBindings() &&
-			(SameController || *Transfer.Content.Coverage==Desired) && Transfer.Offer.Fence==CurrentFence(Transfer.Offer.Scope.Grid,*Grid,Find);
+			Transfer.Offer.Fence==CurrentFence(Transfer.Offer.Scope.Grid,*Grid,Find);
+		// A final camera fragment can coincide with a new movement request.
+		// Spend the Forget pass on that fragment or its reply only while the
+		// focus is still granted. Neither action confirms the new rectangle.
+		bool FinishCamera = false;
+		if (SameOwner && ControllerOffer && !SameController && Desired.Rectangle &&
+			Transfer.Offered && Transfer.Offer.RetainsController && !Transfer.Offer.Fence.Generation &&
+			Tick-Transfer.ProgressTick==1 &&
+			Grid->GetAssemblyRevision()==Transfer.Offer.MotionRevision && !Grid->GetField().HasAssetBindings() &&
+			HasCurrentController(Grids.at(Transfer.Offer.Scope.Grid),Grid->GetField())) {
+			const auto &Previous = Grids.at(Transfer.Offer.Scope.Grid).Known;
+			const auto &View = Transfer.Content;
+			const auto Left = Transfer.Offer.Size - Transfer.Offer.Suffix - Transfer.Cursor;
+			// Only finish a single contiguous run of previously selected focus
+			// data. Never send a header, changed source or old controller page.
+			const bool LastLiteral = Left && Left <= FragmentBudget && Transfer.Offer.Size <= MaximumGridStreamFragment &&
+				Transfer.SourceRevision == Grid->GetField().GetPublicRevision() &&
+				NextGridLiteral(Transfer.Offer, Transfer.Cursor).second == Left &&
+				Previous.Coverage->Origins == View.Coverage->Origins && !View.Records->empty() &&
+				Transfer.Cursor >= View.Records->front().Offset && OnlyFocusPages(View);
+			const auto Requested=SelectGridCoverage(Grid->GetField(),Grid->GetCFrame(),Grid->GetCellSize(),Interest);
+			if ((!Left || LastLiteral) && Requested.Rectangle==Desired.Rectangle && Requested.Origins==View.Coverage->Origins) {
+				const auto Landing=CaptureGridReplica(Grid->GetField(),Desired,{});
+				if (Landing && Landing->Records->empty()) {
+					if (!Left) return;
+					FinishCamera = true;
+				}
+			}
+		}
+		bool Current=SameOwner && (SameController || FinishCamera || *Transfer.Content.Coverage==Desired);
 		if (Current && Grid->GetField().GetPublicRevision()!=Transfer.SourceRevision) {
 			const auto Updated=PrepareGridReplica(*Grid,*Transfer.Content.Coverage,SharedAssets.get(),Batch);
 			Current=Updated && Updated->Digest==Transfer.Content.Digest;
 			if (Current) Transfer.SourceRevision=Grid->GetField().GetPublicRevision();
-			else if (Updated && SameController && Transfer.Offered && Transfer.Offer.RetainsController &&
+			else if (Updated && SameController && Transfer.Offered &&
 				!Transfer.Offer.Fence.Generation && Grid->GetAssemblyRevision()==Transfer.Offer.MotionRevision) {
 				// Canceling a supplemental refresh would retire the controller too.
 				// Finish only its admitted snapshot. Keep the old source revision so
 				// the latest camera pages still need a separate delivery.
-				Current=HasCurrentController(Grids.at(Transfer.Offer.Scope.Grid),Grid->GetField());
+				if (Transfer.Offer.RetainsController)
+					Current=HasCurrentController(Grids.at(Transfer.Offer.Scope.Grid),Grid->GetField());
+				else if (Transfer.ControllerDigest) {
+					// A camera edit need not cancel a new, still unacknowledged
+					// footprint. Recheck its exact projection before continuing.
+					const auto Core=CaptureGridReplica(Grid->GetField(),{.Rectangle=Desired.Rectangle},{});
+					Current=Core && Core->Digest==*Transfer.ControllerDigest;
+				}
 			}
 		}
 		if (!Current) {

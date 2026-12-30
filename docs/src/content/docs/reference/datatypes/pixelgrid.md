@@ -15,6 +15,7 @@ Registered entry points and binding labels follow. Constructor, instance member 
   "Source": "src/scripting/LibPixelGrid.cpp",
   "BindingLabels": [
     "BeginEdit",
+    "BeginFloodFill",
     "BreakPixel",
     "Cancel",
     "CellToPixel",
@@ -32,8 +33,14 @@ Registered entry points and binding labels follow. Constructor, instance member 
     "GetPixel",
     "GetRevision",
     "GetSize",
+    "GetTile",
+    "GetTileCount",
+    "GetTileSize",
     "GetValue",
+    "GetWindow",
+    "IsPixelAvailable",
     "IsRegionAvailable",
+    "Locate",
     "MoveRegion",
     "PickPixel",
     "PixelToCell",
@@ -49,7 +56,8 @@ Registered entry points and binding labels follow. Constructor, instance member 
     "SetValue",
     "WorldToPixel",
     "WritePacked",
-    "new"
+    "new",
+    "tiled"
   ],
   "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"
 }

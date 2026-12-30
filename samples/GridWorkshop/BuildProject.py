@@ -42,6 +42,14 @@ def Build(Engine, Destination):
         Before = Host.Call("ReadBlockGridCell", **Address)
         Host.Call("EditBlockGridRegion", **Address, MaxExclusive=[6, 8, -4], Revision=Before["Revision"],
                   Definition="Stone")
+        # Scattered one-hit seams flank the two-hit stone at the initial aim point.
+        for X, Y, Width, Height in [(-4, 1, 1, 2), (-3, 2, 1, 1), (-3, 5, 2, 1),
+                                    (-2, 6, 1, 1), (2, 1, 2, 1), (3, 2, 1, 1),
+                                    (1, 4, 1, 1), (2, 5, 2, 1), (4, 6, 1, 1)]:
+            Address["Cell"] = [X, Y, -5]
+            Revision = Host.Call("ReadBlockGridCell", **Address)["Revision"]
+            Host.Call("EditBlockGridRegion", **Address, MaxExclusive=[X + Width, Y + Height, -4],
+                      Revision=Revision, Definition="Brick")
         Create("RemoteEvent", "WorkshopAction", Services["ReplicatedStorage"])
         for Name, Context in (("Mining", None), ("WorkshopSave", None), ("Workshop", "Server"), ("Controls", "Client")):
             Kind = "Script" if Context else "ModuleScript"

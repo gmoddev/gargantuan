@@ -54,11 +54,15 @@ namespace {
 			assert(not pcall(function() Batch:Commit() end))
 			assert(not pcall(function() Batch:Commit() end))
 			assert(not pcall(function() Layer:FloodFill(Vector2.new(5, 5), "Stone") end))
+			local Job = Layer:BeginFloodFill(Vector2.new(5, 5), "Stone")
+			repeat local Page = Job:Step(16) until Page.Status == "Ready"
+			assert(not pcall(function() Job:Commit() end))
+			assert(not pcall(function() Job:Commit() end))
 			local Stamp = Layer:ReadPacked(Vector2.new(0, 0), Vector2.new(3, 1))
 			assert(not pcall(function() Layer:WritePacked(Vector2.new(8, 8), Vector2.new(11, 9), Stamp) end))
 		)lua", "=PixelAdmission");
 		Grid->SetAdmission({});
-		Check(Denied == 3 && Grid->GetField().GetRevision() == Revision && blockgrid::Encode(Grid->GetField()) == Prior,
+		Check(Denied == 4 && Grid->GetField().GetRevision() == Revision && blockgrid::Encode(Grid->GetField()) == Prior,
 			  "denied transaction escaped admission");
 		Run(World, R"lua(
 			local G = game.Workspace:FindFirstChild("Mural")
@@ -269,6 +273,10 @@ namespace {
 		const auto Missing = R"lua(
 			local P = PixelGrid.new(game.Workspace:FindFirstChild("Canvas"), Vector3.zero, Vector2.new(16, 8))
 			assert(not P:IsRegionAvailable())
+			local Large = PixelGrid.tiled(game.Workspace.Canvas, Vector3.zero, Vector2.new(512,256), Vector2.new(8,8))
+			assert(not Large:IsPixelAvailable(Vector2.new(1,2)))
+			assert(not Large:GetTile(Vector2.new(0,0)):IsRegionAvailable())
+			assert(not pcall(function() Large:GetPixel(Vector2.new(1,2)) end))
 			assert(not pcall(function() P:GetPixel(Vector2.new(0, 0)) end))
 			assert(not pcall(function() P:BeginEdit() end))
 		)lua";
@@ -283,6 +291,13 @@ namespace {
 			local V = Vector2.new
 			local P = PixelGrid.new(game.Workspace:FindFirstChild("Canvas"), Vector3.zero, V(16, 8))
 			assert(P:IsRegionAvailable(V(0, 0), V(8, 8)) and not P:IsRegionAvailable())
+			local Large = PixelGrid.tiled(game.Workspace.Canvas, Vector3.new(-40000,0,0), V(80000,8), V(8,8))
+			assert(Large:IsPixelAvailable(V(40001,2)) and not Large:IsPixelAvailable(V(40008,0)))
+			assert(Large:GetPixel(V(40001,2)).Definition == "Stone" and Large:GetPixel(V(40002,2)) == nil)
+			assert(Large:GetTile(V(5000,0)):IsRegionAvailable() and not Large:GetTile(V(5001,0)):IsRegionAvailable())
+			assert(not pcall(function() Large:GetPixel(V(40008,0)) end))
+			assert(not pcall(function() Large:SetPixel(V(40002,2), "Brick") end))
+			assert(not pcall(function() Large:BreakPixel(V(40001,2), Large:GetRevision()) end))
 			assert(P:GetPixel(V(1, 2)).Definition == "Stone" and P:GetPixel(V(7, 7)) == nil)
 			assert(P:ReadPacked(V(0, 0), V(8, 8)).Size == Vector3.new(8, 8, 1))
 			local Window = { Min = V(0, 0), MaxExclusive = V(8, 8) }
@@ -296,6 +311,7 @@ namespace {
 			assert(not pcall(function() P:Fill(V(0, 0), V(8, 8), "Brick") end))
 			assert(not pcall(function() P:RemovePixel(V(1, 2)) end))
 			assert(not pcall(function() P:FloodFill(V(0, 0), "Brick") end))
+			assert(not pcall(function() P:BeginFloodFill(V(0, 0), "Brick") end))
 			assert(not pcall(function() P:BeginEdit() end))
 		)lua", "=PixelPartial", RuntimeMode::NetworkClient);
 		Check(Shell->GetField().GetOccupiedCount() == 1, "client changed replica");
@@ -306,6 +322,26 @@ namespace {
 
 int main(int ArgumentCount, char **Arguments) try {
 	gargantuan::BootstrapNativeRuntimeSchema();
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--profile-flood") {
+		const auto Source = ReadFixture(GARGANTUAN_PIXEL_COST);
+		for (const auto *Shape : {"Solid", "Ring", "Checker", "One"})
+			for (const auto *Mode : {"Immediate", "Sliced"})
+				Run(std::make_shared<gargantuan::DataModel>(),
+					Source + "\nFloodCost('" + Shape + "', '" + Mode + "')", "=PixelGridFloodCost");
+		return 0;
+	}
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--profile-small") {
+		const auto Source = ReadFixture(GARGANTUAN_PIXEL_COST);
+		for (const auto *Group : {"Direct", "Pixel", "Guard", "Batch", "Wear", "Stroke", "Brush"})
+			Run(std::make_shared<gargantuan::DataModel>(), Source + "\nSmall('" + Group + "')", "=PixelGridSmallCost");
+		return 0;
+	}
+	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--profile-channels") {
+		const auto Source = ReadFixture(GARGANTUAN_PIXEL_COST);
+		for (const auto *Group : {"ChannelPoint", "ChannelFill", "ChannelPacked"})
+			Run(std::make_shared<gargantuan::DataModel>(), Source + "\nProfile('" + Group + "')", "=PixelGridChannelCost");
+		return 0;
+	}
 	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--profile") {
 		const auto Source = ReadFixture(GARGANTUAN_PIXEL_COST);
 		for (const auto *Group : {"Point", "DrawLine", "FloodFill", "WritePacked"})
@@ -320,7 +356,8 @@ int main(int ArgumentCount, char **Arguments) try {
 		TestViewport(ArgumentCount == 3 ? Arguments[2] : nullptr);
 		return 0;
 	}
-	Check(ArgumentCount == 1, "expected no arguments, --profile, --preview or --vulkan [output.ppm]");
+	Check(ArgumentCount == 1, "expected no arguments, --profile, --profile-small, --profile-flood, --profile-channels, --preview or --vulkan [output.ppm]");
+	Run(std::make_shared<gargantuan::DataModel>(), ReadFixture(GARGANTUAN_PIXEL_FLOOD), "=PixelFlood");
 	TestTransactions();
 	TestReplicaReadiness();
 	TestHarbor(false);

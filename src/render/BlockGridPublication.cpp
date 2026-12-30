@@ -135,7 +135,7 @@ namespace gargantuan {
 			const blockgrid::Cell *AggregatePage = nullptr,
 			const std::vector<blockgrid::VisualFeature> *LogicalFeatures=nullptr) {
 			// Keep retained vertex ranges only for sparse fields. Rebuilds of compact solids use the surface path.
-			if (!Field.HasAssetBindings() && Field.GetOccupiedCount() >= 64 && Field.GetOccupiedCount() <= Field.GetLeafCount() * blockgrid::LeafVolume / 8)
+			if (!Leaves && !Field.HasAssetBindings() && Field.GetOccupiedCount() >= 64 && Field.GetOccupiedCount() <= Field.GetLeafCount() * blockgrid::LeafVolume / 8)
 				Slots = std::make_shared<CubeSlots>();
 			auto Vertices = std::make_shared<std::vector<RenderVertex>>();
 			auto Indices = std::make_shared<std::vector<std::uint32_t>>();
@@ -149,7 +149,13 @@ namespace gargantuan {
 				// blending. Keep the entire original page when any source is uncertain.
 				bool Opaque=true;
 				if (!Leaves) return std::nullopt;
-				for (const auto &[Origin,Leaf]:*Leaves) Leaf->ForEachOccupied([&](unsigned,unsigned,unsigned,blockgrid::Block Value) {
+				auto Max = *AggregatePage;
+				constexpr int Side = int(BlockGridVisualPageSize);
+				blockgrid::Cell Min{Max.X + Side, Max.Y + Side, Max.Z + Side};
+				for (const auto &[Origin,Leaf]:*Leaves) Leaf->ForEachOccupied([&](unsigned X,unsigned Y,unsigned Z,blockgrid::Block Value) {
+					const blockgrid::Cell P{Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)};
+					Min = {std::min(Min.X, P.X), std::min(Min.Y, P.Y), std::min(Min.Z, P.Z)};
+					Max = {std::max(Max.X, P.X + 1), std::max(Max.Y, P.Y + 1), std::max(Max.Z, P.Z + 1)};
 					const auto &Definition=Field.GetDefinition(Value.Definition);
 					// Partial/custom surfaces can have authored coplanar overlaps and
 					// double-sided ranges. Retain the entire original draw ordering.
@@ -158,7 +164,8 @@ namespace gargantuan {
 					if (Definition.Assets && Definition.Assets->Resolved && Definition.Assets->Resolved->VisualMesh) Opaque=false;
 				});
 				if (!Opaque) return std::nullopt;
-				if (!BuildBlockGridFaceRectangles(Field,*AggregatePage,Budget/FaceBytes,Rectangles)) return std::nullopt;
+				if (!BuildBlockGridFaceRectangles(Field, *AggregatePage, Budget / FaceBytes, Rectangles,
+												 blockgrid::Region{Min, Max})) return std::nullopt;
 			}
 			const auto AddRange = [&](std::size_t First, std::size_t Count, const RenderMaterialState &Material) {
 				if (!Count || !WithinBudget) return;
@@ -171,7 +178,7 @@ namespace gargantuan {
 				Budget -= sizeof(RenderPrimitiveMaterialState);
 				Ranges.push_back({static_cast<std::uint32_t>(First), static_cast<std::uint32_t>(Count), Material});
 			};
-			const auto Visit = [&](blockgrid::Cell Cell, blockgrid::Block Value) {
+			const auto Visit = [&](blockgrid::Cell Cell, blockgrid::Block Value, unsigned Hidden = 0) {
 				if (!WithinBudget) return;
 				const glm::ivec3 Position(Cell.X, Cell.Y, Cell.Z);
 				const auto &Definition = Field.GetDefinition(Value.Definition);
@@ -244,6 +251,7 @@ namespace gargantuan {
 					V[(Axis + 2) % 3] = 1;
 					for (int Sign : {-1, 1}) {
 						Normal[Axis] = Sign;
+						if (Hidden & (1u << (2 * Axis + (Sign < 0)))) continue;
 						if (Covered(Field, Cell, 2 * Axis + (Sign < 0))) continue;
 						if (AggregatePage && BlockGridFaceAggregatable(Field,Value,2*Axis+(Sign<0))) continue;
 						if (Budget < FaceBytes) { WithinBudget = false; return; }
@@ -295,11 +303,24 @@ namespace gargantuan {
 				}
 				Bounds={glm::vec3(std::numeric_limits<float>::max()),glm::vec3(std::numeric_limits<float>::lowest())};
 				for(const auto &V:*Vertices){Bounds.Minimum=glm::min(Bounds.Minimum,V.Position);Bounds.Maximum=glm::max(Bounds.Maximum,V.Position);}
-			}else if (Leaves) {
-				for (const auto &[Origin, Leaf] : *Leaves) Leaf->ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block Value) {
-					Visit({Origin.X + static_cast<int>(X), Origin.Y + static_cast<int>(Y), Origin.Z + static_cast<int>(Z)}, Value);
-				});
-			} else Field.ForEachOccupied(Visit);
+			} else if (Leaves && (!AggregatePage || Field.HasAssetBindings())) {
+				// Every tint-only opaque cube face was handled by the rectangle
+				// pass. Textured pages can still have non-periodic individual faces.
+				for (const auto &[Origin, Leaf] : *Leaves) {
+					// A full leaf of built-in cubes proves its interior faces
+					// hidden. Edges and any custom content use the normal test.
+					const bool Solid = !Leaf->HasCustomCells() && Leaf->GetOccupiedCount() == blockgrid::LeafVolume;
+					Leaf->ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block Value) {
+						unsigned Hidden = 0;
+						if (Solid) {
+							const auto Pair = [](unsigned I) { return unsigned(I + 1 < blockgrid::LeafSide) | (unsigned(I != 0) << 1); };
+							Hidden = Pair(X) | (Pair(Y) << 2) | (Pair(Z) << 4);
+							if (Hidden == 63) return;
+						}
+						Visit({Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)}, Value, Hidden);
+					});
+				}
+			} else if (!Leaves) Field.ForEachOccupied(Visit);
 			for (const auto &Rectangle:Rectangles) {
 				if (Budget<FaceBytes) { WithinBudget=false; break; }
 				Budget-=FaceBytes;
@@ -841,7 +862,23 @@ namespace gargantuan {
 		bool PageBindingsChanged = Result.FullResync;
 		std::size_t PageCount = 0;
 		std::size_t ReservedPages = 0;
-		for (const auto &[Id,Prior] : PublishedGrids) if (Prior.Pages) ReservedPages+=Prior.Pages->size();
+		const auto RequiredPages = [](const PublishedGrid &Prior) -> std::size_t {
+			return Prior.Pages && Prior.FieldSnapshot->HasAssetBindings() ? Prior.Pages->size() : 0;
+		};
+		for (const auto &[Id,Prior] : PublishedGrids) ReservedPages += RequiredPages(Prior);
+		const auto *Visuals = World.GetVisualPolicy();
+		const bool TintLod = Visuals && Visuals->Enabled && Visuals->BlockGridLod;
+		// One occupied 8-cell leaf can touch only one aligned 32-cell page.
+		// Reserve growth for required asset pages before offering spare slots
+		// to tint-only grids. Sparse owners can retain their original mesh.
+		std::size_t Spare = MaximumRenderBlockGridPages - std::min(ReservedPages, MaximumRenderBlockGridPages);
+		if (TintLod) World.ForEachBlockGrid([&](const BlockGrid &Grid) {
+			if (!Grid.GetVisible() || !Grid.GetField().HasAssetBindings()) return;
+			const auto Prior = PublishedGrids.find(Grid.GetObjectId());
+			const auto Used = Prior != PublishedGrids.end() ? RequiredPages(Prior->second) : 0;
+			const auto Leaves = Grid.GetField().GetLeafCount();
+			Spare -= std::min(Spare, Leaves - std::min(Leaves, Used));
+		});
 		World.ForEachBlockGrid([&](const BlockGrid &Grid) {
 			const auto &Field = Grid.GetField();
 			if (!Grid.GetVisible() || !Field.GetOccupiedCount()) return;
@@ -859,7 +896,9 @@ namespace gargantuan {
 			Item.InverseModelMatrix = glm::inverse(Item.ModelMatrix);
 			const auto GeometryRevision = Field.GetGeometryRevision();
 			const bool Changed = Old == PublishedGrids.end() || Old->second.Revision != GeometryRevision;
-			if (Field.HasAssetBindings()) {
+			const bool PageTint = TintLod && !Field.HasAssetBindings() && Field.GetLeafCount() <= Spare;
+			if (PageTint) Spare -= Field.GetLeafCount();
+			if (Field.HasAssetBindings() || PageTint) {
 				auto State = Old == PublishedGrids.end() ? PublishedGrid{} : Old->second;
 				const auto Domain=WorldRoot::GetEffectiveWorld(Grid);
 				const auto *Policy=Domain?Domain->GetVisualPolicy():nullptr;
@@ -872,7 +911,7 @@ namespace gargantuan {
 					// canonical/fine geometry and physical storage are outside this budget.
 					State.LodCacheBudget=Policy->GetBlockGridResidentGeometryBudget(); State.LodPreparationBudget=Policy->GetBlockGridPreparedGeometryBudget();
 				}
-				if (State.Pages) ReservedPages-=State.Pages->size();
+				ReservedPages -= RequiredPages(State);
 				const bool Fresh = !State.Pages;
 				PageBindingsChanged |= Changed || Fresh || Item != State.Item;
 				if (Changed || Fresh) {
@@ -885,11 +924,18 @@ namespace gargantuan {
 						Groups[PageKey(Position)].push_back({Origin,&Leaf}); CurrentLeaves.emplace(Position,&Leaf);
 					});
 					std::set<Key> DirtyPages;
+					const auto &Edit = Grid.GetLastCellEdit();
+					const bool Point = Edit && !Fresh && GeometryRevision - State.Revision == 1;
 					const auto Mark = [&](Key Origin) {
 						const auto Page = PageKey(Origin); DirtyPages.insert(Page);
+						// Only a change on the actual face can uncover a neighbor.
+						// Coalesced and bulk revisions conservatively use the full leaf.
+						const bool Exact = Point && blockgrid::LeafOrigin(Edit->Position) ==
+							blockgrid::Cell{Origin[0], Origin[1], Origin[2]};
+						const auto First = Exact ? Key{Edit->Position.X, Edit->Position.Y, Edit->Position.Z} : Origin;
 						for (unsigned Axis=0;Axis<3;++Axis) {
-							if (Origin[Axis] == Page[Axis]) { auto Neighbor=Page; Neighbor[Axis]-=32; DirtyPages.insert(Neighbor); }
-							if (Origin[Axis] == Page[Axis]+24) { auto Neighbor=Page; Neighbor[Axis]+=32; DirtyPages.insert(Neighbor); }
+							if (First[Axis] == Page[Axis]) { auto Neighbor=Page; Neighbor[Axis]-=32; DirtyPages.insert(Neighbor); }
+							if (First[Axis] == Page[Axis]+(Exact ? 31 : 24)) { auto Neighbor=Page; Neighbor[Axis]+=32; DirtyPages.insert(Neighbor); }
 						}
 					};
 					for (const auto &[Origin,Leaf] : CurrentLeaves) {
@@ -1006,7 +1052,8 @@ namespace gargantuan {
 					return;
 				}
 			}
-			const bool Build = Changed || (Result.FullResync && Old != PublishedGrids.end() && Old->second.Patched);
+			const bool Build = Changed || (Old != PublishedGrids.end() &&
+				(Old->second.Pages || (Result.FullResync && Old->second.Patched)));
 			const bool Upload = Build || Result.FullResync;
 			std::optional<RenderMeshCreate> Mesh;
 			std::shared_ptr<CubeSlots> Slots;

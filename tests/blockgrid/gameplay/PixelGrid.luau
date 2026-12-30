@@ -172,7 +172,16 @@ assert(PixelGrid.new(G, V(1048575, -1048576, 0), P(1, 1)):PixelToCell(Zero) == V
 
 local Pool = { G:BeginEdit(), Board:BeginEdit(), G:BeginEdit(), Board:BeginEdit() }
 Reject(function() Board:BeginEdit() end, "Limit")
+Reject(function() Board:DrawLine(Zero, P(2, 0), "Brick") end, "Limit")
 for _, H in Pool do H:Cancel() end
+
+-- A batch has a fixed revision even before its first staged write.
+local Early = Board:BeginEdit()
+Board:DrawLine(Zero, P(2, 0), "Brick")
+Board:DrawLine(Zero, P(2, 0), "Stone")
+Reject(function() Early:SetPixel(Zero, "Brick") end, "Conflict")
+assert(Board:GetPixel(Zero).Definition == "Stone")
+Early:Cancel()
 
 local Detached = Instance.new("BlockGrid")
 Detached.Parent = game.Workspace

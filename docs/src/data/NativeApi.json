@@ -326,6 +326,7 @@
       "Source": "src/scripting/LibPixelGrid.cpp",
       "BindingLabels": [
         "BeginEdit",
+        "BeginFloodFill",
         "BreakPixel",
         "Cancel",
         "CellToPixel",
@@ -343,8 +344,14 @@
         "GetPixel",
         "GetRevision",
         "GetSize",
+        "GetTile",
+        "GetTileCount",
+        "GetTileSize",
         "GetValue",
+        "GetWindow",
+        "IsPixelAvailable",
         "IsRegionAvailable",
+        "Locate",
         "MoveRegion",
         "PickPixel",
         "PixelToCell",
@@ -360,7 +367,8 @@
         "SetValue",
         "WorldToPixel",
         "WritePacked",
-        "new"
+        "new",
+        "tiled"
       ],
       "SignatureCoverage": "Signatures and overloads require behavioral audit; labels alone do not establish call semantics"
     },
@@ -2070,7 +2078,7 @@
     "src/scripting/LibCompute.cpp": "7401714f40895032624ea19528c2fa15db079b54426031bacd8e841968b0bbf0",
     "src/scripting/LibEnum.cpp": "63037cf4ed1cd2ffc237d6dfa29941c5ac157441e0979def10dd007a80fe91a1",
     "src/scripting/LibInstance.cpp": "50be0a3382ee354dee16909290ced9487aa88cb76cf0264cc59ed3b0df812c04",
-    "src/scripting/LibPixelGrid.cpp": "45d4d07eafe34b2c1eb13b21df01456afdc284b20de1f71e93ed3810eae765a3",
+    "src/scripting/LibPixelGrid.cpp": "fca7a415e6d36cd9358b65786c078b7031ff11eb2376a5ad7f2bcc01b6d1b8c7",
     "src/scripting/LibPopulation.cpp": "20dca5cd0f931c37ef84964308b6cbb44d8978838dbcc6ca14a25bacaeda9e21",
     "src/scripting/LibRandom.cpp": "827c6f00490d40872dae96e2d33f38ea472119d2068677ee2d809f264d3cbf45",
     "src/scripting/LibRaycastParams.cpp": "5d9e5c8a54933dda883e1339bbbb394542d40a3376ad1492bd5705f1a8021fa1",
