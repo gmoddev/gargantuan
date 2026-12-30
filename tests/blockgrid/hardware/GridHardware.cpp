@@ -64,8 +64,12 @@ namespace gridbench {
 				Timed && Cycles <= 16, "unsupported renderer restart");
 			if (Mode == "soak" || Mode == "endurance")
 				Check(SceneKind == "mixed" && Columns == 1 && Side == 64 && !Lights && Timed, "unsupported soak");
-			if (Mode == "view") Check(((Side == 32 && Lod) || Side == 64) && SceneKind == "mixed" && Columns == 1,
-				"invalid image control");
+			if (Mode == "view") {
+				const bool Single = Columns == 1 && ((Side == 32 && Lod) || Side == 64);
+				const bool Tiled = Columns == 4 && Side == 64 && Width == 1920 && Cycles == 1 && Lod && Timed &&
+								   !Lights && Study.empty();
+				Check(SceneKind == "mixed" && (Single || Tiled), "invalid image control");
+			}
 		}
 	};
 

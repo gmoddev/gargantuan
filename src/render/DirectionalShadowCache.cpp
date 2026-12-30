@@ -34,7 +34,7 @@ namespace gargantuan {
 				Left.AlphaCutoff == Right.AlphaCutoff && Left.TextureSamplers[BaseColor] == Right.TextureSamplers[BaseColor];
 		}
 
-		bool SameDepthPrimitives(const RenderProjectedObject &Left, const RenderObjectUpdate &Right) {
+		bool SameDepthPrimitives(const RenderProjectedObject &Left, const auto &Right) {
 			if (!Left.Primitives && !Right.Primitives) return SameDepthMaterial(Left.Material, Right.Material);
 			if (Left.Primitives == Right.Primitives) return true;
 			if (!Left.Primitives || !Right.Primitives || Left.Primitives->size() != Right.Primitives->size()) return false;
@@ -58,6 +58,45 @@ namespace gargantuan {
 		if (!OldCaster) return false;
 		return Previous->Item.ModelMatrix != Next.Item.ModelMatrix || Previous->Item.Geometry != Next.Item.Geometry ||
 			Previous->Mesh != Next.Mesh || !SameDepthPrimitives(*Previous, Next);
+	}
+
+	bool SDLShadowCasterDeformed(const RenderProjection &Before, const RenderPublication &Publication) {
+		if (Publication.MeshVertexUpdates.empty()) return false;
+		std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> EditedMeshes;
+		bool GridEdited = false;
+		for (const auto &Update : Publication.MeshVertexUpdates) {
+			EditedMeshes.insert(Update.Mesh);
+			GridEdited |= Update.Mesh.Domain == RenderMeshDomain::BlockGrid;
+		}
+		const auto Edited = [&](const auto &Draw) {
+			return IsCaster(Draw) && Draw.Mesh && EditedMeshes.contains(*Draw.Mesh);
+		};
+		return std::ranges::any_of(Before.GetObjects(), [&](const auto &Entry) { return Edited(Entry.second); }) ||
+			   std::ranges::any_of(Publication.Creates, Edited) || std::ranges::any_of(Publication.Updates, Edited) ||
+			   (GridEdited &&
+				(std::ranges::any_of(Before.GetBlockGridDraws(), Edited) ||
+				 (Publication.BlockGridDraws && std::ranges::any_of(*Publication.BlockGridDraws, Edited))));
+	}
+
+	SDLGridShadowChanges::SDLGridShadowChanges(const RenderProjection &Before, const RenderPublication &Publication) {
+		if (!Publication.BlockGridDraws) return;
+		Previous = Before.GetBlockGridDraws();
+		Next = *Publication.BlockGridDraws;
+		// The shadow pass always uses the fine mesh. Preparing a camera variant or
+		// changing an opaque tint cannot by itself invalidate the cached depth.
+		const auto Same = [](const RenderProjectedObject &Old, const RenderObjectCreate &New) {
+			if (!IsCaster(Old)) return !IsCaster(New);
+			return IsCaster(New) && Old.Mesh == New.Mesh && Old.Item.ModelMatrix == New.Item.ModelMatrix &&
+				   Old.Item.Geometry == New.Item.Geometry && SameDepthPrimitives(Old, New);
+		};
+		while (!Previous.empty() && !Next.empty() && Same(Previous.front(), Next.front())) {
+			Previous = Previous.subspan(1);
+			Next = Next.subspan(1);
+		}
+		while (!Previous.empty() && !Next.empty() && Same(Previous.back(), Next.back())) {
+			Previous = Previous.first(Previous.size() - 1);
+			Next = Next.first(Next.size() - 1);
+		}
 	}
 
 	void SDLDirectionalShadowCache::ApplyPublication(const RenderProjection &Before, const RenderPublication &Publication) {
@@ -88,19 +127,8 @@ namespace gargantuan {
 				const auto *Previous = Find(Pose.Object);
 				return Previous && IsCaster(*Previous);
 			});
-		bool DeformableCasterChanged = false;
-		if (!Publication.MeshVertexUpdates.empty()) {
-			std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> EditedMeshes;
-			for (const auto &Update : Publication.MeshVertexUpdates) EditedMeshes.insert(Update.Mesh);
-			DeformableCasterChanged = std::ranges::any_of(Objects, [&](const auto &Entry) {
-				return IsCaster(Entry.second) && Entry.second.Mesh && EditedMeshes.contains(*Entry.second.Mesh);
-			}) || std::ranges::any_of(Publication.Creates, [&](const auto &Create) {
-				return IsCaster(Create) && Create.Mesh && EditedMeshes.contains(*Create.Mesh);
-			}) || std::ranges::any_of(Publication.Updates, [&](const auto &Update) {
-				return IsCaster(Update) && Update.Mesh && EditedMeshes.contains(*Update.Mesh);
-			});
-		}
-		const bool UnboundedCasterChange = PoseCasterChanged || DeformableCasterChanged;
+		const bool UnboundedCasterChange = PoseCasterChanged || SDLShadowCasterDeformed(Before, Publication);
+		const SDLGridShadowChanges Grid(Before, Publication);
 		for (auto &Slot : Slots) {
 			if (!Slot.Committed || !Slot.Committed->SunEnabled) continue;
 			const auto &Matrix = Slot.Committed->Matrix;
@@ -114,25 +142,35 @@ namespace gargantuan {
 				return Previous && Relevant(*Previous);
 			};
 			if (!Slot.Committed->HasCasters) {
-				if (UnboundedCasterChange || std::ranges::any_of(Publication.Creates, Relevant) ||
+				if (UnboundedCasterChange || Grid.Affects(Relevant) ||
+					std::ranges::any_of(Publication.Creates, Relevant) ||
 					std::ranges::any_of(Publication.Updates, Relevant)) {
 					Slot.Committed.reset();
 					Slot.CommittedPoses.clear();
 				}
 				continue;
 			}
-			const bool Changed = UnboundedCasterChange || std::ranges::any_of(Publication.Creates, Relevant) ||
-				std::ranges::any_of(Publication.Removes, [&](const auto &Remove) { return WasRelevant(Remove.Object); }) ||
-				std::ranges::any_of(Publication.Updates, [&](const auto &Update) {
-					return SDLShadowObjectChanged(Find(Update.Object), Update) &&
-						(WasRelevant(Update.Object) || Relevant(Update));
-				}) ||
-				std::ranges::any_of(Publication.MeshRemoves,
-					[&](const auto &Remove) { return Slot.Meshes.contains(Remove.Mesh); }) ||
-				std::ranges::any_of(Publication.TextureUpdates,
-					[&](const auto &Update) { return Slot.Masks.contains(Update.Texture); }) ||
-				std::ranges::any_of(Publication.TextureRemoves,
-					[&](const auto &Remove) { return Slot.Masks.contains(Remove.Texture); });
+			const bool Changed =
+				UnboundedCasterChange || Grid.Affects(Relevant) || std::ranges::any_of(Publication.Creates, Relevant) ||
+				std::ranges::any_of(
+					Publication.Removes, [&](const auto &Remove) { return WasRelevant(Remove.Object); }
+				) ||
+				std::ranges::any_of(
+					Publication.Updates,
+					[&](const auto &Update) {
+						return SDLShadowObjectChanged(Find(Update.Object), Update) &&
+							   (WasRelevant(Update.Object) || Relevant(Update));
+					}
+				) ||
+				std::ranges::any_of(
+					Publication.MeshRemoves, [&](const auto &Remove) { return Slot.Meshes.contains(Remove.Mesh); }
+				) ||
+				std::ranges::any_of(
+					Publication.TextureUpdates, [&](const auto &Update) { return Slot.Masks.contains(Update.Texture); }
+				) ||
+				std::ranges::any_of(Publication.TextureRemoves, [&](const auto &Remove) {
+					return Slot.Masks.contains(Remove.Texture);
+				});
 			if (Changed) {
 				Slot.Committed.reset();
 				Slot.CommittedPoses.clear();

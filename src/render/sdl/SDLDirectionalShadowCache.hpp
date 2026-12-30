@@ -11,12 +11,30 @@
 
 #include <SDL3/SDL_gpu.h>
 
+#include <algorithm>
 #include <optional>
+#include <span>
 #include <array>
 #include <unordered_set>
 
 namespace gargantuan {
 	[[nodiscard]] bool SDLShadowObjectChanged(const RenderProjectedObject *Previous, const RenderObjectUpdate &Next);
+
+	[[nodiscard]] bool SDLShadowCasterDeformed(const RenderProjection &Before, const RenderPublication &Publication);
+
+	// Grid publications replace an ordered list. Keep only the span that could change
+	// fine caster depth, then test that span against each light's existing bounds.
+	struct SDLGridShadowChanges {
+		SDLGridShadowChanges(const RenderProjection &Before, const RenderPublication &Publication);
+
+		[[nodiscard]] bool Affects(const auto &Relevant) const {
+			return std::ranges::any_of(Previous, Relevant) || std::ranges::any_of(Next, Relevant);
+		}
+
+	  private:
+		std::span<const RenderProjectedObject> Previous;
+		std::span<const RenderObjectCreate> Next;
+	};
 
 	class SDLDirectionalShadowCache final {
 	  public:

@@ -46,6 +46,12 @@ def Common(Result, Samples):
 
 
 def Pictures(Root, Row, Text):
+    if Row["Columns"] != 1 or "[Grid:Readback] panels=" in Text:
+        Builds = re.findall(r"^\[Grid:Readback\] panels=16 shadowBuilds=(\d+)$", Text, re.MULTILINE)
+        Check(Row["Columns"] == 4 and Row["Width"] == 1920 and Row["Scene"] == "mixed" and
+              Row["Side"] == 64 and Row["Lod"] == 1 and Row["Cycles"] == 1 and Row["Timing"] == "stamps" and
+              Row["Lights"] == 0 and "Trial" not in Row and len(Builds) == 1 and int(Builds[0]) > 1,
+              "unverified tiled shadow depth")
     Expected = ["Near", "Far", "PixelCut", "BothCut", "Replaced", "Returned"]
     if Row["Side"] == 64:
         Expected.insert(4, "Junction")

@@ -115,6 +115,7 @@ def CalibrationPlans():
         Data = [Name, "mixed", Mode, 3840, 64, Lod, N, Timing, 1, 0]
         return Data + [Trial] if Trial else Data
 
+    yield "TiledViews", [["DenseViewFull", "mixed", "view", 1920, 64, 1, 1, "stamps", 4, 0]]
     yield "PageViews", [Case("Default", Mode="view", N=1), Case("Learned", "pages", "view", 1),
                         Case("Compact", "compact", "view", 1)]
     yield "BarePair", [Case("Mixed", N=16), Case("Junction", Mode="seam", N=16),
