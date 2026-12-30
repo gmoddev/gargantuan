@@ -106,9 +106,18 @@ def Ready(Probe):
 def Sample(Probe, Kit, KitHash, Device, Destination, Row):
     if len(Row) == 8:
         Row = [*Row, 1, 0]
-    Label, Scene, Mode, Width, Side, Lod, Cycles, Timing, Columns, Lights = Row
+    Require(len(Row) == 10 or (len(Row) == 11 and Row[10] in
+            ("fixed", "local", "profile", "compact", "share", "tight", "pages", "limited", "revoke", "pinned",
+             "steady-fixed", "steady-share")), "unsupported hardware trial")
+    Label, Scene, Mode, Width, Side, Lod, Cycles, Timing, Columns, Lights = Row[:10]
     Require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,90}", Label), "invalid sample label")
     Limit = 45
+    Sustained = len(Row) == 11 and Row[10] in ("steady-fixed", "steady-share")
+    if Sustained:
+        # A single continuous 40,960-frame workload at 120 Hz, with no
+        # extra allowance for stalling. Short tests retain their 45 s limit.
+        Require(Row[1:10] == ["mixed", "burst", 3840, 64, 1, 320, "stamps", 1, 0], "continuous trial bounds")
+        Limit, LastProgress, LastBytes = 360, 0, 0
     if Mode == "soak":
         Require(type(Cycles) is int and 1 <= Cycles <= 36, "soak minutes")
         Limit += 60 * Cycles
@@ -125,6 +134,8 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
     Result = dict(KitHash=KitHash, Device=Device, Name=Probe.Name, Started=Started, Args=Row, Attended=Probe.Attended)
     Start = time.monotonic()
     Env = dict(os.environ, SDL_GPU_DRIVER="vulkan", SDL_ASSERT="abort", TEMP=str(Root), TMP=str(Root))
+    if len(Row) == 11 and Row[10] == "profile":
+        Env["LOCALAPPDATA"] = str(Root / "ProfileFixture")
     Startup = subprocess.STARTUPINFO()
     Startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     Startup.wShowWindow = subprocess.SW_HIDE
@@ -170,7 +181,13 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
                         Log.append({"Elapsed": round(Elapsed, 4), **Data})
                         Guard(Probe, Log[-1], False)
                     Require(Elapsed < Limit, "case deadline")
-                    if Mode == "soak" and len(Log) % 24 == 0:
+                    if Sustained and len(Log) % 8 == 0:
+                        Report = Root / "Frames.csv"
+                        Size = Report.stat().st_size if Report.exists() else 0
+                        if Size > LastBytes:
+                            LastProgress, LastBytes = Elapsed, Size
+                        Require(Elapsed - LastProgress < 10, "continuous calibration stopped advancing")
+                    if (Mode == "soak" or Sustained) and len(Log) % 24 == 0:
                         with (Root / "Checkpoints.log").open("a") as Progress:
                             print(json.dumps(Log[-1]), file=Progress)
             finally:
@@ -191,6 +208,14 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
         Guard(Probe, End, False)
         Probe.Child = None
         Result.update(Summary(Root, Mode, Cycles, Timing, Side))
+        if len(Row) == 11 and Mode != "view":
+            with (Root / "Calibration.csv").open() as File:
+                Observations = list(csv.DictReader(File))
+            Require([int(R["Frame"]) for R in Observations] == list(range(-128, Cycles * 128)),
+                    "incomplete calibration observations")
+            Require(all(int(R["Decision"]) == 0 for R in Observations if int(R["Forced"])),
+                    "unwanted observer activity under pressure")
+            Require("[Grid:Calibration] reads=" in (Root / "Test.log").read_text(), "missing calibration summary")
         if Mode != "view":
             Require(Result["Wall95"] < 100 and Result["WallMax"] < 500, "frame ceiling reached, review before progressing")
         Result["Status"] = "complete"
@@ -220,7 +245,9 @@ def Main():
     Identity = Verify(Kit)
     Plan = json.loads(Args.Plan.read_bytes())
     Require(1 <= len(Plan) <= 24, "expected one to 24 cases")
-    Require(len(Plan) == 1 or all(R[2] not in ("soak", "endurance") for R in Plan), "run each soak separately")
+    Require(len(Plan) == 1 or all(R[2] not in ("soak", "endurance") and
+                                  not (len(R) == 11 and R[10] in ("steady-fixed", "steady-share"))
+                                  for R in Plan), "run each soak separately")
     Probe = Amd() if Args.Device == "Amd" else Nvidia()
     Probe.Attended = Args.attended and Args.Device == "Amd"
     try:

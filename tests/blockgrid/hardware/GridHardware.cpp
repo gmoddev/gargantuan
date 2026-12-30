@@ -14,18 +14,30 @@
 #include "HardwareDevice.hpp"
 #include "GridSoak.hpp"
 #include "GridVisual.hpp"
+#include "GridCalibrationTrial.hpp"
 
 namespace gridbench {
 	struct Run {
-		std::string_view SceneKind, Mode;
+		std::string_view SceneKind, Mode, Study;
 		int Width, Side, Cycles, Columns, Lights;
 		bool Desktop, Lod, Timed;
 
-		explicit Run(char **Args)
-			: SceneKind(Args[2]), Mode(Args[3]), Width(std::stoi(Args[4])), Side(std::stoi(Args[5])),
+		explicit Run(char **Args, std::string_view Trial)
+			: SceneKind(Args[2]), Mode(Args[3]), Study(Trial), Width(std::stoi(Args[4])), Side(std::stoi(Args[5])),
 			  Cycles(std::stoi(Args[7])), Columns(std::stoi(Args[9])), Lights(std::stoi(Args[10])),
 			  Desktop(std::string_view(Args[1]) == "Amd"),
 			  Lod(std::string_view(Args[6]) == "1"), Timed(std::string_view(Args[8]) == "stamps") {
+			const bool Sustained = Study == "steady-fixed" || Study == "steady-share";
+			if (!Study.empty()) {
+				Check(SceneKind == "mixed" && Columns == 1 && Side == 64 && !Lights && (Mode == "seam" ||
+					  Mode == "burst" || (Mode == "view" && (Study == "compact" || Study == "pages"))), "unsupported calibration trace");
+				Check(
+					Sustained || Study == "local" || Study == "profile" || Study == "fixed" || Study == "compact" ||
+						Study == "share" || Study == "tight" || Study == "pinned" || Study == "revoke" ||
+						Study == "pages" || Study == "limited",
+					"unsupported calibration choice"
+				);
+			}
 			Check(Desktop || std::string_view(Args[1]) == "Nvidia", "explicit physical adapter required");
 			Check(SceneKind == "mixed" || SceneKind == "flat" || SceneKind == "volume", "invalid scene");
 			Check(Mode == "motion" || Mode == "burst" || Mode == "still" || Mode == "far" || Mode == "view"
@@ -35,7 +47,13 @@ namespace gridbench {
 			Check(Side >= 16 && Side % 16 == 0 && Side <= 320, "bad density");
 			if (Mode == "endurance") {
 				Check((Cycles == 1 || Cycles == 240) && Width == 3840 && Lod, "unsupported endurance profile");
-			} else Check(Cycles >= 1 && Cycles <= (Mode == "soak" ? 36 : 32), "bad cycles");
+			} else if (Sustained) {
+				Check(
+					Cycles == 320 && Mode == "burst" && Width == 3840 && Lod && Timed,
+					"unsupported continuous calibration trial"
+				);
+			} else
+				Check(Cycles >= 1 && Cycles <= (Mode == "soak" ? 36 : 32), "bad cycles");
 			Check(Columns >= 1 && Columns <= 24 && (Columns == 1 || Side == 64)
 				&& Lights >= 0 && Lights <= 24, "bad panel or light count");
 			Check(Mode != "seam" || Side >= 48, "seam requires multiple pages");
@@ -62,6 +80,10 @@ namespace gridbench {
 		Scene World(Test.Side, Test.SceneKind, Test.Lod, Test.Columns, Test.Lights);
 		Safety.Poll();
 		if (Test.Mode == "view") {
+			if (Test.Study == "pages")
+				Check(World.Publisher.SetGridRenderBudget({16, 2, 32768}), "page budget");
+			if (Test.Study == "compact")
+				Check(World.Publisher.SetGridRenderBudget({16, 1, 16384}), "visual budget");
 			Visual(World, Width, Height, Safety, Test.Lod);
 			return;
 		}
@@ -70,6 +92,12 @@ namespace gridbench {
 		const auto Info = Renderer.GetDeviceInfo();
 		std::cout << "[Grid:Adapter] " << Info.AdapterName << " " << Info.DriverName << " " << Info.DriverVersion << std::endl;
 		Check(Matches(Info.AdapterName, Test.Desktop), "wrong device selected by SDL");
+		std::optional<CalibrationTrial> Trial;
+		if (!Test.Study.empty()) {
+			auto Study = Test.Study;
+			if (Study.starts_with("steady-")) Study.remove_prefix(7);
+			Trial.emplace(Study, Renderer, World);
+		}
 		const bool Probe = Test.Mode == "probe";
 		const bool Mining = Test.Mode == "burst" || Test.Mode == "inside" || Test.Mode == "seam";
 		const bool Motion = Test.Mode == "motion" || Test.Mode == "point" || Mining;
@@ -124,7 +152,13 @@ namespace gridbench {
 			const float Angle = Motion || Pan ? (2.f * std::numbers::pi_v<float> * Phase / Cycle) : 0;
 			const float Distance = Pan ? .765f : Test.Mode == "far" ? 3.5f : 2.30f - 1.20f * std::cos(Angle);
 			const bool Capture = Test.Timed;
+			if (Trial) {
+				Trial->Pace(Frame, Warm, World, Renderer, Width, Height);
+				if (Frame == CalibrationTrial::HideAt) Before = Renderer.GetMetrics();
+			}
 			const auto Start = Clock::now();
+			if (Trial) Trial->Advance(Start, Renderer, World);
+			const auto EditStart = Trial ? Clock::now() : Start;
 			const int Edited = Test.Mode == "point" ? World.Point(Phase) : Mining ? World.Burst(Phase, Test.Mode) : 0;
 			const auto AfterEdit = Clock::now();
 			auto Packet = World.Publish(Width, Height, (Pan ? .14f : .45f) * std::sin(Angle),
@@ -133,6 +167,7 @@ namespace gridbench {
 			if (Capture) GridBegin();
 			Renderer.Draw(Packet);
 			const auto Finish = Clock::now();
+			if (Trial) Trial->Record(Frame, Start, Finish);
 			GridSample Sample{};
 			if (Capture) {
 				const auto Status = GridRead(&Sample);
@@ -145,6 +180,14 @@ namespace gridbench {
 			const bool Refresh = Frame == -Warm || Frame == Count - 1 || Frame % 8 == 0;
 			if (Refresh) Gpu.Update();
 			const auto After = Renderer.GetMetrics();
+			if (Trial) {
+				const auto Capacity = Renderer.GetFrameCapacity();
+				Check(Capacity.Frames == After.FramesSubmitted && Capacity.StagingBusy == After.GridStagingBusy &&
+					  Capacity.DeferredUploads == After.DeferredMaterialViewUploads &&
+					  Capacity.CompletionWait == After.LastGpuCompletionWaitNanoseconds &&
+					  Capacity.Submit == After.LastGpuSubmitNanoseconds &&
+					  Capacity.PresentationWait == After.LastPresentationWaitNanoseconds, "stale capacity witness");
+			}
 			const auto Triangles = After.CameraIndexedTriangles - Before.CameraIndexedTriangles;
 			const auto Selected = After.GeometryVariantDrawCalls - Before.GeometryVariantDrawCalls;
 			Check(After.FramesSubmitted == Before.FramesSubmitted + 1 && Triangles, "missing submitted grid frame");
@@ -157,7 +200,7 @@ namespace gridbench {
 			const double Draw = Milliseconds(Finish - Published).count();
 			Check(Draw >= Wait && Wall < 2000, "unbounded or inconsistent draw time");
 			Data << Frame << ',' << Distance << ',' << Edited << ',' << Wall << ',' << Wall - Wait << ','
-				<< Milliseconds(AfterEdit - Start).count() << ',' << Milliseconds(Published - AfterEdit).count() << ','
+				<< Milliseconds(AfterEdit - EditStart).count() << ',' << Milliseconds(Published - AfterEdit).count() << ','
 				<< Draw - Wait << ',' << Wait << ',' << Sample.Ticks * double(Sample.Nanoseconds) / 1e6 << ','
 				<< Sample.Passes << ',' << Sample.Ticks << ',' << After.LastProjectionNanoseconds / 1e6 << ','
 				<< After.LastMeshTransferNanoseconds / 1e6 << ',' << After.LastGpuSubmitNanoseconds / 1e6 << ','
@@ -176,6 +219,7 @@ namespace gridbench {
 			if (Frame % 32 == 0) Data.flush();
 			Before = After;
 		}
+		if (Trial) Trial->Finish(Renderer, World);
 		Data.close();
 		Check(Data.good(), "frame log incomplete");
 		if (Test.Lod && (Motion || Test.Mode == "far")) Check(Variants > 0, "no selected LOD in the measurement");
@@ -185,9 +229,10 @@ namespace gridbench {
 
 int main(int Count, char **Args) try {
 	using namespace gridbench;
-	const bool Attended = Count == 12 && std::string_view(Args[11]) == "--attended";
-	Check(Count == 11 || Attended, "use RunHardware.py to run a monitored qualification");
-	const Run Test(Args);
+	const bool Attended = Count >= 12 && std::string_view(Args[Count - 1]) == "--attended";
+	const int Parameters = Count - int(Attended);
+	Check(Parameters == 11 || Parameters == 12, "use RunHardware.py to run a monitored qualification");
+	const Run Test(Args, Parameters == 12 ? Args[11] : "");
 	const Guard Safety(Test.Desktop, Attended);
 	BootstrapNativeRuntimeSchema();
 	Check(SDL_SetHintWithPriority(SDL_HINT_GPU_DRIVER, "vulkan", SDL_HINT_OVERRIDE), "cannot select Vulkan");

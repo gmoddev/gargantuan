@@ -46,10 +46,12 @@ function(GridHardwareProfile)
 endfunction()
 
 GridHardwareProfile()
-add_executable(gargantuan_grid_hardware_tests EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/GridHardware.cpp")
+add_executable(gargantuan_grid_hardware_tests EXCLUDE_FROM_ALL "${CMAKE_CURRENT_LIST_DIR}/GridHardware.cpp"
+	"src/host/calibration/GridSession.cpp" ${GARGANTUAN_TELEMETRY_HOST_SOURCES})
 target_include_directories(gargantuan_grid_hardware_tests PRIVATE "src")
 add_dependencies(gargantuan_grid_hardware_tests gargantuan_shaders)
-target_link_libraries(gargantuan_grid_hardware_tests PRIVATE gargantuan_core SDL3::SDL3-shared dxgi user32)
+target_link_libraries(gargantuan_grid_hardware_tests PRIVATE gargantuan_core gargantuan_grid_calibration
+	SDL3::SDL3-shared dxgi user32 psapi)
 add_custom_command(TARGET gargantuan_grid_hardware_tests POST_BUILD
 	COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:SDL3-shared>"
 		"$<TARGET_FILE_DIR:gargantuan_grid_hardware_tests>" VERBATIM)

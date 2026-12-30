@@ -108,21 +108,51 @@ def MeshPlans():
         yield Name, [[f"Workload{Name}", "mixed", "soak", 3840, 64, 1, Minutes, "stamps", 1, 0]]
 
 
+def CalibrationPlans():
+    # Each arm uses the same two scenes and its own output folder. Absence,
+    # installed-but-disabled, consent, refusal and old ABI use different kits.
+    def Case(Name, Trial=None, Mode="burst", N=32, Lod=1, Timing="stamps"):
+        Data = [Name, "mixed", Mode, 3840, 64, Lod, N, Timing, 1, 0]
+        return Data + [Trial] if Trial else Data
+
+    yield "PageViews", [Case("Default", Mode="view", N=1), Case("Learned", "pages", "view", 1),
+                        Case("Compact", "compact", "view", 1)]
+    yield "BarePair", [Case("Mixed", N=16), Case("Junction", Mode="seam", N=16),
+                       Case("Untraced", N=16, Timing="control"),
+                       Case("Plain", Mode="seam", N=16, Timing="control")]
+    for Trial in ("fixed", "local", "share", "tight", "pinned", "pages", "revoke"):
+        Pair = [Case("Mixed", Trial), Case("Junction", Trial, "seam")]
+        yield f"Scene{Trial}A", Pair
+        yield f"Scene{Trial}B", Pair[::-1]
+    for Trial in ("fixed", "share", "pinned"):
+        yield "Untraced" + Trial, [Case("Mixed", Trial, Timing="control"),
+                                   Case("Junction", Trial, "seam", Timing="control")]
+        if Trial != "pinned":
+            yield "Disabled" + Trial, [Case("Mixed", Trial, Lod=0), Case("Junction", Trial, "seam", Lod=0)]
+    yield "ProfileTrial", [Case("Cache", "profile")]
+    yield "SteadyFixed", [Case("Repeated", "steady-fixed", N=320)]
+    yield "SteadyShare", [Case("Repeated", "steady-share", N=320)]
+    yield "CutTrial", [Case("Withdraw", "revoke"), Case("NoMargin", "tight"), Case("Opted", "share")]
+
+
 if __name__ == "__main__":
     Parser = argparse.ArgumentParser(description=__doc__)
     Parser.add_argument("Output", type=Path)
     Profile = Parser.add_mutually_exclusive_group()
     Profile.add_argument("--radeon-walls", action="store_true", help="Also emit the high-memory RX-only groups")
     Profile.add_argument("--mesh", action="store_true", help="Emit grid edit comparisons and single-process soaks")
+    Profile.add_argument("--calibration", action="store_true", help="Emit matched grid calibration arms")
     Args = Parser.parse_args()
     Args.Output.mkdir(parents=True, exist_ok=True)
     Seen = set()
-    for Name, Cases in (MeshPlans() if Args.mesh else Plans(Args.radeon_walls)):
+    Groups = CalibrationPlans() if Args.calibration else MeshPlans() if Args.mesh else Plans(Args.radeon_walls)
+    for Name, Cases in Groups:
         Cases = list(Cases)
         assert 1 <= len(Cases) <= 24
         for Row in Cases:
-            assert Row[0] not in Seen
-            Seen.add(Row[0])
+            Key = (Name, Row[0]) if Args.calibration else Row[0]
+            assert Key not in Seen
+            Seen.add(Key)
         with (Args.Output / (Name + ".json")).open("x") as Out:
             json.dump(Cases, Out, indent=1)
     print(f"[Grid:Plans] {len(Seen)} independent cases including matched repeats")

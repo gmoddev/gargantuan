@@ -8,16 +8,20 @@ from pathlib import Path
 import zipfile
 
 
-def Package(Build, Output):
+def Package(Build, Output, CalibrationLibrary=None):
     Executable = "gargantuan_grid_hardware_tests.exe"
     Shaders = sorted((Build / "shaders").glob("*.spv"))
     if not Shaders:
         raise RuntimeError("missing precompiled shaders")
     Entries = [Build / Executable, Build / "SDL3.dll", *Shaders]
+    if CalibrationLibrary is not None:
+        if CalibrationLibrary.suffix.lower() != ".dll" or not CalibrationLibrary.is_file():
+            raise RuntimeError("expected a worker-built calibration test library")
+        Entries.append(CalibrationLibrary)
     Manifest = {}
     with zipfile.ZipFile(Output, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=4) as Bundle:
         for Source in Entries:
-            Name = Source.relative_to(Build).as_posix()
+            Name = ("gargantuan_telemetry.dll" if Source == CalibrationLibrary else Source.relative_to(Build).as_posix())
             Data = Source.read_bytes()
             if Source.suffix == ".spv" and Data[:4] != bytes.fromhex("03022307"):
                 raise RuntimeError(f"bad SPIR-V header in {Name}")
@@ -32,5 +36,6 @@ if __name__ == "__main__":
     Parser = argparse.ArgumentParser(description=__doc__)
     Parser.add_argument("Build", type=Path)
     Parser.add_argument("Output", type=Path)
+    Parser.add_argument("--calibration-library", type=Path, help="optional test DLL for offscreen qualification only")
     Args = Parser.parse_args()
-    Package(Args.Build, Args.Output)
+    Package(Args.Build, Args.Output, Args.calibration_library)

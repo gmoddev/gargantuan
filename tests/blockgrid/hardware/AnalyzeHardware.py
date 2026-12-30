@@ -27,11 +27,15 @@ def Statistic(Row, Name, Values):
 
 
 def Common(Result, Samples):
-    Label, Scene, Mode, Width, Side, Lod, Cycles, Timing, Columns, Lights = Result["Args"]
+    Args = Result["Args"]
+    Check(len(Args) in (10, 11), "unexpected arguments")
+    Label, Scene, Mode, Width, Side, Lod, Cycles, Timing, Columns, Lights = Args[:10]
     Row = dict(Label=Label, Card=Result["Device"], Kit=Result["KitHash"], Scene=Scene, Mode=Mode,
                Width=Width, Height=Width * 9 // 16, Side=Side, Lod=Lod, Cycles=Cycles, Timing=Timing,
                Columns=Columns, Lights=Lights, Status=Result["Status"], Started=Result["Started"],
                Seconds=Result["Seconds"], Error=Result.get("Error", ""))
+    if len(Args) == 11:
+        Row["Trial"] = Args[10]
     for Field in ("Edge", "Hot", "VramTemp", "Busy", "Power", "Clock", "UsedMiB", "OtherGpu", "OwnGpu", "SystemCopy"):
         Values = [Item[Field] for Item in Samples if Item.get(Field) is not None]
         if Values:
@@ -117,6 +121,121 @@ def Soak(Root, Row, Text):
         Row[Field+"Drained"] = int(Samples[-1][Field])
 
 
+def CheckHeadroom(Data, All, Warm, Mode):
+    """Reconstruct starts from the independent absolute timer, including late wakes.
+    A monitor status recorded after submission may be newer than the admission decision.
+    Check necessary conditions available on the frame clock without assuming a healthy host.
+    """
+    Deadline = 10**9 // (120 if Mode == "tight" else 60)
+    Limit = Deadline - max(Deadline // 4, 1_000_000)
+    Since = LastRead = Previous = None
+    for I, A in enumerate(Data):
+        F = int(A["Frame"])
+        Slot = F - 2048 if F >= 2048 else F + Warm
+        Start = Slot * 10**9 // 120 + round(A["LateMs"] * 1e6)
+        if not Slot:
+            Check(A["Decision"] == 0, "observer during timer restart")
+            LastRead = None
+        elif A["Decision"]:
+            Interval = Start - Previous
+            Submit = round(All[I - 1]["SubmitMs"] * 1e6)
+            Wait = round(All[I - 1]["FenceMs"] * 1e6)
+            Check(0 < Interval <= Limit and 0 < Submit <= Deadline // 8 and 0 <= Wait <= Deadline // 3 and
+                  Submit + Wait <= Interval, "unsafe frame admitted")
+            if Since is None:
+                Since = (F, Start)
+            if A["Decision"] >= 2:
+                Count = F - Since[0] + 1
+                Check(Count >= 35 and Count % 5 == 0 and Start - Since[1] >= 250_000_000, "healthy stride")
+                Check(LastRead is None or Start - LastRead >= 2_000_000, "sample rate")
+                Check(0 <= A["SampleNs"] <= Interval, "mesh time outside interval")
+                LastRead = Start
+        if not A["Decision"]:
+            Since = None
+        Previous = Start
+
+
+def Calibration(Root, Row, Text, All, Warm):
+    """Check a passive trial against the preceding completed frame and its independent slot clock."""
+    Mode = Row["Trial"]
+    if Mode in ("steady-fixed", "steady-share"):
+        Check(Row["Cycles"] == 320 and Row["Mode"] == "burst" and Row["Timing"] == "stamps" and
+              Row["Scene"] == "mixed" and Row["Width"] == 3840 and Row["Side"] == 64 and Row["Lod"] == 1 and
+              Row["Columns"] == 1 and Row["Lights"] == 0, "invalid continuous trial")
+        Mode = Mode.removeprefix("steady-")
+    Check(Mode in ("fixed", "local", "profile", "compact", "share", "tight", "pinned", "revoke", "pages", "limited"),
+          "unknown trial")
+    with (Root / "Calibration.csv").open() as File:
+        Data = [{Key: float(Value) for Key, Value in Record.items()} for Record in csv.DictReader(File)]
+    Check(len(Data) == len(All), "incomplete observer timeline")
+    Fixed = {"fixed": (32, 2, 32768), "pinned": (32, 2, 32768), "pages": (16, 2, 32768),
+             "compact": (16, 1, 16384), "limited": (16, 1, 32768)}
+    Requests = Mode in ("pinned", "share", "tight", "revoke")
+    Reads = Offers = Stable = Forced = 0
+    LastDenial = None
+    Recovered = False
+    for I, (A, V) in enumerate(zip(Data, All)):
+        F, Action = V["Frame"], A["Decision"]
+        Check(A["Frame"] == F and all(math.isfinite(X) for X in A.values()), "observer order or value")
+        Check(Action in range(6) and A["Pressure"] in range(15), "unknown decision or pressure")
+        Denied = 384 <= F < 896 or (Mode == "revoke" and 2304 <= F < 2816)
+        Check(A["Forced"] == Denied and A["Reload"] == (F == 2048), "pressure or reload schedule")
+        if Denied:
+            LastDenial = F
+            Forced += 1
+        if Denied or F == 2048 or (Mode in Fixed and Mode != "pinned"):
+            Check(Action == 0, "observer ran while suspended")
+        if not Requests or (Mode == "revoke" and F >= 2432):
+            Check(Action < 4, "offer without current opt-in")
+        if Action >= 2:
+            Check(I > 0 and (LastDenial is None or F - LastDenial >= 32), "missing recovery")
+            Previous = All[I - 1]
+            Check(A["SampleTriangles"] == Previous["Triangles"] and A["SampleBytes"] == Previous["UploadBytes"],
+                  "observer sampled a different frame")
+            Check(not A["SampleBytes"] or A["SampleNs"] > 0, "unmeasured transfer")
+            Reads += 1
+            Stable += Action >= 3
+            Offers += Action == 4
+            Recovered |= LastDenial is not None
+        else:
+            Check(not any(A[K] for K in ("SampleNs", "SampleBytes", "SampleTriangles", "NarrowSaving")),
+                  "measurement during denial or idle")
+        Budget = (A["Page"], A["Lod"], A["Shared"])
+        Check(Budget[0] in (16, 32) and Budget[1] in (0, 1, 2) and Budget[2] in (8192, 16384, 32768),
+              "budget out of bounds")
+        if Mode in Fixed:
+            Check(Budget == Fixed[Mode], "manual budget changed")
+        # The inner observer clock ends before returning to the edit loop. The slot clock
+        # includes the return, bookkeeping, both clock calls and any intervening preemption.
+        Elapsed = A["EndMs"] - A["LateMs"]
+        Before = Elapsed - V["EditMs"] - V["PublishMs"] - V["RecordMs"] - V["FenceMs"]
+        Check(abs(Elapsed - V["WallMs"]) < .000004 and 0 <= A["ObserverUs"] <= 1000 * Before + .004,
+              "observer exceeded pre-edit interval")
+        V["PreEditMs"] = Before
+        A["BracketUs"] = 1000 * Before
+    CheckHeadroom(Data, All, Warm, Mode)
+    Detail = re.search(r"reads=(\d+) stable=(\d+) recovered=(\d) offers=(\d+) revoked=(\d) sink=(\d) mapped=(\d)", Text)
+    Check(Detail and tuple(map(int, Detail.groups()[:5])) ==
+          (Reads, Stable, int(Recovered), Offers, int(Mode == "revoke" and All[-1]["Frame"] >= 2432)),
+          "incorrect summary")
+    Sink, Loaded = map(int, Detail.groups()[5:])
+    Check(Offers <= 1 and (Requests or not Loaded) and (not Offers or Loaded) and (not Sink or Loaded),
+          "discovery or offer policy")
+    if Mode == "profile":
+        Saved = re.search(r"\[Grid:Profile\] initial=1 savedAndReloaded=([01])", Text)
+        Check(Saved and (not int(Saved[1]) or Stable), "missing profile qualification")
+        Row["ProfileReload"] = int(Saved[1])
+    Measured = Data[Warm:]
+    Row.update(ObserverReads=Reads, Offers=Offers, Forced=Forced, Recovered=Recovered, Sink=Sink, Mapped=Loaded,
+               SlotMiss120=sum(A["EndMs"] > 1000 / 120 for A in Measured),
+               SlotMiss60=sum(A["EndMs"] > 1000 / 60 for A in Measured),
+               RssMiB=max(A["Rss"] for A in Measured) / 1048576,
+               PrivateMiB=max(A["Private"] for A in Measured) / 1048576)
+    for Name in ("ObserverUs", "BracketUs", "EndMs", "LateMs"):
+        Statistic(Row, Name, [A[Name] for A in Measured])
+    Statistic(Row, "DeniedUs", [A["BracketUs"] for A in Measured if A["Forced"]])
+
+
 def Frames(Root, Row, Text):
     Period = Adapter(Row, Text)
     Row["ColdWall"] = float(re.search(r"wallMs=([\d.]+)", Text)[1])
@@ -130,10 +249,13 @@ def Frames(Root, Row, Text):
     Check([V["Frame"] for V in All] == list(range(-Warm, N)), "warmup, order or frame count")
     Check(f"[Grid:Completed] frames={N} " in Text, "missing completion")
     Stamps = Row["Timing"] == "stamps"
+    if "Trial" in Row:
+        Calibration(Root, Row, Text, All, Warm)
     for V in All:
         Check(all(math.isfinite(Value) for Value in V.values()), "nonfinite measurement")
         Check(abs(V["WallMs"] - V["CpuMs"] - V["FenceMs"]) < .000004, "fence accounting")
-        Check(abs(V["CpuMs"] - V["EditMs"] - V["PublishMs"] - V["RecordMs"]) < .000004, "CPU accounting")
+        Check(abs(V["CpuMs"] - V.get("PreEditMs", 0) - V["EditMs"] - V["PublishMs"] - V["RecordMs"]) < .000004,
+              "CPU accounting")
         Check(V["Triangles"] > 0 and V["Draws"] > 0 and V["VisibleLights"] == Row["Lights"], "empty or incomplete draw")
         Check(V["LocalBytes"] > 0 and V["LocalBytes"] < V["BudgetBytes"] * .71, "VRAM reading")
         Check(0 <= V["VariantTriangles"] <= V["Triangles"], "geometry stats")
