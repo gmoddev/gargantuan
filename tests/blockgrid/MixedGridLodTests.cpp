@@ -13,6 +13,7 @@
 #include "render/RenderGeometrySelection.hpp"
 
 #include <SDL3/SDL.h>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <map>
@@ -202,6 +203,92 @@ namespace {
 			Verify();
 			S.Edit(*Grid, P, Initial.Definition);
 			Verify();
+		}
+	}
+
+	// The unused custom shape keeps the second field on the general emitter.
+	// Compare ordered data, including UVs and tangents beyond face coverage.
+	void CheckCubePreparation(bool Paged, int Side) {
+		Scene S;
+		S.Configure(Paged);
+		blockgrid::Field Seed;
+		const blockgrid::Cell Corner{-1, -1, -1};
+		const std::vector<blockgrid::Write> Cube{
+			{{{-Side, -Side, -Side}, {0, 0, 0}}, {blockgrid::Stone, 0}},
+		};
+		const std::vector<blockgrid::Write> Changes{
+			{blockgrid::SingleCell(Corner), {}},
+			{blockgrid::SingleCell({-Side, -1, -1}), {blockgrid::Brick, 7}},
+		};
+		Check(Seed.Apply(Cube) && Seed.Apply(Changes), "cube seed failed");
+		auto Reference = Seed;
+		Check(Reference.Define({"project:spare", blockgrid::Shape::Wedge}), "unused definition failed");
+		const auto Attach = [&](blockgrid::Field Field) {
+			auto Grid = std::make_shared<BlockGrid>();
+			Grid->SetCanCollide(false);
+			Grid->RestoreField(std::move(Field));
+			Grid->SetParent(S.Space);
+			return Grid;
+		};
+		const auto A = Attach(std::move(Seed)), B = Attach(std::move(Reference));
+		const auto Fine = [&](const BlockGrid &Grid) {
+			std::map<std::array<float, 6>, const RenderMeshCreate *> Out;
+			const auto Add = [&](const RenderProjectedObject &Draw) {
+				if (Draw.Item.Object != Grid.GetObjectId() || !Draw.Mesh || !Draw.Visible) return;
+				const auto &Mesh = S.Meshes.at(*Draw.Mesh);
+				const auto Low = Mesh.Bounds.Minimum, High = Mesh.Bounds.Maximum;
+				Check(Out.emplace(std::array{Low.x, Low.y, Low.z, High.x, High.y, High.z}, &Mesh).second,
+					"repeated cube bounds");
+			};
+			Add(S.Projection.GetObjects().at(Grid.GetObjectId()));
+			for (const auto &Draw : S.Projection.GetBlockGridDraws()) Add(Draw);
+			return Out;
+		};
+		const auto Compare = [&] {
+			S.Publish();
+			Check((!S.Projection.GetBlockGridDraws().empty()) == Paged, "wrong planned surface publication mode");
+			const auto Left = Fine(*A), Right = Fine(*B);
+			Check(!Left.empty() && Left.size() == Right.size(), "fine page count changed");
+			for (const auto &[Bounds, X] : Left) {
+				const auto *Y = Right.at(Bounds);
+				Check(X->Vertices && Y->Vertices && X->Indices && Y->Indices && *X->Indices == *Y->Indices &&
+					X->Vertices->size() == Y->Vertices->size(), "cube face order changed");
+				for (std::size_t I = 0; I < X->Vertices->size(); ++I) {
+					const auto &U = X->Vertices->at(I), &V = Y->Vertices->at(I);
+					Check(U.Position == V.Position && U.Normal == V.Normal && U.TextureCoordinate == V.TextureCoordinate &&
+						U.Tangent == V.Tangent && U.Tint == V.Tint, "cube data changed across planning boundary");
+				}
+			}
+		};
+		Compare();
+		// Cross 511/512 and 32768/32769 for whole meshes, and open and
+		// close a negative-to-positive seam with the page policy enabled.
+		for (const auto Cell : {Corner, blockgrid::Cell{0, -1, -1}}) {
+			for (const auto &Grid : {A, B}) S.Edit(*Grid, Cell, blockgrid::Brick);
+			Compare();
+		}
+		for (const auto &Grid : {A, B}) S.Edit(*Grid, {0, -1, -1}, blockgrid::Air);
+		Compare();
+		if (Side == 8) {
+			// A one-cell neighbor covers just one face. Exercise all six
+			// directions, then remove the last cell from each adjacent leaf.
+			constexpr std::array<blockgrid::Cell, 6> Adjacent{{
+				{0, -4, -2}, {-9, -3, -5}, {-5, 0, -2}, {-3, -9, -4}, {-1, -3, 0}, {-2, -4, -9},
+			}};
+			for (const auto Value : {blockgrid::Brick, blockgrid::Air}) {
+				for (const auto Cell : Adjacent) {
+					for (const auto &Grid : {A, B}) S.Edit(*Grid, Cell, Value);
+					Compare();
+				}
+			}
+			// Cross the sparse cutoff in a partially filled neighbor that
+			// shares a strip of faces with the original leaf.
+			for (int Y = -8; Y < 0; ++Y) {
+				for (const auto &Grid : {A, B}) S.Edit(*Grid, {0, Y, -3}, blockgrid::Brick);
+				if (Y >= -2) Compare();
+			}
+			for (const auto &Grid : {A, B}) S.Edit(*Grid, {0, -4, -3}, blockgrid::Air);
+			Compare();
 		}
 	}
 
@@ -453,6 +540,8 @@ int main(int Count, char **Arguments) try {
 	CheckDistance();
 	CheckLeafCoverage(false);
 	CheckLeafCoverage(true);
+	for (bool Paged : {false, true})
+		for (int Side : {8, 32}) CheckCubePreparation(Paged, Side);
 	CheckFallbacks();
 	std::cout << "[Grid:Distance] Paired visual coverage, selection and edit lifetime passed\n";
 	return 0;

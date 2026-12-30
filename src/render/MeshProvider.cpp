@@ -22,15 +22,29 @@ namespace gargantuan {
 
 			void Retire(std::unique_ptr<SDLGpuMesh> &Mesh) {
 				const auto Bytes = std::uint64_t(Mesh->VertexCapacity) + Mesh->IndexCapacity;
-				if (!Mesh->ImmutableCreate || Bytes > Remaining) return;
+				if (!Mesh->ImmutableCreate || !Mesh->VertexBuffer || !Mesh->IndexBuffer || Bytes > Remaining) return;
 				Meshes.push_back(std::move(Mesh));
 				Remaining -= Bytes;
 			}
 
-			bool TryUpload(SDLGpuMesh &Fresh, SDL_GPUCopyPass *Pass) {
+			bool TryUpload(SDLGpuMesh &Fresh, SDL_GPUCopyPass *Pass, SDLGridUploadBatch &Batch) {
 				for (auto &Mesh : Meshes)
-					if (Fresh.TryUploadGrid(Gpu, Pass, *Mesh)) return true;
+					if (Fresh.TryUploadGrid(Gpu, Pass, *Mesh, Batch)) return true;
 				return false;
+			}
+
+			std::vector<Vertex> TakeStorage(const RenderMeshCreate &Input) {
+				if (Input.Mesh.Domain != RenderMeshDomain::BlockGrid || !Input.Vertices || !Input.Indices ||
+					Input.SkinInfluences || Input.TerrainBlend) return {};
+				const auto Count = Input.Vertices->size();
+				for (auto &Mesh : Meshes) {
+					// A consumed donor has already supplied both comparison
+					// windows. It can no longer be matched to another mesh.
+					const auto Capacity = Mesh->Vertices.capacity();
+					if (!Mesh->VertexBuffer && !Mesh->IndexBuffer && Count <= Capacity &&
+						Capacity - Count <= Capacity / 8) return std::exchange(Mesh->Vertices, {});
+				}
+				return {};
 			}
 
 			void Release() {
@@ -70,6 +84,8 @@ namespace gargantuan {
 			GpuMesh->Destroy(Gpu);
 		}
 		DynamicMeshes.clear();
+		LocalGrids = 0;
+		Staging.Destroy(Gpu);
 	}
 
 	void SDLMeshCache::ApplyPublication(const RenderPublication &Publication) {
@@ -87,20 +103,31 @@ namespace gargantuan {
 			}
 			for (auto Entry = DynamicMeshes.begin(); Entry != DynamicMeshes.end();) {
 				if (Retained.contains(Entry->first)) { ++Entry; continue; }
+				if (Entry->first.Domain == RenderMeshDomain::BlockGrid) --LocalGrids;
 				Entry->second->Destroy(Gpu);
 				Entry = DynamicMeshes.erase(Entry);
 			}
 		}
 		RetiredGrids Retired{Gpu, {}};
 		const bool CanPair = !Publication.FullResync && !Publication.MeshCreates.empty() &&
-			Publication.MeshCreates.size() <= 32 && Publication.MeshRemoves.size() <= 32;
+			Publication.MeshCreates.size() <= SDLGridUploadBatch::MaxMeshes &&
+			Publication.MeshRemoves.size() <= SDLGridUploadBatch::MaxMeshes;
 		for (const auto &Remove : Publication.MeshRemoves) {
 			auto Found = DynamicMeshes.find(Remove.Mesh);
 			if (Found == DynamicMeshes.end()) continue;
-			if (CanPair && Remove.Mesh.Domain == RenderMeshDomain::BlockGrid) Retired.Retire(Found->second);
+			if (Remove.Mesh.Domain == RenderMeshDomain::BlockGrid) {
+				if (CanPair) Retired.Retire(Found->second);
+				--LocalGrids;
+			}
 			if (Found->second) Found->second->Destroy(Gpu);
 			DynamicMeshes.erase(Found);
 		}
+		// Drop idle pages on the last grid removal even in a mixed cache.
+		// A replacement in this same packet can continue using them.
+		if (!LocalGrids && (Publication.FullResync || !Publication.MeshRemoves.empty()) && Staging.Bytes() &&
+			std::ranges::none_of(Publication.MeshCreates,
+			[](const auto &Create) { return Create.Mesh.Domain == RenderMeshDomain::BlockGrid; }))
+			Staging.Destroy(Gpu);
 		const bool NeedsCreates = Publication.FullResync ?
 			std::ranges::any_of(Publication.MeshCreates, [&](const auto &Create) { return !DynamicMeshes.contains(Create.Mesh); }) :
 			!Publication.MeshCreates.empty();
@@ -116,21 +143,28 @@ namespace gargantuan {
 		bool SubmitAttempted = false;
 		std::vector<SDLGpuMesh *> InitialUploads;
 		try {
+			// Amortize a page over a batch. A lone initial create and the
+			// release-after-submit policy retain their ordinary ownership.
+			const bool Share = CanPair && !ReleaseUploadStaging && (Publication.MeshCreates.size() > 1 || Staging.Bytes());
+			SDLGridUploadBatch Batch(Gpu, Share ? &Staging : nullptr);
 			for (const auto &Create : Publication.MeshCreates) {
 				if (Publication.FullResync && DynamicMeshes.contains(Create.Mesh)) continue;
 				const bool CpuSkinned = std::ranges::any_of(Publication.AnimationPoseUpdates,
 					[&](const auto &Pose) {
 						return Pose.Mode == RenderAnimationSkinningMode::CpuFallback && Pose.PosedMesh == Create.Mesh;
 					});
-				auto Mesh = std::make_unique<SDLGpuMesh>(Create, Metrics);
+				auto Mesh = std::make_unique<SDLGpuMesh>(Create, Metrics, Retired.TakeStorage(Create));
 				const auto [Position, Inserted] = DynamicMeshes.try_emplace(Create.Mesh);
 				if (!Inserted) throw std::logic_error("Mesh publication attempted duplicate SDL residency");
 				Position->second = std::move(Mesh);
-				if (Create.Mesh.Domain != RenderMeshDomain::BlockGrid || !Retired.TryUpload(*Position->second, CopyPass))
-					Position->second->Upload(Gpu, CopyPass);
+				const bool Grid = Create.Mesh.Domain == RenderMeshDomain::BlockGrid;
+				if (Grid) ++LocalGrids;
+				if (!Grid || !Retired.TryUpload(*Position->second, CopyPass, Batch))
+					Position->second->Upload(Gpu, CopyPass, Grid && Share ? &Batch : nullptr);
 				if (ReleaseUploadStaging) InitialUploads.push_back(Position->second.get());
 				if (Metrics && CpuSkinned) ++Metrics->CpuSkinnedVertexUploads;
 			}
+			Batch.Encode(CopyPass, Metrics);
 			Retired.Release();
 			for (const auto &Update : Publication.MeshVertexUpdates) {
 				DynamicMeshes.at(Update.Mesh)->UploadVertices(Gpu, CopyPass, Update.FirstVertex, *Update.Vertices, ReleaseUploadStaging);
@@ -141,7 +175,7 @@ namespace gargantuan {
 			SDL_EndGPUCopyPass(CopyPass);
 			CopyPassOpen = false;
 			SubmitAttempted = true;
-			if (!SDL_SubmitGPUCommandBuffer(Commands))
+			if (!Batch.Submit(Commands))
 				throw std::runtime_error(std::format("Failed to submit dynamic mesh upload: {}", SDL_GetError()));
 			// SDL retains submitted uses until completion. Full recovery can retain
 			// unchanged mutable meshes; retire only transfers actually initialized

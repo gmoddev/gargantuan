@@ -4,6 +4,7 @@
 #include "render/sdl/SDLMeshCache.hpp"
 
 #include <SDL3/SDL.h>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -76,6 +77,26 @@ inline void Cpu() {
 		Second.reset();
 		Require(!Compact ? Weak32.expired() : Weak16.expired(), "last backend owner retained source indices");
 	}
+	// Construct in place over a previous conversion. Every vertex attribute,
+	// including skin defaults, must describe the new publication.
+	{
+		auto Input = Source(false);
+		const RenderSkinInfluence Skin{{2, 3, 0, 0}, {.75f, .25f, 0, 0}};
+		Input.Skeleton.Bytes[0] = 1;
+		Input.SkeletonJointCount = 4;
+		Input.SkinInfluences = std::make_shared<const std::vector<RenderSkinInfluence>>(3, Skin);
+		SDLGpuMesh Skinned(Input);
+		Require(Skinned.Vertices[1].Joints == Skin.Joints && Skinned.Vertices[1].Weights == Skin.Weights,
+			"skin conversion lost packed data");
+		Input = Source(false);
+		SDLGpuMesh Fresh(Input, nullptr, std::move(Skinned.Vertices));
+		const auto &Value = Fresh.Vertices[1];
+		const auto &SourceVertex = Input.Vertices->at(1);
+		Require(Value.Position == SourceVertex.Position && Value.Normal == SourceVertex.Normal &&
+			Value.UV == SourceVertex.TextureCoordinate && Value.Tangent == SourceVertex.Tangent &&
+			Value.Tint == SourceVertex.Tint && Value.Joints == Vertex{}.Joints && Value.Weights == Vertex{}.Weights,
+			"repacked vertices retained a previous attribute");
+	}
 	for (const unsigned Invalid : {0u, 1u}) {
 		auto Input = Source(false);
 		if (Invalid == 0) Input.Indices16 = Source(true).Indices16;
@@ -85,6 +106,116 @@ inline void Cpu() {
 		try { SDLGpuMesh Rejected(Input); } catch (const std::invalid_argument &) { Denied = true; }
 		Require(Denied, "ambiguous or out-of-range immutable indices were admitted");
 	}
+}
+
+template<class Readback, class MakeGrid>
+inline void GridStaging(SDL_GPUDevice *Device, const Readback &QueueCheck, const MakeGrid &Grid, bool Release) {
+	SDLRendererMetrics Metrics;
+	SDLMeshCache Cache(Device, &Metrics, nullptr, Release);
+	struct Lifetime { SDLMeshCache &Value; ~Lifetime() { Value.Destroy(); } } Owner{Cache};
+	constexpr auto Page = SDLGridStaging::PageBytes;
+	constexpr auto Triangle = 3 * (sizeof(Vertex) + sizeof(std::uint32_t));
+	const auto Find = [&](const RenderMeshCreate &Data) -> const SDLGpuMesh & {
+		const auto *Mesh = Cache.Find(Data.Mesh);
+		Require(Mesh && Mesh->PublishedIndices32 == Data.Indices, "wrong staged mesh identity");
+		return *Mesh;
+	};
+	RenderPublication Seed;
+	Seed.MeshCreates = {Grid(24, false, false), Grid(24, true, true)};
+	Cache.ApplyPublication(Seed);
+	Require(Cache.GridStagingBytes() == (Release ? 0u : Page) &&
+		Metrics.TransferBufferCreations == (Release ? 2u : 1u) && Metrics.UploadOperations == 4 &&
+		Metrics.UploadedBytes == 48 * Triangle, "wrong small upload staging policy or byte charge");
+	for (const auto &Data : Seed.MeshCreates) {
+		Require(!Find(Data).TransferBuffer && !Find(Data).GetBackingAccounting().LogicalUploadStagingBytes,
+			"mesh owns a cache page or retained a released transfer");
+		QueueCheck(Find(Data))();
+	}
+	if (Release) return;
+
+	// Both sources have identical bounds. Change disjoint four-byte windows
+	// and check the entire result, including the untouched prefix and suffix.
+	RenderPublication Change;
+	for (const auto &Data : Seed.MeshCreates) Change.MeshRemoves.push_back({Data.Mesh});
+	Change.MeshCreates = {Grid(24, true, false), Grid(24, true, false)};
+	const auto Before = Metrics;
+	Cache.ApplyPublication(Change);
+	Require(Metrics.VertexBufferCreations == Before.VertexBufferCreations &&
+		Metrics.TransferBufferCreations == Before.TransferBufferCreations &&
+		Metrics.UploadedBytes == Before.UploadedBytes + 12 && Cache.GridStagingBytes() == Page,
+		"completed page or exact partial upload windows were lost");
+	for (const auto &Data : Change.MeshCreates) QueueCheck(Find(Data))();
+	Change.FullResync = true;
+	Change.MeshRemoves.clear();
+	Cache.ApplyPublication(Change);
+	Require(Metrics.UploadedBytes == Before.UploadedBytes + 12, "shared upload lost exact recovery proof");
+
+	// Two largest eligible triangle lists fit. Even four extra triangles
+	// overflow the remaining tail. An oversize mesh must also fall back.
+	constexpr unsigned Fit = Page / (2 * Triangle);
+	RenderPublication Pressure;
+	Pressure.MeshCreates = {Grid(Fit, true, false), Grid(Fit, false, true), Grid(4, false, false),
+		Grid(Fit + 1, true, true)};
+	Cache.ApplyPublication(Pressure);
+	Require(Metrics.TransferBufferCreations == Before.TransferBufferCreations + 2 && Cache.GridStagingBytes() == Page,
+		"page tail or oversize upload exceeded the shared budget");
+	for (std::size_t I = 0; I < Pressure.MeshCreates.size(); ++I) {
+		const auto &Mesh = Find(Pressure.MeshCreates[I]);
+		Require(bool(Mesh.TransferBuffer) == (I >= 2), "wrong staging fallback owner");
+		QueueCheck(Mesh)();
+	}
+
+	// Flush initial uploads before a same-packet patch and keep other
+	// resource domains on their independent transfer policy.
+	RenderPublication Patch;
+	Patch.MeshCreates = {Grid(16, false, false), Grid(18, true, true), Source(false)};
+	auto Changed = std::make_shared<std::vector<RenderVertex>>(*Source(false).Vertices);
+	Changed->at(1).Position.x = 0.25f;
+	Patch.MeshVertexUpdates.push_back({Patch.MeshCreates[0].Mesh, 2, 0, Changed, Patch.MeshCreates[0].Bounds});
+	Cache.ApplyPublication(Patch);
+	Require(!Find(Patch.MeshCreates[0]).ImmutableCreate && Find(Patch.MeshCreates[0]).Vertices[1].Position.x == 0.25f &&
+		Find(Patch.MeshCreates[2]).TransferBuffer, "patch or non-grid policy changed");
+	for (const auto &Data : Patch.MeshCreates) QueueCheck(Find(Data))();
+	SDLMeshCache Child(Device, nullptr, &Cache);
+	Require(Child.GridStagingBytes() == 0 && Child.Find(Patch.MeshCreates[1].Mesh) == &Find(Patch.MeshCreates[1]),
+		"child charged the parent's transfer page");
+
+	RenderPublication Drain;
+	for (const auto *Packet : {&Change, &Pressure, &Patch})
+		for (const auto &Data : Packet->MeshCreates)
+			if (Data.Mesh.Domain == RenderMeshDomain::BlockGrid) Drain.MeshRemoves.push_back({Data.Mesh});
+	Cache.ApplyPublication(Drain);
+	Require(!Cache.GridStagingBytes() && Cache.Find(Patch.MeshCreates[2].Mesh), "mixed cache retained idle grid pages");
+
+	// Cancel while mapped and after recording. Neither failure can publish
+	// a mesh, retain a page or poison the next packet.
+	for (const bool DuringMap : {true, false}) {
+		const auto Uploaded = Metrics.UploadedBytes;
+		auto Failed = Seed;
+		if (DuringMap) Failed.MeshCreates[1] = Failed.MeshCreates[0];
+		else Failed.MeshVertexUpdates = Patch.MeshVertexUpdates;
+		bool FailedAsExpected = false;
+		try { Cache.ApplyPublication(Failed); } catch (const std::logic_error &) { FailedAsExpected = true; }
+		Require(FailedAsExpected && !Cache.GridStagingBytes() && !Cache.Find(Seed.MeshCreates[0].Mesh) &&
+			!Cache.Find(Seed.MeshCreates[1].Mesh), "shared upload survived failed recording");
+		Require(Metrics.UploadedBytes - Uploaded == (DuringMap ? 0 : 48 * Triangle),
+			"shared upload count disagrees with encoded commands on error");
+	}
+
+	// Queue more submissions than there are pages, with no CPU waits.
+	// Read back after releasing the entire cache, while SDL owns retirement.
+	std::vector<decltype(QueueCheck(std::declval<const SDLGpuMesh &>()))> Pending;
+	for (unsigned I = 0; I < 12; ++I) {
+		RenderPublication Packet;
+		Packet.MeshCreates = {Grid(16 + I, I % 2 == 0, false), Grid(28 - I, false, I % 2 == 0)};
+		Cache.ApplyPublication(Packet);
+		Require(Cache.GridStagingBytes() >= Page && Cache.GridStagingBytes() <= Page * SDLGridStaging::PageCount,
+			"unbounded in-flight grid staging");
+		for (const auto &Data : Packet.MeshCreates) Pending.push_back(QueueCheck(Find(Data)));
+	}
+	Cache.Destroy();
+	Require(!Cache.GridStagingBytes(), "staging survived cache teardown");
+	for (const auto &Verify : Pending) Verify();
 }
 
 // This explicit test waits for its own copy fence. Production upload scheduling
@@ -112,6 +243,7 @@ inline void GridReplacements(SDL_GPUDevice *Device, const Readback &QueueCheck, 
 		Data.Indices = I;
 		return Data;
 	};
+	GridStaging(Device, QueueCheck, Grid, Release);
 	constexpr auto Stride = sizeof(Vertex) + sizeof(std::uint32_t);
 	RenderMeshIdentity Current;
 	const auto Replace = [&](const RenderMeshCreate &Input, bool Reuse, std::uint64_t Bytes) {
@@ -185,6 +317,37 @@ inline void GridReplacements(SDL_GPUDevice *Device, const Readback &QueueCheck, 
 	const auto *Recovered = Cache.Find(Current);
 	Require(Recovered, "grid did not recover after upload failure");
 	QueueCheck(*Recovered)();
+
+	// Only the second create may reuse this CPU array. The first compares
+	// against it to compute the GPU copy before relinquishing ownership.
+	for (unsigned Triangles : {32u, 28u, 27u, 33u}) {
+		RenderPublication Seed, Change;
+		Seed.FullResync = true;
+		Seed.MeshCreates.push_back(Grid(32, true, true));
+		Cache.ApplyPublication(Seed);
+		const auto *Donor = Cache.Find(Seed.MeshCreates.front().Mesh);
+		Require(Donor, "missing packed donor");
+		const auto Address = reinterpret_cast<std::uintptr_t>(Donor->Vertices.data());
+		const auto Capacity = Donor->Vertices.capacity();
+		const auto Prior = QueueCheck(*Donor);
+		Change.MeshRemoves.push_back({Seed.MeshCreates.front().Mesh});
+		Change.MeshCreates.push_back(Grid(32, false, true));
+		Change.MeshCreates.push_back(Grid(Triangles, false, false));
+		Cache.ApplyPublication(Change);
+		const auto *A = Cache.Find(Change.MeshCreates.front().Mesh);
+		const auto *B = Cache.Find(Change.MeshCreates.back().Mesh);
+		Require(A && B && reinterpret_cast<std::uintptr_t>(A->Vertices.data()) != Address,
+			"consumed live comparison data");
+		const auto Count = 3u * Triangles;
+		const bool Fits = Count <= Capacity && Count * 8 >= Capacity * 7;
+		Require((reinterpret_cast<std::uintptr_t>(B->Vertices.data()) == Address) == Fits &&
+			B->Vertices.size() == Count && B->Vertices[13].Tint[3] == 255 && !B->NonOpaqueAlphaVertices &&
+			B->ImmutableCreate && B->ImmutableCreate->Matches(Change.MeshCreates.back()),
+			"packed reuse lost bounds, fresh attributes or identity");
+		Prior();
+		QueueCheck(*A)();
+		QueueCheck(*B)();
+	}
 
 	// All bounds coincide. Prove the last admitted batch consumes each
 	// allocation once and a larger transaction still publishes in full.

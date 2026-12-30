@@ -29,6 +29,7 @@ namespace gargantuan {
 		[[nodiscard]] const SDLGpuMesh *Find(RenderGeometry Geometry) const;
 		[[nodiscard]] const SDLGpuMesh *Find(RenderMeshIdentity Mesh) const;
 		[[nodiscard]] bool HasSharedResources() const { return Shared != nullptr; }
+		[[nodiscard]] std::uint32_t GridStagingBytes() const { return Staging.Bytes(); }
 		// Local ownership only. Shared parents are separate existing owners; do
 		// not count them again for every view. Visit during a quiescent diagnostic
 		// observation and merge shared index pointers into the unique backing ledger.
@@ -54,6 +55,8 @@ namespace gargantuan {
 		const SDLMeshCache *Shared = nullptr;
 		bool Uploaded = false;
 		bool ReleaseUploadStaging = false;
+		SDLGridStaging Staging;
+		std::size_t LocalGrids = 0;
 		std::unordered_map<RenderGeometry, std::unique_ptr<SDLGpuMesh>> Meshes;
 		std::unordered_map<RenderMeshIdentity, std::unique_ptr<SDLGpuMesh>, RenderMeshIdentityHash> DynamicMeshes;
 		void DestroyDynamic();

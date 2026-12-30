@@ -37,7 +37,7 @@ parent's retirement. Full recovery keeps its existing exact-backing rule.
 
 Pairing runs only for packets with at most 32 creates and 32 removes.
 The sum of retained vertex and index capacities is limited to 32 MiB for
-that call. There is no pool between packets. Each incoming active byte count
+that call. No spare destination survives the packet. Each incoming active byte count
 must fit its corresponding allocation and leave at most one eighth unused.
 The mesh inventory charges retained capacity. Draws use the active counts.
 A larger change takes the ordinary creation path. The same fallback covers
@@ -47,15 +47,53 @@ Matching bounds only suggests where to look. [Native upload](../../src/render/Gp
 compares the actual packed vertex and uint32 index shadows independently,
 skipping exact aligned prefixes and suffixes. One contiguous interval per
 buffer covers all remaining changes. Growth always writes the new tail,
-even when a previous shrink left spare capacity. Mapping cycles the upload
-source if still in flight. The ordered GPU copies keep the destination
+even when a previous shrink left spare capacity. Dedicated staging cycles
+if still in flight. The ordered GPU copies keep the destination
 backing intact outside those intervals. Submitted staging retirement follows
 the configured release policy. The existing cancellation and cache
 invalidation path owns failures after the handoff.
 
+After both GPU buffers have changed owners, the old packed CPU vertex
+array has finished supplying comparisons and upload data. A later eligible
+grid in that packet may take its storage if the new vertex count fits and
+leaves at most one eighth unused. Conversion clears the array, constructs
+every vertex again and recomputes bounds and opacity. Allocation reuse
+does not establish a mesh identity or satisfy an upload comparison.
+Any unused arrays die with the packet. CPU capacity remains charged to
+the new mesh independently of the destination and transfer buffers.
+
+### Shared upload pages
+
+The [mesh cache](../../src/render/sdl/SDLMeshCache.hpp) owns up to three
+64 KiB upload pages. It starts sharing on an incremental batch with
+multiple creates and can reuse an existing page for a single create.
+The same 32-create and 32-remove admission limits apply. Only immutable,
+unskinned BlockGrid meshes with uint32 indices, no terrain blend and
+no dedicated staging qualify. Combined vertex and index ranges must
+fit 32 KiB per mesh. Full recovery, release-after-submit mode and
+oversized ranges keep their existing upload paths.
+
+Each [batch](../../src/render/GpuMesh.cpp) packs at most one page with
+four-byte-aligned ranges. A page can be mapped without cycling only
+after its previous copy fence signals. If all pages are in flight or
+the current page lacks space, the mesh uses dedicated staging. The
+renderer never waits for page space. It unmaps before recording the
+copies, records those copies before vertex patches, and retains the
+fence from the existing copy submission. Destination buffers stay
+mesh-owned. Parent and child caches cannot borrow each other's pages.
+
+An exception during packing unmaps before cancellation. Submission consumes
+the command buffer even on failure. Cache invalidation, last-grid removal
+and destruction release the pages and any fences through SDL. The renderer
+charges each allocated page once in `LogicalStagingBytes`. Only encoded
+payload bytes enter upload counters. The page budget excludes dedicated
+fallback buffers and physical driver retirement.
+
 [Native buffer tests](../../tests/RendererMeshBackingChecks.hpp) queue
 readbacks across multiple replacements before waiting, exercise both staging
-policies, and cover loss and recovery of the full-create witness.
+policies, and cover loss and recovery of the full-create witness. They
+also compare staged bytes after overflow, same-packet vertex patches,
+recording failures and teardown with outstanding submissions.
 
 ## Foundation 8 mesh backing candidate (qualification pending)
 

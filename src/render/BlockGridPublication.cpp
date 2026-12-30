@@ -68,10 +68,14 @@ namespace gargantuan {
 			if (glm::length(Tangent)>1e-6f) Vertex.Tangent=glm::vec4(glm::normalize(Tangent),1.f);
 		}
 
-		bool Covered(const blockgrid::Field &Field, blockgrid::Cell Position, unsigned Face) {
+		blockgrid::Cell FaceNeighbor(blockgrid::Cell Position, unsigned Face, int Distance) {
 			glm::ivec3 Neighbor(Position.X, Position.Y, Position.Z);
-			Neighbor[Face / 2] += (Face & 1) ? -1 : 1;
-			const blockgrid::Cell Adjacent{Neighbor.x, Neighbor.y, Neighbor.z};
+			Neighbor[Face / 2] += (Face & 1) ? -Distance : Distance;
+			return {Neighbor.x, Neighbor.y, Neighbor.z};
+		}
+
+		bool Covered(const blockgrid::Field &Field, blockgrid::Cell Position, unsigned Face) {
+			const auto Adjacent = FaceNeighbor(Position, Face, 1);
 			if (!blockgrid::ValidCell(Adjacent)) return false;
 			const auto Block = Field.Get(Adjacent);
 			if (Block.Definition <= blockgrid::Brick) return Block.Definition != blockgrid::Air;
@@ -260,9 +264,12 @@ namespace gargantuan {
 						Budget -= FaceBytes;
 						const auto Origin = Position + (Sign > 0 ? Normal : glm::ivec3(0));
 						const auto First = static_cast<std::uint32_t>(Vertices->size());
-						const auto &Basis=blockgrid::Basis(Value.Orientation);
-						const glm::mat3 Rotation(Vector(Basis[0]),Vector(Basis[1]),Vector(Basis[2]));
-						const auto LocalFace=MaterialFace(glm::transpose(Rotation)*glm::vec3(Normal));
+						unsigned LocalFace = 0;
+						if (Definition.Assets) {
+							const auto &Basis = blockgrid::Basis(Value.Orientation);
+							const glm::mat3 Rotation(Vector(Basis[0]), Vector(Basis[1]), Vector(Basis[2]));
+							LocalFace = MaterialFace(glm::transpose(Rotation) * glm::vec3(Normal));
+						}
 						const auto FaceFirst=Indices->size();
 						for (const auto &Offset : {glm::ivec3(0), U, U + V, V}) {
 							RenderVertex Vertex;
@@ -308,12 +315,36 @@ namespace gargantuan {
 			} else if (!AggregatePage || Field.HasAssetBindings()) {
 				// Same leaf order as Field::ForEachOccupied. Both fine paths can
 				// prove local coverage without looking up six global neighbors per
-				// cube. Leaf edges and custom content still go through Covered.
+				// cube. Unresolved leaf edges and custom content use Covered.
+				const auto EachLeaf = [&](const auto &Process) {
+					if (Leaves) for (const auto &[Origin, Leaf] : *Leaves) Process(Origin, *Leaf);
+					else Field.ForEachLeaf(Process);
+				};
+				// For a page of built-in cubes the exposed-face mask determines
+				// the exact output size. Keep one byte per occupied cell, including
+				// enclosed cells, in the same immutable leaf and cell order.
+				constexpr auto MaxCells = BlockGridVisualPageSize * BlockGridVisualPageSize * BlockGridVisualPageSize;
+				std::size_t Cells = 0;
+				if (!AggregatePage && !Slots && !Field.GetDefinitionCount()) {
+					if (Leaves) for (const auto &[Origin, Leaf] : *Leaves) Cells += Leaf->GetOccupiedCount();
+					else Cells = Field.GetOccupiedCount();
+				}
+				const bool Plan = Cells >= blockgrid::LeafVolume && Cells <= MaxCells;
+				std::vector<std::uint8_t> Masks;
+				std::size_t FaceCount = 0;
+				if (Plan) Masks.reserve(Cells);
 				const auto VisitLeaf = [&](blockgrid::Cell Origin, const blockgrid::Leaf &Leaf) {
 					static constexpr unsigned Side = blockgrid::LeafSide;
 					const auto Index = [](unsigned X, unsigned Y, unsigned Z) { return X + Side * (Y + Side * Z); };
 					const bool BuiltIn = !Leaf.HasCustomCells();
 					const bool Solid = Leaf.GetOccupiedCount() == blockgrid::LeafVolume;
+					// At a leaf edge, an absent neighbor proves air for the
+					// entire side. A present neighbor may be partially filled.
+					unsigned Missing = 0;
+					if (Plan && BuiltIn && Leaf.GetOccupiedCount() >= Side) {
+						for (unsigned Face = 0; Face < 6; ++Face)
+							if (!Field.HasOccupiedPage(FaceNeighbor(Origin, Face, Side))) Missing |= 1u << Face;
+					}
 					std::array<bool, blockgrid::LeafVolume> Occupied;
 					if (BuiltIn && !Solid) {
 						Occupied.fill(false);
@@ -337,13 +368,29 @@ namespace gargantuan {
 								Neighbors(2, Side);
 								Neighbors(4, Side * Side);
 							}
-							if (Hidden == 63) return;
 						}
-						Visit({Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)}, Value, Hidden, Known);
+						const blockgrid::Cell Position{Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)};
+						if (Plan) {
+							for (unsigned Face = 0; Face < 6; ++Face)
+								if (!((Known | Missing) & (1u << Face)) && Covered(Field, Position, Face)) Hidden |= 1u << Face;
+							Masks.push_back(static_cast<std::uint8_t>(Hidden));
+							FaceCount += 6 - std::popcount(Hidden);
+						} else if (Hidden != 63) Visit(Position, Value, Hidden, Known);
 					});
 				};
-				if (Leaves) for (const auto &[Origin, Leaf] : *Leaves) VisitLeaf(Origin, *Leaf);
-				else Field.ForEachLeaf(VisitLeaf);
+				EachLeaf(VisitLeaf);
+				if (Plan) {
+					if (!FaceCount || FaceCount > Budget / FaceBytes) return std::nullopt;
+					Vertices->reserve(4 * FaceCount);
+					Indices->reserve(6 * FaceCount);
+					std::size_t Index = 0;
+					EachLeaf([&](blockgrid::Cell Origin, const blockgrid::Leaf &Leaf) {
+						Leaf.ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block Value) {
+							const auto Hidden = Masks[Index++];
+							if (Hidden != 63) Visit({Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)}, Value, Hidden, 63);
+						});
+					});
+				}
 			}
 			for (const auto &Rectangle:Rectangles) {
 				if (Budget<FaceBytes) { WithinBudget=false; break; }

@@ -443,8 +443,22 @@ material sampling remain necessary for aggregation. Both paged and single-mesh f
 the same leaf order. Inside a leaf of built-in cubes, full occupancy proves
 each internal face hidden. A partially occupied leaf uses a temporary local
 occupancy table to distinguish exposed cavity walls from hidden faces.
-Edges and leaves containing custom content keep the field-level coverage
-test. This decision changes neither authoritative data nor face order.
+Unresolved edges and leaves containing custom content keep the field-level
+coverage test. This decision changes neither authoritative data nor face order.
+
+For 512 through 32,768 occupied cells in one fine mesh, the publisher can
+size the vertex and index arrays before emission. This path requires built-in
+definitions only and no retained isolated-cube slots. The first traversal
+stores a six-bit hidden-face mask in one byte per occupied cell. In this
+pass a leaf with at least eight occupied cells checks the six neighboring
+leaf origins once. An absent leaf proves the entire shared side opens to
+air. Any present leaf still requires exact coverage tests along that side,
+including across visual pages. Smaller leaves skip the six lookups. If the
+exposed faces fit the existing byte budget, a second traversal over the
+same immutable leaves emits them in their original order. Custom definitions
+and optional coarse meshes keep their own material and coverage checks. A cube without asset
+bindings needs no rotation into material space.
+
 A complete replacement may also reuse [native grid allocations](RenderingFoundation7MeshRecovery.md#incremental-blockgrid-uploads)
 within one incremental packet. Publication budgets still charge complete
 replacement payloads.

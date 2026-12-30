@@ -881,6 +881,7 @@ namespace gargantuan {
 	SDLRendererMeshInventory SDLRenderer::GetMeshInventory() const {
 		SDLRendererMeshInventory Result;
 		if (!State || !State->MeshResources) return Result;
+		Result.LogicalStagingBytes = State->MeshResources->GridStagingBytes();
 		std::unordered_map<std::uint64_t, std::vector<const RenderTerrainBlend *>> FieldGroups;
 		const auto SameField = [](const RenderTerrainBlend &A, const RenderTerrainBlend &B) {
 			return A.Palette == B.Palette &&

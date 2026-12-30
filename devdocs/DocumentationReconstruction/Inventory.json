@@ -4434,6 +4434,7 @@
         "src/render/GpuMesh.cpp",
         "src/render/MeshProvider.cpp",
         "src/render/sdl/SDLGpuMesh.hpp",
+        "src/render/sdl/SDLMeshCache.hpp",
         "tests/EditorViewportSmoke.cpp",
         "tests/RendererMeshBackingChecks.hpp"
       ],
@@ -9422,6 +9423,24 @@
         "tests/blockgrid/hardware/GridStamps.inl",
         "tests/blockgrid/hardware/GridVisual.hpp",
         "tests/blockgrid/hardware/Profile.cmake"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridSharedStaging.md",
+      "Purpose": "Shared staging and mixed grid frame times",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "src/render/GpuMesh.cpp",
+        "src/render/MeshProvider.cpp",
+        "tests/RendererMeshBackingChecks.hpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/hardware/RunHardware.py"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
