@@ -68,14 +68,14 @@ namespace gargantuan::telemetry {
 #endif
 		}
 
-		[[nodiscard]] abi::GetApiFn ResolveGetApi(NativeLibrary Library) noexcept {
-			abi::GetApiFn Result = nullptr;
+		template <typename Function> [[nodiscard]] Function Resolve(NativeLibrary Library, const char *Name) noexcept {
+			Function Result = nullptr;
 #if defined(_WIN32)
-			auto Symbol = GetProcAddress(Library.Handle, "GargantuanTelemetry_GetApi");
+			auto Symbol = GetProcAddress(Library.Handle, Name);
 #else
-			auto Symbol = dlsym(Library.Handle, "GargantuanTelemetry_GetApi");
+			auto Symbol = dlsym(Library.Handle, Name);
 #endif
-			if (Symbol) static_assert(sizeof(Result) == sizeof(Symbol));
+			static_assert(sizeof(Result) == sizeof(Symbol));
 			if (Symbol) std::memcpy(&Result, &Symbol, sizeof(Result));
 			return Result;
 		}
@@ -127,6 +127,66 @@ namespace gargantuan::telemetry {
 			return std::filesystem::read_symlink("/proc/self/exe", Error);
 #endif
 		}
+	}
+
+	struct CalibrationSharing::Implementation {
+		NativeLibrary Library;
+		abi::CalibrationApiV1 Api{};
+		bool Offered = false;
+
+		~Implementation() {
+			CloseLibrary(Library);
+		}
+	};
+
+	CalibrationSharing::CalibrationSharing() = default;
+	CalibrationSharing::~CalibrationSharing() {
+		Revoke();
+	}
+
+	bool CalibrationSharing::Enable(const std::filesystem::path &LibraryPath) noexcept {
+		if (Closed || State || !LibraryPath.is_absolute()) return false;
+		Closed = true;
+		try {
+			auto Candidate = std::make_unique<Implementation>();
+			Candidate->Library = OpenLibrary(LibraryPath);
+			if (!Candidate->Library.Handle) return false;
+			auto Get = Resolve<abi::GetCalibrationApiFn>(Candidate->Library, "GargantuanTelemetry_GetCalibrationApi");
+			auto &Api = Candidate->Api;
+			if (!Get || Get(abi::V1, sizeof(Api), &Api) != abi::Ok || Api.StructSize != sizeof(Api) ||
+				Api.AbiVersion != abi::V1 || !Api.SetConsent || !Api.Submit)
+				return false;
+			State = std::move(Candidate);
+			Closed = false;
+			if (Api.SetConsent(1) == abi::Ok) return true;
+		} catch (...) {}
+		Revoke();
+		return false;
+	}
+
+	bool CalibrationSharing::CanOffer() const noexcept {
+		return State && !Closed && !State->Offered;
+	}
+
+	bool CalibrationSharing::Offer(std::uint32_t Upload, std::uint32_t Submit, std::uint32_t Sync) noexcept {
+		if (!CanOffer() || Upload > 2 || Submit > 2 || Sync > 2) return false;
+		State->Offered = true;
+		const abi::CalibrationSampleV1 Sample{sizeof(abi::CalibrationSampleV1), abi::V1, Upload, Submit, Sync, 0};
+		try {
+			return State->Api.Submit(&Sample) == abi::Ok;
+		} catch (...) {
+			return false;
+		}
+	}
+
+	void CalibrationSharing::Revoke() noexcept {
+		if (Closed) return;
+		Closed = true;
+		if (!State) return;
+		try {
+			(void)State->Api.SetConsent(0);
+		} catch (...) {}
+		// Keep the module mapped until host teardown. Revocation never invokes an OS loader.
 	}
 
 	struct OptionalTelemetry::Implementation {
@@ -229,7 +289,7 @@ namespace gargantuan::telemetry {
 
 		State->Library = OpenLibrary(Configuration.LibraryPath);
 		if (!State->Library.Handle) return OptionalTelemetry(std::move(State));
-		const auto GetApi = ResolveGetApi(State->Library);
+		const auto GetApi = Resolve<abi::GetApiFn>(State->Library, "GargantuanTelemetry_GetApi");
 		if (!GetApi) {
 			State->Fail();
 			CloseLibrary(State->Library);

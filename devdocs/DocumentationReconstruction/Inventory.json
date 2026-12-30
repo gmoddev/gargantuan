@@ -5140,7 +5140,7 @@
       "Path": "devdocs/CurrentArchitecture/TelemetryIntegration.md",
       "Purpose": "Optional telemetry host integration",
       "LastMeaningfulUpdate": {
-        "Date": "2026-08-22",
+        "Date": "2026-12-30",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
