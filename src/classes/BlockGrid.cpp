@@ -533,8 +533,22 @@ namespace gargantuan {
 	void BlockGrid::PushGridHit(lua_State* L,blockgrid::Cell Cell,glm::vec3 Position,glm::vec3 Normal) const {
 		const auto B=GetField().Get(Cell);
 		if (B.Definition==Air) throw std::logic_error("[BlockGrid:Raycast] Hit owner is no longer occupied");
-		lua_createtable(L,0,5);
+		lua_createtable(L,0,7);
 		StackValue<glm::vec3>::Push(L,glm::vec3(Cell.X,Cell.Y,Cell.Z)); lua_setfield(L,-2,"Cell");
+		// Placement follows the dominant axis in the grid frame. Near-ties
+		// prefer X, then Y, then Z even after a rigid world rotation.
+		const auto Local = glm::transpose(Transform.Rotation) * Normal;
+		const auto Magnitude = glm::abs(Local);
+		const auto Largest = std::max({Magnitude.x, Magnitude.y, Magnitude.z});
+		const int Axis = Magnitude.x >= Largest - 1e-6f ? 0 : Magnitude.y >= Largest - 1e-6f ? 1 : 2;
+		glm::ivec3 Step(0);
+		Step[Axis] = Local[Axis] < 0 ? -1 : 1;
+		StackValue<glm::vec3>::Push(L, glm::vec3(Step)); lua_setfield(L, -2, "FaceNormal");
+		const blockgrid::Cell Neighbor{Cell.X + Step.x, Cell.Y + Step.y, Cell.Z + Step.z};
+		if (ValidCell(Neighbor)) {
+			StackValue<glm::vec3>::Push(L, glm::vec3(Neighbor.X, Neighbor.Y, Neighbor.Z));
+			lua_setfield(L, -2, "AdjacentCell");
+		}
 		PushBlock(L,Cells,B); lua_setfield(L,-2,"Block");
 		StackValue<glm::vec3>::Push(L,Position); lua_setfield(L,-2,"Position");
 		StackValue<glm::vec3>::Push(L,Normal); lua_setfield(L,-2,"Normal");

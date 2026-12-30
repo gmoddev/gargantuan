@@ -17,7 +17,7 @@ A `BlockGrid` gives a construction an Instance identity. A cell is identified by
 | `Raycast(Origin, Direction)` | Cast a finite world-space segment. A hit carries Cell, Block, Position, Normal and Revision. A miss through known space returns nil. Reaching an unknown page before the first hit raises an availability error. |
 | `GetRevision()`, `BlockRevision` | Read the current opaque revision. Revisions are specific to this grid and world. |
 
-Choose `CellSize` of 0.5, 1 or 2 while empty. Set `CFrame` to place or rotate a construction. `Visible`, `CanQuery` and `CanCollide` control drawing, participation in world queries and physical collision. Set `RaycastParams.IncludeBlockGrids` to include grids in a world query. Use `Hit.GridHit.Cell` on a grid hit and `Hit.Instance` to identify its grid. Set `IncludeTerrain` to include smooth terrain. Query the intended WorldRoot when coordinates overlap.
+Choose `CellSize` of 0.5, 1, 2, 3 or 4 while empty. Set `CFrame` to place or rotate a construction. `Visible`, `CanQuery` and `CanCollide` control drawing, participation in world queries and physical collision. Set `RaycastParams.IncludeBlockGrids` to include grids in a world query. Use `Hit.GridHit.Cell` on a grid hit and `Hit.Instance` to identify its grid. Set `IncludeTerrain` to include smooth terrain. Query the intended WorldRoot when coordinates overlap.
 
 For a character controller, `Character:GetMotionWorld()` returns the live world used by movement admission. Use that world for speculative sweeps such as a stair step. It follows the character's effective root even when the camera displays another region. A retired or invalid root can yield nil. `Character:Move` performs the final collision and authority checks.
 
@@ -48,6 +48,21 @@ Paste:Commit()
 
 To reuse a complete oriented construction with copy-enabled state, clone the grid and set its CFrame. To detach a static selection, call `ExtractRegion(Min, MaxExclusive, Expected)`. The extracted cells become a new static sibling at the same physical positions with their state. `MergeFrom(Source, Expected, ExpectedSource)` moves cells from a compatible lattice-aligned sibling. Use each grid's own revision. Occupied-cell conflicts, incompatible definitions and admission failures reject the operation atomically.
 
+## Guarded manipulation
+
+For a grid ray or a world query's `GridHit`, `Normal` is the world surface normal. `FaceNormal` is a unit **grid-local** step. It follows the dominant component of the local surface normal. Components within 0.000001 of the largest magnitude prefer X, then Y, then Z. This defines placement on slopes and meshes. `AdjacentCell` is the cell plus that step, or nil at the coordinate limit. Adjacency says nothing about occupancy, availability or permission.
+
+On the authoritative server, take the expected revision from a fresh server hit or read. These calls use the same commit path as ordinary edits and return the committed revision. They accept built-in or already registered definitions. Stale tokens, wrong owner, invalid coordinates and unsatisfied occupancy checks reject the whole operation.
+
+| Grid operation | Pixel view equivalent | Condition |
+| --- | --- | --- |
+| `PlaceBlock(Cell, Key, Expected, Rotation?)` | `PlacePixel(P, Key, Expected, Rotation?)` | Cell must be air. |
+| `BreakBlock(Cell, Expected)` | `BreakPixel(P, Expected)` | Cell must be occupied. |
+| `ReplaceBlock(Cell, Key, Expected, Rotation?)` | `ReplacePixel(P, Key, Expected, Rotation?)` | Cell must be occupied. |
+| `ReplaceRegion(Min, MaxExclusive, Match, Replacement, Expected, Rotation?)` | Same call with pixel corners | Match by definition across orientations. Also returns the number of cells whose definition or orientation changed. |
+
+Use nil for either air to fill or erasure of a matched definition. Erasure has no rotation. A region visits at most 32,768 cells. Nonmatches keep their orientation and channels. A matching replacement uses the supplied rotation or the default orientation. A no-op preserves the revision. These methods operate directly on the grid or view. For a staged gameplay decision, check cells first, then guard the entire batch with `BeginEdit(Expected)`.
+
 ## PixelGrid views
 
 `PixelGrid.new(Grid, Origin, Size, Plane?)` creates a live view of one cell layer on a BlockGrid in the current DataModel. `Origin` is an integer Vector3 cell. `Size` is a positive integer Vector2 with an area of at most 32,768 pixels. The whole view must fit the grid's coordinate range. See [Paint a pixel board](../developing/block-construction.mdx#paint-a-pixel-board) for a complete example.
@@ -65,6 +80,7 @@ Pixel coordinates are zero-based integer Vector2 values. Rectangles include the 
 | `GetSize()`, `GetRevision()` | Size and opaque **whole-grid** revision respectively. An edit outside the view can invalidate a batch. |
 | `PixelToCell(P)`, `PixelToWorld(P)` | The underlying cell or its world-space center. |
 | `CellToPixel(Cell)`, `WorldToPixel(Position)` | The local pixel, or nil for an in-range cell outside this layer or rectangle. World conversion uses the containing cell. |
+| `Raycast(Origin, Direction)` | Cast against the owner. Return nil if the first hit falls outside this view. Otherwise return the grid hit plus `Pixel` and, when inside the view, `AdjacentPixel`. Test other owners with a world query. |
 | `PickPixel(Origin, Direction)` | Intersects the finite world segment with the layer's center plane, including empty cells. Returns nil for a miss or parallel segment. Length must be 0.0001 through 100,000. This geometric calculation ignores occupancy, query flags and occlusion. |
 | `GetPixel(P)`, `GetValue(P, Channel)` | Block definition and orientation, or nil for verified air, and the typed channel value respectively. |
 | `IsRegionAvailable(Min, MaxExclusive)` | True only when the requested cells are available. Unavailable content reads raise an error. |

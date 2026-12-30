@@ -1230,9 +1230,11 @@
         "src/blockgrid/PixelGrid.cpp",
         "src/blockgrid/State.cpp",
         "src/classes/BlockGridAdvanced.cpp",
+        "src/classes/BlockGridManipulation.cpp",
         "src/network/BlockGridPeer.cpp",
         "src/network/GameSession.cpp",
         "src/scripting/LibPixelGrid.cpp",
+        "tests/blockgrid/MixedGridTests.cpp",
         "tests/blockgrid/PixelGridRasterTests.cpp",
         "tests/blockgrid/PixelGridTests.cpp",
         "tests/blockgrid/gameplay/PoweredGate.luau"
@@ -14687,6 +14689,20 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "assets/NOTICE.md"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/GridWorkshop/README.md",
+      "Purpose": "Grid Workshop",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/gameplay/MiningCompetition.luau"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",

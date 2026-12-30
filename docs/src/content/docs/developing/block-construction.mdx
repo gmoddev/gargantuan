@@ -21,15 +21,21 @@ This wall has 25 blocks and one grid Instance. `Fill` includes the minimum coord
 local Hit = Wall:Raycast(Vector3.new(5.5, 8, 0.5), Vector3.new(0, -12, 0))
 if Hit then
 	print(Hit.Cell, Hit.Block.Definition)
-	Wall:RemoveBlock(Hit.Cell)
+	Wall:BreakBlock(Hit.Cell, Hit.Revision)
 end
 ```
 
 The direction vector includes the length of the ray segment. A grid raycast returns the individual block even where one collision shape serves several cells. To compare the grid against ordinary Parts in a world query, set `Params.IncludeBlockGrids = true` on a new `RaycastParams`, then call `workspace:Raycast`. An ordinary Part hit has no `GridHit`. Terrain participates when you also enable `IncludeTerrain`.
 
+To build against the face, check `Hit.AdjacentCell` and use `Wall:PlaceBlock(Hit.AdjacentCell, "Brick", Hit.Revision)` instead of breaking the target. A rotated grid supplies a local cell step as `Hit.FaceNormal`. The [guarded methods](../api/block-grid-and-spatial-domains.mdx#guarded-manipulation) reject stale picks and occupied destinations. In multiplayer, derive aim, reach and permissions on the server and repeat the world ray before committing. Client and server revisions are scoped to different owners.
+
+## Try mining and placement
+
+The Grid Workshop sample in `samples/GridWorkshop` creates a playable quarry. Run its project builder with a matching Engine build, open the project and press Play. Face the stone wall. E mines, B places a brick against the exposed face and R replaces a block. The separate pixel meter shows progress. The sample checks a fresh server ray before each edit and keeps the gameplay hardness table in Luau.
+
 ## Work in local coordinates
 
-`GetBlock(Cell)` returns the definition and orientation, or `nil` for verified air. On a network client check `IsRegionAvailable(Cell, Cell + Vector3.new(1, 1, 1))` first. A read outside the installed window raises an availability error. `CellToWorld` returns a cell center and `WorldToCell` locates the containing cell. For an empty grid, set `CellSize` to 0.5, 1 or 2 before building. Moving `CFrame` moves existing cells together. The same local coordinate continues to identify the same block.
+`GetBlock(Cell)` returns the definition and orientation, or `nil` for verified air. On a network client check `IsRegionAvailable(Cell, Cell + Vector3.new(1, 1, 1))` first. A read outside the installed window raises an availability error. `CellToWorld` returns a cell center and `WorldToCell` locates the containing cell. For an empty grid, set `CellSize` to 0.5, 1, 2, 3 or 4 before building. Moving `CFrame` moves existing cells together. The same local coordinate continues to identify the same block.
 
 Use `Clear(Min, MaxExclusive)` to remove a box. `ReadRegion` returns occupied cells and the revision of the read. Point and box edits are atomic. Keep opaque revision strings with their issuing grid and current world. In this implementation a single fill or clear visits up to 32,768 cells and a region read covers up to 4,096 cells. A large build can use several bounded edits. Each edit may also reach a physics or storage budget, so arrange large batches around meaningful application changes.
 

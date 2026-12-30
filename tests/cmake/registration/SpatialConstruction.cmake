@@ -17,6 +17,7 @@ GargantuanAddCoreTest(pixel_grid_raster "tests/blockgrid/PixelGridRasterTests.cp
 GargantuanAddCoreTest(mixed_grid "tests/blockgrid/MixedGridTests.cpp"
 	"blockgrid;pixelgrid;runtime;luau;network;render;persistence;headless")
 target_compile_definitions(gargantuan_mixed_grid_tests PRIVATE
+	GARGANTUAN_GRID_WORKSHOP="${CMAKE_CURRENT_SOURCE_DIR}/samples/GridWorkshop/"
 	GARGANTUAN_MIXED_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/")
 target_compile_definitions(gargantuan_pixel_grid_tests PRIVATE
 	GARGANTUAN_PIXEL_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/samples/PixelGrid/Harbor.server.luau"
@@ -83,6 +84,16 @@ set_tests_properties(gargantuan_spatial_construction_integration PROPERTIES LABE
 
 find_program(GARGANTUAN_SPATIAL_TEST_PYTHON NAMES python3 python)
 if(GARGANTUAN_SPATIAL_TEST_PYTHON)
+	add_test(NAME gargantuan_grid_workshop
+		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/GridWorkshopPlay.py"
+			--engine $<TARGET_FILE:gargantuan>)
+	set_tests_properties(gargantuan_grid_workshop PROPERTIES LABELS "pixelgrid;blockgrid;sample;headless" TIMEOUT 90)
+	if(GARGANTUAN_WITH_LOCAL_SQLITE)
+		add_test(NAME gargantuan_grid_workshop_durable
+			COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/GridWorkshopPlay.py"
+				--engine $<TARGET_FILE:gargantuan> --durable)
+		set_tests_properties(gargantuan_grid_workshop_durable PROPERTIES LABELS "pixelgrid;blockgrid;sample;persistence;headless" TIMEOUT 120)
+	endif()
 	add_test(NAME gargantuan_spatial_creator_play
 		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialCreatorTrial.py"
 			--engine $<TARGET_FILE:gargantuan>)

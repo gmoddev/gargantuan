@@ -73,6 +73,12 @@ namespace {
 		network::ReplicationCoordinator Coordinator(Game);
 		GridRecipient Fast(Coordinator, {1, 1}, 1, Owners);
 		GridRecipient Slow(Coordinator, {2, 1}, 2, Owners);
+		Fast.Inspect(R"(
+			local Rock = game.Workspace:FindFirstChild("Quarry")
+			local Face = PixelGrid.new(Rock, Vector3.new(-10,-1,-2), Vector2.new(20,5))
+			assert(not Face:IsRegionAvailable())
+			assert(not pcall(function() Face:Raycast(Vector3.new(0,1,5), Vector3.new(0,0,-10)) end))
+		)");
 		Fast.Drain();
 		// Hold a real partial transfer while both sources change.
 		for (int I = 0; I < 12 && !Slow.Fragments; ++I) Slow.Step(64);
@@ -96,6 +102,10 @@ namespace {
 			assert(Sign:GetPixel(P(18,0)).Definition == "Stone")
 			assert(not pcall(function() Rock:GetValue(V(0,0,-4), "reserve") end))
 			assert(not pcall(function() Sign:RemovePixel(P(18,0)) end))
+			assert(not pcall(function() Sign:BreakPixel(P(18,0), Sign:GetRevision()) end))
+			assert(not pcall(function() Rock:PlaceBlock(V(-8,1,-2), "Stone", Rock:GetRevision()) end))
+			assert(not pcall(function() Rock:ReplaceBlock(V(0,0,-4), "Brick", Rock:GetRevision()) end))
+			assert(not pcall(function() Sign:ReplaceRegion(P(0,0), P(2,1), "Stone", nil, Sign:GetRevision()) end))
 		)";
 		Fast.Inspect(CheckView);
 		Slow.Inspect(CheckView);
@@ -117,6 +127,12 @@ int main() try {
 	struct VideoLifetime { ~VideoLifetime() { SDL_Quit(); } } Video;
 	gargantuan::BootstrapNativeRuntimeSchema();
 	TestMixed();
+	Run(std::make_shared<gargantuan::DataModel>(), ReadFixture(GARGANTUAN_MIXED_FIXTURES "GridManipulation.luau"),
+		"=GridManipulation");
+	const auto Module = ReadFixture(GARGANTUAN_GRID_WORKSHOP "Mining.luau");
+	const auto Races = ReadFixture(GARGANTUAN_MIXED_FIXTURES "MiningCompetition.luau");
+	Run(std::make_shared<gargantuan::DataModel>(), "local Mining = (function()\n" + Module + "\nend)()\n" + Races,
+		"=MiningCompetition");
 	return 0;
 } catch (const std::exception &Error) {
 	std::cerr << "[MixedGrid:Error] " << Error.what() << '\n';

@@ -255,6 +255,26 @@ After adoption, an authoritative offline or server creator can call `SetBlock`, 
 
 `Grid:Raycast(Origin, Direction)` tests current queryable primitives independently of collision publication. World segment length must be 0.0001 through 100,000. A crossing advances all tied DDA axes and resolves equal hits by owner coordinate X, Y, Z then face. A ray starting strictly inside a primitive returns its first exit. A surface entry returns zero distance. Tangent-only contact has no interior. Segment traversal that exhausts 4,096 visits before determining the nearest hit raises a limit error. A hit contains a read-only cell, definition/orientation, world normal, world position and scoped revision.
 
+## Guarded gameplay actions
+
+[BlockGridManipulation](../../src/classes/BlockGridManipulation.cpp) checks a live
+server target, local bounds, registered definitions, occupancy and the original
+scoped revision. It submits one existing edit request with that revision for
+revalidation at admission. Single-cell actions preserve the point-edit
+invalidation path. A conditional region builds one ordered packed rectangle
+bounded by MaximumEditVisits. The accepted change count compares geometry.
+Pixel views translate coordinates and use the same methods. Eligibility, aim,
+line of sight and tool rules remain gameplay decisions.
+
+Direct and world hits share PushGridHit. The world normal remains exact.
+The local face step selects the largest absolute inverse-rotated component,
+with X, Y, Z precedence within 1e-6. A legal neighbor can still be occupied
+or outside replica coverage. Pixel raycasts project the first owner hit only.
+The [mixed fixture](../../tests/blockgrid/MixedGridTests.cpp) uses two owners,
+intersecting views, an ordinary project save, real grid messages, a partial
+transfer during edits and a fresh recipient after retirement. This exercises
+the in-process projections independently of transport scheduling.
+
 ## PixelGrid views and drawing
 
 The main gameplay VM registers [PixelGrid](../../src/scripting/LibPixelGrid.cpp).

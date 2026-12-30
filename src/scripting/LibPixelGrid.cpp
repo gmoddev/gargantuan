@@ -132,6 +132,51 @@ namespace gargantuan {
 			lua_pop(L, 1);
 		}
 
+		// Project the owner's first occupied hit only. Never ray through a
+		// nearer layer to reach a requested pixel. Other owners require a world ray.
+		int Raycast(lua_State *L) {
+			return InvokeNativeCallback(L, [&] {
+				const auto &View = Self<false>(L);
+				const auto Grid = View.Lock();
+				BlockGrid::Raycast(L, Grid.get());
+				if (lua_isnil(L, -1)) return 1;
+				const auto Hit = lua_gettop(L);
+				lua_rawgetfield(L, Hit, "Cell");
+				const auto Point = View.Pixels.FromCell(ReadCell(L, -1));
+				lua_pop(L, 1);
+				if (!Point) return PushPixel(L, {});
+				lua_createtable(L, 0, 9);
+				for (const auto *Name : {"Cell", "Block", "Position", "Normal", "FaceNormal", "Revision", "AdjacentCell"}) {
+					lua_rawgetfield(L, Hit, Name);
+					lua_rawsetfield(L, -2, Name);
+				}
+				PushPixel(L, Point);
+				lua_rawsetfield(L, -2, "Pixel");
+				lua_rawgetfield(L, Hit, "AdjacentCell");
+				if (!lua_isnil(L, -1)) {
+					PushPixel(L, View.Pixels.FromCell(ReadCell(L, -1)));
+					lua_rawsetfield(L, -3, "AdjacentPixel");
+				}
+				lua_pop(L, 1);
+				lua_setreadonly(L, -1, true);
+				return 1;
+			});
+		}
+
+		template<int (*Method)(lua_State *, Instance *)> int Modify(lua_State *L) {
+			return InvokeNativeCallback(L, [&] {
+				const auto &V = Self<false>(L);
+				const auto Grid = V.Lock();
+				if constexpr (Method == BlockGrid::ReplaceRegion) {
+					MapRectangle(L, V.Pixels.Bounds(ReadPixel(L, 2), ReadPixel(L, 3)));
+				} else {
+					PushCell(L, V.Pixels.ToCell(ReadPixel(L, 2)));
+					lua_replace(L, 2);
+				}
+				return Method(L, Grid.get());
+			});
+		}
+
 		enum class Query {
 			Size, Revision, Cell, Pixel, World, WorldPixel, Pick, Get, Value,
 			Available, Packed, Region, Connected, Active, Begin
@@ -291,7 +336,10 @@ namespace gargantuan {
 					{"DrawLine", WritePixels<Editing, Tool::Line>}, {"DrawRect", WritePixels<Editing, Tool::Rect>},
 					{"DrawCircle", WritePixels<Editing, Tool::Circle>}, {"FillCircle", WritePixels<Editing, Tool::Disk>},
 					{"FloodFill", WritePixels<Editing, Tool::Flood>}, {nullptr, nullptr}};
-				const luaL_Reg Reads[] = {
+				const luaL_Reg Direct[] = {
+					{"Raycast", Raycast}, {"PlacePixel", Modify<BlockGrid::PlaceBlock>},
+					{"BreakPixel", Modify<BlockGrid::BreakBlock>}, {"ReplacePixel", Modify<BlockGrid::ReplaceBlock>},
+					{"ReplaceRegion", Modify<BlockGrid::ReplaceRegion>},
 					{"GetSize", Read<Query::Size>}, {"GetRevision", Read<Query::Revision>},
 					{"PixelToCell", Read<Query::Cell>}, {"CellToPixel", Read<Query::Pixel>},
 					{"PixelToWorld", Read<Query::World>}, {"WorldToPixel", Read<Query::WorldPixel>},
@@ -303,7 +351,7 @@ namespace gargantuan {
 					{"BeginEdit", Read<Query::Begin>}, {nullptr, nullptr}};
 				const luaL_Reg Finish[] = {{"Commit", Commit}, {"Cancel", Cancel}, {nullptr, nullptr}};
 				lua_newtable(L);
-				for (const auto *Methods : {Writes, Editing ? Finish : Reads}) {
+				for (const auto *Methods : {Writes, Editing ? Finish : Direct}) {
 					for (auto *M = Methods; M->name; ++M) {
 						lua_pushcfunction(L, M->func, M->name);
 						lua_setfield(L, -2, M->name);
