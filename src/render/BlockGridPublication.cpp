@@ -134,6 +134,11 @@ namespace gargantuan {
 			return Mesh.Vertices->size() * sizeof(RenderVertex) + Mesh.Indices->size() * sizeof(std::uint32_t);
 		}
 
+		constexpr std::int32_t PageStart(std::int32_t Value, std::int32_t Side) noexcept {
+			const auto Remainder = Value % Side;
+			return Value - Remainder - (Remainder < 0 ? Side : 0);
+		}
+
 		std::optional<RenderMeshCreate> MakeGridMesh(const blockgrid::Field &Field, std::size_t Budget,
 			std::shared_ptr<CubeSlots> &Slots, std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> &Primitives,
 			const std::vector<std::pair<blockgrid::Cell, const blockgrid::Leaf *>> *Leaves = nullptr,
@@ -926,10 +931,6 @@ namespace gargantuan {
 		using Key = std::array<std::int32_t,3>;
 		using Page = PublishedGrid::Page;
 		using PageMap = std::map<Key,Page>;
-		const auto PageKey = [](Key Position) {
-			for (auto &Axis : Position) Axis = (Axis < 0 ? (Axis - 31) / 32 : Axis / 32) * 32;
-			return Position;
-		};
 		bool PageBindingsChanged = Result.FullResync;
 		std::size_t PageCount = 0;
 		std::size_t ReservedPages = 0;
@@ -939,7 +940,7 @@ namespace gargantuan {
 		for (const auto &[Id,Prior] : PublishedGrids) ReservedPages += RequiredPages(Prior);
 		const auto *Visuals = World.GetVisualPolicy();
 		const bool TintLod = Visuals && Visuals->Enabled && Visuals->BlockGridLod;
-		// One occupied 8-cell leaf can touch only one aligned 32-cell page.
+		// One occupied 8-cell leaf can touch only one aligned 16- or 32-cell page.
 		// Reserve growth for required asset pages before offering spare slots
 		// to tint-only grids. Sparse owners can retain their original mesh.
 		std::size_t Spare = MaximumRenderBlockGridPages - std::min(ReservedPages, MaximumRenderBlockGridPages);
@@ -984,8 +985,20 @@ namespace gargantuan {
 				}
 				ReservedPages -= RequiredPages(State);
 				const bool Fresh = !State.Pages;
-				PageBindingsChanged |= Changed || Fresh || Item != State.Item;
-				if (Changed || Fresh) {
+				// Only built-in, opaque, bounded grids can opt into smaller visual pages.
+				// Never repartition on a timing signal. A later authored binding or a
+				// larger field returns to the canonical grouping as one transaction.
+				const bool Compact = PageTint && !Field.GetDefinitionCount() && Field.GetLeafCount() <= 256;
+				const bool Repartition = !Fresh && State.PageCells != 32 && !Compact;
+				if (Fresh || Repartition)
+					State.PageCells = Compact ? static_cast<std::int32_t>(GridBudget.PageCells) : 32;
+				PageBindingsChanged |= Changed || Fresh || Repartition || Item != State.Item;
+				if (Changed || Fresh || Repartition) {
+					const auto Side = State.PageCells;
+					const auto PageKey = [Side](Key Position) {
+						for (auto &Axis : Position) Axis = PageStart(Axis, Side);
+						return Position;
+					};
 					std::map<Key,std::vector<std::pair<blockgrid::Cell,const blockgrid::Leaf *>>> Groups;
 					std::map<Key,const blockgrid::Leaf *> CurrentLeaves;
 					const std::map<Key,const blockgrid::Leaf *> EmptyLeaves;
@@ -996,7 +1009,7 @@ namespace gargantuan {
 					});
 					std::set<Key> DirtyPages;
 					const auto &Edit = Grid.GetLastCellEdit();
-					const bool Point = Edit && !Fresh && GeometryRevision - State.Revision == 1;
+					const bool Point = Edit && !Fresh && !Repartition && GeometryRevision - State.Revision == 1;
 					const auto Mark = [&](Key Origin) {
 						const auto Page = PageKey(Origin); DirtyPages.insert(Page);
 						// Only a change on the actual face can uncover a neighbor.
@@ -1005,8 +1018,8 @@ namespace gargantuan {
 							blockgrid::Cell{Origin[0], Origin[1], Origin[2]};
 						const auto First = Exact ? Key{Edit->Position.X, Edit->Position.Y, Edit->Position.Z} : Origin;
 						for (unsigned Axis=0;Axis<3;++Axis) {
-							if (First[Axis] == Page[Axis]) { auto Neighbor=Page; Neighbor[Axis]-=32; DirtyPages.insert(Neighbor); }
-							if (First[Axis] == Page[Axis]+(Exact ? 31 : 24)) { auto Neighbor=Page; Neighbor[Axis]+=32; DirtyPages.insert(Neighbor); }
+							if (First[Axis] == Page[Axis]) { auto Neighbor=Page; Neighbor[Axis]-=Side; DirtyPages.insert(Neighbor); }
+							if (First[Axis] == Page[Axis]+Side-(Exact ? 1 : 8)) { auto Neighbor=Page; Neighbor[Axis]+=Side; DirtyPages.insert(Neighbor); }
 						}
 					};
 					for (const auto &[Origin,Leaf] : CurrentLeaves) {
@@ -1022,7 +1035,10 @@ namespace gargantuan {
 							DefinitionsChanged=true; break;
 						}
 					}
-					if (DefinitionsChanged) for (const auto &[Key,Leaves] : Groups) DirtyPages.insert(Key);
+					if (DefinitionsChanged || Repartition)
+						for (const auto &[Key,Leaves] : Groups) DirtyPages.insert(Key);
+					if (Repartition)
+						for (const auto &[Key,Page] : *State.Pages) DirtyPages.insert(Key);
 					auto Pages=std::make_shared<PageMap>();
 					if (State.Pages) *Pages=*State.Pages;
 					std::size_t LocalBudget=Budget;
@@ -1274,18 +1290,22 @@ namespace gargantuan {
 					}
 					continue;
 				}
-				if (PriorPage.LodAttempted || DerivedPreparations>=2 || DerivedBytes>=MaximumDerivedBytes ||
+				if (PriorPage.LodAttempted || DerivedPreparations>=GridBudget.LodPreparations || DerivedBytes>=MaximumDerivedBytes ||
 					WorldBytes[Scope]>=State.LodCacheBudget || PreparedBytes[Scope]>=State.LodPreparationBudget || Budget<=MeshRecordBytes+FaceBytes) continue;
 				++DerivedPreparations;
 				auto &Page=MutablePage(Key); Page.LodAttempted=true;
 				std::vector<std::pair<blockgrid::Cell,const blockgrid::Leaf *>> Leaves;
 				// Only the page's at-most-64 existing 8³ leaves are enumerated.
-				for (int Z=0;Z<32;Z+=8) for (int Y=0;Y<32;Y+=8) for (int X=0;X<32;X+=8) {
+				const auto Side = State.PageCells;
+				for (int Z=0;Z<Side;Z+=8) for (int Y=0;Y<Side;Y+=8) for (int X=0;X<Side;X+=8) {
 					const std::array<std::int32_t,3> Origin{Key[0]+X,Key[1]+Y,Key[2]+Z};
 					if (const auto Found=State.SourceLeaves->find(Origin);Found!=State.SourceLeaves->end())
 						Leaves.push_back({{Origin[0],Origin[1],Origin[2]},Found->second});
 				}
-				const blockgrid::Cell Origin{Key[0],Key[1],Key[2]};
+				// The rectangle builder uses a canonical 32-cell halo. MakeGridMesh
+				// clips its exact occupied region to these leaves, including at negatives.
+				constexpr auto Halo = static_cast<std::int32_t>(BlockGridVisualPageSize);
+				const blockgrid::Cell Origin{PageStart(Key[0], Halo), PageStart(Key[1], Halo), PageStart(Key[2], Halo)};
 				std::shared_ptr<CubeSlots> Slots;
 				std::shared_ptr<const std::vector<RenderPrimitiveMaterialState>> Primitives;
 				const auto Capacity=std::min({Budget,MaximumDerivedBytes-DerivedBytes,State.LodCacheBudget-WorldBytes[Scope],State.LodPreparationBudget-PreparedBytes[Scope]});

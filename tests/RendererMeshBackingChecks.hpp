@@ -123,7 +123,7 @@ inline void GridStaging(SDL_GPUDevice *Device, const Readback &QueueCheck, const
 	RenderPublication Seed;
 	Seed.MeshCreates = {Grid(24, false, false), Grid(24, true, true)};
 	Cache.ApplyPublication(Seed);
-	Require(Cache.GridStagingBytes() == (Release ? 0u : Page) &&
+	Require(Cache.HasGridMeshes() && Cache.GridStagingBytes() == (Release ? 0u : Page) &&
 		Metrics.TransferBufferCreations == (Release ? 2u : 1u) && Metrics.UploadOperations == 4 &&
 		Metrics.UploadedBytes == 48 * Triangle, "wrong small upload staging policy or byte charge");
 	for (const auto &Data : Seed.MeshCreates) {
@@ -185,7 +185,60 @@ inline void GridStaging(SDL_GPUDevice *Device, const Readback &QueueCheck, const
 		for (const auto &Data : Packet->MeshCreates)
 			if (Data.Mesh.Domain == RenderMeshDomain::BlockGrid) Drain.MeshRemoves.push_back({Data.Mesh});
 	Cache.ApplyPublication(Drain);
-	Require(!Cache.GridStagingBytes() && Cache.Find(Patch.MeshCreates[2].Mesh), "mixed cache retained idle grid pages");
+	Require(!Cache.HasGridMeshes() && !Cache.GridStagingBytes() && Cache.Find(Patch.MeshCreates[2].Mesh),
+		"mixed cache retained idle grid pages or reported an active grid");
+
+	// Changing the admission threshold must not change exact content or future reuse.
+	for (const std::uint32_t Limit : {8192u, 16384u, 32768u}) {
+		Cache.SetSharedUploadBytes(Limit);
+		const auto LastShared = static_cast<unsigned>(Limit / Triangle);
+		RenderPublication Pair, Retire;
+		Pair.MeshCreates = {Grid(LastShared, true, true), Grid(LastShared + 1, false, true)};
+		Cache.ApplyPublication(Pair);
+		Require(!Find(Pair.MeshCreates[0]).TransferBuffer && Find(Pair.MeshCreates[1]).TransferBuffer &&
+					Cache.GridStagingBytes() == Page, "calibrated transfer admission crossed its bound");
+		for (const auto &Data : Pair.MeshCreates) {
+			QueueCheck(Find(Data))();
+			Retire.MeshRemoves.push_back({Data.Mesh});
+		}
+		Cache.ApplyPublication(Retire);
+		Require(!Cache.GridStagingBytes(), "calibrated transfers survived drain");
+	}
+
+	// Compare projected batching to actual dedicated owners, including the
+	// inverse distribution where a smaller limit would waste transfers.
+	Cache.TrackGridUploads(true);
+	for (const bool Skew : {false, true}) {
+		for (const std::uint32_t Limit : {16384u, 32768u}) {
+			Cache.SetSharedUploadBytes(Limit);
+			RenderPublication Ordered, ReleaseAll;
+			Ordered.MeshCreates = {Grid(Fit, true, false), Grid(Fit, false, true)};
+			if (Skew) {
+				for (int I = 0; I < 8; ++I)
+					Ordered.MeshCreates.push_back(Grid(Page / (8 * Triangle), I % 2 != 0, false));
+			}
+			const auto Prior = Metrics;
+			Cache.ApplyPublication(Ordered);
+			unsigned Dedicated = 0;
+			std::size_t Encoded = 0;
+			for (const auto &Data : Ordered.MeshCreates) {
+				const auto &Mesh = Find(Data);
+				Dedicated += Mesh.TransferBuffer != nullptr;
+				Encoded += Mesh.VertexBufferSize + Mesh.IndexBufferSize;
+				QueueCheck(Mesh)();
+				ReleaseAll.MeshRemoves.push_back({Data.Mesh});
+			}
+			const auto Expected = Limit == 16384 ? 2u : (Skew ? 8u : 0u);
+			Require(Dedicated == Expected && Cache.NarrowBatchSaving() == (Skew ? 6 : -2) &&
+						Metrics.UploadedBytes - Prior.UploadedBytes == Encoded &&
+						Metrics.TransferBufferCreations - Prior.TransferBufferCreations ==
+							Expected + (Cache.GridStagingBytes() != 0),
+					"fit estimate disagrees with the actual transfer owners or bytes");
+			Cache.ApplyPublication(ReleaseAll);
+			Require(!Cache.NarrowBatchSaving() && !Cache.GridStagingBytes(), "packing state survived drain");
+		}
+	}
+	Cache.TrackGridUploads(false);
 
 	// Cancel while mapped and after recording. Neither failure can publish
 	// a mesh, retain a page or poison the next packet.

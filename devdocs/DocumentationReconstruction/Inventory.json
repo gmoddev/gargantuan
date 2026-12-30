@@ -3764,7 +3764,7 @@
       "Path": "devdocs/CurrentArchitecture/RendererBackendBoundary.md",
       "Purpose": "Renderer backend boundary",
       "LastMeaningfulUpdate": {
-        "Date": "2026-08-22",
+        "Date": "2026-12-30",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -3776,6 +3776,7 @@
         "include/gargantuan/editor/EditorViewport.hpp",
         "include/gargantuan/render/",
         "src/editor/EditorViewport.cpp",
+        "src/host/calibration/",
         "src/render/",
         "src/render/sdl/"
       ],

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
+#include "gargantuan/render/GridRenderBudget.hpp"
 #include "gargantuan/render/RenderPublication.hpp"
 #include "gargantuan/render/RenderSnapshot.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
@@ -103,6 +104,12 @@ namespace gargantuan {
 			std::uint32_t ViewportHeight
 		);
 		void RequestFullResync() { FullResyncRequested = true; }
+		// Applies at publication boundaries. Page size is pinned for each live owner.
+		[[nodiscard]] bool SetGridRenderBudget(GridRenderBudget Value) noexcept {
+			if (!Value.Valid()) return false;
+			GridBudget = Value;
+			return true;
+		}
 		void SetMeshLodEnabled(bool Enabled) {
 			if (MeshLodEnabled!=Enabled) {MeshLodEnabled=Enabled;FullResyncRequested=true;}
 		}
@@ -195,6 +202,7 @@ namespace gargantuan {
 			std::shared_ptr<const blockgrid::Field> FieldSnapshot;
 			std::shared_ptr<const std::map<std::array<std::int32_t,3>,const blockgrid::Leaf *>> SourceLeaves;
 			std::shared_ptr<const std::map<std::array<std::int32_t,3>, Page>> Pages;
+			std::int32_t PageCells = 32;
 			bool LodActive{};
 			bool LodEnabled{};
 			float LodEnterDistance{128.f},LodExitDistance{96.f};
@@ -203,6 +211,7 @@ namespace gargantuan {
 			std::size_t LodCacheBudget{},LodPreparationBudget{};
 		};
 		using GridMeshes = std::unordered_map<ObjectId, PublishedGrid>;
+		GridRenderBudget GridBudget;
 		GridMeshes PublishedGrids;
 		using LogicalDescriptorKey=std::tuple<ObjectId,std::uint64_t,std::uint64_t,std::array<std::uint32_t,14>>;
 		struct PublishedLogicalTile {

@@ -14,6 +14,7 @@
 #include "gargantuan/render/SDLRenderer.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/DataModelRoot.hpp"
+#include "host/calibration/GridSession.hpp"
 #include "platform/sdl/SDLHost.hpp"
 #include "runtime/RuntimeWorkTrace.hpp"
 #include "telemetry/OptionalTelemetry.hpp"
@@ -131,6 +132,14 @@ int main(int argc, char *argv[]) {
 	program.add_argument("--editor-token").help("per-launch EditorHost session token").default_value("");
 	program.add_argument("--telemetry-crashes").flag().help("enable optional sanitized crash reporting for this process");
 	program.add_argument("--telemetry-performance").flag().help("enable optional coarse performance snapshots for this process");
+	program.add_group("Standalone grid rendering");
+	program.add_argument("--grid-calibration").default_value("off").help("off, auto, or reset the local profile and exit");
+	program.add_argument("--grid-target-hz").default_value("").help("calibration reference rate from 30 to 240, default 60");
+	program.add_argument("--grid-page-cells").default_value("").help("new eligible visual pages, 16 or 32 cells");
+	program.add_argument("--grid-lod-preparations").default_value("").help("optional LOD jobs per publication, 0 to 2");
+	program.add_argument("--grid-upload-kib").default_value("").help("per-mesh shared upload cap, 8, 16 or 32 KiB");
+	program.add_argument("--save-grid-calibration").flag().help("allow local reuse of compatible settings with auto");
+	program.add_argument("--share-grid-calibration").flag().help("opt in to one in-memory aggregate with auto, no network");
 	program.add_group("Logging");
 	program.add_argument("--no_ansi").flag().help("disable ansi logs");
 	program.add_argument("--no_pretty").flag().help("whether to print json structured logs");
@@ -143,6 +152,27 @@ int main(int argc, char *argv[]) {
 	} catch (std::exception &e) {
 		std::cerr << e.what() << std::endl;
 		std::exit(1);
+	}
+
+	const auto Grid = calibration::Parse({
+		program.get<std::string>("--grid-calibration"),
+		program.get<std::string>("--grid-target-hz"),
+		program.get<std::string>("--grid-page-cells"),
+		program.get<std::string>("--grid-lod-preparations"),
+		program.get<std::string>("--grid-upload-kib"),
+		program.is_used("--save-grid-calibration"),
+		program.is_used("--share-grid-calibration"),
+	});
+	if (!Grid || ((Grid->Requested() || Grid->Reset) &&
+				  (program.is_used("--headless") || program.is_used("--editor-host")))) {
+		std::cerr << "[Grid:Calibration] Invalid or incompatible standalone rendering options\n";
+		return 1;
+	}
+	if (Grid->Reset) {
+		const calibration::LocalGridProfile Profile{calibration::LocalGridProfile::DefaultFolder()};
+		if (Profile.Clear()) return 0;
+		std::cerr << "[Grid:Calibration] Local profile unavailable\n";
+		return 1;
 	}
 
 	LogContext logContext{
@@ -272,6 +302,13 @@ int main(int argc, char *argv[]) {
 	Telemetry.SetPhase(telemetry::Phase::EngineLoop);
 	engine->ProcessService->Alive = true;
 	SDLHost Host;
+	std::optional<calibration::GridSession> GridSession;
+	SDLRenderer *CalibratedRenderer = nullptr;
+	if (Grid->Requested()) {
+		auto *Device = static_cast<SDLRenderer *>(renderer);
+		GridSession.emplace(*Grid, *Device, engine->RenderPublishing);
+		if (GridSession->Active()) CalibratedRenderer = Device;
+	}
 	auto PreviousFrame = std::chrono::steady_clock::now();
 #if defined(GARGANTUAN_WORK_TRACE)
 	std::unique_ptr<runtime_detail::WorkTrace> Trace;
@@ -295,6 +332,8 @@ int main(int argc, char *argv[]) {
 			}
 			if (!engine->ProcessService->Alive) break;
 			const auto CurrentFrame = std::chrono::steady_clock::now();
+			if (CalibratedRenderer)
+				GridSession->Advance(*CalibratedRenderer, engine->RenderPublishing, CurrentFrame, CurrentFrame - PreviousFrame);
 			Telemetry.ObserveFrame(CurrentFrame - PreviousFrame);
 #if defined(GARGANTUAN_WORK_TRACE)
 			if (Trace) {
@@ -340,5 +379,6 @@ int main(int argc, char *argv[]) {
 	engine->Destroy();
 	delete engine;
 	delete renderer;
+	if (GridSession && exitCode == 0) GridSession->Finish();
 	return exitCode;
 }

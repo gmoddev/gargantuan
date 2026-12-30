@@ -314,6 +314,7 @@ namespace gargantuan {
 			}
 			return &Slot;
 		}
+		if (Metrics) ++Metrics->GridStagingBusy;
 		return nullptr;
 	}
 
@@ -328,8 +329,9 @@ namespace gargantuan {
 		if ((Current ? !Mapped : !Available) || Mesh.TransferBuffer || !IsImmutableGrid(Mesh) ||
 			!Valid(Vertices, Mesh.VertexBufferSize) || !Valid(Indices, Mesh.IndexBufferSize)) return false;
 		const auto Bytes = Vertices.Size + Indices.Size;
-		if (!Bytes || Bytes > SDLGridStaging::PageBytes / 2 || Bytes > SDLGridStaging::PageBytes - Used ||
-			Count + 2 > Copies.size()) return false;
+		if (!Bytes || Bytes > SDLGridStaging::PageBytes / 2 || Count + 2 > Copies.size()) return false;
+		if (Comparison) Comparison->Include(Bytes);
+		if (Bytes > PerMeshLimit || Bytes > SDLGridStaging::PageBytes - Used) return false;
 		if (!Current) {
 			Current = Available->Acquire(Gpu, Mesh.Metrics);
 			Available = nullptr; // If busy, use dedicated transfers for the rest of this packet.

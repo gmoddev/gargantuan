@@ -89,6 +89,7 @@ namespace gargantuan {
 	}
 
 	void SDLMeshCache::ApplyPublication(const RenderPublication &Publication) {
+		if (Track) Fit = {};
 		if (!Gpu) throw std::logic_error("Cannot apply dynamic meshes without an SDL GPU device");
 		if (Publication.FullResync) {
 			std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> Retained;
@@ -146,7 +147,7 @@ namespace gargantuan {
 			// Amortize a page over a batch. A lone initial create and the
 			// release-after-submit policy retain their ordinary ownership.
 			const bool Share = CanPair && !ReleaseUploadStaging && (Publication.MeshCreates.size() > 1 || Staging.Bytes());
-			SDLGridUploadBatch Batch(Gpu, Share ? &Staging : nullptr);
+			SDLGridUploadBatch Batch(Gpu, Share ? &Staging : nullptr, SharedUploadBytes, Track ? &Fit : nullptr);
 			for (const auto &Create : Publication.MeshCreates) {
 				if (Publication.FullResync && DynamicMeshes.contains(Create.Mesh)) continue;
 				const bool CpuSkinned = std::ranges::any_of(Publication.AnimationPoseUpdates,

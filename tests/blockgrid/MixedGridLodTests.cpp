@@ -206,6 +206,109 @@ namespace {
 		}
 	}
 
+	void CheckGridBudget() {
+		Scene S;
+		S.Configure(true);
+		Check(
+			!S.Publisher.SetGridRenderBudget({24, 1, 8192}) && !S.Publisher.SetGridRenderBudget({16, 3, 8192}) &&
+				!S.Publisher.SetGridRenderBudget({32, 1, 65536}),
+			"unsupported grid budget"
+		);
+		Check(S.Publisher.SetGridRenderBudget({16, 0, 8192}), "compact budget");
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetName("Compact");
+		Grid->SetCanCollide(false);
+		blockgrid::Field Seed;
+		const std::vector<blockgrid::Write> Writes{
+			{{{-32, -16, -1}, {32, 16, 0}}, {blockgrid::Brick, 0}},
+			{{{-23, -3, -4}, {-9, 6, 3}}, {blockgrid::Stone, 0}},
+		};
+		Check(Seed.Apply(Writes), "compact seed");
+		Grid->RestoreField(std::move(Seed));
+		Grid->SetParent(S.Space);
+		const auto Verify = [&](std::size_t Pages) {
+			const auto Revision = Grid->GetBlockRevision();
+			const auto Frame = S.Publish();
+			Check(S.Projection.GetBlockGridDraws().size() == Pages, "wrong partition or missing page");
+			Check(Grid->GetBlockRevision() == Revision, "publishing changed the field");
+			const auto Expected = ExpectedFaces(Grid->GetField());
+			for (bool Far : {false, true})
+				Check(Coverage(S, Grid->GetObjectId(), Far) == Expected, "compact seam or variant mismatch");
+			return Frame;
+		};
+		// Eight thin pages plus four across Z=0. Budget changes cannot repartition a live owner.
+		Check(Verify(12).Variants == 0 && Verify(12).Variants == 0, "preparation cap ignored");
+		Check(S.Publisher.SetGridRenderBudget({32, 1, 16384}), "single-job budget");
+		for (std::size_t Count = 1; Count <= 12; ++Count)
+			Check(Verify(12).Variants == Count, "single-job LOD did not progress exactly once");
+		for (auto P : {blockgrid::Cell{-17, -1, 0}, {-16, 0, 0}, {-16, 1, -1}, {15, 0, -1}, {16, 0, -1}}) {
+			const auto Initial = Grid->GetField().Get(P);
+			S.Edit(*Grid, P, blockgrid::Air);
+			Verify(12);
+			S.Edit(*Grid, P, Initial.Definition);
+			Verify(12);
+		}
+		S.Publisher.RequestFullResync();
+		Verify(12);
+		Run(S.Game,
+			R"(
+			local G = game:GetService("Workspace"):FindFirstChild("Compact")
+			G:DefineBlock("project:compact_custom", {Shape="Cube"})
+		)",
+			"CompactDefinition");
+		Check(Grid->GetField().GetDefinitionCount() == 1, "custom definition not installed");
+		Verify(6);
+		S.Edit(*Grid, {-16, 0, 0}, blockgrid::Air);
+		Verify(6);
+		S.Configure(false);
+		Verify(0);
+		S.Configure(true);
+		Verify(6);
+	}
+
+	void CheckCompactGrowth() {
+		Scene S;
+		S.Configure(true);
+		Check(S.Publisher.SetGridRenderBudget({16, 0, 32768}), "compact growth budget");
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetCanCollide(false);
+		blockgrid::Field Seed;
+		std::vector<blockgrid::Write> Writes;
+		for (int X = -32; X < 32; X += 8)
+			for (int Y = -32; Y < 32; Y += 8)
+				for (int Z = 0; Z < 32; Z += 8)
+					Writes.push_back({blockgrid::SingleCell({X, Y, Z}), {blockgrid::Brick, 0}});
+		Check(Seed.Apply(Writes) && Seed.GetLeafCount() == 256, "compact growth seed");
+		Grid->RestoreField(std::move(Seed));
+		Grid->SetParent(S.Space);
+		const auto Verify = [&](std::size_t Count) {
+			const auto Before = Grid->GetBlockRevision();
+			S.Publish();
+			Check(
+				S.Meshes.size() == Count && S.Projection.GetBlockGridDraws().size() == Count,
+				"old partitions leaked or were partially replaced"
+			);
+			Check(
+				Grid->GetBlockRevision() == Before &&
+					Coverage(S, Grid->GetObjectId(), false) == ExpectedFaces(Grid->GetField()),
+				"growth changed logical geometry"
+			);
+		};
+		Verify(32);
+		S.Edit(*Grid, {-40, -8, 24}, blockgrid::Stone);
+		Check(Grid->GetField().GetLeafCount() == 257, "growth did not cross the eligibility threshold");
+		Verify(5);
+		S.Edit(*Grid, {-40, -8, 24}, blockgrid::Air);
+		Verify(4);
+		S.Publisher.RequestFullResync();
+		Verify(4);
+		Grid->SetVisible(false);
+		S.Publish();
+		Check(S.Meshes.empty() && S.Projection.GetBlockGridDraws().empty(), "hidden owner survived");
+		Grid->SetVisible(true);
+		Verify(32);
+	}
+
 	// The unused custom shape keeps the second field on the general emitter.
 	// Compare ordered data, including UVs and tangents beyond face coverage.
 	void CheckCubePreparation(bool Paged, int Side) {
@@ -538,6 +641,8 @@ int main(int Count, char **Arguments) try {
 	}
 	Check(Count == 1, "expected no arguments, --profile or --vulkan");
 	CheckDistance();
+	CheckGridBudget();
+	CheckCompactGrowth();
 	CheckLeafCoverage(false);
 	CheckLeafCoverage(true);
 	for (bool Paged : {false, true})

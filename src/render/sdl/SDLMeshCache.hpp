@@ -23,6 +23,19 @@ namespace gargantuan {
 		SDLMeshCache(const SDLMeshCache &) = delete;
 		SDLMeshCache &operator=(const SDLMeshCache &) = delete;
 
+		[[nodiscard]] bool HasGridMeshes() const noexcept {
+			return LocalGrids != 0;
+		}
+		void SetSharedUploadBytes(std::uint32_t Bytes) noexcept {
+			SharedUploadBytes = Bytes;
+		}
+		void TrackGridUploads(bool Enabled) noexcept {
+			Track = Enabled;
+			Fit = {};
+		}
+		[[nodiscard]] std::int32_t NarrowBatchSaving() const noexcept {
+			return Fit.Saving;
+		}
 		void UploadToGpu();
 		void ApplyPublication(const RenderPublication &Publication);
 		void Destroy();
@@ -55,6 +68,9 @@ namespace gargantuan {
 		const SDLMeshCache *Shared = nullptr;
 		bool Uploaded = false;
 		bool ReleaseUploadStaging = false;
+		std::uint32_t SharedUploadBytes = SDLGridStaging::PageBytes / 2;
+		SDLGridUploadFit Fit;
+		bool Track = false;
 		SDLGridStaging Staging;
 		std::size_t LocalGrids = 0;
 		std::unordered_map<RenderGeometry, std::unique_ptr<SDLGpuMesh>> Meshes;

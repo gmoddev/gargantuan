@@ -134,6 +134,24 @@ namespace gargantuan {
 		Page *Acquire(SDL_GPUDevice *Gpu, SDLRendererMetrics *Metrics);
 	};
 
+	// Simulate the same ordered packet against the two automatic limits, using
+	// only eligible bytes. No GPU calls, lookahead, handles or per-mesh storage.
+	struct SDLGridUploadFit {
+		std::uint32_t Ordinary{}, Narrow{};
+		std::int32_t Saving{};
+
+		void Include(std::uint32_t Bytes) noexcept {
+			if (Bytes <= SDLGridStaging::PageBytes - Ordinary) {
+				Ordinary += Bytes;
+				--Saving;
+			}
+			if (Bytes <= SDLGridStaging::PageBytes / 4 && Bytes <= SDLGridStaging::PageBytes - Narrow) {
+				Narrow += Bytes;
+				++Saving;
+			}
+		}
+	};
+
 	// Stack-local recording state. Map once and finish the shared copies
 	// before any same-publication patches can touch their destinations.
 	class SDLGridUploadBatch final {
@@ -142,7 +160,13 @@ namespace gargantuan {
 		struct Window {
 			std::uint32_t Offset, Size;
 		};
-		SDLGridUploadBatch(SDL_GPUDevice *Device, SDLGridStaging *Storage) : Gpu(Device), Available(Storage) {}
+		SDLGridUploadBatch(
+			SDL_GPUDevice *Device,
+			SDLGridStaging *Storage,
+			std::uint32_t PerMeshBytes = SDLGridStaging::PageBytes / 2,
+			SDLGridUploadFit *Fit = nullptr
+		)
+			: Gpu(Device), Available(Storage), PerMeshLimit(PerMeshBytes), Comparison(Fit) {}
 		~SDLGridUploadBatch();
 		SDLGridUploadBatch(const SDLGridUploadBatch &) = delete;
 		SDLGridUploadBatch &operator=(const SDLGridUploadBatch &) = delete;
@@ -153,6 +177,8 @@ namespace gargantuan {
 	  private:
 		SDL_GPUDevice *Gpu;
 		SDLGridStaging *Available;
+		const std::uint32_t PerMeshLimit;
+		SDLGridUploadFit *Comparison;
 		SDLGridStaging::Page *Current = nullptr;
 		std::byte *Mapped = nullptr;
 		std::uint32_t Used = 0;

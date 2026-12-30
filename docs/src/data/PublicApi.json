@@ -9210,6 +9210,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/GridRenderBudget.hpp",
+      "Types": [
+        "GridRenderBudget"
+      ]
+    },
+    {
       "Path": "include/gargantuan/render/Mesh.hpp",
       "Types": [
         "Mesh",
@@ -9429,6 +9435,8 @@
       "Path": "include/gargantuan/render/SDLRenderer.hpp",
       "Types": [
         "Backend",
+        "SDLFrameCapacity",
+        "SDLGridFrameCosts",
         "SDLRenderer",
         "SDLRendererDeviceInfo",
         "SDLRendererMeshInventory",

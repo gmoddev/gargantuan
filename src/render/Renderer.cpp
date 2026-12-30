@@ -119,6 +119,8 @@ namespace gargantuan {
 		std::unordered_map<ObjectId, std::uint64_t> ShadowPoseRevisions;
 		SDLRendererMetrics Metrics;
 		SDLVisualUploadBudget VisualUploadBudget;
+		SDLGridFrameCosts GridCosts;
+		bool TrackGridCosts = false;
 		std::uint32_t RemainingPaletteUploadFailures = 0;
 		std::uint32_t RemainingShaderCreationFailures = 0;
 		std::uint32_t RemainingPipelineCreationFailures = 0;
@@ -366,10 +368,19 @@ namespace gargantuan {
 			State->Metrics.EnvironmentApplications += Changes.EnvironmentsUpdated;
 			State->Metrics.LastProjectionNanoseconds = Nanoseconds(Clock::now() - ProjectionStart);
 			State->Metrics.CpuProjectionNanoseconds += State->Metrics.LastProjectionNanoseconds;
+			if (State->TrackGridCosts) {
+				State->GridCosts.MeshBytes = State->Metrics.UploadedBytes;
+				State->GridCosts.CameraTriangles = State->Metrics.CameraIndexedTriangles;
+			}
 			const auto MeshStart = Clock::now();
 			State->MeshResources->ApplyPublication(*Publication);
 			State->MeshResources->UploadToGpu();
 			State->Metrics.LastMeshApplicationNanoseconds = Nanoseconds(Clock::now() - MeshStart);
+			if (State->TrackGridCosts) {
+				State->GridCosts.MeshApplication = State->Metrics.LastMeshApplicationNanoseconds;
+				State->GridCosts.NarrowBatchSaving = State->MeshResources->NarrowBatchSaving();
+				State->GridCosts.MeshBytes = State->Metrics.UploadedBytes - State->GridCosts.MeshBytes;
+			}
 			const auto PaletteStart = Clock::now();
 			State->SkinPalettes->ApplyPublication(*Publication);
 			State->Metrics.LastPaletteApplicationNanoseconds = Nanoseconds(Clock::now() - PaletteStart);
@@ -619,6 +630,9 @@ namespace gargantuan {
 			State->Viewports.OnFrameSubmitted();
 			for (auto &Pass : State->RenderPasses) Pass->OnFrameSubmitted();
 			(void)State->SpotShadowAtlas.OnFrameSubmitted();
+			if (State->TrackGridCosts)
+				State->GridCosts.CameraTriangles = State->Metrics.CameraIndexedTriangles -
+												   State->GridCosts.CameraTriangles;
 			++State->Metrics.FramesSubmitted;
 			if (Publication->FullResync) ++State->Metrics.FullResyncs;
 		};
@@ -936,6 +950,45 @@ namespace gargantuan {
 			if (Mesh.CompactIndices) Visit(Mesh.CompactIndices.get(), Mesh.CompactIndices->size()*sizeof(std::uint16_t),
 				Mesh.CompactIndices->capacity()*sizeof(std::uint16_t), "BackendSharedMeshIndices16");
 		});
+	}
+
+	bool SDLRenderer::SetGridRenderBudget(GridRenderBudget Value) noexcept {
+		if (!Value.Valid() || !State || !State->MeshResources) return false;
+		State->MeshResources->SetSharedUploadBytes(Value.SharedUploadBytes);
+		return true;
+	}
+
+	SDLFrameCapacity SDLRenderer::GetFrameCapacity() const noexcept {
+		if (!State || !State->Gpu) return {};
+		const auto &M = State->Metrics;
+		const auto &B = State->VisualUploadBudget;
+		return {
+			M.FramesSubmitted,
+			M.FullResyncs,
+			M.GridStagingBusy,
+			// The full metrics snapshot obtains this cumulative counter from its owner.
+			State->TextureResources ? State->TextureResources->GetDeferredMaterialViewUploads() : 0,
+			M.LastGpuSubmitNanoseconds,
+			M.LastGpuCompletionWaitNanoseconds,
+			M.LastPresentationWaitNanoseconds,
+			static_cast<std::uint32_t>(State->Width),
+			static_cast<std::uint32_t>(State->Height),
+			State->TextureResources && State->MeshResources && State->MeshResources->HasGridMeshes() &&
+				!State->RequiresFullResync &&
+				(!B.Enabled || (B.Resources && B.Bytes >= SDLVisualUploadBudget::MaximumBytes / 4 &&
+								B.MipPixels >= SDLVisualUploadBudget::MaximumMipPixels / 4))
+		};
+	}
+
+	void SDLRenderer::TrackGridFrameCosts(bool Enabled) noexcept {
+		if (!State || State->TrackGridCosts == Enabled) return;
+		State->TrackGridCosts = Enabled;
+		if (State->MeshResources) State->MeshResources->TrackGridUploads(Enabled);
+		State->GridCosts = {};
+	}
+
+	SDLGridFrameCosts SDLRenderer::GetGridFrameCosts() const noexcept {
+		return State && State->TrackGridCosts ? State->GridCosts : SDLGridFrameCosts{};
 	}
 
 	SDLRendererMetrics SDLRenderer::GetMetrics() const {

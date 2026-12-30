@@ -92,6 +92,17 @@ Only a qualification build exposes an in-memory test reader. The host tests
 accept `--calibration legacy|release|sink <library>` to verify these binaries
 without using any collector.
 
+In a standalone graphical process the combination
+`--grid-calibration auto --share-grid-calibration` permits the one
+in-memory aggregate. Automatic control alone, profile reuse, V1 crash
+consent and V1 performance consent all leave sharing disabled. Omit the
+sharing flag on the next launch to keep it off. The host closes the
+channel through `GridSession::RevokeSharing` and on teardown, with no
+retry or buffered export. Local calibration can continue after revocation.
+This is an engineering test sink. There is no collector or IP anonymity
+guarantee. The [host capacity checks](RendererBackendBoundary.md#safety-and-decisions)
+precede any offer.
+
 ## Exact Engine and EditorHost V1 data
 
 Initialization forwards only:
