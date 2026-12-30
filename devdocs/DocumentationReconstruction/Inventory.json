@@ -9376,6 +9376,34 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GridHardwareQualification.md",
+      "Purpose": "PixelGrid, BlockGrid and mixed mining on two physical GPUs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "src/render/MeshProvider.cpp",
+        "src/render/Renderer.cpp",
+        "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/MixedGridSessionTests.cpp",
+        "tests/blockgrid/SummarizeGridSessions.py",
+        "tests/blockgrid/hardware",
+        "tests/blockgrid/hardware/AnalyzeHardware.py",
+        "tests/blockgrid/hardware/GridScene.hpp",
+        "tests/blockgrid/hardware/GridStamps.inl",
+        "tests/blockgrid/hardware/GridVisual.hpp",
+        "tests/blockgrid/hardware/HardwareDevice.hpp",
+        "tests/blockgrid/hardware/HardwareGuard.py",
+        "tests/blockgrid/hardware/PackHardware.py",
+        "tests/blockgrid/hardware/Profile.cmake",
+        "tests/blockgrid/hardware/TracePlans.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GroundworkClosedEnvelopeDeclaration.md",
       "Purpose": "GWI1 closed exterior declaration reference",
       "LastMeaningfulUpdate": null,

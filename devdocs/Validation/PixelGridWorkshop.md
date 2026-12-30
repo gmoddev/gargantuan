@@ -462,8 +462,10 @@ rendered the ore body and the sign simultaneously. Its six RGB images
 exactly matched a second fine-only viewport. The near views selected zero
 variants. The four far views selected two, drawing 64, 84, 92 and 64 variant
 triangles through mining and restoration. The original pixel erase changed
-56 pixels and restoration left zero residual pixels. Physical GPU frame
-times, video memory and non-Linux drivers remain unmeasured.
+56 pixels and restoration left zero residual pixels. The later
+[Windows hardware qualification](GridHardwareQualification.md) measured
+frame times and memory on two physical Vulkan adapters. It also identified
+a separate observer timing error in the Workshop play test.
 
 ## Verification scope
 
@@ -562,10 +564,10 @@ channel planner, immediate writer, publication path and grid service.
    Reproduce the default-rate volume and mixed cases with scripted delivery
    intervals, then test more peers and a non-loopback link. Keep explicit
    withdrawal for stale, revoked and over-budget content.
-2. Compare the opt-in offline renderer on Windows and a physical GPU. Check
-   upload traffic, memory, distant edge quality and camera motion on textured
-   and high-entropy scenes. Verify multiplayer residence before extending the
-   visual policy to a networked client.
+2. Isolate the [cost of four-page edits](GridHardwareQualification.md#where-an-edit-spends-time)
+   in the Windows renderer. Check distant edge quality and camera motion
+   with textured and high-entropy scenes. Verify multiplayer residence
+   before extending the visual policy to a networked client.
 3. Measure the persistence and incremental transfer envelopes of populated
    tiled worlds. The largest layout test touches sparse endpoints. Tiles
    neither reserve world capacity nor make a series of edits atomic.

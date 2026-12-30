@@ -1,5 +1,15 @@
 # Known issues
 
+## Grid Workshop viewport test could observe the wrong row while falling
+
+**Resolved locally in the test at `2a3e5d359`.** The Windows observer
+remembered row 3 during spawn. The first landed hit damaged row 2, so
+the test timed out waiting for wear on the wrong cell. Waiting for the
+miner to land before acquiring the initial target passed three reopened
+projects with the original assertions and deadline. The
+[hardware qualification](devdocs/Validation/GridHardwareQualification.md#what-changed-on-screen)
+separates this fixture error from delivery delay and frame-time spikes.
+
 ## Resolved on the local stabilization branch: edge cases 034, 127, 152, 153
 
 The independent edge suite at `2adc8b5af` found numeric-looking Attribute

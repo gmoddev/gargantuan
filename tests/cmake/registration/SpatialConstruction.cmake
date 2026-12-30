@@ -26,6 +26,9 @@ target_compile_definitions(gargantuan_mixed_grid_session_tests PRIVATE
 GargantuanAddCoreTest(mixed_grid_lod "tests/blockgrid/MixedGridLodTests.cpp"
 	"blockgrid;pixelgrid;render;headless")
 target_include_directories(gargantuan_mixed_grid_lod_tests PRIVATE "src")
+if(GARGANTUAN_GRID_HARDWARE_PROFILE)
+	include("${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/hardware/Profile.cmake")
+endif()
 target_compile_definitions(gargantuan_pixel_grid_tests PRIVATE
 	GARGANTUAN_PIXEL_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/samples/PixelGrid/Harbor.server.luau"
 	GARGANTUAN_PIXEL_COST="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PixelGridCost.luau"
