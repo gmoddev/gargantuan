@@ -6,8 +6,10 @@
 
 namespace gargantuan::calibration {
 	namespace {
-		void Apply(SDLRenderer &Renderer, RenderPublisher &Publisher, GridRenderBudget Value) noexcept {
-			if (Renderer.SetGridRenderBudget(Value)) (void)Publisher.SetGridRenderBudget(Value);
+		void Apply(
+			SDLRenderer &Renderer, RenderPublisher &Publisher, GridRenderBudget Value, bool AutomaticPages
+		) noexcept {
+			if (Renderer.SetGridRenderBudget(Value)) (void)Publisher.SetGridRenderBudget(Value, AutomaticPages);
 		}
 		Nanos Duration(GridSession::Clock::duration Time) noexcept {
 			const auto Count = std::chrono::duration_cast<std::chrono::nanoseconds>(Time).count();
@@ -16,7 +18,7 @@ namespace gargantuan::calibration {
 	}
 
 	GridSession::GridSession(const Controls &Input, SDLRenderer &Renderer, RenderPublisher &Publisher) noexcept
-		: Controller(Input.Limits) {
+		: Controller(Input.Limits), AutomaticPages(Input.Limits.Automatic && !Input.Limits.PageCells) {
 		if (Controller.Enabled() && !Input.Reset) {
 			try {
 				const auto Device = Renderer.GetDeviceInfo();
@@ -38,7 +40,7 @@ namespace gargantuan::calibration {
 				// Optional facilities cannot prevent local manual settings or engine startup.
 			}
 		}
-		Apply(Renderer, Publisher, Controller.Budget());
+		Apply(Renderer, Publisher, Controller.Budget(), AutomaticPages);
 	}
 
 	Decision GridSession::Advance(
@@ -74,7 +76,7 @@ namespace gargantuan::calibration {
 			Renderer.TrackGridFrameCosts(Arm);
 			Tracking = Arm;
 		}
-		if (Before != Controller.Budget()) Apply(Renderer, Publisher, Controller.Budget());
+		if (Before != Controller.Budget()) Apply(Renderer, Publisher, Controller.Budget(), AutomaticPages);
 		SaveAllowed = Safe;
 		if (!Safe) return Decision::Suspended;
 		if (!Due) return Decision::Waiting;
@@ -82,7 +84,7 @@ namespace gargantuan::calibration {
 				Last, {Costs.MeshApplication, Costs.MeshBytes, Costs.CameraTriangles, Costs.NarrowBatchSaving}
 			))
 			return Decision::Sampled;
-		if (Before != Controller.Budget()) Apply(Renderer, Publisher, Controller.Budget());
+		if (Before != Controller.Budget()) Apply(Renderer, Publisher, Controller.Budget(), AutomaticPages);
 		if (!Sharing || !Sharing->CanOffer()) return Decision::Stable;
 		// Recheck the capacity witness in case the worker withdrew it during analysis.
 		if (!Monitor.Check(Last.Now, Margin).Fresh(Last.Now)) {

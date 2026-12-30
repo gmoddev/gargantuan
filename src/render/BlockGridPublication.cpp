@@ -934,6 +934,10 @@ namespace gargantuan {
 		bool PageBindingsChanged = Result.FullResync;
 		std::size_t PageCount = 0;
 		std::size_t ReservedPages = 0;
+		// Limit bursts on first visibility, including a restored automatic profile.
+		// An occupied leaf fits wholly in one fine page. Charge the upper bound
+		// for a whole owner or leave it at the canonical size without a second walk.
+		std::size_t AutomaticLeavesLeft = 16;
 		const auto RequiredPages = [](const PublishedGrid &Prior) -> std::size_t {
 			return Prior.Pages && Prior.FieldSnapshot->HasAssetBindings() ? Prior.Pages->size() : 0;
 		};
@@ -990,8 +994,16 @@ namespace gargantuan {
 				// larger field returns to the canonical grouping as one transaction.
 				const bool Compact = PageTint && !Field.GetDefinitionCount() && Field.GetLeafCount() <= 256;
 				const bool Repartition = !Fresh && State.PageCells != 32 && !Compact;
-				if (Fresh || Repartition)
+				if (Fresh || Repartition) {
 					State.PageCells = Compact ? static_cast<std::int32_t>(GridBudget.PageCells) : 32;
+					if (AutomaticGridPages && State.PageCells == 16) {
+						const auto Leaves = Field.GetLeafCount();
+						if (Leaves <= AutomaticLeavesLeft)
+							AutomaticLeavesLeft -= Leaves;
+						else
+							State.PageCells = 32;
+					}
+				}
 				PageBindingsChanged |= Changed || Fresh || Repartition || Item != State.Item;
 				if (Changed || Fresh || Repartition) {
 					const auto Side = State.PageCells;

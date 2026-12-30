@@ -266,6 +266,73 @@ namespace {
 		Verify(6);
 	}
 
+	void CheckAutomaticPageAdmission() {
+		Scene S;
+		S.Configure(true);
+		const auto Add = [&](int Count, int Z) {
+			auto Grid = std::make_shared<BlockGrid>();
+			Grid->SetCanCollide(false);
+			blockgrid::Field Seed;
+			std::vector<blockgrid::Write> Writes;
+			for (int I = 0; I < Count; ++I)
+				Writes.push_back({blockgrid::SingleCell({-256 + 16 * I, 0, Z}), {blockgrid::Brick, 0}});
+			Check(Seed.Apply(Writes) && Seed.GetLeafCount() == Writes.size(), "automatic page seed");
+			Grid->RestoreField(std::move(Seed));
+			Grid->SetParent(S.Space);
+			return Grid;
+		};
+		const auto A = Add(16, -1);
+		const auto B = Add(16, 0);
+		const auto C = Add(17, 1);
+		const auto Verify = [&](std::size_t Count) {
+			const auto Before = std::array{A->GetBlockRevision(), B->GetBlockRevision(), C->GetBlockRevision()};
+			S.Publish();
+			Check(S.Meshes.size() == Count && S.Projection.GetBlockGridDraws().size() == Count,
+				"wrong admission count or retained mesh");
+			Check(Before == std::array{A->GetBlockRevision(), B->GetBlockRevision(), C->GetBlockRevision()},
+				"visual admission mutated the field");
+			for (const auto &Grid : {A, B, C})
+				if (Grid->GetVisible())
+					Check(Coverage(S, Grid->GetObjectId(), false) == ExpectedFaces(Grid->GetField()),
+						"automatic admission lost faces");
+		};
+		const auto Show = [&](bool Visible) {
+			A->SetVisible(Visible);
+			B->SetVisible(Visible);
+			C->SetVisible(Visible);
+		};
+		Check(S.Publisher.SetGridRenderBudget({16, 0, 32768}, true), "automatic page budget");
+		C->SetVisible(false);
+		Verify(16 + 8); // Two fresh owners share one allowance, independent of visitation order.
+		S.Publisher.RequestFullResync();
+		Verify(16 + 8);
+		Check(S.Publisher.SetGridRenderBudget({16, 0, 32768}), "manual page budget");
+		Verify(16 + 8); // No live repartition.
+		Show(false);
+		Verify(0);
+		Show(true);
+		Verify(16 + 16 + 17);
+		Check(S.Publisher.SetGridRenderBudget({16, 0, 32768}, true), "automatic re-entry");
+		Verify(16 + 16 + 17);
+		Show(false);
+		Verify(0);
+		C->SetVisible(true);
+		Verify(9); // The first leaf beyond the allowance keeps the whole owner at 32.
+		A->SetVisible(true);
+		Verify(9 + 16);
+		S.Edit(*A, {0, 0, -1}, blockgrid::Stone);
+		Verify(9 + 17); // Ordinary growth does not reevaluate the initial allowance.
+		S.Edit(*A, {0, 0, -1}, blockgrid::Air);
+		Verify(9 + 16);
+		B->SetVisible(true);
+		Verify(9 + 16 + 16); // A fresh publication replenishes the allowance.
+		Show(false);
+		Verify(0);
+		Show(true);
+		Check(!S.Publisher.SetGridRenderBudget({24, 0, 32768}), "invalid policy changed the source");
+		Verify(9 + 16 + 8);
+	}
+
 	void CheckCompactGrowth() {
 		Scene S;
 		S.Configure(true);
@@ -642,6 +709,7 @@ int main(int Count, char **Arguments) try {
 	Check(Count == 1, "expected no arguments, --profile or --vulkan");
 	CheckDistance();
 	CheckGridBudget();
+	CheckAutomaticPageAdmission();
 	CheckCompactGrowth();
 	CheckLeafCoverage(false);
 	CheckLeafCoverage(true);

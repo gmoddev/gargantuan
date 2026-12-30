@@ -52,7 +52,9 @@ nothing in a tightly paced scene. The 60 Hz reference controls the
 safety margin. `--grid-target-hz 120` tightens the frame-time check without
 changing frame pacing. A recommendation can reduce optional LOD work
 or change upload batching. A smaller visual page size applies only to
-newly admitted eligible grids. Collision, edits, picking and streaming
+newly admitted eligible grids. Automatic mode keeps a grid at 32 cells
+if its occupied leaves exceed the remainder of a 16-leaf allowance
+shared by new grids that frame. Collision, edits, picking and streaming
 keep their existing cell coordinates and rules.
 
 - Add `--save-grid-calibration` with auto to reuse a compatible local

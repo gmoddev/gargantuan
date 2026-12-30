@@ -1,5 +1,16 @@
 # Known issues
 
+## Grid admission can exceed a frame budget
+
+**Mitigated for automatic calibration.** In the [original re-entry trials](devdocs/Validation/GridCalibration.md#re-entry-and-interruptions),
+17 of 24 automatic compact re-entries on the RX exceeded 16.67 ms.
+All 24 controls using 32-cell pages met that deadline. The smaller pages
+helped later edits but admitted 34 meshes at once. Automatic requests now
+use a [shared admission allowance](devdocs/CurrentArchitecture/RendererBackendBoundary.md)
+on first visibility. Large owners stay at 32 cells. Explicit 16-cell
+requests can still incur the full cost. Even the 32-cell controls missed
+8.33 ms at re-entry. There is no hard deadline guarantee.
+
 ## Intermittent CPU delays while editing grids on the RX test PC
 
 **Open.** Very long frames occurred with both the previous range uploader

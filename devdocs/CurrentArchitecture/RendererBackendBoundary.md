@@ -191,6 +191,14 @@ authored distances. Invalid settings are rejected as a unit. Defaults stay
 
 - RenderPublisher can select 16-cell pages on first admission for built-in,
   tint-only fields of at most 256 leaves when visual paging is already enabled.
+  An automatic request, including one restored from disk, additionally shares
+  an admission allowance of 16 occupied leaves per publication. Each fresh
+  eligible owner must fit in the remainder or it uses 32 cells in full. An
+  aligned 8-cell leaf touches one page, so this bounds newly admitted compact
+  fine pages without a page scan. It does not bound canonical pages, optional
+  preparation, later edits or elapsed time. A manual page size bypasses only
+  this extra admission rule. Reported budgets are requests. Inspect actual
+  draws to determine which partitions were used.
   Existing owners pin their partition. Adding definitions or growing beyond that
   bound returns to 32-cell pages in one transactional replacement. No mixed
   partition survives failed admission. Mesh identities and retirements stay

@@ -52,6 +52,7 @@ namespace gargantuan::calibration {
 		std::optional<telemetry::CalibrationSharing> Sharing;
 		std::optional<LocalGridProfile> Cache;
 		SDLFrameCapacity Previous;
+		const bool AutomaticPages;
 		bool Running{}, Tracking{}, SaveAllowed{};
 	};
 }

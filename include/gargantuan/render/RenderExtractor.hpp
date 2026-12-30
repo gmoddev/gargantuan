@@ -105,9 +105,10 @@ namespace gargantuan {
 		);
 		void RequestFullResync() { FullResyncRequested = true; }
 		// Applies at publication boundaries. Page size is pinned for each live owner.
-		[[nodiscard]] bool SetGridRenderBudget(GridRenderBudget Value) noexcept {
+		[[nodiscard]] bool SetGridRenderBudget(GridRenderBudget Value, bool AutomaticPages = false) noexcept {
 			if (!Value.Valid()) return false;
 			GridBudget = Value;
+			AutomaticGridPages = AutomaticPages;
 			return true;
 		}
 		void SetMeshLodEnabled(bool Enabled) {
@@ -212,6 +213,7 @@ namespace gargantuan {
 		};
 		using GridMeshes = std::unordered_map<ObjectId, PublishedGrid>;
 		GridRenderBudget GridBudget;
+		bool AutomaticGridPages{};
 		GridMeshes PublishedGrids;
 		using LogicalDescriptorKey=std::tuple<ObjectId,std::uint64_t,std::uint64_t,std::array<std::uint32_t,14>>;
 		struct PublishedLogicalTile {
