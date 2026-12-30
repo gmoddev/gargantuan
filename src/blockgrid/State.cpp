@@ -199,6 +199,27 @@ namespace gargantuan::blockgrid {
 		return Result;
 	}
 	bool Field::ApplyOperations(std::span<const Operation> Commands,const Admission& BeforeCommit) {
+		// A single packed rectangle has no overlaps and is already in CellOrder.
+		// Without overrides, changing a definition cannot reset any channel state.
+		// Keep the exact ordered single-cell delta observed by admission callbacks.
+		if (Commands.size() == 1 && !GetOverrideCount()) {
+			if (const auto *Packed = std::get_if<PackedWrite>(&Commands.front())) {
+				const auto Count = Volume(Packed->Destination);
+				if (Packed->Values.size() != Count)
+					throw std::invalid_argument("[BlockGrid:Packed] Incorrect packed cell count");
+				std::vector<Write> Writes;
+				std::size_t Index = 0;
+				Each(Packed->Destination, [&](Cell P) {
+					const auto Value = Packed->Values[Index++];
+					if (!IsValid(Value)) throw std::invalid_argument("[BlockGrid:Definition] Invalid definition or orientation");
+					if (Get(P) != Value) Writes.push_back({SingleCell(P), Value});
+				});
+				if (Writes.empty()) return false;
+				if (Revision == std::numeric_limits<std::uint64_t>::max())
+					throw std::length_error("[BlockGrid:Limit] State patch capacity exceeded");
+				return ApplyChecked(Writes, BeforeCommit, State ? State->MaxEncodedBytes() : 0);
+			}
+		}
 		if (!GetOverrideCount() && std::ranges::all_of(Commands,[](const auto& Op){return std::holds_alternative<Write>(Op);})) {
 			if (Commands.size()>MaximumCommands) throw std::length_error("[BlockGrid:Limit] Edit command capacity exceeded");
 			std::vector<Write> Writes;

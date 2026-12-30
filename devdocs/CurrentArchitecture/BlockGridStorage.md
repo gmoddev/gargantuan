@@ -255,6 +255,55 @@ After adoption, an authoritative offline or server creator can call `SetBlock`, 
 
 `Grid:Raycast(Origin, Direction)` tests current queryable primitives independently of collision publication. World segment length must be 0.0001 through 100,000. A crossing advances all tied DDA axes and resolves equal hits by owner coordinate X, Y, Z then face. A ray starting strictly inside a primitive returns its first exit. A surface entry returns zero distance. Tangent-only contact has no interior. Segment traversal that exhausts 4,096 visits before determining the nearest hit raises a limit error. A hit contains a read-only cell, definition/orientation, world normal, world position and scoped revision.
 
+## PixelGrid views and drawing
+
+The main gameplay VM registers [PixelGrid](../../src/scripting/LibPixelGrid.cpp).
+A view owns a weak reference to the live BlockGrid and a validated rectangle in
+one local XY, XZ or YZ layer. Its positive integer dimensions fit one 32,768-cell
+packed image. Code recreates the view from the owner, origin, size and plane.
+The BlockGrid retains identity, palette, channels, pose, collision, render
+publication, history, serialization and streaming. Existing field formats and
+network messages are unchanged. Availability is still decided for the actual
+3D request. A geometric segment pick can identify a coordinate on an empty or
+unavailable board without reading any cell content.
+
+Connectivity and indexed-state cursors project seeds and bounds into one
+layer, require coverage there and reuse the BlockGrid snapshot and work
+budgets. The cursor retains the coordinate mapping by value so the final
+page can return local pixels after the traversal releases its field.
+
+[Rasterization](../../src/blockgrid/PixelGrid.cpp) operates in local integer
+coordinates. Lines use the major axis with an exact half-step tie rule. Lines,
+disks and borders produce disjoint runs, with the same visit and command budgets
+as BlockGrid writes. The iterative bucket marks horizontal spans in a private
+packed snapshot of the staged field. Its full-area charge bounds both scratch
+space and work, even for eight-connected checkerboards.
+
+Ordinary point and box writes use the existing direct BlockGrid methods.
+Composed operations and explicit batches use the shared
+[edit writer](../../src/classes/BlockGridAdvanced.cpp), including pin accounting,
+owner and lifetime checks, material resolution and revision conflict handling.
+Each batch stage updates a private field for later operations. A one-shot
+tool builds the same request without applying it twice. The handle closes
+before submitting its one guarded request to the mutation gateway. Failed
+stages cancel the whole edit.
+For a single packed write without channel overrides, [field admission](../../src/blockgrid/State.cpp)
+validates the entire input and emits the changed cells directly in Z, Y, X
+order. A generic state plan remains necessary for mixed or overlapping commands
+and for fields with overrides.
+
+[Raster comparisons](../../tests/blockgrid/PixelGridRasterTests.cpp) use
+independent distance and queue models. [Runtime checks](../../tests/blockgrid/PixelGridTests.cpp)
+cover Luau, provider denial, field round trips, render publication and regional
+replica installation. The optional Release `--profile` invocation prints sample
+count, median and p95 microseconds for single-cell edits, diagonal strokes,
+bucket fills and packed replacements. `--preview` emits
+the [Harbor sample](../../samples/PixelGrid/Harbor.server.luau) as a P3 image of
+the stored colors before lighting. With a Vulkan display, `--vulkan` checks
+that a hole visibly changes the rendered scene and repainting it exactly
+restores the original frame. Supply a path after the flag to save the original
+960 by 600 P6 viewport capture.
+
 ## Primitive definitions
 
 `Grid:DefineBlock("project:ramp", {Shape="Wedge"})` registers an immutable local descriptor and returns the grid revision. Names after `project:` start with a lowercase ASCII letter and contain up to 48 lowercase letters, digits, underscores or hyphens. A grid admits 1,024 custom bindings. The optional fields are Shape, Color, Collision, Queryable and Ports. Defaults select a white cube with Shape collision, a query volume and all six ports. An empty port array disconnects every face. Unsupported fields, duplicate ports and unresolved shapes raise errors before admission.

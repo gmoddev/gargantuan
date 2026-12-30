@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <new>
 #include <stdexcept>
 #include <tuple>
@@ -66,9 +67,17 @@ namespace gargantuan::blockgrid::binding {
 			throw std::invalid_argument("[BlockGrid:Argument] Unsupported option");
 		}
 		void Vector(lua_State* L,Cell P) { StackValue<glm::vec3>::Push(L,glm::vec3(P.X,P.Y,P.Z)); }
-		Region Bounds(lua_State* L,int Index) {
+		Region Bounds(lua_State* L,int Index,const PixelGrid *View) {
+			if (View && lua_isnoneornil(L,Index)) return View->Bounds();
 			const auto I=lua_absindex(L,Index);
 			Fields(L,I,{"Min","MaxExclusive"});
+			if (View) {
+				lua_rawgetfield(L,I,"Min");
+				lua_rawgetfield(L,I,"MaxExclusive");
+				const auto R = View->Bounds(ReadPixel(L,-2), ReadPixel(L,-1));
+				lua_pop(L,2);
+				return R;
+			}
 			lua_rawgetfield(L,I,"Min"); const auto Lo=ReadCell(L,-1); lua_pop(L,1);
 			lua_rawgetfield(L,I,"MaxExclusive");const auto Hi=ReadCell(L,-1,true);lua_pop(L,1);
 			return {Lo,Hi};
@@ -111,6 +120,7 @@ namespace gargantuan::blockgrid::binding {
 		std::shared_ptr<EditRequest> Edit;
 		std::unique_ptr<Field> Shadow;
 		std::unique_ptr<Traversal> Scan;
+		std::optional<PixelGrid> Layer;
 		~Handle(){Close(PageStatus::Cancelled);}
 		void Close(PageStatus Reason) {
 			if (Status!=PageStatus::More) return;
@@ -168,7 +178,9 @@ namespace gargantuan::blockgrid::binding {
 		}
 		Handle& From(lua_State* L,bool Edit) {
 			auto* Value=static_cast<std::shared_ptr<Handle>*>(luaL_checkudata(L,1,Edit?EditName:CursorName));
-			auto& H=**Value; H.Inspect(Clock::now()); return H;
+			auto& H=**Value;
+			if (!Edit) H.Inspect(Clock::now());
+			return H;
 		}
 		std::shared_ptr<BlockGrid> Access(lua_State* L,Handle& H) {
 			auto Grid=H.Owner.lock();
@@ -242,40 +254,33 @@ namespace gargantuan::blockgrid::binding {
 			}
 			lua_pop(L,1);return Out;
 		}
-		template<Action A> int Enqueue(lua_State* L) {
-			auto& H=From(L,true);
+		template<Action A> int Enqueue(lua_State *L) {
+			auto &H = From(L, true);
 			try {
-				const auto Grid=Access(L,H);
-				if (H.Edit->Commands.size()>=MaximumCommands) throw std::length_error("[BlockGrid:Limit] Command capacity exhausted");
-				const auto Remaining=MaximumEditVisits-H.Visits;
-				if (!Remaining) throw std::length_error("[BlockGrid:Limit] Edit visit capacity exhausted");
-				const auto P=ReadCell(L,2); Operation Op; std::size_t Cost=1;
-				if constexpr (A==Action::Set) Op=Write{SingleCell(P),StagedBlock(L,*Grid,H,3,4)};
-				else if constexpr(A==Action::Remove) Op=Write{SingleCell(P),{}};
-				else if constexpr(A==Action::Value) {
-					const auto Id=H.Shadow->GetChannelId(StringAt(L,3));Op=ValueWrite{P,Id,Bits(L,4,H.Shadow->GetChannel(Id).Spec.Kind)};
-				} else {
-					const Region R{P,ReadCell(L,3,true)};
-					if constexpr(A==Action::Copy || A==Action::Move) {
-						Cost=2*Volume(R,Remaining/2);Op=Transfer{R,ReadCell(L,4),A==Action::Move};
+				EditWriter Writer(L, H);
+				const auto P = ReadCell(L, 2);
+				if constexpr (A == Action::Set) Writer.Append(Write{SingleCell(P), Writer.Material(3, 4)}, 1);
+				else if constexpr (A == Action::Remove) Writer.Append(Write{SingleCell(P), {}}, 1);
+				else if constexpr (A == Action::Value) Writer.SetValue(P);
+				else {
+					const Region R{P, ReadCell(L, 3, true)};
+					if constexpr (A == Action::Copy || A == Action::Move) {
+						const auto Cost = 2 * Volume(R, Writer.Remaining() / 2);
+						Writer.Append(Transfer{R, ReadCell(L, 4), A == Action::Move}, Cost);
+					} else if constexpr (A == Action::Packed) {
+						Writer.WritePacked(R);
 					} else {
-						Cost=Volume(R,Remaining);
-						if constexpr(A==Action::Packed) Op=ParsePacked(L,R,*Grid,H,Remaining);
-						else if constexpr(A==Action::Fill) Op=Write{R,StagedBlock(L,*Grid,H,4,5)};
-						else Op=Write{R,{}};
+						const auto Cost = Volume(R, Writer.Remaining());
+						Writer.Append(Write{R, A == Action::Fill ? Writer.Material(4, 5) : Block{}}, Cost);
 					}
 				}
-				(void)H.Shadow->ApplyOperations(std::span(&Op,1));
-				H.Edit->Commands.push_back(std::move(Op)); H.Visits+=Cost;
-				Charge(H,*ScriptEngine::Get(L)->BlockGridHandles,H.Shadow->GetSnapshotBytes()+MiB);
 				return 0;
-			} catch (...) { H.Close(PageStatus::Cancelled);throw; }
+			} catch (...) {
+				CancelEdit(H);
+				throw;
+			}
 		}
-		int Commit(lua_State* L) {
-			auto& H=From(L,true);
-			try { auto Grid=Access(L,H);auto Request=std::move(H.Edit);H.Close(PageStatus::Complete);return SubmitRequest(L,*Grid,std::move(Request)); }
-			catch (...) {H.Close(PageStatus::Cancelled);throw;}
-		}
+		int Commit(lua_State *L) { return CommitEdit(L, From(L, true)); }
 		int Step(lua_State* L) {
 			auto& H=From(L,false); const auto Budget=Integer(L,2,1,1024);
 			Page P{H.Status};
@@ -286,11 +291,86 @@ namespace gargantuan::blockgrid::binding {
 			lua_createtable(L,0,4);PushText(L,Names[static_cast<unsigned>(P.Status)]);lua_setfield(L,-2,"Status");
 			PushText(L,H.Token);lua_setfield(L,-2,"Revision");
 			lua_createtable(L,static_cast<int>(P.Cells.size()),0);int I=0;
-			for (auto Pos:P.Cells) {Vector(L,Pos);lua_rawseti(L,-2,++I);}
+			const auto PushPosition = [&](Cell Pos) {
+				if (H.Layer) PushPixel(L, H.Layer->FromCell(Pos));
+				else Vector(L,Pos);
+			};
+			for (auto Pos:P.Cells) {PushPosition(Pos);lua_rawseti(L,-2,++I);}
 			lua_setfield(L,-2,"Cells");
-			if (P.Match) {Vector(L,*P.Match);lua_setfield(L,-2,"Match");}
+			if (P.Match) {PushPosition(*P.Match);lua_setfield(L,-2,"Match");}
 			return 1;
 		}
+	}
+
+	std::shared_ptr<Handle> OpenEdit(lua_State *L, Instance *Object, int ExpectedRevision) {
+		auto &Grid = ReadTarget(L, Object, true);
+		if (ExpectedRevision && !lua_isnoneornil(L, ExpectedRevision) && StringAt(L, ExpectedRevision) != Grid.GetBlockRevision())
+			throw std::domain_error("[BlockGrid:Conflict] Edit revision changed");
+		auto H = Open(L, Grid, true, Grid.GetField().GetSnapshotBytes() + MiB);
+		H->Edit = std::make_shared<EditRequest>();
+		H->Edit->ExpectedRevision = H->Token;
+		H->Shadow = std::make_unique<Field>(Grid.GetField());
+		return H;
+	}
+
+	void CancelEdit(Handle &H) { H.Close(PageStatus::Cancelled); }
+
+	int CommitEdit(lua_State *L, Handle &H) {
+		try {
+			H.Inspect(Clock::now());
+			auto Grid = Access(L, H);
+			auto Request = std::move(H.Edit);
+			H.Close(PageStatus::Complete);
+			return SubmitRequest(L, *Grid, std::move(Request));
+		} catch (...) {
+			CancelEdit(H);
+			throw;
+		}
+	}
+
+	EditWriter::EditWriter(lua_State *L, Handle &Edit, Mode Use) : L(L), Session(Edit), Use(Use) {
+		Session.Inspect(Clock::now());
+		Grid = Access(L, Session);
+		if (Session.Edit->Commands.size() >= MaximumCommands)
+			throw std::length_error("[BlockGrid:Limit] Command capacity exhausted");
+		if (!Remaining()) throw std::length_error("[BlockGrid:Limit] Edit visit capacity exhausted");
+	}
+
+	const Field &EditWriter::Source() const { return *Session.Shadow; }
+	std::size_t EditWriter::Remaining() const { return MaximumEditVisits - Session.Visits; }
+	Block EditWriter::Material(int Key, int Orientation) { return StagedBlock(L, *Grid, Session, Key, Orientation); }
+
+	void EditWriter::SetValue(Cell Position) {
+		const auto Id = Source().GetChannelId(StringAt(L, 3));
+		Append(ValueWrite{Position, Id, Bits(L, 4, Source().GetChannel(Id).Spec.Kind)}, 1);
+	}
+
+	void EditWriter::WritePacked(Region Bounds) {
+		const auto Count = Volume(Bounds, Remaining());
+		Append(ParsePacked(L, Bounds, *Grid, Session, Remaining()), Count);
+	}
+
+	void EditWriter::Append(Operation Op, std::size_t Visits) { Stage(std::span(&Op, 1), Visits); }
+
+	void EditWriter::Draw(std::span<const Write> Runs) {
+		std::size_t Visits = 0;
+		for (const auto &Run : Runs) Visits += Volume(Run.Bounds, Remaining() - Visits);
+		std::vector<Operation> Commands(Runs.begin(), Runs.end());
+		Stage(Commands, Visits);
+	}
+
+	void EditWriter::Stage(std::span<Operation> Commands, std::size_t Visits) {
+		auto &Pending = Session.Edit->Commands;
+		if (Commands.size() > MaximumCommands - Pending.size())
+			throw std::length_error("[BlockGrid:Limit] Command capacity exhausted");
+		if (Visits > Remaining()) throw std::length_error("[BlockGrid:Limit] Edit visit capacity exhausted");
+		// Only a batch has a later operation that can read this result. An
+		// immediate tool submits once to the same guarded, validating gateway.
+		if (Use == Mode::Batch) (void)Session.Shadow->ApplyOperations(Commands);
+		else if (!Pending.empty()) throw std::logic_error("[BlockGrid:Edit] Immediate tool already submitted");
+		Pending.insert(Pending.end(), std::make_move_iterator(Commands.begin()), std::make_move_iterator(Commands.end()));
+		Session.Visits += Visits;
+		Charge(Session, *ScriptEngine::Get(L)->BlockGridHandles, Session.Shadow->GetSnapshotBytes() + MiB);
 	}
 }
 
@@ -325,24 +405,34 @@ namespace gargantuan {
 		return 1;
 	}
 	int BlockGrid::BeginEdit(lua_State* L,Instance* Object) {
-		auto& G=ReadTarget(L,Object,true);
-		if (!lua_isnoneornil(L,2) && StringAt(L,2)!=G.GetBlockRevision()) throw std::domain_error("[BlockGrid:Conflict] Edit revision changed");
-		auto H=Open(L,G,true,G.GetField().GetSnapshotBytes()+MiB);
-		H->Edit=std::make_shared<EditRequest>();H->Edit->ExpectedRevision=H->Token;
-		H->Shadow=std::make_unique<Field>(G.GetField());
+		auto H=OpenEdit(L,Object,2);
 		return PushHandle(L,std::move(H),EditName,{{"SetBlock",Checked<Enqueue<Action::Set>>},{"RemoveBlock",Checked<Enqueue<Action::Remove>>},
 			{"Fill",Checked<Enqueue<Action::Fill>>},{"Clear",Checked<Enqueue<Action::Clear>>},{"SetValue",Checked<Enqueue<Action::Value>>},
 			{"CopyRegion",Checked<Enqueue<Action::Copy>>},{"MoveRegion",Checked<Enqueue<Action::Move>>},{"WritePacked",Checked<Enqueue<Action::Packed>>},
 			{"Cancel",Checked<Cancel<true>>},{"Commit",Checked<Commit>}});
 	}
 	int BlockGrid::FindConnected(lua_State* L,Instance* Object) {
+		return OpenConnected(L,Object,nullptr);
+	}
+	int BlockGrid::FindActive(lua_State* L,Instance* Object) {
+		return OpenActive(L,Object,nullptr);
+	}
+	int blockgrid::binding::OpenConnected(lua_State *L, Instance *Object, const PixelGrid *View) {
 		auto& G=ReadTarget(L,Object);const auto& F=G.GetField();
 		const auto N=Array(L,2,64);
 		if (!N) throw std::invalid_argument("[BlockGrid:Traversal] At least one seed is required");
 		std::vector<Cell> Seeds;Seeds.reserve(N);
-		for (unsigned I=1;I<=N;++I) {lua_rawgeti(L,2,I);Seeds.push_back(ReadCell(L,-1));lua_pop(L,1);}
+		for (unsigned I=1;I<=N;++I) {
+			lua_rawgeti(L,2,I);
+			Seeds.push_back(View ? View->ToCell(ReadPixel(L,-1)) : ReadCell(L,-1));
+			lua_pop(L,1);
+		}
+		if (View && lua_isnoneornil(L,3)) {
+			lua_settop(L,2);
+			lua_newtable(L);
+		}
 		Fields(L,3,{"Bounds","Filter","Adjacency","UsePorts","StopAt","MaxVisited"});
-		lua_rawgetfield(L,3,"Bounds"); TraversalOptions O{Bounds(L,-1)};lua_pop(L,1);
+		lua_rawgetfield(L,3,"Bounds"); TraversalOptions O{Bounds(L,-1,View)};lua_pop(L,1);
 		G.RequireReplicaCoverage(O.Bounds);
 		lua_rawgetfield(L,3,"Filter");O.Select=ReadFilter(L,-1,F);lua_pop(L,1);
 		lua_rawgetfield(L,3,"Adjacency");
@@ -358,14 +448,16 @@ namespace gargantuan {
 		lua_rawgetfield(L,3,"MaxVisited");if (!lua_isnil(L,-1)) O.MaxVisited=Integer(L,-1,1,65'536);lua_pop(L,1);
 		auto H=Open(L,G,false,F.GetSnapshotBytes()+O.MaxVisited*128);
 		H->Scan=std::make_unique<Traversal>(std::make_shared<const Field>(F),Seeds,std::move(O));
+		if (View) H->Layer = *View;
 		return PushHandle(L,std::move(H),CursorName,{{"Step",Checked<Step>},{"Cancel",Checked<Cancel<false>>}});
 	}
-	int BlockGrid::FindActive(lua_State* L,Instance* Object) {
+	int blockgrid::binding::OpenActive(lua_State *L, Instance *Object, const PixelGrid *View) {
 		auto& G=ReadTarget(L,Object);const auto& F=G.GetField();
-		const auto Id=F.GetChannelId(StringAt(L,2));const auto R=Bounds(L,3);
+		const auto Id=F.GetChannelId(StringAt(L,2));const auto R=Bounds(L,3,View);
 		G.RequireReplicaCoverage(R);
 		auto H=Open(L,G,false,F.GetSnapshotBytes()+4096);
 		H->Scan=std::make_unique<Traversal>(std::make_shared<const Field>(F),Id,R);
+		if (View) H->Layer = *View;
 		return PushHandle(L,std::move(H),CursorName,{{"Step",Checked<Step>},{"Cancel",Checked<Cancel<false>>}});
 	}
 	int BlockGrid::ReadPacked(lua_State* L,Instance* Object) {

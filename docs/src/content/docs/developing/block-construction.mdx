@@ -33,6 +33,36 @@ The direction vector includes the length of the ray segment. A grid raycast retu
 
 Use `Clear(Min, MaxExclusive)` to remove a box. `ReadRegion` returns occupied cells and the revision of the read. Point and box edits are atomic. Keep opaque revision strings with their issuing grid and current world. In this implementation a single fill or clear visits up to 32,768 cells and a region read covers up to 4,096 cells. A large build can use several bounded edits. Each edit may also reach a physics or storage budget, so arrange large batches around meaningful application changes.
 
+## Paint a pixel board
+
+Use `PixelGrid.new` to draw on a rectangular slice of a BlockGrid. This server Script creates a sign with a gold border, a blue background and a sun. All three operations publish together. The bucket sees the outline even though readers still see the previous picture until commit.
+
+```luau
+local Grid = Instance.new("BlockGrid")
+Grid.Name = "Sign"
+Grid.CellSize = 0.5
+Grid.CanCollide = false
+Grid.Parent = game.Workspace
+Grid:DefineBlock("project:sky", { Color = Color3.fromRGB(64, 104, 156) })
+Grid:DefineBlock("project:gold", { Color = Color3.fromRGB(255, 207, 115) })
+
+local V = Vector2.new
+local Canvas = PixelGrid.new(Grid, Vector3.new(-16, 4, 0), V(32, 20), "XY")
+local Stroke = Canvas:BeginEdit(Canvas:GetRevision())
+Stroke:DrawRect(V(1, 1), V(31, 19), "project:gold")
+Stroke:FloodFill(V(2, 2), "project:sky")
+Stroke:FillCircle(V(15, 10), 5, "project:gold")
+Stroke:Commit()
+```
+
+The first pixel is `V(0, 0)`. On an upright XY board, positive Y points up. For a floor, choose `"XZ"`. Overlapping views of the same cells see each other's edits. Save the BlockGrid and recreate the view after loading.
+
+For a brush, call `Canvas:PickPixel(Origin, Direction)` with a world-space segment. It can pick empty pixels. Join consecutive valid positions with `Canvas:DrawLine(Previous, Current, Key)` and pass an explicit `nil` in place of the key to erase. Reset the previous position when the pointer leaves the board. For an occupied surface, use `Grid:Raycast` followed by `Canvas:CellToPixel(Hit.Cell)`. Check obstructions separately in the world when they matter.
+
+Only an authoritative Script can paint. A client should check `Canvas:IsRegionAvailable(Min, MaxExclusive)` before reading a streamed area. A server accepting input from players must check their permission and the intended board and region before applying an edit.
+
+See the [PixelGrid operations](../api/block-grid-and-spatial-domains.mdx#pixelgrid-views) and the working `samples/PixelGrid/Harbor.server.luau` example.
+
 ## Define an oriented block
 
 Register a shared shape once per grid. A definition key begins with `project:` and uses lowercase letters. Local ports rotate with the block. Choose perpendicular directions for `Up` and `Front`.

@@ -1227,8 +1227,14 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "src/blockgrid/PixelGrid.cpp",
+        "src/blockgrid/State.cpp",
+        "src/classes/BlockGridAdvanced.cpp",
         "src/network/BlockGridPeer.cpp",
         "src/network/GameSession.cpp",
+        "src/scripting/LibPixelGrid.cpp",
+        "tests/blockgrid/PixelGridRasterTests.cpp",
+        "tests/blockgrid/PixelGridTests.cpp",
         "tests/blockgrid/gameplay/PoweredGate.luau"
       ],
       "Status": "Unverified",
@@ -13893,6 +13899,19 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/scripting/LibInstance.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/src/content/docs/reference/datatypes/pixelgrid.md",
+      "Purpose": "PixelGrid native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibPixelGrid.cpp"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",

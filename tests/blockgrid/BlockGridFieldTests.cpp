@@ -354,6 +354,69 @@ namespace {
 		Check(F.GetOverrideCount()==0);
 		Reject([&]{(void)F.GetValue(A,0);});
 	}
+	void TestPackedOperations() {
+		Field Grid, Reference;
+		Check(Grid.DefineChannel({"signal", ChannelKind::Bool, 1, true, true, true}));
+		Reference = Grid;
+		std::mt19937 Random(0x50495845);
+		for (int Step = 0; Step < 48; ++Step) {
+			const Cell Origin{int(Random() % 19) - 14, int(Random() % 11) - 8, int(Random() % 7) - 3};
+			const Region R{Origin, {Origin.X + 17, Origin.Y + 9, Origin.Z + 3}};
+			PackedWrite Packed{R};
+			for (std::size_t I = 0; I < Volume(R); ++I) {
+				const auto Id = static_cast<std::uint16_t>(Random() % 3);
+				Packed.Values.push_back({Id, static_cast<std::uint8_t>(Id ? Random() % 24 : 0)});
+			}
+			const Operation Ops[]{std::move(Packed)};
+			const auto Changes = Reference.PlanOperations(Ops);
+			const auto Snapshot = Grid;
+			const auto Prior = Encode(Grid);
+			int Admissions = 0;
+			const auto Admit = [&](const Field::Candidate &Next, std::span<const Write> Writes) {
+				++Admissions;
+				Check(Writes.size() == Changes.size());
+				for (std::size_t I = 0; I < Writes.size(); ++I) {
+					const auto &D = Changes[I];
+					Check(Writes[I].Bounds == SingleCell(D.Position) && Writes[I].Value == D.After.Value);
+					Check(Next.Get(D.Position) == D.After.Value);
+				}
+				return true;
+			};
+			Check(Grid.ApplyOperations(Ops, Admit) == Reference.ApplyChanges(Changes));
+			Check(Encode(Grid) == Encode(Reference) && Grid.GetRevision() == Reference.GetRevision());
+			Check(Grid.GetGeometryRevision() == Reference.GetGeometryRevision() && Grid.GetPublicRevision() == Reference.GetPublicRevision());
+			Check(Encode(Snapshot) == Prior);
+			Check(!Grid.ApplyOperations(Ops, Admit) && Admissions == 1);
+		}
+		const auto Before = Encode(Grid);
+		const auto Revision = Grid.GetRevision();
+		const Region R{{-7, 17, 0}, {249, 145, 1}};
+		Operation Max[]{PackedWrite{R, std::vector<Block>(MaximumEditVisits, {Brick, 7})}};
+		bool Denied = false;
+		Reject([&] {
+			(void)Grid.ApplyOperations(Max, [&](const Field::Candidate &, std::span<const Write> Writes) {
+				Denied = Writes.size() == MaximumEditVisits;
+				return false;
+			});
+		});
+		Check(Denied);
+		auto &Packed = std::get<PackedWrite>(Max[0]);
+		Packed.Values.back() = {Stone, 24};
+		Reject([&] { (void)Grid.ApplyOperations(Max); });
+		Packed.Values.pop_back();
+		Reject([&] { (void)Grid.ApplyOperations(Max); });
+		Packed.Destination.MaxExclusive.X++;
+		Reject([&] { (void)Grid.ApplyOperations(Max); });
+		Check(Encode(Grid) == Before && Grid.GetRevision() == Revision);
+
+		const Cell P{29, 6, 1};
+		const Operation Setup[]{Write{SingleCell(P), {Stone}}, ValueWrite{P, 0, 0}};
+		Check(Grid.ApplyOperations(Setup));
+		const Operation Rotate[]{PackedWrite{SingleCell(P), {{Stone, 5}}}};
+		Check(Grid.ApplyOperations(Rotate) && Grid.GetValue(P, 0) == 0);
+		const Operation Replace[]{PackedWrite{SingleCell(P), {{Brick}}}};
+		Check(Grid.ApplyOperations(Replace) && Grid.GetValue(P, 0) == 1);
+	}
 	void TestTraversal() {
 		Field F;
 		Check(F.Define({"project:wire",Shape::Cube,{1,1,1},true,true,3}));
@@ -400,6 +463,7 @@ int main() try {
 	TestFaceMaterialCodec();
 	TestBilateralTransfer(); TestReplicaPages();
 	TestState();
+	TestPackedOperations();
 	TestTraversal();
 	Field Grid;
 	Check(!Grid.GetOccupiedCount() && !Grid.GetLeafCount() && Grid.Get({-1,-1,-1}) == Block{});

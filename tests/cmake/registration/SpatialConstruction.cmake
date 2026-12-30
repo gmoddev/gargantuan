@@ -10,6 +10,19 @@ GargantuanAddCoreTest(blockgrid_regional_stream "tests/blockgrid/BlockGridStream
 	"blockgrid;network;streaming")
 set_tests_properties(gargantuan_blockgrid_field PROPERTIES LABELS "blockgrid;storage;persistence")
 
+GargantuanAddCoreTest(pixel_grid "tests/blockgrid/PixelGridTests.cpp"
+	"blockgrid;pixelgrid;runtime;luau;network;headless")
+GargantuanAddCoreTest(pixel_grid_raster "tests/blockgrid/PixelGridRasterTests.cpp"
+	"blockgrid;pixelgrid;storage;headless")
+GargantuanAddCoreTest(mixed_grid "tests/blockgrid/MixedGridTests.cpp"
+	"blockgrid;pixelgrid;runtime;luau;network;render;persistence;headless")
+target_compile_definitions(gargantuan_mixed_grid_tests PRIVATE
+	GARGANTUAN_MIXED_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/")
+target_compile_definitions(gargantuan_pixel_grid_tests PRIVATE
+	GARGANTUAN_PIXEL_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/samples/PixelGrid/Harbor.server.luau"
+	GARGANTUAN_PIXEL_COST="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PixelGridCost.luau"
+	GARGANTUAN_PIXEL_TEST="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PixelGrid.luau")
+
 add_executable(gargantuan_blockgrid_collision_catalog_tests "tests/blockgrid/BlockGridCollisionCatalogTests.cpp"
 	"src/blockgrid/Geometry.cpp" "src/blockgrid/Momentum.cpp")
 target_include_directories(gargantuan_blockgrid_collision_catalog_tests PRIVATE "include")
@@ -134,7 +147,10 @@ endif()
 
 if(NOT GARGANTUAN_HEADLESS_GEOMETRY_QUALIFICATION)
 	add_dependencies(gargantuan_spatial_construction_integration_tests gargantuan_shaders)
+	add_dependencies(gargantuan_pixel_grid_tests gargantuan_shaders)
 	if(GARGANTUAN_RUN_GRAPHICAL_PACKAGE_SMOKE)
+		add_test(NAME gargantuan_pixel_grid_vulkan COMMAND gargantuan_pixel_grid_tests --vulkan)
+		set_tests_properties(gargantuan_pixel_grid_vulkan PROPERTIES LABELS "blockgrid;pixelgrid;graphical")
 		add_test(NAME gargantuan_spatial_construction_vulkan COMMAND gargantuan_spatial_construction_integration_tests --vulkan)
 		set_tests_properties(gargantuan_spatial_construction_vulkan PROPERTIES LABELS "spatial;blockgrid;graphical")
 		if(GARGANTUAN_SPATIAL_TEST_PYTHON)

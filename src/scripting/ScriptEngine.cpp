@@ -1,4 +1,5 @@
 #include "gargantuan/scripting/ScriptEngine.hpp"
+#include "LibPixelGrid.hpp"
 #include "gargantuan/scripting/ComputeRuntime.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
@@ -88,6 +89,7 @@ namespace gargantuan {
 		{"Require", OpenLibRequire},
 		{"Task", OpenLibTask},
 		{"Compute", OpenLibCompute},
+		{"PixelGrid", OpenLibPixelGrid},
 		{"Population", OpenLibPopulation},
 		{"Reactive", OpenLibReactive},
 	};
