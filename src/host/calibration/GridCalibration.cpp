@@ -107,7 +107,10 @@ namespace gargantuan::calibration {
 
 	GridRenderBudget GridCalibration::Choose() const noexcept {
 		const auto Pixels = std::uint64_t(Size.Width) * Size.Height;
-		const bool Dense = Totals.Triangles * 8 >= Pixels * Totals.Frames;
+		// A moving camera can straddle the density threshold over several
+		// complete windows. Require a lower density before restoring two jobs.
+		const bool Reduced = Learned && Learned->LodPreparations == 1;
+		const bool Dense = Totals.Triangles * (Reduced ? 10 : 8) >= Pixels * Totals.Frames;
 		// Small optional LOD transfers occur on *different* frames from a cut.
 		// They must not dilute the cost of an expensive edit. Retain a compact
 		// partition after it has reduced transfer cost, until demand subsides.

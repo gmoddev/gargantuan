@@ -33,6 +33,21 @@ namespace gargantuan::calibration {
 		constexpr bool Below(double Value, double Limit) noexcept {
 			return Value >= 0 && Value < Limit;
 		}
+		constexpr bool MemoryRoom(const Capacity &Host) noexcept {
+			return Below(Host.Memory, 0.80) && Below(Host.Commit, 0.85) && Host.FreeRam >= (4ull << 30);
+		}
+
+		// Opening a provider can itself consume the entire poll budget. Recheck
+		// before collecting counters and again before accepting the result.
+		constexpr bool CurrentPoll(Nanos Start, Nanos Pulse, Nanos Time) noexcept {
+			return Pulse && Time >= Pulse && Time - Pulse <= 250'000'000 && Time >= Start &&
+				   Time - Start <= 100'000'000;
+		}
+		static_assert(CurrentPoll(200'000'000, 50'000'000, 300'000'000));
+		static_assert(!CurrentPoll(200'000'000, 49'999'999, 300'000'000));
+		static_assert(!CurrentPoll(200'000'000, 150'000'000, 300'000'001));
+		static_assert(!CurrentPoll(1, 0, 2) && !CurrentPoll(1, 3, 2) && !CurrentPoll(2, 1, 1));
+
 		constexpr bool GpuRoom(double Utilization, double Foreign) noexcept {
 			return Below(Utilization, 80) && Below(Foreign, 15);
 		}
@@ -42,7 +57,7 @@ namespace gargantuan::calibration {
 		if (!Below(Cpu, 70) || !Below(Ready, 3)) return PressureState::Cpu;
 		if (!Below(DiskQueue, 0.75) || !Below(DiskBusy, 40)) return PressureState::Disk;
 		if (!Below(NetworkBytesPerSecond, 1024 * 1024) || !Below(NetworkQueue, 1)) return PressureState::Network;
-		if (!Below(Memory, 0.80) || !Below(Commit, 0.85) || FreeRam < (4ull << 30)) return PressureState::Memory;
+		if (!MemoryRoom(*this)) return PressureState::Memory;
 		return PressureState::Clear;
 	}
 
@@ -119,6 +134,16 @@ namespace gargantuan::calibration {
 			return Status == PDH_CSTATUS_VALID_DATA || Status == PDH_CSTATUS_NEW_DATA;
 		}
 
+		[[nodiscard]] PressureState ReadMemory(Capacity &Result) noexcept {
+			MEMORYSTATUSEX Memory{sizeof(Memory)};
+			if (!GlobalMemoryStatusEx(&Memory) || !Memory.ullTotalPhys || !Memory.ullTotalPageFile)
+				return PressureState::Unknown;
+			Result.FreeRam = Memory.ullAvailPhys;
+			Result.Memory = 1.0 - double(Memory.ullAvailPhys) / double(Memory.ullTotalPhys);
+			Result.Commit = 1.0 - double(Memory.ullAvailPageFile) / double(Memory.ullTotalPageFile);
+			return MemoryRoom(Result) ? PressureState::Clear : PressureState::Memory;
+		}
+
 		// The opt-in worker owns one PDH query and a fixed scratch buffer. Missing,
 		// changing, over-capacity or unrecognized counters fail closed for the interval.
 		class HostCounters final {
@@ -147,16 +172,7 @@ namespace gargantuan::calibration {
 					   Add(L"\\GPU Adapter Memory(*)\\Dedicated Usage", Dedicated);
 			}
 
-			[[nodiscard]] PressureState Read(bool Primed) noexcept {
-				Capacity Result;
-				MEMORYSTATUSEX Memory{sizeof(Memory)};
-				if (!GlobalMemoryStatusEx(&Memory) || !Memory.ullTotalPhys || !Memory.ullTotalPageFile)
-					return PressureState::Unknown;
-				Result.FreeRam = Memory.ullAvailPhys;
-				Result.Memory = 1.0 - double(Memory.ullAvailPhys) / double(Memory.ullTotalPhys);
-				Result.Commit = 1.0 - double(Memory.ullAvailPageFile) / double(Memory.ullTotalPageFile);
-				if (Result.FreeRam < (4ull << 30) || Result.Memory >= 0.80 || Result.Commit >= 0.85)
-					return PressureState::Memory;
+			[[nodiscard]] PressureState Read(bool Primed, Capacity &Result) noexcept {
 				if (PdhCollectQueryData(Query) != ERROR_SUCCESS) return PressureState::ProviderFailure;
 				if (!Primed) return PressureState::Recovering;
 				Result.Cpu = Scalar(Cpu);
@@ -258,28 +274,43 @@ namespace gargantuan::calibration {
 		Nanos LastPulse{};
 
 		~Implementation() {
+			Heartbeat.store(0, std::memory_order_release);
 			if (Stopping) SetEvent(Stopping);
 			if (Worker.joinable()) Worker.join();
 			if (Stopping) CloseHandle(Stopping);
 		}
 
+		[[nodiscard]] PressureState
+		Poll(std::unique_ptr<HostCounters> &Counters, std::string_view Name, bool Primed, Nanos Start) {
+			if (!CurrentPoll(Start, Heartbeat.load(std::memory_order_acquire), Start)) return PressureState::NoFrames;
+			Capacity Signals;
+			if (const auto Status = ReadMemory(Signals); Status != PressureState::Clear) return Status;
+			if (!Counters) {
+				Counters = std::make_unique<HostCounters>();
+				if (!Counters->Open(Name)) return PressureState::Unsupported;
+			}
+			const auto Current = [&] {
+				const auto Witness = Heartbeat.load(std::memory_order_acquire);
+				return CurrentPoll(Start, Witness, Now());
+			};
+			if (!Current()) return PressureState::Slow;
+			const auto Status = Counters->Read(Primed, Signals);
+			return Current() ? Status : PressureState::Slow;
+		}
+
 		void Run(const std::string &Name) noexcept {
 			try {
+				// Only the disposable sampling worker changes its relative priority.
+				if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL)) {
+					Last.store(PressureState::Unsupported, std::memory_order_release);
+					return;
+				}
 				std::unique_ptr<HostCounters> Counters;
 				bool Primed = false, PreviousSafe = false;
 				while (WaitForSingleObject(Stopping, 1000) == WAIT_TIMEOUT) {
 					const auto Start = Now();
-					const auto Pulse = Heartbeat.load(std::memory_order_acquire);
-					PressureState Next = PressureState::NoFrames;
-					if (Pulse && Start >= Pulse && Start - Pulse <= 250'000'000) {
-						if (!Counters) {
-							Counters = std::make_unique<HostCounters>();
-							if (!Counters->Open(Name)) break;
-						}
-						Next = Counters->Read(Primed);
-						if (Now() - Start > 100'000'000 || !Heartbeat.load(std::memory_order_acquire))
-							Next = PressureState::Slow;
-					}
+					auto Next = Poll(Counters, Name, Primed, Start);
+					if (Next == PressureState::Unsupported) break;
 					Primed = Next == PressureState::Recovering || Next == PressureState::Clear ||
 							 Next == PressureState::Cpu || Next == PressureState::Gpu || Next == PressureState::Disk ||
 							 Next == PressureState::Network;

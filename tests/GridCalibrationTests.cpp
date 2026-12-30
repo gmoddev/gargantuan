@@ -334,6 +334,42 @@ namespace {
 		Check(Rare.Controller.Budget().SharedUploadBytes == 32768, "rare lucky packet overfit");
 	}
 
+	void CheckMovingCamera() {
+		constexpr auto Pixels = 1920u * 1080;
+		const auto Window = [](Trial &Run, std::uint64_t Triangles) {
+			Run.Last.Size = {1920, 1080};
+			Run.Until(Run.Reads + 32, {50'000, 8192, Triangles});
+		};
+		// Rounded window means from a moving camera over sixteen paired grids.
+		// The cadence and clock stay healthy while the mix of near and far views changes.
+		Trial Sweep;
+		for (int Cycle = 0; Cycle < 3; ++Cycle) {
+			Window(Sweep, 315'500);
+			Window(Sweep, 296'700);
+			Check(Sweep.Controller.Budget().LodPreparations == 1, "dense sweep did not reduce preparation");
+			Window(Sweep, 233'900);
+			Window(Sweep, 216'000);
+			Check(Sweep.Controller.Budget().LodPreparations == 1, "camera phase reversed the preparation cap");
+		}
+
+		Trial Boundary;
+		for (const auto &[Density, Expected] : std::array<std::pair<unsigned, unsigned>, 4>{
+				 {{Pixels / 8 - 1, 2}, {Pixels / 8, 1}, {Pixels / 10, 1}, {Pixels / 10 - 1, 2}}
+			 }) {
+			Window(Boundary, Density);
+			Window(Boundary, Density);
+			Check(Boundary.Controller.Budget().LodPreparations == Expected, "density threshold");
+		}
+		Trial Pinned{GridCalibration({true, 100, 32, 2, 32768})};
+		Window(Pinned, Pixels / 8);
+		Window(Pinned, Pixels / 8);
+		Check(
+			Pinned.Controller.Profile() && Pinned.Controller.Profile()->LodPreparations == 1 &&
+				Pinned.Controller.Budget().LodPreparations == 2,
+			"automatic preparation overrode a pinned cap"
+		);
+	}
+
 	void CheckPolicy() {
 		Trial T;
 		T.Until(32);
@@ -384,6 +420,7 @@ int main() try {
 	CheckCosts();
 	CheckUnevenTransfers();
 	CheckPacking();
+	CheckMovingCamera();
 	CheckPolicy();
 	std::puts("[Grid:Calibration] Frame gates, cost bands, recovery, budgets and reset passed");
 	return 0;
