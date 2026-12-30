@@ -1,8 +1,31 @@
 # Known issues
 
+## Intermittent CPU delays while editing grids on the RX test PC
+
+**Open.** Very long frames occurred with both the previous range uploader
+and the shared staging path on the RX 7900 XT PC. In a 90 Hz mixed run,
+a 91 ms frame spent 55 ms in publication and 30 ms handling meshes.
+The GPU took 0.31 ms. The same brush, camera and copy pattern finished
+in 5.87 ms in another round. All 12,288 focused follow-up slots met
+their deadlines. The [matched traces](devdocs/Validation/GridSharedStaging.md#rx-recurrences-across-two-workloads)
+show why the delay can affect many later frames. They do not establish
+a driver, scheduler or allocation cause. Keep missed slots and interrupted
+runs when testing any proposed remedy.
+
+## Grid shadows after admitting more pages
+
+**Resolved locally in `a59080aa0`.** A grid can introduce shadow casters
+without retiring an existing mesh or changing an ordinary scene object.
+A cached directional or spot depth map could then omit the new geometry
+until a later edit. A staged 16-panel test on both a GTX 1650 SUPER and an
+RX 7900 XT retained a 27-pixel difference after mining and replacing
+the same cells. Rebuilding the map restored the original image. The [grid shadow checks](devdocs/CurrentArchitecture/RenderingFoundation7Shadows.md#grid-shadow-reuse)
+now cover changes to both the old and new caster lists and deformation
+of a retained mesh. This issue is independent of the calibration settings.
+
 ## Grid Workshop viewport test could observe the wrong row while falling
 
-**Resolved locally in the test at `2a3e5d359`.** The Windows observer
+**Resolved locally in the test at `6b5c44354`.** The Windows observer
 remembered row 3 during spawn. The first landed hit damaged row 2, so
 the test timed out waiting for wear on the wrong cell. Waiting for the
 miner to land before acquiring the initial target passed three reopened

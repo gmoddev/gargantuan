@@ -231,8 +231,13 @@ paths or raw observations in the cache.
 
 The graphical host owns an optional Windows pressure monitor. Its thread can
 poll local system counters at most once per second while receiving a recent
-frame heartbeat.
-It does not own renderer or game objects. An exact unique hardware adapter
+frame heartbeat. Only this worker requests below-normal thread priority.
+The worker checks memory before opening a provider. Opening Windows counters
+can exceed the entire 100 ms poll budget. It skips the subsequent collection
+if the budget expired or the frame heartbeat is absent or older than 250 ms.
+It rechecks both before accepting a result. A dropped poll has to prime
+again. System calls already in progress can outlast this budget.
+The worker does not own renderer or game objects. An exact unique hardware adapter
 match is required for the DXGI budget. Missing capacity or an unsupported
 platform means no observations. The host reads only the latest atomic safety
 decision. Stale decisions have no value. Shutdown stops and joins the worker
@@ -296,8 +301,12 @@ the loop.
   camera triangles per output pixel and whether 16 KiB staging admits more
   copies than 32 KiB. Compare large transfers separately from small LOD
   updates. Frequent expensive edits may select smaller pages for the **next**
-  eligible owner. High density or costly submission or waits favor one job.
-  Only repeated net savings can narrow the automatic staging limit.
+  eligible owner. A mean of at least one camera triangle per eight pixels,
+  costly submission or long waits favor one job. After adopting the lower
+  cap, two jobs require a density below one triangle per ten pixels as
+  well as affordable submission and waits. The two-window rule and
+  cooldown apply in both directions. Only repeated net savings can narrow
+  the automatic staging limit.
   New recommendations never migrate an active page set. The existing exact
   fine mesh remains available while optional variants prepare.
 - Window summaries and the profile stay local. Only a stable decision under

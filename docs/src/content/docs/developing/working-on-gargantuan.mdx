@@ -32,3 +32,36 @@ See [your first project](../../guides/first-project/) for creation and packaging
 and the [CI contract](../../../../../devdocs/CurrentArchitecture/ContinuousIntegration.md)
 for qualification. Documentation work uses [integrity checks](../../../../../tools/docs/README.md)
 without reserving a native worker.
+
+## Try offline grid calibration
+
+In a graphical standalone build, add `--grid-calibration auto` to
+observe actual grid work on Windows. For example, after creating the
+[Grid Workshop project](../../../../../samples/GridWorkshop/README.md)
+at `C:\Projects\Workshop`, run these commands separately to compare
+the default and automatic settings.
+
+```powershell
+.\build\gargantuan.exe --project C:\Projects\Workshop
+.\build\gargantuan.exe --project C:\Projects\Workshop --grid-calibration auto
+```
+
+Both commands work offline. The default is off. Automatic mode needs
+spare frame time and reliable host capacity readings. It may learn
+nothing in a tightly paced scene. The 60 Hz reference controls the
+safety margin. `--grid-target-hz 120` tightens the frame-time check without
+changing frame pacing. A recommendation can reduce optional LOD work
+or change upload batching. A smaller visual page size applies only to
+newly admitted eligible grids. Collision, edits, picking and streaming
+keep their existing cell coordinates and rules.
+
+- Add `--save-grid-calibration` with auto to reuse a compatible local
+  profile. To clear it, run `.\build\gargantuan.exe --grid-calibration reset`.
+  Omitting the save flag leaves the file alone and starts fresh.
+- Pin any field with `--grid-page-cells 32`, `--grid-lod-preparations 2`
+  or `--grid-upload-kib 32`. Manual values take priority. For the allowed
+  ranges see [standalone controls](../../../../../devdocs/CurrentArchitecture/RendererBackendBoundary.md#standalone-controls).
+- Sharing defaults to off independently of every other telemetry option.
+  Only `--share-grid-calibration` with auto permits one four-byte
+  aggregate in a compatible library's memory. It has no upload path.
+  See [consent and reset behavior](../../../../../devdocs/CurrentArchitecture/TelemetryIntegration.md#independent-calibration-capability).

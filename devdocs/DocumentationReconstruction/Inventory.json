@@ -4464,10 +4464,14 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "src/render/DirectionalShadowCache.cpp",
         "src/render/passes/ShadowPass.cpp",
         "src/render/sdl/SDLShadowVisibility.hpp",
+        "tests/DirectionalShadowCacheTests.cpp",
         "tests/SDLShadowVisibilityTests.cpp",
-        "tests/ShadowFoundation5GpuTests.cpp"
+        "tests/ShadowFoundation5GpuTests.cpp",
+        "tests/SpotShadowAtlasTests.cpp",
+        "tests/blockgrid/hardware/GridVisual.hpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -9372,6 +9376,40 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibration.md",
+      "Purpose": "Offline grid calibration and the aggregate test channel",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/GridSession.cpp",
+        "tests/GridCalibrationTests.cpp",
+        "tests/OptionalTelemetryTests.cpp",
+        "tests/RendererMeshBackingChecks.hpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/hardware/AnalyzeHardware.py",
+        "tests/blockgrid/hardware/GridCalibrationTrial.hpp",
+        "tests/blockgrid/hardware/RunHardware.py",
+        "tests/blockgrid/hardware/TracePlans.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationDiagnostics.md",
+      "Purpose": "Pressure, camera and upload controls for grid calibration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/PressureMonitor.cpp"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
