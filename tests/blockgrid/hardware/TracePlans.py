@@ -84,14 +84,40 @@ def Plans(Extended):
             for N, L, C in ((15, 24, 14), (18, 0, 12), (22, 24, 6))]
 
 
+def MeshPlans():
+    # Separate guarded processes for edit-only timings, controls and long residency.
+    for Round in range(1, 4):
+        yield f"Edit4KR{Round}", Paired(Round, (
+            dict(Tag="Mesh", Mode=Mode, Width=3840, Cycles=8)
+            for Mode in ("inside", "seam", "motion", "burst")))
+        yield f"ControlR{Round}", Paired(Round, (
+            *[dict(Tag="Owner", Scene=Scene, Mode="seam", Width=3840)
+              for Scene in ("flat", "volume")],
+            *[dict(Tag="Screen", Mode=Mode, Width=W)
+              for W in (1920, 2560) for Mode in ("inside", "seam")],
+            dict(Tag="Dense", Mode="burst", Width=1920, Side=96),
+        ))
+    yield "Point", [Case for R in (1, 2, 3) for Case in
+                    Paired(R, [dict(Tag="Cell", Mode="point", Width=3840, Cycles=8)])]
+    yield "Pictures", [Trace("Read", Mode="view", Width=W, Side=S, Lod=L, Cycles=1)
+                       for W in (1920, 2560, 3840) for S, L in ((32, 1), (64, 0), (64, 1))]
+    yield "Restarts", [Trace("Recovery", Mode="restart", Width=3840, Cycles=16)]
+    for Tag, ActiveMinutes in (("EnduranceProbe", 1), ("FourHours", 240)):
+        yield Tag, [[Tag, "mixed", "endurance", 3840, 64, 1, ActiveMinutes, "stamps", 1, 0]]
+    for Name, Minutes in (("GTX", 36), ("RX", 6)):
+        yield Name, [[f"Workload{Name}", "mixed", "soak", 3840, 64, 1, Minutes, "stamps", 1, 0]]
+
+
 if __name__ == "__main__":
     Parser = argparse.ArgumentParser(description=__doc__)
     Parser.add_argument("Output", type=Path)
-    Parser.add_argument("--radeon-walls", action="store_true", help="Also emit the high-memory RX-only groups")
+    Profile = Parser.add_mutually_exclusive_group()
+    Profile.add_argument("--radeon-walls", action="store_true", help="Also emit the high-memory RX-only groups")
+    Profile.add_argument("--mesh", action="store_true", help="Emit grid edit comparisons and single-process soaks")
     Args = Parser.parse_args()
     Args.Output.mkdir(parents=True, exist_ok=True)
     Seen = set()
-    for Name, Cases in Plans(Args.radeon_walls):
+    for Name, Cases in (MeshPlans() if Args.mesh else Plans(Args.radeon_walls)):
         Cases = list(Cases)
         assert 1 <= len(Cases) <= 24
         for Row in Cases:

@@ -12,6 +12,35 @@
 
 namespace gargantuan {
 	namespace {
+		// A local grid replacement may consume an allocation removed in this
+		// packet. Never retain spare meshes between publications or use the
+		// shared parent. Bound both donor search and temporarily held payload.
+		struct RetiredGrids {
+			SDL_GPUDevice *Gpu;
+			std::vector<std::unique_ptr<SDLGpuMesh>> Meshes;
+			std::uint64_t Remaining = 32 * 1024 * 1024;
+
+			void Retire(std::unique_ptr<SDLGpuMesh> &Mesh) {
+				const auto Bytes = std::uint64_t(Mesh->VertexCapacity) + Mesh->IndexCapacity;
+				if (!Mesh->ImmutableCreate || Bytes > Remaining) return;
+				Meshes.push_back(std::move(Mesh));
+				Remaining -= Bytes;
+			}
+
+			bool TryUpload(SDLGpuMesh &Fresh, SDL_GPUCopyPass *Pass) {
+				for (auto &Mesh : Meshes)
+					if (Fresh.TryUploadGrid(Gpu, Pass, *Mesh)) return true;
+				return false;
+			}
+
+			void Release() {
+				for (auto &Mesh : Meshes) Mesh->Destroy(Gpu);
+				Meshes.clear();
+			}
+
+			~RetiredGrids() { Release(); }
+		};
+
 		std::vector<std::pair<RenderGeometry, Mesh>> CreatePrimitiveMeshes() {
 			return {
 				{RenderGeometry::Ball, PrimitiveMeshes::Block()},
@@ -62,10 +91,14 @@ namespace gargantuan {
 				Entry = DynamicMeshes.erase(Entry);
 			}
 		}
+		RetiredGrids Retired{Gpu, {}};
+		const bool CanPair = !Publication.FullResync && !Publication.MeshCreates.empty() &&
+			Publication.MeshCreates.size() <= 32 && Publication.MeshRemoves.size() <= 32;
 		for (const auto &Remove : Publication.MeshRemoves) {
 			auto Found = DynamicMeshes.find(Remove.Mesh);
 			if (Found == DynamicMeshes.end()) continue;
-			Found->second->Destroy(Gpu);
+			if (CanPair && Remove.Mesh.Domain == RenderMeshDomain::BlockGrid) Retired.Retire(Found->second);
+			if (Found->second) Found->second->Destroy(Gpu);
 			DynamicMeshes.erase(Found);
 		}
 		const bool NeedsCreates = Publication.FullResync ?
@@ -93,10 +126,12 @@ namespace gargantuan {
 				const auto [Position, Inserted] = DynamicMeshes.try_emplace(Create.Mesh);
 				if (!Inserted) throw std::logic_error("Mesh publication attempted duplicate SDL residency");
 				Position->second = std::move(Mesh);
-				Position->second->Upload(Gpu, CopyPass);
+				if (Create.Mesh.Domain != RenderMeshDomain::BlockGrid || !Retired.TryUpload(*Position->second, CopyPass))
+					Position->second->Upload(Gpu, CopyPass);
 				if (ReleaseUploadStaging) InitialUploads.push_back(Position->second.get());
 				if (Metrics && CpuSkinned) ++Metrics->CpuSkinnedVertexUploads;
 			}
+			Retired.Release();
 			for (const auto &Update : Publication.MeshVertexUpdates) {
 				DynamicMeshes.at(Update.Mesh)->UploadVertices(Gpu, CopyPass, Update.FirstVertex, *Update.Vertices, ReleaseUploadStaging);
 				if (Metrics && std::ranges::any_of(Publication.AnimationPoseUpdates, [&](const auto &Pose) {

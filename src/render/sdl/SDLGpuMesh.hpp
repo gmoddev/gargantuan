@@ -64,6 +64,9 @@ namespace gargantuan {
 		SDL_GPUBuffer *IndexBuffer = nullptr;
 		std::uint32_t IndexCount = 0;
 		std::uint32_t IndexBufferSize = 0;
+		// Active byte counts above always describe the CPU arrays. A grid edit
+		// can keep a slightly larger allocation until the next replacement.
+		std::uint32_t VertexCapacity = 0, IndexCapacity = 0;
 		SDL_GPUIndexElementSize IndexElementSize = SDL_GPU_INDEXELEMENTSIZE_32BIT;
 		std::shared_ptr<const std::vector<std::uint32_t>> PublishedIndices32;
 		std::shared_ptr<const std::vector<std::uint16_t>> CompactIndices;
@@ -86,9 +89,11 @@ namespace gargantuan {
 		SDL_GPUBuffer *CreateVertexBuffer(SDL_GPUDevice *Gpu);
 		SDL_GPUBuffer *CreateIndexBuffer(SDL_GPUDevice *Gpu);
 		SDL_GPUTransferBuffer *CreateTransferBuffer(SDL_GPUDevice *Gpu);
-		SDL_GPUTransferBuffer *CreateVertexTransferBuffer(SDL_GPUDevice *Gpu);
+		SDL_GPUTransferBuffer *GetStagingBuffer(SDL_GPUDevice *Gpu, std::uint32_t Required);
 		void DestroyTransferBuffer(SDL_GPUDevice *Gpu);
 		void Upload(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass);
+		// Only for a fresh replacement and a retired local mesh in one incremental packet.
+		bool TryUploadGrid(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass, SDLGpuMesh &Retired);
 		void UploadVertices(
 			SDL_GPUDevice *Gpu,
 			SDL_GPUCopyPass *CopyPass,

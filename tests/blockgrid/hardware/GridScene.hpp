@@ -113,6 +113,28 @@ namespace gridbench {
 				&& Grid.GetBlockRevision() != *Request->ExpectedRevision, "edit did not commit exactly 64 cells");
 		}
 
+		// Two single-cell transactions. Exercise exposure of the neighboring
+		// pages without using the four-rectangle brush at the same junction.
+		int Point(int Phase) {
+			if (Phase % 8) return 0;
+			const bool Remove = Phase % 16 == 0;
+			const blockgrid::Cell Cell{31, 31, -1};
+			for (bool Flat : {true, false}) {
+				const auto &Grid = Flat ? *Board : *Quarry;
+				auto Request = std::make_shared<blockgrid::EditRequest>();
+				Request->ExpectedRevision = Grid.GetBlockRevision();
+				const auto Bounds = Flat ? Pixels.GetWindow({31, 31}, {32, 32}).Bounds() : blockgrid::SingleCell(Cell);
+				const auto Value = Remove ? blockgrid::Block{} : Ink(Flat, Cell.X, Cell.Y);
+				Request->Writes.push_back({Bounds, Value});
+				const auto Status = MutationGateway{}.Apply(SubmitBlockGridEditCommand{
+					Grid.GetObjectId(), Game->GetObjectId(), Request}, ScriptSecurityContext::CoreTrusted());
+				if (!Status.Succeeded()) throw std::runtime_error(Status.Message);
+				Check(Grid.GetField().Get(Cell) == Value && Grid.GetField().GetOccupiedCount() == Cells(Flat) - unsigned(Remove)
+					&& Grid.GetBlockRevision() != *Request->ExpectedRevision, "wrong point operation");
+			}
+			return Remove ? -2 : 2;
+		}
+
 		// One 128-frame round trip with eight matched mine/replace pairs.
 		// Align every other cut to a four-page junction where the panel is
 		// large enough. Merely using Side/2 confounds density with seam cost.

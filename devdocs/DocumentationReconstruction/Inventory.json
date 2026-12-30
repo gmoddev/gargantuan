@@ -4434,7 +4434,8 @@
         "src/render/GpuMesh.cpp",
         "src/render/MeshProvider.cpp",
         "src/render/sdl/SDLGpuMesh.hpp",
-        "tests/EditorViewportSmoke.cpp"
+        "tests/EditorViewportSmoke.cpp",
+        "tests/RendererMeshBackingChecks.hpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -9397,6 +9398,30 @@
         "tests/blockgrid/hardware/PackHardware.py",
         "tests/blockgrid/hardware/Profile.cmake",
         "tests/blockgrid/hardware/TracePlans.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridMeshUploads.md",
+      "Purpose": "Incremental grid uploads under sustained mining",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "src/render/GpuMesh.cpp",
+        "src/render/MeshProvider.cpp",
+        "src/render/Renderer.cpp",
+        "tests/RendererMeshBackingChecks.hpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/hardware",
+        "tests/blockgrid/hardware/CompareMeshes.py",
+        "tests/blockgrid/hardware/GridSoak.hpp",
+        "tests/blockgrid/hardware/GridStamps.inl",
+        "tests/blockgrid/hardware/GridVisual.hpp",
+        "tests/blockgrid/hardware/Profile.cmake"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",

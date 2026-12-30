@@ -43,9 +43,14 @@ def Common(Result, Samples):
 
 def Pictures(Root, Row, Text):
     Expected = ["Near", "Far", "PixelCut", "BothCut", "Replaced", "Returned"]
+    if Row["Side"] == 64:
+        Expected.insert(4, "Junction")
+        Expected.extend(("Interior", "InteriorFar", "Placed", "PlacedFar"))
     Controls = re.findall(r"frame=(\w+) variants=(\d+) differentChannels=0 maxDelta=0", Text)
     Check([Name for Name, _ in Controls] == Expected, "incomplete readback checks")
-    Check(all((int(Count) > 0) == (0 < I < 5) for I, (_, Count) in enumerate(Controls)), "wrong LOD tier")
+    Far = {"Far", "PixelCut", "BothCut", "Replaced", "InteriorFar", "PlacedFar"}
+    Check(all((int(Count) > 0) == bool(Row["Lod"] and Name in Far)
+              for Name, Count in Controls), "wrong LOD tier")
     Width, Height = Row["Width"], Row["Height"]
     Header = f"P6\n{Width} {Height}\n255\n".encode()
     for Name in Expected:
@@ -54,10 +59,14 @@ def Pictures(Root, Row, Text):
         Row[Name] = hashlib.sha256(Data).hexdigest()
     Check(Row["Near"] == Row["Returned"] and Row["Far"] == Row["Replaced"], "restoration mismatch")
     Check(len({Row["Near"], Row["Far"], Row["PixelCut"], Row["BothCut"]}) == 4, "missing edit or camera change")
+    if Row["Side"] == 64:
+        Check(Row["Near"] == Row["Placed"] and Row["Far"] == Row["PlacedFar"], "interior restoration")
+        Check(len({Row["Near"], Row["Junction"], Row["Interior"]}) == 3 and
+              Row["Far"] != Row["InteriorFar"], "missing junction or interior edit")
     Row["Readbacks"] = len(Expected)
 
 
-def Frames(Root, Row, Text):
+def Adapter(Row, Text):
     Identity = re.search(r"vendor=(\d+) device=(\d+) type=2 driver=(\d+) api=(\d+) family=(\d+) bits=(\d+) "
                          r"periodNs=([\d.]+) dedicated=(\d+) matchedLuid=1", Text)
     Check(Identity, "missing hardware identity")
@@ -65,6 +74,51 @@ def Frames(Root, Row, Text):
     Check(int(Vendor) == (0x1002 if Row["Card"] == "Amd" else 0x10de), "wrong vendor")
     Row.update(Vendor=Vendor, Device=Device, Driver=Driver, Api=Api, Family=Family, ValidBits=Bits, TickNs=Period,
                DedicatedBytes=Physical)
+    return float(Period)
+
+
+def Soak(Root, Row, Text):
+    Adapter(Row, Text)
+    with (Root / "Minutes.csv").open() as File:
+        Minutes = list(csv.DictReader(File))
+    with (Root / "Residency.csv").open() as File:
+        Samples = list(csv.DictReader(File))
+    Done = re.search(r"\[Grid:SoakDone\] minutes=(\d+) endPrivate=(\d+) endLocal=(\d+)", Text)
+    Check(Done and int(Done[1]) == Row["Cycles"] == len(Minutes), "incomplete soak")
+    Row.update(EndPrivate=int(Done[2]), EndLocal=int(Done[3]))
+    Check(Samples[0]["Phase"] == "Warm" and Samples[-1]["Phase"] == "Drained", "missing soak boundaries")
+    for I, M in enumerate(Minutes, 1):
+        N = int(M["Frames"])
+        Check(int(M["Minute"]) == I and N % 128 == 0 and N == int(M["Edits"]) * 8 and
+              int(M["ChangedCells"]) == N * 16 and float(M["ActiveSeconds"]) >= 54, "bad soak cadence")
+        Check(int(M["CopyBytes"]) == int(M["Uploaded"]) > 0 and int(M["Resyncs"]) == 0 and
+              bool(int(M["Variants"])) == bool(Row["Lod"]), "bad copy, recovery or LOD accounting")
+        Check(N >= int(M["Miss120"]) >= int(M["Miss60"]) >= int(M["Over33"]) >= 0, "bad miss counts")
+        for Field in ("Wall", "Cpu", "Gpu", "Copy", "Publish", "Junction", "Interior"):
+            Check(0 <= float(M[Field+"95"]) <= float(M[Field+"99"]) <= float(M[Field+"Max"]) + .010001,
+                  "bad histogram")
+        Phases = [S["Phase"] for S in Samples if int(S["Minute"]) == I]
+        Tail = ["Settled", "Idle", "Recovered"]
+        if I == len(Minutes) or I % 3 == 0:
+            Tail.append("Drained")
+            if I != len(Minutes):
+                Tail.append("Recreated")
+        Check("Active" in Phases and [P for P in Phases if P != "Active"] == Tail, "missing soak phase")
+    for Field in ("Frames", "Edits", "ChangedCells", "Uploaded", "Copies", "Miss120", "Miss60", "Over33"):
+        Row[Field] = sum(int(M[Field]) for M in Minutes)
+    Row["EditsPerSecond"] = Row["Edits"] / sum(float(M["ActiveSeconds"]) for M in Minutes)
+    Row["ActiveSeconds"] = sum(float(M["ActiveSeconds"]) for M in Minutes)
+    for Field in ("Wall", "Cpu", "Gpu", "Copy", "Publish", "Junction", "Interior"):
+        for Q in ("95", "99", "Max"):
+            Row["PeakMinute"+Field+Q] = max(float(M[Field+Q]) for M in Minutes)
+    for Field in ("Private", "Local", "NonLocal", "Used", "Reserved", "Buffers", "Textures", "Allocations",
+                  "Meshes", "PendingBuffers", "PendingTextures", "Submitted"):
+        Row[Field+"Peak"] = max(int(S[Field]) for S in Samples)
+        Row[Field+"Drained"] = int(Samples[-1][Field])
+
+
+def Frames(Root, Row, Text):
+    Period = Adapter(Row, Text)
     Row["ColdWall"] = float(re.search(r"wallMs=([\d.]+)", Text)[1])
     Row["MeshBytes"] = int(re.search(r"logicalBytes=(\d+)", Text)[1])
     Row["Cells"] = int(re.search(r"cells=(\d+)", Text)[1])
@@ -89,6 +143,8 @@ def Frames(Root, Row, Text):
         Expected = 0
         if Row["Mode"] in ("burst", "inside", "seam") and V["Frame"] % 8 == 0:
             Expected = (128 if Row["Scene"] == "mixed" else 64) * (1 if V["Frame"] % 16 else -1)
+        if Row["Mode"] == "point" and V["Frame"] % 8 == 0:
+            Expected = 2 if V["Frame"] % 16 else -2
         Check(V["CellsChanged"] == Expected, "unexpected mining cadence")
         Check(V["Seam"] == bool(Expected and Row["Side"] >= 48 and
               (Row["Mode"] == "seam" or (Row["Mode"] == "burst" and V["Frame"] % 32 < 16))), "page alignment")
@@ -136,6 +192,25 @@ def Analyze(Root):
     Check(Result["Exit"] == 0 and "[Grid:Failure]" not in Text, "failed graphics test")
     if Row["Mode"] == "view":
         Pictures(Root, Row, Text)
+    elif Row["Mode"] == "restart":
+        Adapter(Row, Text)
+        with (Root / "Restarts.csv").open() as File:
+            Runs = list(csv.DictReader(File))
+        Check(len(Runs) == Row["Cycles"] == Text.count("matchedLuid=1"), "missing restart identity")
+        Check(all(int(R["Cycle"]) == I and int(R["Edits"]) == 16 and int(R["Frames"]) == 128 and
+                  int(R["Uploaded"]) > 0 and float(R["Wall95"]) < 100 and float(R["WallMax"]) < 500
+                  for I, R in enumerate(Runs, 1)), "bad restart trace")
+        Row.update(Frames=len(Runs)*128, Edits=len(Runs)*16, EndPrivate=int(Runs[-1]["EndPrivate"]),
+                   EndLocal=int(Runs[-1]["EndLocal"]))
+    elif Row["Mode"] in ("soak", "endurance"):
+        Soak(Root, Row, Text)
+        if Row["Mode"] == "endurance":
+            with (Root / "Cumulative.csv").open() as File:
+                Totals = list(csv.DictReader(File))
+            Check(len(Totals) == Row["Cycles"] and Row["ActiveSeconds"] >= 60 * Row["Cycles"] and
+                  int(Totals[-1]["Frames"]) == Row["Frames"] and
+                  abs(float(Totals[-1]["ActiveSeconds"]) - Row["ActiveSeconds"]) < .001, "endurance duration")
+            Row.update({"Total"+K: float(V) for K, V in Totals[-1].items()})
     else:
         Frames(Root, Row, Text)
     return Row

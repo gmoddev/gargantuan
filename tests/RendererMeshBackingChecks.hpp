@@ -89,6 +89,128 @@ inline void Cpu() {
 
 // This explicit test waits for its own copy fence. Production upload scheduling
 // and physical-retirement semantics are unchanged by the ownership correction.
+// Equal bounds are a poor identity proof on purpose. Vary each stream
+// independently and queue reads before deciding when to wait for completion.
+template<class Readback>
+inline void GridReplacements(SDL_GPUDevice *Device, const Readback &QueueCheck, bool Release) {
+	SDLRendererMetrics Metrics;
+	SDLMeshCache Cache(Device, &Metrics, nullptr, Release);
+	struct Lifetime { SDLMeshCache &Value; ~Lifetime() { Value.Destroy(); } } Owner{Cache};
+	std::uint64_t Slot = 1000;
+	const auto Grid = [&](unsigned Triangles, bool Tint, bool Winding) {
+		auto Data = Source(false);
+		auto V = std::make_shared<std::vector<RenderVertex>>();
+		auto I = std::make_shared<std::vector<std::uint32_t>>();
+		for (unsigned N = 0; N < Triangles * 3; ++N) {
+			V->push_back(Data.Vertices->at(N % 3));
+			I->push_back(N);
+		}
+		if (Tint) V->at(13).Tint[3] = 127;
+		if (Winding) std::swap(I->at(25), I->at(26));
+		Data.Mesh = {++Slot, 1, RenderMeshDomain::BlockGrid};
+		Data.Vertices = V;
+		Data.Indices = I;
+		return Data;
+	};
+	constexpr auto Stride = sizeof(Vertex) + sizeof(std::uint32_t);
+	RenderMeshIdentity Current;
+	const auto Replace = [&](const RenderMeshCreate &Input, bool Reuse, std::uint64_t Bytes) {
+		const auto Previous = Metrics;
+		RenderPublication Delta;
+		if (Current.IsValid()) Delta.MeshRemoves.push_back({Current});
+		Delta.MeshCreates.push_back(Input);
+		Cache.ApplyPublication(Delta);
+		Require(!Cache.Find(Current), "retired grid identity still resolves");
+		Current = Input.Mesh;
+		const auto *Mesh = Cache.Find(Current);
+		Require(Mesh && Mesh->ImmutableCreate && Mesh->ImmutableCreate->Matches(Input) &&
+			Mesh->IndexCount == Input.GetIndexCount() && Mesh->VertexCount == Input.Vertices->size() &&
+			Mesh->PublishedIndices32 == Input.Indices && (Mesh->TransferBuffer == nullptr) == Release,
+			"replacement did not preserve incoming ownership, active counts or staging policy");
+		Require(Metrics.VertexBufferCreations - Previous.VertexBufferCreations == unsigned(!Reuse) &&
+			Metrics.IndexBufferCreations - Previous.IndexBufferCreations == unsigned(!Reuse) &&
+			Metrics.UploadedBytes - Previous.UploadedBytes == Bytes, "wrong grid allocation or copied range");
+		return Mesh;
+	};
+	const auto *First = Replace(Grid(32, false, false), false, 96 * Stride);
+	const auto Initial = QueueCheck(*First);
+	const auto *Tinted = Replace(Grid(32, true, false), true, 4);
+	Require(Tinted->NonOpaqueAlphaVertices == 1, "stale grid alpha eligibility");
+	const auto Alpha = QueueCheck(*Tinted);
+	const auto Winding = QueueCheck(*Replace(Grid(32, true, true), true, 8));
+	const auto *Shorter = Replace(Grid(28, true, true), true, 0);
+	const auto Small = QueueCheck(*Shorter);
+	const auto Charge = Shorter->GetBackingAccounting();
+	Require(Charge.LogicalVertexBufferBytes == 96 * sizeof(Vertex) &&
+		Charge.LogicalIndexBufferBytes == 96 * sizeof(std::uint32_t), "retained capacity was hidden");
+	const auto Restored = QueueCheck(*Replace(Grid(32, true, true), true, 12 * Stride));
+	const auto Both = QueueCheck(*Replace(Grid(32, false, false), true, 12));
+	Initial(); Alpha(); Winding(); Small(); Restored(); Both();
+
+	// Growth outside the allocation, excessive slack, different bounds and
+	// mutable sources all use ordinary creation. Do not reuse across full recovery.
+	QueueCheck(*Replace(Grid(27, false, false), false, 81 * Stride))();
+	auto Larger = Grid(32, false, false);
+	QueueCheck(*Replace(Larger, false, 96 * Stride))();
+	auto Shift = Grid(32, false, false);
+	Shift.Bounds.Maximum.x += 1;
+	QueueCheck(*Replace(Shift, false, 96 * Stride))();
+	RenderPublication Mutate;
+	Mutate.MeshVertexUpdates.push_back({Current, 2, 0, Source(false).Vertices, Shift.Bounds});
+	Cache.ApplyPublication(Mutate);
+	Shift.Mesh.Slot = ++Slot;
+	QueueCheck(*Replace(Shift, false, 96 * Stride))();
+	RenderPublication Full;
+	Full.FullResync = true;
+	Full.MeshCreates.push_back(Shift);
+	const auto Count = Metrics.VertexBufferCreations;
+	Cache.ApplyPublication(Full);
+	Require(Metrics.VertexBufferCreations == Count, "lost exact recovery witness");
+	Full.MeshCreates.front().Vertices = Grid(32, false, false).Vertices;
+	Cache.ApplyPublication(Full);
+	Require(Metrics.VertexBufferCreations == Count + 1, "full recovery reused unrelated backing");
+
+	// A failed packet after a real partial upload must leave no donor or
+	// partially initialized recipient in the cache.
+	auto Target = Grid(32, true, false);
+	Target.Bounds = Shift.Bounds;
+	RenderPublication Failed;
+	Failed.MeshRemoves.push_back({Current});
+	Failed.MeshCreates.push_back(Target);
+	Failed.MeshVertexUpdates = Mutate.MeshVertexUpdates; // refers to the just-removed identity
+	bool Rejected = false;
+	try { Cache.ApplyPublication(Failed); } catch (const std::out_of_range &) { Rejected = true; }
+	Require(Rejected && !Cache.Find(Current) && !Cache.Find(Target.Mesh), "failed grid upload remained live");
+	Cache.ApplyPublication(Full);
+	const auto *Recovered = Cache.Find(Current);
+	Require(Recovered, "grid did not recover after upload failure");
+	QueueCheck(*Recovered)();
+
+	// All bounds coincide. Prove the last admitted batch consumes each
+	// allocation once and a larger transaction still publishes in full.
+	for (unsigned N : {32u, 33u}) {
+		RenderPublication Seed, Batch;
+		Seed.FullResync = true;
+		for (unsigned I = 0; I < N; ++I) {
+			Seed.MeshCreates.push_back(Grid(32, I % 2 != 0, false));
+			Batch.MeshRemoves.push_back({Seed.MeshCreates.back().Mesh});
+			Batch.MeshCreates.push_back(Grid(32, I % 2 == 0, true));
+		}
+		Cache.ApplyPublication(Seed);
+		const auto Before = Metrics;
+		Cache.ApplyPublication(Batch);
+		Require(Metrics.VertexBufferCreations - Before.VertexBufferCreations == (N == 32 ? 0u : N) &&
+			Metrics.UploadedBytes - Before.UploadedBytes == N * (N == 32 ? 12u : 96 * Stride),
+			"wrong admission at grid handoff limit");
+		for (unsigned I = 0; I < N; ++I) {
+			const auto *Result = Cache.Find(Batch.MeshCreates[I].Mesh);
+			Require(!Cache.Find(Seed.MeshCreates[I].Mesh) && Result &&
+				Result->NonOpaqueAlphaVertices == unsigned(I % 2 == 0), "confused overlapping grid owners");
+			if (I < 2 || I == N - 1) QueueCheck(*Result)();
+		}
+	}
+}
+
 inline void Gpu() {
 	struct VideoOwner {
 		VideoOwner() { Require(SDL_InitSubSystem(SDL_INIT_VIDEO), "SDL video startup failed"); }
@@ -98,7 +220,9 @@ inline void Gpu() {
 		SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL | SDL_GPU_SHADERFORMAT_METALLIB,
 			false, nullptr), SDL_DestroyGPUDevice);
 	Require(bool(Device), "native GPU device unavailable");
-	const auto CheckBuffers = [&](const SDLGpuMesh &Mesh) {
+	// Queue real GPU reads before later publications can retire this mesh. Keep
+	// the expected bytes, never a reference to an object in the mutable cache.
+	const auto QueueCheck = [&](const SDLGpuMesh &Mesh) {
 		const std::uint32_t Size = Mesh.VertexBufferSize + Mesh.IndexBufferSize;
 		const SDL_GPUTransferBufferCreateInfo Info{.usage = SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, .size = Size};
 		auto ReleaseTransfer = [&](SDL_GPUTransferBuffer *Buffer) { SDL_ReleaseGPUTransferBuffer(Device.get(), Buffer); };
@@ -118,21 +242,29 @@ inline void Gpu() {
 		SDL_EndGPUCopyPass(Copy);
 		auto *Fence = SDL_SubmitGPUCommandBufferAndAcquireFence(Commands);
 		Require(Fence, "native download submission failed");
-		const bool Complete = SDL_WaitForGPUFences(Device.get(), true, &Fence, 1);
-		SDL_ReleaseGPUFence(Device.get(), Fence);
-		Require(Complete, "native copy did not complete; bytes must not be mapped");
-		auto *Bytes = static_cast<const std::uint8_t *>(SDL_MapGPUTransferBuffer(Device.get(), Download.get(), false));
-		Require(Bytes, "completed native download could not be mapped");
-		const bool VerticesEqual = std::memcmp(Bytes, Mesh.Vertices.data(), Mesh.VertexBufferSize) == 0;
-		bool IndicesEqual = false;
+		auto ReleaseFence = [&](SDL_GPUFence *Value) { SDL_ReleaseGPUFence(Device.get(), Value); };
+		std::unique_ptr<SDL_GPUFence, decltype(ReleaseFence)> Signal(Fence, ReleaseFence);
+		std::vector<std::uint8_t> Expected(Size);
+		std::memcpy(Expected.data(), Mesh.Vertices.data(), Mesh.VertexBufferSize);
 		if (Mesh.CompactIndices) {
-			IndicesEqual = std::memcmp(Bytes + Mesh.VertexBufferSize, Mesh.CompactIndices->data(), 6) == 0 &&
-				Bytes[Mesh.VertexBufferSize + 6] == 0 && Bytes[Mesh.VertexBufferSize + 7] == 0;
-		} else IndicesEqual = std::memcmp(Bytes + Mesh.VertexBufferSize,
-			Mesh.PublishedIndices32->data(), Mesh.IndexBufferSize) == 0;
-		SDL_UnmapGPUTransferBuffer(Device.get(), Download.get());
-		Require(VerticesEqual && IndicesEqual, "actual buffer contents differ from retained CPU/upload inputs");
+			Require(Mesh.CompactIndices->size() == 3 && Mesh.IndexBufferSize == 8, "wrong compact padding");
+			std::memcpy(Expected.data() + Mesh.VertexBufferSize, Mesh.CompactIndices->data(), 6);
+		} else {
+			std::memcpy(Expected.data() + Mesh.VertexBufferSize, Mesh.PublishedIndices32->data(), Mesh.IndexBufferSize);
+		}
+		return [&, Ready = std::move(Signal), Buffer = std::move(Download), Data = std::move(Expected)] {
+			auto *Pending = Ready.get();
+			Require(SDL_WaitForGPUFences(Device.get(), true, &Pending, 1),
+				"native copy did not complete; bytes must not be mapped");
+			auto *Bytes = SDL_MapGPUTransferBuffer(Device.get(), Buffer.get(), false);
+			Require(Bytes, "completed native download could not be mapped");
+			const bool Equal = std::memcmp(Bytes, Data.data(), Data.size()) == 0;
+			SDL_UnmapGPUTransferBuffer(Device.get(), Buffer.get());
+			Require(Equal, "actual buffer contents differ from retained CPU/upload inputs");
+		};
 	};
+	const auto CheckBuffers = [&](const SDLGpuMesh &Mesh) { QueueCheck(Mesh)(); };
+	for (const bool Release : {false, true}) GridReplacements(Device.get(), QueueCheck, Release);
 	for (const bool Compact : {false, true}) {
 		auto Input = Source(Compact);
 		const auto OriginalVertices = Input.Vertices;

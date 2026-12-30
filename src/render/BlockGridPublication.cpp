@@ -11,6 +11,7 @@
 #include "terrain/ThroughputTrace.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <glm/ext/matrix_transform.hpp>
@@ -178,7 +179,7 @@ namespace gargantuan {
 				Budget -= sizeof(RenderPrimitiveMaterialState);
 				Ranges.push_back({static_cast<std::uint32_t>(First), static_cast<std::uint32_t>(Count), Material});
 			};
-			const auto Visit = [&](blockgrid::Cell Cell, blockgrid::Block Value, unsigned Hidden = 0) {
+			const auto Visit = [&](blockgrid::Cell Cell, blockgrid::Block Value, unsigned Hidden = 0, unsigned Known = 0) {
 				if (!WithinBudget) return;
 				const glm::ivec3 Position(Cell.X, Cell.Y, Cell.Z);
 				const auto &Definition = Field.GetDefinition(Value.Definition);
@@ -251,8 +252,9 @@ namespace gargantuan {
 					V[(Axis + 2) % 3] = 1;
 					for (int Sign : {-1, 1}) {
 						Normal[Axis] = Sign;
-						if (Hidden & (1u << (2 * Axis + (Sign < 0)))) continue;
-						if (Covered(Field, Cell, 2 * Axis + (Sign < 0))) continue;
+						const unsigned Face = 2 * Axis + (Sign < 0);
+						if (Hidden & (1u << Face)) continue;
+						if (!(Known & (1u << Face)) && Covered(Field, Cell, Face)) continue;
 						if (AggregatePage && BlockGridFaceAggregatable(Field,Value,2*Axis+(Sign<0))) continue;
 						if (Budget < FaceBytes) { WithinBudget = false; return; }
 						Budget -= FaceBytes;
@@ -303,24 +305,46 @@ namespace gargantuan {
 				}
 				Bounds={glm::vec3(std::numeric_limits<float>::max()),glm::vec3(std::numeric_limits<float>::lowest())};
 				for(const auto &V:*Vertices){Bounds.Minimum=glm::min(Bounds.Minimum,V.Position);Bounds.Maximum=glm::max(Bounds.Maximum,V.Position);}
-			} else if (Leaves && (!AggregatePage || Field.HasAssetBindings())) {
-				// Every tint-only opaque cube face was handled by the rectangle
-				// pass. Textured pages can still have non-periodic individual faces.
-				for (const auto &[Origin, Leaf] : *Leaves) {
-					// A full leaf of built-in cubes proves its interior faces
-					// hidden. Edges and any custom content use the normal test.
-					const bool Solid = !Leaf->HasCustomCells() && Leaf->GetOccupiedCount() == blockgrid::LeafVolume;
-					Leaf->ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block Value) {
-						unsigned Hidden = 0;
-						if (Solid) {
-							const auto Pair = [](unsigned I) { return unsigned(I + 1 < blockgrid::LeafSide) | (unsigned(I != 0) << 1); };
-							Hidden = Pair(X) | (Pair(Y) << 2) | (Pair(Z) << 4);
+			} else if (!AggregatePage || Field.HasAssetBindings()) {
+				// Same leaf order as Field::ForEachOccupied. Both fine paths can
+				// prove local coverage without looking up six global neighbors per
+				// cube. Leaf edges and custom content still go through Covered.
+				const auto VisitLeaf = [&](blockgrid::Cell Origin, const blockgrid::Leaf &Leaf) {
+					static constexpr unsigned Side = blockgrid::LeafSide;
+					const auto Index = [](unsigned X, unsigned Y, unsigned Z) { return X + Side * (Y + Side * Z); };
+					const bool BuiltIn = !Leaf.HasCustomCells();
+					const bool Solid = Leaf.GetOccupiedCount() == blockgrid::LeafVolume;
+					std::array<bool, blockgrid::LeafVolume> Occupied;
+					if (BuiltIn && !Solid) {
+						Occupied.fill(false);
+						Leaf.ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block) {
+							Occupied[Index(X,Y,Z)] = true;
+						});
+					}
+					Leaf.ForEachOccupied([&](unsigned X, unsigned Y, unsigned Z, blockgrid::Block Value) {
+						unsigned Known = 0, Hidden = 0;
+						if (BuiltIn) {
+							const auto Pair = [](unsigned I) { return unsigned(I + 1 < Side) | (unsigned(I != 0) << 1); };
+							Known = Pair(X) | (Pair(Y) << 2) | (Pair(Z) << 4);
+							if (Solid) Hidden = Known;
+							else {
+								const auto I = Index(X,Y,Z);
+								const auto Neighbors = [&](unsigned Offset, unsigned Stride) {
+									if ((Known & (1u << Offset)) && Occupied[I + Stride]) Hidden |= 1u << Offset;
+									if ((Known & (2u << Offset)) && Occupied[I - Stride]) Hidden |= 2u << Offset;
+								};
+								Neighbors(0, 1);
+								Neighbors(2, Side);
+								Neighbors(4, Side * Side);
+							}
 							if (Hidden == 63) return;
 						}
-						Visit({Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)}, Value, Hidden);
+						Visit({Origin.X + int(X), Origin.Y + int(Y), Origin.Z + int(Z)}, Value, Hidden, Known);
 					});
-				}
-			} else if (!Leaves) Field.ForEachOccupied(Visit);
+				};
+				if (Leaves) for (const auto &[Origin, Leaf] : *Leaves) VisitLeaf(Origin, *Leaf);
+				else Field.ForEachLeaf(VisitLeaf);
+			}
 			for (const auto &Rectangle:Rectangles) {
 				if (Budget<FaceBytes) { WithinBudget=false; break; }
 				Budget-=FaceBytes;

@@ -14,6 +14,7 @@
 
 #include <SDL3/SDL.h>
 #include <chrono>
+#include <cmath>
 #include <map>
 
 namespace gargantuan {
@@ -119,6 +120,11 @@ namespace {
 		for (std::size_t I = 0; I < Vertices.size(); I += 4) {
 			const auto &First = Vertices[I];
 			const auto Normal = First.Normal;
+			for (std::size_t Triangle : {0u, 3u}) {
+				const auto Base = I / 4 * 6 + Triangle;
+				const auto At = [&](unsigned J) { return Vertices.at(Mesh.GetIndex(Base + J)).Position; };
+				Check(glm::dot(glm::cross(At(1) - At(0), At(2) - At(0)), Normal) > 0, "flipped face winding");
+			}
 			const int Axis = Normal.x ? 0 : Normal.y ? 1 : 2;
 			const int U = (Axis + 1) % 3, V = (Axis + 2) % 3;
 			const auto A = glm::ivec3(First.Position), B = glm::ivec3(Vertices[I + 2].Position);
@@ -143,6 +149,60 @@ namespace {
 		for (const auto &Draw : S.Projection.GetBlockGridDraws()) Add(Draw);
 		Check(!Faces.empty(), "missing exposed surface");
 		return Faces;
+	}
+
+	// Independent of page grouping and leaf shortcuts. Enumerate exposed
+	// unit faces through ordinary cell lookups on the exact authoritative field.
+	Surface ExpectedFaces(const blockgrid::Field &Field) {
+		Surface Faces;
+		Field.ForEachOccupied([&](blockgrid::Cell Cell, blockgrid::Block Block) {
+			const auto &Color = Field.GetDefinition(Block.Definition).Color;
+			std::array<std::uint8_t, 4> Tint{0, 0, 0, 255};
+			for (unsigned I = 0; I < 3; ++I) Tint[I] = std::uint8_t(std::lround(Color[I] * 255.f));
+			const std::array P{Cell.X, Cell.Y, Cell.Z};
+			for (int I = 0; I < 3; ++I) for (int Step : {-1, 1}) {
+				auto N = P;
+				N[I] += Step;
+				if (Field.Get({N[0], N[1], N[2]}).Definition != blockgrid::Air) continue;
+				Faces.emplace(std::array{2*I + int(Step < 0), P[I] + int(Step > 0), P[(I+1)%3], P[(I+2)%3]}, Tint);
+			}
+		});
+		return Faces;
+	}
+
+	void CheckLeafCoverage(bool Paged) {
+		Scene S;
+		S.Configure(Paged);
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetCanCollide(false);
+		blockgrid::Field Seed;
+		// Uniform, mixed-full, dense-with-cavity and sparse leaves around
+		// the eight-page origin. Include two opposite air-facing boundaries.
+		const std::vector<blockgrid::Write> Writes{
+			{{{-8,-8,-8}, {8,8,8}}, {blockgrid::Stone, 0}},
+			{{{-7,-7,-7}, {-3,-3,-3}}, {blockgrid::Brick, 0}},
+			{{{1,1,1}, {4,4,4}}, {}},
+			{{{8,0,-1}, {11,1,1}}, {blockgrid::Brick, 0}},
+			{{{-9,-1,0}, {-8,1,1}}, {blockgrid::Stone, 0}},
+		};
+		Check(Seed.Apply(Writes), "leaf coverage seed failed");
+		Grid->RestoreField(std::move(Seed));
+		Grid->SetParent(S.Space);
+		const auto Verify = [&] {
+			S.Publish();
+			Check((!S.Projection.GetBlockGridDraws().empty()) == Paged, "wrong leaf coverage publication mode");
+			const auto Expected = ExpectedFaces(Grid->GetField());
+			for (bool Far : {false, true})
+				Check(Coverage(S, Grid->GetObjectId(), Far) == Expected, "edited solid or cavity surface diverged");
+		};
+		Verify();
+		for (auto P : {blockgrid::Cell{-1,-1,-1}, {0,-1,-1}, {0,0,-1}, {0,0,0}, {7,0,-1}, {8,0,-1}}) {
+			const auto Initial = Grid->GetField().Get(P);
+			S.Edit(*Grid, P, blockgrid::Air);
+			Verify();
+			S.Edit(*Grid, P, Initial.Definition);
+			Verify();
+		}
 	}
 
 	void CheckDistance() {
@@ -391,6 +451,8 @@ int main(int Count, char **Arguments) try {
 	}
 	Check(Count == 1, "expected no arguments, --profile or --vulkan");
 	CheckDistance();
+	CheckLeafCoverage(false);
+	CheckLeafCoverage(true);
 	CheckFallbacks();
 	std::cout << "[Grid:Distance] Paired visual coverage, selection and edit lifetime passed\n";
 	return 0;

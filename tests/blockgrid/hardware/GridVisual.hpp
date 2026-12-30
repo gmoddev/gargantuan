@@ -12,7 +12,7 @@ namespace gargantuan {
 namespace gridbench {
 	// Readback stays outside the timed workload. Replay the same immutable
 	// publications with fine-only selection in an independent viewport.
-	inline void Visual(Scene &World, int Width, int Height, const Guard &Safety) {
+	inline void Visual(Scene &World, int Width, int Height, const Guard &Safety, bool Lod) {
 		EditorViewportRenderer Candidate(Width, Height), Reference(Width, Height);
 		const auto Compare = [&](const char *Step, bool Distant) {
 			Safety.Poll();
@@ -42,7 +42,7 @@ namespace gridbench {
 			}
 			std::cout << "[Grid:Readback] adapter=" << Candidate.GetGpuAdapter() << " frame=" << Step
 				<< " variants=" << Variants << " differentChannels=" << Different << " maxDelta=" << Worst << std::endl;
-			Check(Distant ? Variants > 0 : Variants == 0, "wrong visual distance tier");
+			Check(Distant && Lod ? Variants > 0 : Variants == 0, "wrong visual distance tier");
 			Check(!Different, "fine-only and LOD captures differ");
 			std::ofstream ImageFile(std::string(Step) + ".ppm", std::ios::binary);
 			ImageFile << "P6\n" << Width << " " << Height << "\n255\n";
@@ -58,9 +58,18 @@ namespace gridbench {
 		Check(Cut != Far, "board change invisible");
 		World.Edit(*World.Quarry, false, true, Center, Center);
 		Check(Compare("BothCut", true) != Cut, "quarry change invisible");
+		if (World.Side == 64) Check(Compare("Junction", false) != Near, "missing near junction");
 		World.Edit(*World.Quarry, false, false, Center, Center);
 		World.Edit(*World.Board, true, false, Center, Center);
 		Check(Compare("Replaced", true) == Far, "far restoration mismatch");
 		Check(Compare("Returned", false) == Near, "near restoration mismatch");
+		if (World.Side == 64) {
+			Check(World.Burst(0, "inside") == -128, "missing interior mining");
+			Check(Compare("Interior", false) != Near, "missing near interior");
+			Check(Compare("InteriorFar", true) != Far, "missing far interior");
+			Check(World.Burst(8, "inside") == 128, "missing interior placement");
+			Check(Compare("Placed", false) == Near, "interior near restoration mismatch");
+			Check(Compare("PlacedFar", true) == Far, "interior far restoration mismatch");
+		}
 	}
 }

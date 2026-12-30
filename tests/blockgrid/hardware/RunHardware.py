@@ -39,9 +39,37 @@ def Percentile(Values, Fraction):
     return sorted(Values)[math.ceil(len(Values) * Fraction) - 1]
 
 
-def Summary(Root, Mode, Cycles, Timing):
+def Summary(Root, Mode, Cycles, Timing, Side):
+    if Mode == "restart":
+        with (Root / "Restarts.csv").open() as File:
+            Runs = list(csv.DictReader(File))
+        Require([int(R["Cycle"]) for R in Runs] == list(range(1, Cycles + 1)), "missing restart")
+        Require(f"[Grid:Restarts] completed={Cycles}" in (Root / "Test.log").read_text(), "incomplete restart")
+        return dict(Frames=Cycles * 128, Edits=Cycles * 16,
+                    ProcessMiB=round(max(int(R["LiveLocal"]) for R in Runs) / 1048576, 1),
+                    **{Key: max(float(R[Key]) for R in Runs) for Key in ("Wall95", "WallMax", "Cpu95", "Gpu95")})
+    if Mode in ("soak", "endurance"):
+        with (Root / "Minutes.csv").open() as File:
+            Rows = list(csv.DictReader(File))
+        with (Root / "Residency.csv").open() as File:
+            Inventory = list(csv.DictReader(File))
+        Require([int(R["Minute"]) for R in Rows] == list(range(1, Cycles + 1)), "incomplete soak")
+        Require(f"[Grid:SoakDone] minutes={Cycles} " in (Root / "Test.log").read_text(), "incomplete teardown")
+        Require(sum(R["Phase"] == "Drained" for R in Inventory) == math.ceil(Cycles / 3), "missing drain")
+        Require(all(int(R["Frames"]) == 8 * int(R["Edits"]) and float(R["ActiveSeconds"]) >= 54
+                    and int(R["CopyBytes"]) > 0 for R in Rows), "missing workload")
+        if Mode == "endurance":
+            with (Root / "Cumulative.csv").open() as File:
+                All = list(csv.DictReader(File))
+            Require(len(All) == Cycles and float(All[-1]["ActiveSeconds"]) >= 60 * Cycles and
+                    int(All[-1]["Frames"]) == sum(int(R["Frames"]) for R in Rows) and
+                    all(float(R["ActiveSeconds"]) >= 60 for R in Rows), "short endurance run")
+        # Preserve each minute. Overall fields are conservative per-minute maxima.
+        return dict(Frames=sum(int(R["Frames"]) for R in Rows), Edits=sum(int(R["Edits"]) for R in Rows),
+                    ProcessMiB=round(max(int(R["Local"]) for R in Inventory) / 1048576, 1),
+                    **{Key: max(float(R[Key]) for R in Rows) for Key in ("Wall95", "WallMax", "Cpu95", "Gpu95")})
     if Mode == "view":
-        Require(len(list(Root.glob("*.ppm"))) == 6, "incomplete pixel checks")
+        Require(len(list(Root.glob("*.ppm"))) == (11 if Side == 64 else 6), "incomplete pixel checks")
         return {}
     with (Root / "Frames.csv").open() as Data:
         Samples = list(csv.DictReader(Data))
@@ -80,6 +108,14 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
         Row = [*Row, 1, 0]
     Label, Scene, Mode, Width, Side, Lod, Cycles, Timing, Columns, Lights = Row
     Require(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,90}", Label), "invalid sample label")
+    Limit = 45
+    if Mode == "soak":
+        Require(type(Cycles) is int and 1 <= Cycles <= 36, "soak minutes")
+        Limit += 60 * Cycles
+    if Mode == "endurance":
+        Require(type(Cycles) is int and Cycles in (1, 240), "unsupported endurance length")
+        Limit += 66 * Cycles
+        Bucket, LastFlush, LastProgress, LastBytes = {}, 0, 0, 0
     Root = Destination / Label
     Require(not Root.exists(), f"refusing to overwrite {Label}")
     Before = Ready(Probe)
@@ -101,13 +137,42 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
                                      env=Env, creationflags=subprocess.CREATE_NO_WINDOW, startupinfo=Startup)
             Probe.Child = Child.pid
             try:
+                if Mode == "endurance":
+                    (Root / "Launch.json").write_text(json.dumps(dict(Pid=Child.pid, **Result), indent=2))
                 while Child.poll() is None:
                     time.sleep(.12 if Device == "Amd" else .18)
                     Data = Probe.Read()
                     Elapsed = time.monotonic() - Start
-                    Log.append({"Elapsed": round(Elapsed, 4), **Data})
-                    Guard(Probe, Log[-1], False)
-                    Require(Elapsed < 45, "case deadline")
+                    if Mode == "endurance":
+                        # Guard every live poll. Persist only three-second extrema
+                        # plus sample count. No growing raw sensor series.
+                        try:
+                            Guard(Probe, Data, False)
+                        except BaseException:
+                            Log.append({"Elapsed": round(Elapsed, 4), **Data})
+                            raise
+                        Bucket["Polls"] = Bucket.get("Polls", 0) + 1
+                        for Key, Value in Data.items():
+                            if isinstance(Value, (int, float)):
+                                Pick = min if Key == "HostFreeMiB" else max
+                                Bucket[Key] = Pick(Value, Bucket.get(Key, Value))
+                        if Elapsed - LastFlush >= 3:
+                            Log.append({"Elapsed": round(Elapsed, 4), **Bucket})
+                            Bucket, LastFlush = {}, Elapsed
+                            with (Root / "Checkpoints.log").open("a") as Progress:
+                                print(json.dumps(Log[-1]), file=Progress)
+                            Report = Root / "Minutes.csv"
+                            Size = Report.stat().st_size if Report.exists() else 0
+                            if Size > LastBytes:
+                                LastProgress, LastBytes = Elapsed, Size
+                            Require(Elapsed - LastProgress < 110, "endurance workload stopped advancing")
+                    else:
+                        Log.append({"Elapsed": round(Elapsed, 4), **Data})
+                        Guard(Probe, Log[-1], False)
+                    Require(Elapsed < Limit, "case deadline")
+                    if Mode == "soak" and len(Log) % 24 == 0:
+                        with (Root / "Checkpoints.log").open("a") as Progress:
+                            print(json.dumps(Log[-1]), file=Progress)
             finally:
                 if Child.poll() is None:
                     (Root / "StopGrid.flag").touch()
@@ -118,12 +183,16 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
                         Child.wait()
                 Result["Exit"] = Child.returncode
         time.sleep(.12)
+        if Mode == "endurance" and Bucket:
+            Log.append({"Elapsed": round(time.monotonic() - Start, 4), **Bucket})
         End = Probe.Read()
         Log.append({"Elapsed": round(time.monotonic() - Start, 4), **End})
         Require(Child.returncode == 0, f"exit {Child.returncode} " + (Root / "Test.log").read_text(errors="replace")[-480:])
         Guard(Probe, End, False)
         Probe.Child = None
-        Result.update(Summary(Root, Mode, Cycles, Timing))
+        Result.update(Summary(Root, Mode, Cycles, Timing, Side))
+        if Mode != "view":
+            Require(Result["Wall95"] < 100 and Result["WallMax"] < 500, "frame ceiling reached, review before progressing")
         Result["Status"] = "complete"
     except BaseException as Error:
         Result.update(Status="stopped", Error=str(Error))
@@ -135,8 +204,7 @@ def Sample(Probe, Kit, KitHash, Device, Destination, Row):
         print(f"[Grid:Sample] {Label} {Result.get('Status')} p95 wall/gpu/cpu "
               f"{Result.get('Wall95')}/{Result.get('Gpu95')}/{Result.get('Cpu95')} "
               f"peak={Result['PeakEdge']}C process={Result.get('ProcessMiB')}MiB", flush=True)
-    if Mode != "view":
-        Require(Result["Wall95"] < 100 and Result["WallMax"] < 500, "frame ceiling reached, review before progressing")
+    # No subsequent case can consume a failed timing check.
 
 
 def Main():
@@ -152,6 +220,7 @@ def Main():
     Identity = Verify(Kit)
     Plan = json.loads(Args.Plan.read_bytes())
     Require(1 <= len(Plan) <= 24, "expected one to 24 cases")
+    Require(len(Plan) == 1 or all(R[2] not in ("soak", "endurance") for R in Plan), "run each soak separately")
     Probe = Amd() if Args.Device == "Amd" else Nvidia()
     Probe.Attended = Args.attended and Args.Device == "Amd"
     try:

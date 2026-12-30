@@ -12,6 +12,7 @@
 #include <numbers>
 
 #include "HardwareDevice.hpp"
+#include "GridSoak.hpp"
 #include "GridVisual.hpp"
 
 namespace gridbench {
@@ -28,15 +29,25 @@ namespace gridbench {
 			Check(Desktop || std::string_view(Args[1]) == "Nvidia", "explicit physical adapter required");
 			Check(SceneKind == "mixed" || SceneKind == "flat" || SceneKind == "volume", "invalid scene");
 			Check(Mode == "motion" || Mode == "burst" || Mode == "still" || Mode == "far" || Mode == "view"
-				|| Mode == "inside" || Mode == "seam" || Mode == "pan" || Mode == "probe", "invalid trace");
+				|| Mode == "inside" || Mode == "seam" || Mode == "pan" || Mode == "probe" || Mode == "soak" || Mode == "restart"
+				|| Mode == "point" || Mode == "endurance", "invalid trace");
 			Check(Width == 1920 || Width == 2560 || Width == 3840 || (Mode == "probe" && Width == 640), "bad width");
-			Check(Cycles >= 1 && Cycles <= 32 && Side >= 16 && Side % 16 == 0 && Side <= 320, "bad density or cycles");
+			Check(Side >= 16 && Side % 16 == 0 && Side <= 320, "bad density");
+			if (Mode == "endurance") {
+				Check((Cycles == 1 || Cycles == 240) && Width == 3840 && Lod, "unsupported endurance profile");
+			} else Check(Cycles >= 1 && Cycles <= (Mode == "soak" ? 36 : 32), "bad cycles");
 			Check(Columns >= 1 && Columns <= 24 && (Columns == 1 || Side == 64)
 				&& Lights >= 0 && Lights <= 24, "bad panel or light count");
 			Check(Mode != "seam" || Side >= 48, "seam requires multiple pages");
+			if (Mode == "point") Check(SceneKind == "mixed" && Side == 64 && Columns == 1, "invalid point trace");
 			Check(Lod || std::string_view(Args[6]) == "0", "explicit LOD setting required");
 			Check(Timed || std::string_view(Args[8]) == "control", "invalid GPU timing mode");
-			if (Mode == "view") Check(Side == 32 && Lod && SceneKind == "mixed" && Columns == 1, "invalid image control");
+			if (Mode == "restart") Check(SceneKind == "mixed" && Columns == 1 && Side == 64 && Lod && !Lights &&
+				Timed && Cycles <= 16, "unsupported renderer restart");
+			if (Mode == "soak" || Mode == "endurance")
+				Check(SceneKind == "mixed" && Columns == 1 && Side == 64 && !Lights && Timed, "unsupported soak");
+			if (Mode == "view") Check(((Side == 32 && Lod) || Side == 64) && SceneKind == "mixed" && Columns == 1,
+				"invalid image control");
 		}
 	};
 
@@ -45,10 +56,13 @@ namespace gridbench {
 
 	void Record(const Run &Test, const Guard &Safety) {
 		const int Width = Test.Width, Height = Width * 9 / 16;
+		if (Test.Mode == "restart") return Restart(Width, Height, Test.Cycles, Safety);
+		if (Test.Mode == "soak" || Test.Mode == "endurance")
+			return Soak(Width, Height, Test.Cycles, Test.Lod, Safety, Test.Mode == "endurance");
 		Scene World(Test.Side, Test.SceneKind, Test.Lod, Test.Columns, Test.Lights);
 		Safety.Poll();
 		if (Test.Mode == "view") {
-			Visual(World, Width, Height, Safety);
+			Visual(World, Width, Height, Safety, Test.Lod);
 			return;
 		}
 		SDLRenderer Renderer({float(Width), float(Height)},
@@ -58,7 +72,7 @@ namespace gridbench {
 		Check(Matches(Info.AdapterName, Test.Desktop), "wrong device selected by SDL");
 		const bool Probe = Test.Mode == "probe";
 		const bool Mining = Test.Mode == "burst" || Test.Mode == "inside" || Test.Mode == "seam";
-		const bool Motion = Test.Mode == "motion" || Mining;
+		const bool Motion = Test.Mode == "motion" || Test.Mode == "point" || Mining;
 		const bool Pan = Test.Mode == "pan";
 		const int Warm = Probe ? 2 : Cycle;
 		const int Count = Probe ? 4 : Test.Cycles * Cycle;
@@ -99,7 +113,8 @@ namespace gridbench {
 		std::ofstream Data("Frames.csv");
 		Data << "Frame,Distance,CellsChanged,WallMs,CpuMs,EditMs,PublishMs,RecordMs,FenceMs,GpuMs,Passes,Ticks,"
 			"ProjectMs,TransferMs,SubmitMs,Draws,Triangles,DepthTriangles,VariantDraws,VariantTriangles,"
-			"UploadBytes,Resync,LocalBytes,BudgetBytes,NonLocalBytes,MemorySampled,Seam,VisibleLights,LightGridMs\n"
+			"UploadBytes,Resync,LocalBytes,BudgetBytes,NonLocalBytes,MemorySampled,Seam,VisibleLights,LightGridMs,"
+			"CopyTicks,CopyMs,CopyBytes,Copies,MeshCreates,MeshRemoves,VertexUpdates,NewVertex,NewIndex,NewTransfer\n"
 			 << std::fixed << std::setprecision(6);
 		auto Before = Renderer.GetMetrics();
 		std::uint64_t Variants = 0;
@@ -110,7 +125,7 @@ namespace gridbench {
 			const float Distance = Pan ? .765f : Test.Mode == "far" ? 3.5f : 2.30f - 1.20f * std::cos(Angle);
 			const bool Capture = Test.Timed;
 			const auto Start = Clock::now();
-			const int Edited = Mining ? World.Burst(Phase, Test.Mode) : 0;
+			const int Edited = Test.Mode == "point" ? World.Point(Phase) : Mining ? World.Burst(Phase, Test.Mode) : 0;
 			const auto AfterEdit = Clock::now();
 			auto Packet = World.Publish(Width, Height, (Pan ? .14f : .45f) * std::sin(Angle),
 				(Pan ? .06f : .2f) * std::sin(2 * Angle), Distance);
@@ -152,7 +167,12 @@ namespace gridbench {
 				<< After.UploadedBytes - Before.UploadedBytes << ',' << Packet->FullResync << ','
 				<< Gpu.Local.CurrentUsage << ',' << Gpu.Local.Budget << ',' << Gpu.Shared.CurrentUsage << ',' << Refresh << ','
 				<< (Edited && World.CrossesPages(Phase, Test.Mode)) << ',' << After.VisibleLocalLights << ','
-				<< After.LastLocalLightGridNanoseconds / 1e6 << '\n';
+				<< After.LastLocalLightGridNanoseconds / 1e6 << ',' << Sample.CopyTicks << ','
+				<< Sample.CopyTicks * double(Sample.Nanoseconds) / 1e6 << ',' << Sample.CopyBytes << ',' << Sample.Copies << ','
+				<< Packet->MeshCreates.size() << ',' << Packet->MeshRemoves.size() << ',' << Packet->MeshVertexUpdates.size() << ','
+				<< After.VertexBufferCreations - Before.VertexBufferCreations << ','
+				<< After.IndexBufferCreations - Before.IndexBufferCreations << ','
+				<< After.TransferBufferCreations - Before.TransferBufferCreations << '\n';
 			if (Frame % 32 == 0) Data.flush();
 			Before = After;
 		}

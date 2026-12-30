@@ -439,8 +439,15 @@ turns a 32 by 32 by 1 layer into two broad faces and edge strips where the
 blocks agree. Volumes use all six directions and retain cavities. A halo
 crosses page boundaries to hide shared faces. Logical sources still provide
 the complete validated 34³ input. Matching definition, orientation and
-material sampling remain necessary for aggregation. The fine pass can
-exclude internal faces of full leaves containing only built-in cubes.
+material sampling remain necessary for aggregation. Both paged and single-mesh fine extraction use
+the same leaf order. Inside a leaf of built-in cubes, full occupancy proves
+each internal face hidden. A partially occupied leaf uses a temporary local
+occupancy table to distinguish exposed cavity walls from hidden faces.
+Edges and leaves containing custom content keep the field-level coverage
+test. This decision changes neither authoritative data nor face order.
+A complete replacement may also reuse [native grid allocations](RenderingFoundation7MeshRecovery.md#incremental-blockgrid-uploads)
+within one incremental packet. Publication budgets still charge complete
+replacement payloads.
 The optional pass keeps fine geometry for partial or uncertain surfaces
 and discards any candidate that fails to reduce upload bytes.
 

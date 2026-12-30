@@ -25,6 +25,8 @@ function(GridHardwareProfile)
 		"#include \"GridStamps.inl\"\nstatic bool VULKAN_INTERNAL_BeginCommandBuffer(" Code "${Code}")
 	string(REPLACE "    renderer->vkCmdBeginRenderPass("
 		"    GridPass(renderer, vulkanCommandBuffer);\n    renderer->vkCmdBeginRenderPass(" Code "${Code}")
+	string(REPLACE "    bufferCopy.size = destination->size;\n\n    renderer->vkCmdCopyBuffer("
+		"    bufferCopy.size = destination->size;\n    GridCopy(renderer, vulkanCommandBuffer, vulkanBuffer, bufferCopy.size);\n\n    renderer->vkCmdCopyBuffer(" Code "${Code}")
 	string(REPLACE "    VkResult result = renderer->vkEndCommandBuffer("
 		"    GridEnd(renderer, commandBuffer);\n    VkResult result = renderer->vkEndCommandBuffer(" Code "${Code}")
 	string(REPLACE "    renderer->vkDestroyDevice(renderer->logicalDevice, NULL);"
