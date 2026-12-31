@@ -1457,6 +1457,32 @@ namespace {
 		Dirty.ReleaseConsumer(Fast);
 	}
 
+	void TestDirtyByteRecovery() {
+		using namespace gargantuan;
+		RenderDirtyAccumulator Dirty;
+		const ObjectId Scope{100, 1};
+		const auto Reader = Dirty.CreateConsumer();
+		const auto Vertices = RenderUpdateDomain::DeformableVertices;
+		const auto Maximum = std::numeric_limits<std::size_t>::max();
+		Dirty.Mark(Scope, {1, 1}, Vertices, Maximum - 7);
+		Dirty.Mark(Scope, {2, 1}, Vertices, 20);
+		const auto Saturated = Dirty.Capture(Scope, Reader);
+		Check(Saturated.FullResyncRequired && Saturated.EstimatedDeformableBytes == Maximum, "estimate wrapped");
+		Dirty.Mark(Scope, {2, 1}, Vertices, 40);
+		Dirty.Acknowledge(Saturated);
+		const auto Retained = Dirty.Capture(Scope, Reader);
+		Check(Retained.FullResyncRequired && Retained.Records.size() == 1 && Retained.EstimatedDeformableBytes == 40,
+			"old acknowledgement corrupted the estimate for newer deformable vertices");
+		Dirty.Acknowledge(Retained);
+		Dirty.Mark(Scope, {1, 1}, Vertices, 64);
+		Dirty.Mark(Scope, {1, 1}, Vertices, 32);
+		Dirty.Mark(Scope, {1, 1}, RenderUpdateDomain::Transform);
+		const auto Normal = Dirty.Capture(Scope, Reader);
+		Check(!Normal.FullResyncRequired && Normal.EstimatedDeformableBytes == 32,
+			"recovery must restore normal replacement and coalescing");
+		Dirty.ReleaseConsumer(Reader);
+	}
+
 	void TestGlobalRecoveryPerScope() {
 		using namespace gargantuan;
 		RenderDirtyLimits Limits;
@@ -2651,6 +2677,7 @@ int main(int Argc,char**Argv) {
 		TestDirtyAccumulatorBoundsAndConsumers();
 		TestRepeatedDirtyLoss();
 		TestGlobalRecoveryPerScope();
+		TestDirtyByteRecovery();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();
 		TestRenderingEffectsPublication();

@@ -14,6 +14,12 @@ namespace gargantuan {
 	namespace {
 		using ProfileClock = std::chrono::steady_clock;
 
+		constexpr auto SaturatedBytes = std::numeric_limits<std::size_t>::max();
+
+		std::size_t AddBytes(std::size_t Total, std::size_t Added) noexcept {
+			return Added > SaturatedBytes - Total ? SaturatedBytes : Total + Added;
+		}
+
 		std::uint64_t ProfileNanoseconds(ProfileClock::duration Duration) {
 			return static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(Duration).count()
@@ -198,17 +204,18 @@ namespace gargantuan {
 				Found = State.Entries.emplace(Object, Entry{}).first;
 			}
 			auto &EntryValue = Found->second;
-			const auto PreviousBytes = EntryValue.EstimatedDeformableBytes;
 			EntryValue.Domains = EntryValue.Domains | Domains;
-			if (HasRenderUpdateDomain(Domains, RenderUpdateDomain::DeformableVertices))
+			if (HasRenderUpdateDomain(Domains, RenderUpdateDomain::DeformableVertices)) {
+				// A saturated sum has lost information. Stay conservative until
+				// acknowledgement recomputes the sum of the retained entries.
+				if (State.EstimatedDeformableBytes != SaturatedBytes) {
+					State.EstimatedDeformableBytes = AddBytes(
+						State.EstimatedDeformableBytes - EntryValue.EstimatedDeformableBytes, EstimatedDeformableBytes);
+				}
 				EntryValue.EstimatedDeformableBytes = EstimatedDeformableBytes;
-			const auto RemainingBytes = State.EstimatedDeformableBytes - PreviousBytes;
-			if (EntryValue.EstimatedDeformableBytes > std::numeric_limits<std::size_t>::max() - RemainingBytes)
-				State.EstimatedDeformableBytes = std::numeric_limits<std::size_t>::max();
-			else
-				State.EstimatedDeformableBytes = RemainingBytes + EntryValue.EstimatedDeformableBytes;
+			}
 			EntryValue.Version = AdvanceVersion(State);
-			if (State.EstimatedDeformableBytes > Limits.MaximumDeformableBytes)
+			if (State.EstimatedDeformableBytes > Limits.MaximumDeformableBytes || State.EstimatedDeformableBytes == SaturatedBytes)
 				MarkFailure(State, "Render dirty deformable-byte limit exceeded; partial publication was suppressed");
 		} catch (...) { MarkGlobalFailure(); }
 	}
@@ -357,14 +364,16 @@ namespace gargantuan {
 		// their recovery obligation, but let recovered readers reclaim detail.
 		// Until any reader catches up, retain the ordinary retry boundary.
 		if (DetailThrough == std::numeric_limits<std::uint64_t>::max()) DetailThrough = MinimumAcknowledged;
+		std::size_t RetainedBytes = 0;
 		for (auto EntryPosition = State.Entries.begin(); EntryPosition != State.Entries.end();) {
 			if (EntryPosition->second.Version > DetailThrough) {
+				RetainedBytes = AddBytes(RetainedBytes, EntryPosition->second.EstimatedDeformableBytes);
 				++EntryPosition;
 				continue;
 			}
-			State.EstimatedDeformableBytes -= EntryPosition->second.EstimatedDeformableBytes;
 			EntryPosition = State.Entries.erase(EntryPosition);
 		}
+		State.EstimatedDeformableBytes = RetainedBytes;
 		if (State.UiVersion != 0 && State.UiVersion <= MinimumAcknowledged) {
 			State.UiVersion = 0;
 			State.EstimatedUiBytes = 0;
