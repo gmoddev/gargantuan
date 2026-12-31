@@ -61,10 +61,10 @@ namespace gargantuan {
 		// An Application can open more than one world after Start returns. Capture
 		// the launch data by value and keep the borrowed request and host out.
 		auto GetWorldFactory(const Project &ProjectValue, const std::shared_ptr<Project::PersistenceSnapshot> &Snapshot,
-			PlaySessionId Id, bool Lifecycle, bool EnableAudio, PlayScriptSources ScriptSources,
+			PlaySessionId Id, bool Lifecycle, bool EnableAudio, PlaySession::Presentation Presentation, PlayScriptSources ScriptSources,
 			std::shared_ptr<IPersistenceProvider> Persistence) {
 			return [Snapshot, Id, Format = ProjectValue.InstanceFileFormat, Root = ProjectValue.Root,
-				ProjectIdentity = ProjectValue.Identity, EnableAudio, Lifecycle,
+				ProjectIdentity = ProjectValue.Identity, EnableAudio, Lifecycle, Presentation,
 				ScriptSources = std::move(ScriptSources), Persistence = std::move(Persistence)]
 				(std::uint32_t Width, std::uint32_t Height, std::shared_ptr<IAudioOutput> Output, const WorldSlot *Slot,
 				 std::shared_ptr<IPersistenceProvider> Selected) {
@@ -86,7 +86,7 @@ namespace gargantuan {
 					Id, Lifecycle ? Snapshot->Contents : std::move(Snapshot->Contents), Format, Root,
 					Width, Height, Snapshot->Revision, Lifecycle ? Snapshot->Assets : std::move(Snapshot->Assets),
 					EnableAudio, Slot ? Selected : Persistence, AdmitTerrain, ScriptSources, AdmitDomains,
-					&Snapshot->GridSegments, std::move(Output), Lifecycle, Slot
+					&Snapshot->GridSegments, std::move(Output), Lifecycle, Slot, Presentation
 				);
 			};
 		}
@@ -146,8 +146,12 @@ namespace gargantuan {
 			auto ScriptSources = (DebugSourceId || Params.value("IncludeScriptFailureLocations", false))
 				? CapturePlayScriptSources(*Host.CurrentProject, Host.World) : PlayScriptSources{};
 			ScriptSources.DebugSourceId = DebugSourceId;
+			// A configured viewport consumes graphical publications even though Play
+			// owns no GPU. Keep the launch policy across application world restarts.
+			const auto Presentation = Host.ViewportWidth && Host.ViewportHeight
+				? PlaySession::Presentation::Viewport : PlaySession::Presentation::Headless;
 			auto Open = GetWorldFactory(*Host.CurrentProject, Snapshot, Id, !Entry.empty(),
-				Host.AudioEnabled && !DebugSourceId, std::move(ScriptSources), std::move(*Persistence));
+				Host.AudioEnabled && !DebugSourceId, Presentation, std::move(ScriptSources), std::move(*Persistence));
 			const auto Width = Host.ViewportWidth ? Host.ViewportWidth : 720;
 			const auto Height = Host.ViewportHeight ? Host.ViewportHeight : 540;
 			std::unique_ptr<PlaySession> NewPlaySession;

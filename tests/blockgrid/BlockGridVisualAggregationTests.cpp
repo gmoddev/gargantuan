@@ -14,7 +14,7 @@ using namespace gargantuan;
 namespace {
 	void Require(bool Value,const char *Message) { if (!Value) throw std::runtime_error(Message); }
 	using UnitFace=std::tuple<int,int,int,unsigned,std::uint16_t,std::uint8_t>;
-	void Exact(const blockgrid::Field &Field,blockgrid::Cell Page) {
+	void Exact(const blockgrid::Field &Field,blockgrid::Cell Page, std::optional<blockgrid::Region> Occupied = {}) {
 		std::set<UnitFace> Expected,Actual;
 		for (int Z=Page.Z;Z<Page.Z+32;++Z) for (int Y=Page.Y;Y<Page.Y+32;++Y) for (int X=Page.X;X<Page.X+32;++X) {
 			const blockgrid::Cell Cell{X,Y,Z}; const auto Value=Field.Get(Cell);
@@ -24,7 +24,7 @@ namespace {
 		}
 		std::vector<BlockGridFaceRectangle> Rectangles;
 		const auto Before=Field.GetGeometryRevision();
-		Require(BuildBlockGridFaceRectangles(Field,Page,196'608,Rectangles),"exact candidate failed");
+		Require(BuildBlockGridFaceRectangles(Field,Page,196'608,Rectangles,Occupied),"exact candidate failed");
 		Require(Field.GetGeometryRevision()==Before,"visual preparation mutated the source");
 		for (const auto &Rectangle:Rectangles) {
 			Require(Rectangle.Width && Rectangle.Height,"empty rectangle");
@@ -113,6 +113,30 @@ namespace {
 		blockgrid::Field Negative;
 		Fill(Negative,{{-32,-1,-32},{0,0,0}},{blockgrid::Brick,0}); Exact(Negative,{-32,-32,-32});
 		Require(!BuildBlockGridFaceRectangles(Negative,{-1,0,0},100,Rectangles),"unaligned page accepted");
+		// XY, XZ and YZ layers with negative origins, a hole and a wall
+		// crossing the page. The oracle always scans the entire page.
+		for (unsigned Axis = 0; Axis < 3; ++Axis) {
+			const auto Cell = [Axis](int U, int V, int Depth) {
+				const std::array<int, 3> P{Depth, U, V};
+				return blockgrid::Cell{P[Axis], P[(Axis + 1) % 3], P[(Axis + 2) % 3]};
+			};
+			const blockgrid::Region Plane{Cell(-23,-19,-1), Cell(0,-2,0)};
+			blockgrid::Field Layer;
+			Fill(Layer, Plane, {blockgrid::Stone,0});
+			Fill(Layer, {Cell(-21,-5,-1), Cell(-15,-4,0)}, {});
+			Fill(Layer, {Cell(-3,-6,0), Cell(-1,-2,1)}, {blockgrid::Brick,0});
+			Fill(Layer, {Cell(0,-12,-1), Cell(1,-8,0)}, {blockgrid::Stone,0});
+			Exact(Layer, {-32,-32,-32}, Plane);
+		}
+		constexpr int Edge = blockgrid::CoordinateLimit;
+		blockgrid::Field Border;
+		const blockgrid::Region Strip{{-Edge,Edge-1,-2},{-Edge+5,Edge,0}};
+		Fill(Border, Strip, {blockgrid::Brick,0});
+		Exact(Border, {-Edge,Edge-32,-32}, Strip);
+		for (const auto Box : {blockgrid::Region{{-1,0,0},{1,1,1}}, blockgrid::Region{{0,0,0},{33,1,1}},
+							   blockgrid::Region{{1,1,1},{2,1,2}}})
+			Require(!BuildBlockGridFaceRectangles(Solid,{0,0,0},16,Rectangles,Box) && Rectangles.empty(),
+				"invalid clip accepted");
 		for (unsigned Orientation=0;Orientation<24;++Orientation) {
 			blockgrid::Field Mixed;
 			for (auto Shape:{blockgrid::Shape::Slab,blockgrid::Shape::Wedge,blockgrid::Shape::Stairs}) {

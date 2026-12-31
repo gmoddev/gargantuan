@@ -10,6 +10,32 @@ GargantuanAddCoreTest(blockgrid_regional_stream "tests/blockgrid/BlockGridStream
 	"blockgrid;network;streaming")
 set_tests_properties(gargantuan_blockgrid_field PROPERTIES LABELS "blockgrid;storage;persistence")
 
+GargantuanAddCoreTest(pixel_grid "tests/blockgrid/PixelGridTests.cpp"
+	"blockgrid;pixelgrid;runtime;luau;network;headless")
+GargantuanAddCoreTest(pixel_grid_raster "tests/blockgrid/PixelGridRasterTests.cpp"
+	"blockgrid;pixelgrid;storage;headless")
+GargantuanAddCoreTest(mixed_grid "tests/blockgrid/MixedGridTests.cpp"
+	"blockgrid;pixelgrid;runtime;luau;network;render;persistence;headless")
+target_compile_definitions(gargantuan_mixed_grid_tests PRIVATE
+	GARGANTUAN_GRID_WORKSHOP="${CMAKE_CURRENT_SOURCE_DIR}/samples/GridWorkshop/"
+	GARGANTUAN_MIXED_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/")
+GargantuanAddCoreTest(mixed_grid_session "tests/blockgrid/MixedGridSessionTests.cpp"
+	"blockgrid;pixelgrid;runtime;luau;network;render;headless" TIMEOUT 60)
+target_compile_definitions(gargantuan_mixed_grid_session_tests PRIVATE
+	GARGANTUAN_MIXED_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/")
+GargantuanAddCoreTest(mixed_grid_lod "tests/blockgrid/MixedGridLodTests.cpp"
+	"blockgrid;pixelgrid;render;headless")
+target_include_directories(gargantuan_mixed_grid_lod_tests PRIVATE "src")
+if(GARGANTUAN_GRID_HARDWARE_PROFILE)
+	include("${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/hardware/Profile.cmake")
+	include("${CMAKE_CURRENT_SOURCE_DIR}/samples/EmberBasin/Sample.cmake")
+endif()
+target_compile_definitions(gargantuan_pixel_grid_tests PRIVATE
+	GARGANTUAN_PIXEL_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/samples/PixelGrid/Harbor.server.luau"
+	GARGANTUAN_PIXEL_COST="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PixelGridCost.luau"
+	GARGANTUAN_PIXEL_FLOOD="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PixelFlood.luau"
+	GARGANTUAN_PIXEL_TEST="${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/gameplay/PixelGrid.luau")
+
 add_executable(gargantuan_blockgrid_collision_catalog_tests "tests/blockgrid/BlockGridCollisionCatalogTests.cpp"
 	"src/blockgrid/Geometry.cpp" "src/blockgrid/Momentum.cpp")
 target_include_directories(gargantuan_blockgrid_collision_catalog_tests PRIVATE "include")
@@ -70,6 +96,22 @@ set_tests_properties(gargantuan_spatial_construction_integration PROPERTIES LABE
 
 find_program(GARGANTUAN_SPATIAL_TEST_PYTHON NAMES python3 python)
 if(GARGANTUAN_SPATIAL_TEST_PYTHON)
+	add_executable(gargantuan_grid_workshop_session_tests "tests/blockgrid/GridWorkshopSessionTests.cpp")
+	target_link_libraries(gargantuan_grid_workshop_session_tests PRIVATE gargantuan_core)
+	add_test(NAME gargantuan_grid_workshop_session
+		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/GridWorkshopPlay.py"
+			--engine $<TARGET_FILE:gargantuan> --session $<TARGET_FILE:gargantuan_grid_workshop_session_tests>)
+	set_tests_properties(gargantuan_grid_workshop_session PROPERTIES LABELS "pixelgrid;blockgrid;sample;network;headless" TIMEOUT 90)
+	add_test(NAME gargantuan_grid_workshop
+		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/GridWorkshopPlay.py"
+			--engine $<TARGET_FILE:gargantuan>)
+	set_tests_properties(gargantuan_grid_workshop PROPERTIES LABELS "pixelgrid;blockgrid;sample;headless" TIMEOUT 90)
+	if(GARGANTUAN_WITH_LOCAL_SQLITE)
+		add_test(NAME gargantuan_grid_workshop_durable
+			COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/GridWorkshopPlay.py"
+				--engine $<TARGET_FILE:gargantuan> --durable)
+		set_tests_properties(gargantuan_grid_workshop_durable PROPERTIES LABELS "pixelgrid;blockgrid;sample;persistence;headless" TIMEOUT 120)
+	endif()
 	add_test(NAME gargantuan_spatial_creator_play
 		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialCreatorTrial.py"
 			--engine $<TARGET_FILE:gargantuan>)
@@ -134,10 +176,20 @@ endif()
 
 if(NOT GARGANTUAN_HEADLESS_GEOMETRY_QUALIFICATION)
 	add_dependencies(gargantuan_spatial_construction_integration_tests gargantuan_shaders)
+	add_dependencies(gargantuan_pixel_grid_tests gargantuan_shaders)
+	add_dependencies(gargantuan_mixed_grid_lod_tests gargantuan_shaders)
 	if(GARGANTUAN_RUN_GRAPHICAL_PACKAGE_SMOKE)
+		add_test(NAME gargantuan_pixel_grid_vulkan COMMAND gargantuan_pixel_grid_tests --vulkan)
+		set_tests_properties(gargantuan_pixel_grid_vulkan PROPERTIES LABELS "blockgrid;pixelgrid;graphical")
+		add_test(NAME gargantuan_mixed_grid_lod_vulkan COMMAND gargantuan_mixed_grid_lod_tests --vulkan)
+		set_tests_properties(gargantuan_mixed_grid_lod_vulkan PROPERTIES LABELS "blockgrid;pixelgrid;graphical")
 		add_test(NAME gargantuan_spatial_construction_vulkan COMMAND gargantuan_spatial_construction_integration_tests --vulkan)
 		set_tests_properties(gargantuan_spatial_construction_vulkan PROPERTIES LABELS "spatial;blockgrid;graphical")
 		if(GARGANTUAN_SPATIAL_TEST_PYTHON)
+			add_test(NAME gargantuan_grid_workshop_vulkan
+				COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/GridWorkshopPlay.py"
+					--engine $<TARGET_FILE:gargantuan> --viewport)
+			set_tests_properties(gargantuan_grid_workshop_vulkan PROPERTIES LABELS "blockgrid;pixelgrid;graphical;sample" TIMEOUT 90)
 			add_test(NAME gargantuan_spatial_domain_lighting
 				COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialDomainLighting.py"
 					--engine $<TARGET_FILE:gargantuan>)

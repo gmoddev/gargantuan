@@ -97,15 +97,24 @@ domains and publication rereads the final authoritative value once. Create plus
 updates becomes one create with final values; create plus destroy disappears;
 an existing update plus destroy becomes one remove. Removal and recreation use
 distinct generational identities, so the old remove and new create cannot be
-confused. Irrelevant properties do not create an entry. Ordered `ObjectId`
-storage makes publication deterministic.
+confused. Irrelevant properties do not create an entry. Captures sort by
+`ObjectId` for deterministic publication.
 
 Capture is non-destructive. A publisher acknowledges an exact captured version
 only after it has validated and constructed the complete immutable candidate.
 Failure leaves the dirty state available for retry. Separate consumer cursors
 let the runtime renderer and EditorViewport observe the same authoritative play
-world without starving one another; entries are purged only after every live
-consumer acknowledges them.
+world without starving one another. Each world has a local cursor and a
+receipt for the global loss version per subscription. Releasing or clearing
+the subscription invalidates its outstanding receipts.
+
+After a loss, readers that still require a full scene can release object
+detail once every recovered reader covers it. The minimum version for a
+usable scene advances through each such discarded object change. A late
+repair that covered the original loss but missed a later discarded change
+must rebuild again. A receipt covering the last discarded change can still
+consume any newer retained changes incrementally, including UI. Until a
+reader has recovered, ordinary retry detail remains available.
 
 The general journal retains its independent 4,096-record history bound, but its
 raw record volume no longer determines render overflow. This resolves the

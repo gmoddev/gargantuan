@@ -45,6 +45,16 @@ def Inventory(Root):
     return dict(sorted(Files.items()))
 
 
+def VerifyComponentTerms(Notice, Name, Expected):
+    # read_text translates the checkout's line endings. These are the reviewed LF digests.
+    Start = f"-----BEGIN {Name} LICENSE-----\n"
+    End = f"\n-----END {Name} LICENSE-----"
+    _, Begin, Remainder = Notice.partition(Start)
+    Terms, Finish, _ = Remainder.partition(End)
+    if not Begin or not Finish or hashlib.sha256(Terms.encode("utf-8")).hexdigest() != Expected:
+        raise ValueError("Missing or changed component license: " + Name)
+
+
 def Verify(Root, Role, Review, RetrievedSource=None):
     Actual = Inventory(Root)
     if Review.get("Role") != Role or Actual != Review.get("Files"):
@@ -81,6 +91,9 @@ def Verify(Root, Role, Review, RetrievedSource=None):
             raise ValueError("Incomplete release notice: " + PathName)
     Source = Review["Source"]
     Notice = (Root / "notices/Gargantuan.txt").read_text(encoding="utf-8")
+    VerifyComponentTerms(Notice, "Transvoxel", "fb06f8bb2f732d2df558c0d0f951b6ad4b95711410adaf840ba22b477e274749")
+    VerifyComponentTerms((Root / "notices/SDL3.txt").read_text(encoding="utf-8"), "yuv2rgb",
+                         "f7d74004cc75778cae46c5f0139f244d67c07ef64cf51937e8272352197dcb18")
     if (not re.fullmatch("(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", Source.get("Revision", "")) or not Source.get("RetrievalEvidence") or not Source.get("RecipientDirections")
         or Source["RecipientDirections"] not in Notice or Source["Revision"] not in Notice):
         raise ValueError("Missing matched-source recipient retrieval evidence")

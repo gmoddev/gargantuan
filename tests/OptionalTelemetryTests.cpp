@@ -1,4 +1,4 @@
-#include "telemetry/GargantuanTelemetryAbi.hpp"
+#include "telemetry/FakeTelemetryState.hpp"
 #include "telemetry/OptionalTelemetry.hpp"
 
 #include <chrono>
@@ -20,21 +20,7 @@
 namespace {
 	using namespace gargantuan::telemetry;
 
-	struct FakeState {
-		std::uint32_t InitializeCount;
-		std::uint32_t SetConsentCount;
-		std::uint32_t CrashCount;
-		std::uint32_t PerformanceCount;
-		std::uint32_t ScheduleCount;
-		std::uint32_t ShutdownCount;
-		std::uint32_t LastCrashConsent;
-		std::uint32_t LastPerformanceConsent;
-		std::uint32_t LastComponent;
-		std::uint32_t LastPhase;
-		abi::CrashReportV1 LastCrash;
-		abi::PerformanceSnapshotV1 LastPerformance;
-		std::string ForwardedText;
-	};
+	using FakeState = gargantuan::telemetry::testing::TestState;
 
 	void Check(bool Condition, std::string_view Message) {
 		if (!Condition) throw std::runtime_error(std::string(Message));
@@ -50,17 +36,19 @@ namespace {
 
 	class FakeInspector {
 	  public:
-		explicit FakeInspector(const std::filesystem::path &Path) {
+		explicit FakeInspector(const std::filesystem::path &Path, bool RequireFake = true) {
 #if defined(_WIN32)
 			Handle = LoadLibraryExW(
 				Path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32
 			);
 			if (!Handle) throw std::runtime_error("Could not inspect fake telemetry library");
+			if (!RequireFake) return;
 			auto ResetSymbol = GetProcAddress(Handle, "GargantuanTelemetry_TestReset");
 			auto StateSymbol = GetProcAddress(Handle, "GargantuanTelemetry_TestState");
 #else
 			Handle = dlopen(Path.c_str(), RTLD_NOW | RTLD_LOCAL);
 			if (!Handle) throw std::runtime_error("Could not inspect fake telemetry library");
+			if (!RequireFake) return;
 			auto ResetSymbol = dlsym(Handle, "GargantuanTelemetry_TestReset");
 			auto StateSymbol = dlsym(Handle, "GargantuanTelemetry_TestState");
 #endif
@@ -75,6 +63,18 @@ namespace {
 #else
 			if (Handle) dlclose(Handle);
 #endif
+		}
+
+		using ReadFn = abi::Status(GARGANTUAN_TELEMETRY_CALL *)(std::uint8_t *, std::uint32_t);
+		[[nodiscard]] ReadFn ReadCalibration() const {
+#if defined(_WIN32)
+			auto Symbol = GetProcAddress(Handle, "GargantuanTelemetry_TestReadCalibration");
+#else
+			auto Symbol = dlsym(Handle, "GargantuanTelemetry_TestReadCalibration");
+#endif
+			ReadFn Read = nullptr;
+			if (Symbol) std::memcpy(&Read, &Symbol, sizeof(Read));
+			return Read;
 		}
 
 		void Clear() const {
@@ -94,6 +94,98 @@ namespace {
 		const void *(*GetState)() = nullptr;
 	};
 
+	// Optional cross-repository check. No V1 calls, collector or telemetry storage.
+	void TestLibrary(const std::filesystem::path &Library, std::string_view Kind) {
+		Check(Kind == "legacy" || Kind == "release" || Kind == "sink", "invalid library type");
+		const FakeInspector Inspector(Library, false);
+		const auto Read = Inspector.ReadCalibration();
+		Check((Read != nullptr) == (Kind == "sink"), "test-only export boundary");
+		CalibrationSharing Sharing;
+		std::array<std::uint8_t, 4> Bytes{};
+		if (Read) Check(Read(Bytes.data(), 4) == abi::Disabled, "data present without consent");
+		Check(Sharing.Enable(Library) == (Kind != "legacy"), "availability mismatch");
+		if (Kind == "legacy") {
+			Check(!Sharing.CanOffer() && !Sharing.Offer(2, 0, 1), "V1-only library accepted a sample");
+			return;
+		}
+		if (Read) Check(Read(Bytes.data(), 4) == abi::Disabled, "data present before offer");
+		Check(Sharing.Offer(2, 0, 1) && !Sharing.Offer(2, 2, 2), "real calibration offer");
+		if (Read) {
+			Check(Read(Bytes.data(), 3) == abi::InvalidArgument, "short buffer");
+			Check(
+				Read(Bytes.data(), 4) == abi::Ok && Bytes == std::array<std::uint8_t, 4>{1, 2, 0, 1},
+				"unexpected aggregate payload"
+			);
+		}
+		Sharing.Revoke();
+		if (Read) Check(Read(Bytes.data(), 4) == abi::Disabled, "data survived revocation");
+	}
+
+	void TestCalibration(
+		const FakeInspector &Inspector,
+		const std::filesystem::path &Valid,
+		const std::filesystem::path &Missing,
+		const std::filesystem::path &Storage
+	) {
+		Inspector.Clear();
+		CalibrationSharing Off;
+		Check(!Off.CanOffer() && !Off.Offer(0, 1, 2), "default sharing was active");
+		Off.Revoke();
+		Check(!Off.Enable(Valid), "revocation was not final");
+		for (const auto &Path : {std::filesystem::path("relative"), Missing, Storage / "absent"}) {
+			CalibrationSharing Session;
+			Check(!Session.Enable(Path) && !Session.CanOffer(), "absent calibration export was usable");
+		}
+		for (auto Mode : {"unknown", "wrong_size", "wrong_abi", "no_consent", "no_submit"}) {
+			SetMode(Mode);
+			CalibrationSharing Session;
+			Check(!Session.Enable(Valid) && !Session.Offer(0, 0, 0), "invalid calibration table was usable");
+		}
+		const auto &State = Inspector.State();
+		Check(State.CalibrationConsent == 0 && State.CalibrationOffers == 0, "unrequested collection");
+		SetMode("refused");
+		{
+			CalibrationSharing Session;
+			Check(!Session.Enable(Valid) && !Session.CanOffer(), "refusal did not close the gate");
+		}
+		Check(State.CalibrationRevoked == 1, "failed enable did not attempt purge");
+		SetMode("full");
+		{
+			CalibrationSharing Session;
+			Check(Session.Enable(Valid) && !Session.Offer(0, 0, 1) && !Session.Offer(0, 0, 1), "retried a drop");
+		}
+		Check(State.CalibrationOffers == 1 && State.CalibrationRevoked == 2, "failed offer lifecycle");
+		SetMode("valid");
+		Inspector.Clear();
+		{
+			CalibrationSharing Session;
+			Check(Session.Enable(Valid) && !Session.Enable(Valid), "duplicate enable");
+			Check(
+				!Session.Offer(3, 1, 2) && !Session.Offer(1, 3, 2) && !Session.Offer(1, 2, 3), "invalid band admitted"
+			);
+			Check(
+				Session.CanOffer() && Session.Offer(2, 0, 1) && !Session.CanOffer() && !Session.Offer(1, 2, 0),
+				"single aggregate budget"
+			);
+			const abi::CalibrationSampleV1 Expected{24, 1, 2, 0, 1, 0};
+			Check(
+				State.CalibrationOffers == 1 && std::memcmp(&State.LastCalibration, &Expected, sizeof(Expected)) == 0,
+				"unexpected calibration bytes"
+			);
+			Session.Revoke();
+			Session.Revoke();
+			Check(
+				!Session.Enable(Valid) && !Session.Offer(1, 1, 1) && State.LastCalibration.StructSize == 0,
+				"purge did not clear the slot"
+			);
+		}
+		Check(
+			State.CalibrationRevoked == 1 && State.InitializeCount == 0 && State.ScheduleCount == 0 &&
+				State.ForwardedText.empty() && !std::filesystem::exists(Storage),
+			"calibration caused V1 activity, I/O or repeated revocation"
+		);
+	}
+
 	Configuration
 	Config(const std::filesystem::path &Library, const std::filesystem::path &Storage, Consent ConsentValue) {
 		return {
@@ -110,6 +202,11 @@ namespace {
 
 int main(int ArgumentCount, char **Arguments) {
 	try {
+		if (ArgumentCount == 4 && std::string_view(Arguments[1]) == "--calibration") {
+			TestLibrary(std::filesystem::absolute(Arguments[3]), Arguments[2]);
+			std::cout << "[Telemetry:Calibration] Library contract passed\n";
+			return 0;
+		}
 		Check(ArgumentCount == 3, "usage: OptionalTelemetryTests <valid-library> <missing-export-library>");
 		const auto ValidLibrary = std::filesystem::absolute(Arguments[1]);
 		const auto MissingExportLibrary = std::filesystem::absolute(Arguments[2]);
@@ -125,6 +222,7 @@ int main(int ArgumentCount, char **Arguments) {
 		} CleanupState{Storage};
 
 		FakeInspector Inspector(ValidLibrary);
+		TestCalibration(Inspector, ValidLibrary, MissingExportLibrary, Storage);
 		SetMode("valid");
 		Inspector.Clear();
 
@@ -295,6 +393,7 @@ int main(int ArgumentCount, char **Arguments) {
 				!OptionalTelemetry::ParseLaunchId("project-name").has_value(),
 			"launch correlation ID parsing accepted non-random arbitrary text"
 		);
+		Check(Inspector.State().CalibrationConsent == 0, "existing consent opted in to calibration");
 		std::cout << "Optional telemetry host tests passed\n";
 		return 0;
 	} catch (const std::exception &Error) {

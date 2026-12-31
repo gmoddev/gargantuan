@@ -4,6 +4,7 @@
 #include "gargantuan/network/BinaryCodec.hpp"
 #include "gargantuan/terrain/ChunkCodec.hpp"
 #include "terrain/ScenePersistence.hpp"
+#include "TerrainWindowFragment.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,6 +36,17 @@ namespace gargantuan::network {
 			return Fragment.SessionEpoch && Fragment.Serial && !Fragment.Bytes.empty() &&
 				Fragment.Bytes.size() <= MaximumTerrainFragmentBytes &&
 				Fragment.Offset <= MaximumTerrainBootstrapBytes - Fragment.Bytes.size();
+		}
+
+		void WriteFragmentHeader(GameBinaryWriter &Output, std::uint64_t Epoch, std::uint64_t Serial,
+			std::uint32_t Offset, std::size_t Size) {
+			Output.Bytes.reserve(TerrainFragmentHeaderBytes + Size);
+			Output.Integer(TerrainMagic);
+			Output.Integer(TerrainStreamVersion);
+			Output.Integer(static_cast<std::uint16_t>(Size));
+			Output.Integer(Epoch);
+			Output.Integer(Serial);
+			Output.Integer(Offset);
 		}
 
 		bool ValidIdentity(const TerrainWindowIdentity &Identity) {
@@ -257,6 +269,7 @@ namespace gargantuan::network {
 	std::span<const std::byte> GetTerrainSessionFragment(const TerrainSessionWindow &Window, std::size_t Offset) {
 		for (const auto &Range : Window.Artifacts)
 			if (!Range.Reused && Range.Source && Offset >= Range.Offset && Offset - Range.Offset < Range.Size) {
+				if (Range.Source->size() != Range.Size) return {};
 				const auto Bytes = std::as_bytes(std::span(*Range.Source)).subspan(Offset - Range.Offset);
 				return Bytes.first(std::min(Bytes.size(), MaximumTerrainFragmentBytes));
 			}
@@ -355,13 +368,40 @@ namespace gargantuan::network {
 	std::vector<std::byte> EncodeTerrainFragment(TerrainFragmentView Fragment) {
 		if (!ValidFragment(Fragment)) return {};
 		GameBinaryWriter Output(TerrainFragmentHeaderBytes + MaximumTerrainFragmentBytes);
-		Output.Integer(TerrainMagic);
-		Output.Integer(TerrainStreamVersion);
-		Output.Integer(static_cast<std::uint16_t>(Fragment.Bytes.size()));
-		Output.Integer(Fragment.SessionEpoch);
-		Output.Integer(Fragment.Serial);
-		Output.Integer(Fragment.Offset);
+		WriteFragmentHeader(Output, Fragment.SessionEpoch, Fragment.Serial, Fragment.Offset, Fragment.Bytes.size());
 		Output.Append(Fragment.Bytes);
+		return std::move(Output.Bytes);
+	}
+
+	std::vector<std::byte> detail::EncodeTerrainWindowFragment(
+		const TerrainSessionWindow &Window, const TerrainWindowOffer &Offer,
+		std::size_t Cursor, std::size_t Capacity) {
+		if (!Capacity || !ValidOffer(Offer) || Offer.LeafByteCount != Window.Size ||
+			Cursor >= Offer.GetTransferBytes()) return {};
+		const auto Limit = std::min(Capacity, MaximumTerrainFragmentBytes);
+		const auto &Identity = Offer.Identity;
+		const auto Offset = static_cast<std::uint32_t>(Cursor);
+		if (Cursor < Offer.ManifestByteCount) {
+			if (Window.ManifestBytes.size() != Offer.ManifestByteCount) return {};
+			const auto Left = std::as_bytes(std::span(Window.ManifestBytes)).subspan(Cursor);
+			return EncodeTerrainFragment({Identity.SessionEpoch, Identity.Serial, Offset,
+				Left.first(std::min(Limit, Left.size()))});
+		}
+		// A slice can end at an artifact boundary even when the network
+		// frame has room. Append directly to its final storage. A missing
+		// range invalidates the whole fragment and never advances the cursor.
+		const auto Count = std::min(Limit, Offer.GetTransferBytes() - Cursor);
+		GameBinaryWriter Output(TerrainFragmentHeaderBytes + Count);
+		WriteFragmentHeader(Output, Identity.SessionEpoch, Identity.Serial, Offset, Count);
+		const auto Start = Cursor - Offer.ManifestByteCount;
+		for (std::size_t Written = 0; Written < Count;) {
+			const auto Slice = GetTerrainSessionFragment(Window, Start + Written);
+			if (Slice.empty()) return {};
+			const auto Part = Slice.first(std::min(Count - Written, Slice.size()));
+			Output.Append(Part);
+			Written += Part.size();
+		}
+		if (!Output.Succeeded()) return {};
 		return std::move(Output.Bytes);
 	}
 

@@ -14,6 +14,12 @@ namespace gargantuan {
 	namespace {
 		using ProfileClock = std::chrono::steady_clock;
 
+		constexpr auto SaturatedBytes = std::numeric_limits<std::size_t>::max();
+
+		std::size_t AddBytes(std::size_t Total, std::size_t Added) noexcept {
+			return Added > SaturatedBytes - Total ? SaturatedBytes : Total + Added;
+		}
+
 		std::uint64_t ProfileNanoseconds(ProfileClock::duration Duration) {
 			return static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(Duration).count()
@@ -89,28 +95,18 @@ namespace gargantuan {
 	}
 
 	void RenderDirtyAccumulator::MarkFailure(ScopeState &State, std::string Diagnostic) noexcept {
-		if (State.FullResyncVersion == 0) {
-			State.FullResyncVersion = State.NextVersion;
-			if (State.NextVersion != std::numeric_limits<std::uint64_t>::max()) ++State.NextVersion;
-		}
+		// An earlier loss may already be captured or acknowledged by a faster
+		// reader. Even when the diagnostics are full, each loss needs a version.
+		State.FullResyncVersion = State.NextVersion;
+		if (State.NextVersion != std::numeric_limits<std::uint64_t>::max()) ++State.NextVersion;
 		if (State.Diagnostics.size() >= Limits.MaximumDiagnostics) return;
 		try { State.Diagnostics.push_back(std::move(Diagnostic)); }
 		catch (...) { MarkGlobalFailureLocked(); }
 	}
 
 	void RenderDirtyAccumulator::MarkGlobalFailureLocked() noexcept {
-		if (GlobalFailureVersion != 0) {
-			if (ConsumerGlobalVersions.empty()) return;
-			for (const auto &[Consumer, Version] : ConsumerGlobalVersions) {
-				(void)Consumer;
-				if (Version < GlobalFailureVersion) return;
-			}
-		}
-		if (NextGlobalVersion == std::numeric_limits<std::uint64_t>::max()) {
-			GlobalFailureVersion = NextGlobalVersion;
-			return;
-		}
-		GlobalFailureVersion = NextGlobalVersion++;
+		GlobalFailureVersion = NextGlobalVersion;
+		if (NextGlobalVersion != std::numeric_limits<std::uint64_t>::max()) ++NextGlobalVersion;
 	}
 
 	void RenderDirtyAccumulator::MarkGlobalFailure() noexcept {
@@ -208,17 +204,18 @@ namespace gargantuan {
 				Found = State.Entries.emplace(Object, Entry{}).first;
 			}
 			auto &EntryValue = Found->second;
-			const auto PreviousBytes = EntryValue.EstimatedDeformableBytes;
 			EntryValue.Domains = EntryValue.Domains | Domains;
-			if (HasRenderUpdateDomain(Domains, RenderUpdateDomain::DeformableVertices))
+			if (HasRenderUpdateDomain(Domains, RenderUpdateDomain::DeformableVertices)) {
+				// A saturated sum has lost information. Stay conservative until
+				// acknowledgement recomputes the sum of the retained entries.
+				if (State.EstimatedDeformableBytes != SaturatedBytes) {
+					State.EstimatedDeformableBytes = AddBytes(
+						State.EstimatedDeformableBytes - EntryValue.EstimatedDeformableBytes, EstimatedDeformableBytes);
+				}
 				EntryValue.EstimatedDeformableBytes = EstimatedDeformableBytes;
-			const auto RemainingBytes = State.EstimatedDeformableBytes - PreviousBytes;
-			if (EntryValue.EstimatedDeformableBytes > std::numeric_limits<std::size_t>::max() - RemainingBytes)
-				State.EstimatedDeformableBytes = std::numeric_limits<std::size_t>::max();
-			else
-				State.EstimatedDeformableBytes = RemainingBytes + EntryValue.EstimatedDeformableBytes;
+			}
 			EntryValue.Version = AdvanceVersion(State);
-			if (State.EstimatedDeformableBytes > Limits.MaximumDeformableBytes)
+			if (State.EstimatedDeformableBytes > Limits.MaximumDeformableBytes || State.EstimatedDeformableBytes == SaturatedBytes)
 				MarkFailure(State, "Render dirty deformable-byte limit exceeded; partial publication was suppressed");
 		} catch (...) { MarkGlobalFailure(); }
 	}
@@ -298,7 +295,7 @@ namespace gargantuan {
 		if (Consumer == InvalidRenderDirtyConsumerId)
 			throw std::invalid_argument("Render dirty capture requires a valid consumer");
 		std::scoped_lock Lock(Mutex);
-		auto GlobalConsumer = ConsumerGlobalVersions.find(Consumer);
+		const auto GlobalConsumer = ConsumerGlobalVersions.find(Consumer);
 		if (GlobalConsumer == ConsumerGlobalVersions.end())
 			throw std::invalid_argument("Render dirty capture consumer is not registered");
 		auto Found = Scopes.find(Scope);
@@ -317,22 +314,41 @@ namespace gargantuan {
 			Found = Scopes.emplace(Scope, ScopeState{}).first;
 		}
 		auto &State = Found->second;
-		State.ConsumerVersions.try_emplace(Consumer, 0);
+		auto Reader = State.ConsumerVersions.find(Consumer);
+		if (Reader == State.ConsumerVersions.end()) {
+			if (NextSubscription == std::numeric_limits<std::uint64_t>::max())
+				throw std::overflow_error("Render dirty subscription identity exhausted");
+			Reader = State.ConsumerVersions.emplace(Consumer, Acknowledgement{
+				.Global = GlobalConsumer->second, .Subscription = NextSubscription++
+			}).first;
+		}
+		const auto &Acknowledged = Reader->second;
 		RenderDirtyBatch Batch{
 			.Scope = Scope,
 			.Consumer = Consumer,
 			.GlobalCaptureVersion = GlobalFailureVersion,
-			.FullResyncRequired = GlobalFailureVersion > GlobalConsumer->second,
+			.FullResyncRequired = GlobalFailureVersion > Acknowledged.Global ||
+				GlobalFailureVersion == std::numeric_limits<std::uint64_t>::max(),
+			.Subscription = Acknowledged.Subscription,
 		};
-		Batch.CaptureVersion = State.NextVersion == std::numeric_limits<std::uint64_t>::max()
-			? State.NextVersion : State.NextVersion - 1;
-		const auto ConsumerVersion = State.ConsumerVersions.at(Consumer);
+		// The saturated version can no longer identify distinct writes. Never
+		// acknowledge it as a usable incremental base.
+		Batch.CaptureVersion = State.NextVersion - 1;
+		const auto ConsumerVersion = Acknowledged.Local;
 		Batch.FullResyncRequired = Batch.FullResyncRequired || State.FullResyncVersion > ConsumerVersion;
 		Batch.UiDirty = State.UiVersion > ConsumerVersion;
 		Batch.EstimatedDeformableBytes = State.EstimatedDeformableBytes;
 		Batch.EstimatedUiBytes = State.EstimatedUiBytes;
 		Batch.Diagnostics = State.Diagnostics;
-		Batch.Records.reserve(State.Entries.size());
+		// Retained objects can all belong to a slower reader. Every newer
+		// entry needs a distinct version until the counter saturates.
+		auto Capacity = State.Entries.size();
+		if (State.NextVersion != std::numeric_limits<std::uint64_t>::max()) {
+			if (ConsumerVersion >= Batch.CaptureVersion) return Batch;
+			const auto NewVersions = Batch.CaptureVersion - ConsumerVersion;
+			if (NewVersions < Capacity) Capacity = static_cast<std::size_t>(NewVersions);
+		}
+		Batch.Records.reserve(Capacity);
 		for (const auto &[Object, EntryValue] : State.Entries)
 			if (EntryValue.Version > ConsumerVersion)
 				Batch.Records.push_back({Object, EntryValue.Domains, EntryValue.EstimatedDeformableBytes, EntryValue.Version});
@@ -346,25 +362,56 @@ namespace gargantuan {
 		std::scoped_lock Lock(Mutex);
 		auto GlobalConsumer = ConsumerGlobalVersions.find(Batch.Consumer);
 		if (GlobalConsumer == ConsumerGlobalVersions.end()) return;
-		GlobalConsumer->second = std::max(GlobalConsumer->second, Batch.GlobalCaptureVersion);
+		// Even a scope rejected at capacity can complete a full publication.
+		// This initial watermark never advances another live subscription.
+		if (Batch.Subscription == 0) {
+			if (Batch.FullResyncRequired)
+				GlobalConsumer->second = std::max(GlobalConsumer->second, Batch.GlobalCaptureVersion);
+			return;
+		}
 		auto Found = Scopes.find(Batch.Scope);
 		if (Found == Scopes.end()) return;
 		auto &State = Found->second;
 		auto Consumer = State.ConsumerVersions.find(Batch.Consumer);
-		if (Consumer == State.ConsumerVersions.end()) return;
-		Consumer->second = std::max(Consumer->second, Batch.CaptureVersion);
+		if (Consumer == State.ConsumerVersions.end() || Consumer->second.Subscription != Batch.Subscription) return;
+		GlobalConsumer->second = std::max(GlobalConsumer->second, Batch.GlobalCaptureVersion);
+		// A global failure affects every world. This publication only rebuilt
+		// the world identified by the batch, even for a shared consumer.
+		auto &Acknowledged = Consumer->second;
+		Acknowledged.Local = std::max(Acknowledged.Local, Batch.CaptureVersion);
+		Acknowledged.Global = std::max(Acknowledged.Global, Batch.GlobalCaptureVersion);
 		std::uint64_t MinimumAcknowledged = std::numeric_limits<std::uint64_t>::max();
+		auto DetailThrough = MinimumAcknowledged;
 		for (const auto &[ConsumerId, Version] : State.ConsumerVersions) {
 			(void)ConsumerId;
-			MinimumAcknowledged = std::min(MinimumAcknowledged, Version);
+			MinimumAcknowledged = std::min(MinimumAcknowledged, Version.Local);
+			if (Version.Local >= State.FullResyncVersion && Version.Global >= GlobalFailureVersion)
+				DetailThrough = std::min(DetailThrough, Version.Local);
 		}
-		for (auto EntryPosition = State.Entries.begin(); EntryPosition != State.Entries.end();) {
-			if (EntryPosition->second.Version > MinimumAcknowledged) {
-				++EntryPosition;
-				continue;
+		// Readers awaiting a rebuild cannot use individual deltas. Keep
+		// their recovery obligation, but let recovered readers reclaim detail.
+		// Until any reader catches up, retain the ordinary retry boundary.
+		if (DetailThrough == std::numeric_limits<std::uint64_t>::max()) DetailThrough = MinimumAcknowledged;
+		// A new mark can only move its record forward. A reader stuck at
+		// the same version cannot make more entries eligible for removal.
+		if (DetailThrough > State.PrunedThrough || State.EstimatedDeformableBytes == SaturatedBytes) {
+			std::size_t RetainedBytes = 0;
+			for (auto EntryPosition = State.Entries.begin(); EntryPosition != State.Entries.end();) {
+				if (EntryPosition->second.Version > DetailThrough) {
+					RetainedBytes = AddBytes(RetainedBytes, EntryPosition->second.EstimatedDeformableBytes);
+					++EntryPosition;
+					continue;
+				}
+				// A slow reader might already have a repair in flight. Its
+				// receipt can cover the original loss but miss a later edit that
+				// the recovered readers now release. Require coverage of the
+				// last discarded edit, leaving separately retained UI usable.
+				if (EntryPosition->second.Version > MinimumAcknowledged)
+					State.FullResyncVersion = std::max(State.FullResyncVersion, EntryPosition->second.Version);
+				EntryPosition = State.Entries.erase(EntryPosition);
 			}
-			State.EstimatedDeformableBytes -= EntryPosition->second.EstimatedDeformableBytes;
-			EntryPosition = State.Entries.erase(EntryPosition);
+			State.EstimatedDeformableBytes = RetainedBytes;
+			State.PrunedThrough = std::max(State.PrunedThrough, DetailThrough);
 		}
 		if (State.UiVersion != 0 && State.UiVersion <= MinimumAcknowledged) {
 			State.UiVersion = 0;
@@ -379,8 +426,9 @@ namespace gargantuan {
 	void RenderDirtyAccumulator::Clear() {
 		std::scoped_lock Lock(Mutex);
 		Scopes.clear();
+		// Never recycle receipt identities or global versions. A caller can
+		// still return a batch captured before Clear().
 		GlobalFailureVersion = 0;
-		NextGlobalVersion = 1;
 		for (auto &[Consumer, Version] : ConsumerGlobalVersions) {
 			(void)Consumer;
 			Version = 0;

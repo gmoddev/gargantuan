@@ -1,4 +1,5 @@
 #include "gargantuan/runtime/Snapshot.hpp"
+#include "AttributeCandidate.hpp"
 
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/classes/Character.hpp"
@@ -84,18 +85,34 @@ namespace gargantuan {
 			std::vector<std::pair<WireObjectId, std::uint32_t>> ChildCounts;
 		};
 
-		using PropertyEdits = std::span<const runtime_detail::ReplicaPropertyEdit>;
+		using runtime_detail::ReplicaValueEdits;
 
-		const auto &PropertiesAt(const Snapshot &State, PropertyEdits Edits, std::size_t Index) {
-			if (!Edits.empty() && Edits[Index]) return *Edits[Index];
-			return State.Objects[Index].Properties;
+		struct SnapshotMaps {
+			const decltype(SnapshotObject::Properties) &Properties;
+			const decltype(SnapshotObject::Attributes) &Attributes;
+		};
+
+		SnapshotMaps ValuesAt(const SnapshotObject &Object, const ReplicaValueEdits &Edits, std::size_t Index) {
+			const auto *Edit = Edits.Find(Index);
+			return {
+				Edit && Edit->Properties ? *Edit->Properties : Object.Properties,
+				Edit && Edit->Attributes ? *Edit->Attributes : Object.Attributes
+			};
+		}
+
+		void ValidateSnapshotAttributes(const decltype(SnapshotObject::Attributes) &Attributes) {
+			for (const auto &[Name, Value] : Attributes) {
+				(void)Name;
+				ValidateProtocolWireValue(Value);
+			}
+			(void)ValidateAttributeCollection(Attributes);
 		}
 
 		void ValidateSnapshotForLoad(
-			const Snapshot &SnapshotValue, ReplicaLoadPlan *Plan = nullptr, PropertyEdits Edits = {}
+			const Snapshot &SnapshotValue, ReplicaLoadPlan *Plan = nullptr, const ReplicaValueEdits &Edits = {}
 		) {
-			if (!Edits.empty() && Edits.size() != SnapshotValue.Objects.size())
-				throw std::invalid_argument("Replica property edits do not match the snapshot layout");
+			if (!Edits.Slots.empty() && Edits.Slots.size() != SnapshotValue.Objects.size())
+				throw std::invalid_argument("Replica value edits do not match the snapshot layout");
 			if (SnapshotValue.Version != SnapshotFormatVersion || !SnapshotValue.Cursor.Scope.IsValid() ||
 				SnapshotValue.Cursor.NextSequence == 0 || SnapshotValue.Objects.empty() ||
 				SnapshotValue.Objects.size() > MaximumSnapshotObjects)
@@ -122,7 +139,7 @@ namespace gargantuan {
 			const auto &Schema = GetActiveRuntimeSchemaRegistry();
 			for (std::size_t Index = 0; Index < SnapshotValue.Objects.size(); ++Index) {
 				const auto &Object = SnapshotValue.Objects[Index];
-				const auto &Properties = PropertiesAt(SnapshotValue, Edits, Index);
+				const auto [Properties, Attributes] = ValuesAt(Object, Edits, Index);
 				ValidateProtocolString(Object.ClassName, MaximumProtocolIdentifierBytes, "Snapshot class name");
 				ValidateProtocolString(Object.Name, MaximumProtocolStringBytes, "Snapshot object name");
 				auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(Object.ClassSchemaId);
@@ -169,11 +186,7 @@ namespace gargantuan {
 					}
 				}
 
-				for (const auto &[Name, Value] : Object.Attributes) {
-					(void)Name;
-					ValidateProtocolWireValue(Value);
-				}
-				(void)ValidateAttributeCollection(Object.Attributes);
+				ValidateSnapshotAttributes(Attributes);
 				if (Object.Extensions.size() > MaximumCustomExtensionDefinitions)
 					throw std::invalid_argument("Snapshot extension state exceeds its definition limit");
 				std::size_t ExtensionCount = 0;
@@ -719,7 +732,7 @@ namespace gargantuan {
 	}
 
 	static SnapshotLoadResult LoadSnapshotWithPolicy(
-		const Snapshot &snapshot, SnapshotLoadProfile *Profile, bool ReplicaProjection, PropertyEdits Edits = {}
+		const Snapshot &snapshot, SnapshotLoadProfile *Profile, bool ReplicaProjection, const ReplicaValueEdits &Edits = {}
 	) {
 		AssertAuthoritativeMutation("LoadSnapshot");
 		using ProfileClock = std::chrono::steady_clock;
@@ -814,7 +827,7 @@ namespace gargantuan {
 			for (std::size_t Index = 0; Index < snapshot.Objects.size(); ++Index) {
 				const auto &object = snapshot.Objects[Index];
 				auto instance = result.Resolve(object.Id);
-				const auto &Properties = PropertiesAt(snapshot, Edits, Index);
+				const auto [Properties, Attributes] = ValuesAt(object, Edits, Index);
 				// Static validation checked every replicated field against this
 				// exact frozen class. The ordinary mutation gateway still resolves
 				// and applies every scalar. References and enums need descriptors.
@@ -856,7 +869,7 @@ namespace gargantuan {
 							throw std::runtime_error("Snapshot property value was rejected");
 					}
 				}
-				for (const auto &[name, value] : object.Attributes) {
+				for (const auto &[name, value] : Attributes) {
 					if (instance->ApplyAttributeMutation(name, value, ScriptSecurityContext::CoreTrusted()) !=
 						MutationStatus::Success)
 						throw std::runtime_error("Snapshot attribute value was rejected");
@@ -897,12 +910,59 @@ namespace gargantuan {
 		return result;
 	}
 
+	bool runtime_detail::PreflightReplicaAttributes(
+		const Snapshot &Committed, const ReplicaValueEdits &Edits, SnapshotLoadProfile &Profile
+	) {
+		if (Edits.Changes.empty() || Edits.Slots.size() != Committed.Objects.size()) return false;
+		// These native classes have no Attribute-dependent property writers,
+		// hierarchy rules, reference resolution or service initialization. The
+		// staged maps cannot alter any other input to the committed preflight.
+		// Extend this list only after reviewing those dependencies.
+		for (const auto &Edit : Edits.Changes) {
+			if (Edit.Properties || !Edit.Attributes || Edit.Offset >= Committed.Objects.size() ||
+				Edits.Find(Edit.Offset) != &Edit) return false;
+			const auto &Object = Committed.Objects[Edit.Offset];
+			if ((Object.ClassName != "Folder" && Object.ClassName != "Part" && Object.ClassName != "RemoteEvent") ||
+				!Object.Extensions.empty() || !Object.CustomProperties.empty()) return false;
+		}
+		AssertAuthoritativeMutation("PreflightReplicaAttributes");
+		using Clock = std::chrono::steady_clock;
+		auto Started = Clock::now();
+		for (const auto &Edit : Edits.Changes) ValidateSnapshotAttributes(*Edit.Attributes);
+		const auto Validated = Clock::now();
+		const auto Check = std::chrono::duration_cast<std::chrono::nanoseconds>(Validated - Started).count();
+		Profile.ValidationNanoseconds += Check;
+		RecordReportedWork(WorkPhase::SnapshotValidation, Check);
+
+		// Check native construction and the same target gate as the live
+		// setter. Starting from an empty map, inserting unique keys in map
+		// order increases the count and byte charge monotonically. The
+		// complete validation above has therefore checked every prefix.
+		const auto Trusted = ScriptSecurityContext::CoreTrusted();
+		for (const auto &Edit : Edits.Changes) {
+			const auto &Object = Committed.Objects[Edit.Offset];
+			const auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(Object.ClassSchemaId);
+			if (!Definition || Definition->ConstructionKind != SchemaClassConstructionKind::Native ||
+				Definition->ClassName != Object.ClassName || Definition->DefinitionVersion != Object.ClassDefinitionVersion ||
+				!InstanceClassRegistry::IsConstructible(*Definition)) return false;
+			auto Target = InstanceClassRegistry::Construct(*Definition);
+			if (!Target) throw std::invalid_argument("Replica Attribute target construction failed");
+			if (Target->GetDataModel() || !Target->GetAttributeValues(Trusted).empty()) return false;
+			if (!Edit.Attributes->empty() && AttributeCandidate::CheckWrite(*Target, Trusted) != MutationStatus::Success)
+				throw std::invalid_argument("Snapshot attribute target was rejected");
+		}
+		const auto Apply = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - Validated).count();
+		Profile.PropertiesNanoseconds += Apply;
+		RecordReportedWork(WorkPhase::SnapshotProperties, Apply);
+		return true;
+	}
+
 	SnapshotLoadResult LoadSnapshot(const Snapshot &Value, SnapshotLoadProfile *Profile) {
 		return LoadSnapshotWithPolicy(Value, Profile, false);
 	}
 
 	SnapshotLoadResult runtime_detail::LoadReplicaSnapshot(
-		const Snapshot &Value, SnapshotLoadProfile *Profile, PropertyEdits Edits
+		const Snapshot &Value, SnapshotLoadProfile *Profile, const ReplicaValueEdits &Edits
 	) {
 		return LoadSnapshotWithPolicy(Value, Profile, true, Edits);
 	}

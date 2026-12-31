@@ -56,67 +56,91 @@ namespace gargantuan {
 		return true;
 	}
 
-	bool BuildBlockGridFaceRectangles(const blockgrid::Field &Field, blockgrid::Cell Page,
-		std::size_t MaximumRectangles, std::vector<BlockGridFaceRectangle> &Rectangles) {
-		Rectangles.clear();
-		constexpr int Size=int(BlockGridVisualPageSize), Extent=Size+2;
-		if (Page.X%Size || Page.Y%Size || Page.Z%Size || !blockgrid::ValidCell(Page) ||
-			!blockgrid::ValidCell({Page.X+Size-1,Page.Y+Size-1,Page.Z+Size-1})) return false;
-		std::vector<blockgrid::Block> Halo(Extent*Extent*Extent);
-		std::size_t At=0;
-		for (int Z=-1;Z<=Size;++Z) for (int Y=-1;Y<=Size;++Y) for (int X=-1;X<=Size;++X) {
-			const blockgrid::Cell Cell{Page.X+X,Page.Y+Y,Page.Z+Z};
-			if (blockgrid::ValidCell(Cell)) Halo[At]=Field.Get(Cell);
-			++At;
+	namespace {
+		constexpr unsigned Size = BlockGridVisualPageSize;
+
+		bool ValidPage(blockgrid::Cell Page) {
+			return !(Page.X % int(Size) || Page.Y % int(Size) || Page.Z % int(Size))
+				&& blockgrid::ValidCell(Page) && blockgrid::ValidCell(
+					{Page.X + int(Size) - 1, Page.Y + int(Size) - 1, Page.Z + int(Size) - 1});
 		}
-		return BuildLogicalBlockGridFaceRectangles(Field,Page,Halo,MaximumRectangles,Rectangles);
+
+		// A one-cell-thick layer needs just two planar sweeps and its edge
+		// strips. The same masks handle all six directions of a volume. In
+		// either case the outer samples include cells owned by adjacent pages.
+		bool Merge(const blockgrid::Field &Field, blockgrid::Cell Minimum, std::array<unsigned, 3> Extent,
+			std::span<const blockgrid::Block> Cells, std::size_t MaximumRectangles,
+			std::vector<BlockGridFaceRectangle> &Rectangles) {
+			std::array<blockgrid::Block, Size * Size> Mask{};
+			const std::array<std::int32_t, 3> Origin{Minimum.X, Minimum.Y, Minimum.Z};
+			const auto Index = [&](const std::array<int, 3> &Local) {
+				return ((Local[2] + 1) * (Extent[1] + 2) + (Local[1] + 1)) * (Extent[0] + 2) + (Local[0] + 1);
+			};
+			for (unsigned Face=0;Face<6;++Face) {
+				const auto Axis=Face/2, U=(Axis+1)%3, V=(Axis+2)%3;
+				blockgrid::Block LastValue{}; bool LastEligible=false;
+				for (unsigned Slice=0;Slice<Extent[Axis];++Slice) {
+					for (unsigned Y=0;Y<Extent[V];++Y) for (unsigned X=0;X<Extent[U];++X) {
+						std::array<int,3> Local{}; Local[Axis]=int(Slice); Local[U]=int(X); Local[V]=int(Y);
+						const auto Value=Cells[Index(Local)];
+						if (Value!=LastValue) { LastValue=Value; LastEligible=BlockGridFaceAggregatable(Field,Value,Face); }
+						Local[Axis]+=(Face&1)?-1:1;
+						Mask[Y*Size+X]=LastEligible && !FaceCoveredBy(Field,Cells[Index(Local)],Face)
+							? Value : blockgrid::Block{};
+					}
+					for (unsigned Y=0;Y<Extent[V];++Y) for (unsigned X=0;X<Extent[U];++X) {
+						const auto Value=Mask[Y*Size+X];
+						if (Value.Definition==blockgrid::Air) continue;
+						unsigned Width=1, Height=1;
+						while (X+Width<Extent[U] && Mask[Y*Size+X+Width]==Value) ++Width;
+						while (Y+Height<Extent[V]) {
+							bool Equal=true;
+							for (unsigned I=0;I<Width;++I) Equal &= Mask[(Y+Height)*Size+X+I]==Value;
+							if (!Equal) break;
+							++Height;
+						}
+						if (Rectangles.size()>=MaximumRectangles) { Rectangles.clear(); return false; }
+						auto Position=Origin; Position[Axis]+=int(Slice); Position[U]+=int(X); Position[V]+=int(Y);
+						Rectangles.push_back({{Position[0],Position[1],Position[2]},Value,Face,Width,Height});
+						for (unsigned J=0;J<Height;++J) for (unsigned I=0;I<Width;++I) Mask[(Y+J)*Size+X+I]={};
+					}
+				}
+			}
+			return true;
+		}
 	}
+
+	bool BuildBlockGridFaceRectangles(const blockgrid::Field &Field, blockgrid::Cell Page,
+		std::size_t MaximumRectangles, std::vector<BlockGridFaceRectangle> &Rectangles,
+		std::optional<blockgrid::Region> Occupied) {
+		Rectangles.clear();
+		if (!ValidPage(Page)) return false;
+		const blockgrid::Cell End{Page.X + int(Size), Page.Y + int(Size), Page.Z + int(Size)};
+		const auto [First, Last] = Occupied.value_or(blockgrid::Region{Page, End});
+		if (First.X < Page.X || First.Y < Page.Y || First.Z < Page.Z ||
+			Last.X > End.X || Last.Y > End.Y || Last.Z > End.Z ||
+			First.X >= Last.X || First.Y >= Last.Y || First.Z >= Last.Z) return false;
+		const std::array<unsigned, 3> Extent{unsigned(Last.X - First.X), unsigned(Last.Y - First.Y), unsigned(Last.Z - First.Z)};
+		std::vector<blockgrid::Block> Halo((Extent[0] + 2) * (Extent[1] + 2) * (Extent[2] + 2));
+		std::size_t At = 0;
+		for (int Z = First.Z - 1; Z <= Last.Z; ++Z)
+			for (int Y = First.Y - 1; Y <= Last.Y; ++Y)
+				for (int X = First.X - 1; X <= Last.X; ++X) {
+					const blockgrid::Cell Cell{X, Y, Z};
+					if (blockgrid::ValidCell(Cell)) Halo[At] = Field.Get(Cell);
+					++At;
+				}
+		return Merge(Field, First, Extent, Halo, MaximumRectangles, Rectangles);
+	}
+
 	bool BuildLogicalBlockGridFaceRectangles(const blockgrid::Field &Field, blockgrid::Cell Page,
 		std::span<const blockgrid::Block> Cells, std::size_t MaximumRectangles,
 		std::vector<BlockGridFaceRectangle> &Rectangles) {
 		Rectangles.clear();
-		constexpr unsigned Size=BlockGridVisualPageSize;
-		if (Page.X%int(Size) || Page.Y%int(Size) || Page.Z%int(Size) || !blockgrid::ValidCell(Page) ||
-			!blockgrid::ValidCell({Page.X+int(Size)-1,Page.Y+int(Size)-1,Page.Z+int(Size)-1})) return false;
-		std::array<blockgrid::Block,Size*Size> Mask{};
-		const std::array<std::int32_t,3> Origin{Page.X,Page.Y,Page.Z};
-		constexpr int Extent=int(Size)+2;
-		if (Cells.size()!=Extent*Extent*Extent) return false;
-		for (const auto Value:Cells) if (!blockgrid::ValidBlock(Value) ||
-			(Value.Definition>blockgrid::Brick && Value.Definition-blockgrid::Brick>Field.GetDefinitionCount())) return false;
-		const auto Index=[](const std::array<int,3> &Local) {
-			return (Local[2]+1)*Extent*Extent+(Local[1]+1)*Extent+Local[0]+1;
-		};
-		for (unsigned Face=0;Face<6;++Face) {
-			const auto Axis=Face/2, U=(Axis+1)%3, V=(Axis+2)%3;
-			blockgrid::Block LastValue{}; bool LastEligible=false;
-			for (unsigned Slice=0;Slice<Size;++Slice) {
-				for (unsigned Y=0;Y<Size;++Y) for (unsigned X=0;X<Size;++X) {
-					std::array<int,3> Local{}; Local[Axis]=int(Slice); Local[U]=int(X); Local[V]=int(Y);
-					const auto Value=Cells[Index(Local)];
-					if (Value!=LastValue) { LastValue=Value; LastEligible=BlockGridFaceAggregatable(Field,Value,Face); }
-					Local[Axis]+=(Face&1)?-1:1;
-					Mask[Y*Size+X]=LastEligible && !FaceCoveredBy(Field,Cells[Index(Local)],Face)
-						? Value : blockgrid::Block{};
-				}
-				for (unsigned Y=0;Y<Size;++Y) for (unsigned X=0;X<Size;++X) {
-					const auto Value=Mask[Y*Size+X];
-					if (Value.Definition==blockgrid::Air) continue;
-					unsigned Width=1, Height=1;
-					while (X+Width<Size && Mask[Y*Size+X+Width]==Value) ++Width;
-					while (Y+Height<Size) {
-						bool Equal=true;
-						for (unsigned I=0;I<Width;++I) Equal &= Mask[(Y+Height)*Size+X+I]==Value;
-						if (!Equal) break;
-						++Height;
-					}
-					if (Rectangles.size()>=MaximumRectangles) { Rectangles.clear(); return false; }
-					auto Position=Origin; Position[Axis]+=int(Slice); Position[U]+=int(X); Position[V]+=int(Y);
-					Rectangles.push_back({{Position[0],Position[1],Position[2]},Value,Face,Width,Height});
-					for (unsigned J=0;J<Height;++J) for (unsigned I=0;I<Width;++I) Mask[(Y+J)*Size+X+I]={};
-				}
-			}
-		}
-		return true;
+		constexpr int Side = int(Size) + 2;
+		if (!ValidPage(Page) || Cells.size() != Side * Side * Side) return false;
+		for (const auto Value : Cells) if (!blockgrid::ValidBlock(Value) ||
+			(Value.Definition > blockgrid::Brick && Value.Definition - blockgrid::Brick > Field.GetDefinitionCount())) return false;
+		return Merge(Field, Page, {Size, Size, Size}, Cells, MaximumRectangles, Rectangles);
 	}
 }

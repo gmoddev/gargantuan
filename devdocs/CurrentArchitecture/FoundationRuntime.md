@@ -63,16 +63,25 @@ A listener can destroy its receiver and erase the signal from the map.
 Retirement disconnects reflected signals first and property signals second,
 after detachment and before publishing the final destruction record.
 
-The [attribute candidate](../../src/runtime/AttributeCandidate.hpp)
-prepares a replacement map only for an admitted change. It validates the
-name and value before checking for equality or a missing deletion. The
-[validator](../../src/runtime/AttributeValidation.cpp) checks the entire
-candidate against the count and encoded byte limits. The size from the
-input check applies only to its exact copy in the candidate. All other
-entries and every value in a standalone collection are measured in full.
-Instance holds the original storage through notification and swaps it back
-if journal publication throws. An exception in a listener occurs after
-the commit.
+Each Instance keeps the sum of committed Attribute key bytes and encoded
+value bytes. The [candidate](../../src/runtime/AttributeCandidate.hpp)
+validates the name and value before checking for equality or a missing
+deletion. It subtracts the displaced entry and adds the proposed one, checks
+the existing limits and prepares a node for a set. The map and count change
+together before publication. If the journal throws, exchanging the node and
+count again restores both without allocating. The displaced entry survives
+through notification. A listener can commit another write or throw after
+the commit. Destruction clears the map and count together.
+
+The count belongs only to the private live map. It is never serialized or
+trusted on input. The [collection validator](../../src/runtime/AttributeValidation.cpp)
+still measures every entry in a standalone collection.
+
+The [wire byte counter](../../src/runtime/WireCodec.cpp) derives each scalar
+envelope size from the JSON writer once per type. Integer and boolean tokens
+and unescaped UTF-8 strings need no document. Floating-point tokens and
+escaped strings use the same JSON formatter as publication. All other types
+use the complete encoder. Limits remain defined by the encoded byte count.
 
 [Attribute delivery](../../src/classes/InstanceDynamicState.cpp) looks up
 an existing signal only after committing a change. It keeps the signal
@@ -107,7 +116,10 @@ and every descendant as a new parent.
 
 Never-adopted Instances may form a detached subtree. Their first parent in a
 DataModel atomically adopts that bounded subtree after lifecycle, schema, depth,
-count, ownership, and object-reference preflight. `Parent = nil` after adoption
+count, ownership, and object-reference preflight. When the destination child
+vector is full, first adoption reserves geometrically up to the object limit
+before charging ownership or importing tags. Appending the edge then requires
+no allocation. `Parent = nil` after adoption
 retains its DataModel association. An adopted Instance cannot migrate to another
 DataModel. See `PostPlayValidation.md` for the complete state matrix.
 

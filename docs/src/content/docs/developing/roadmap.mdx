@@ -243,6 +243,7 @@ The current LUI gateway and the proposed creator extension do not grant script a
 
 ### Scripting
 
+- [ ] After Independent Review and Unified Runtime Hosting finish, [evaluate Luau compiler settings and native ahead-of-time compilation](../../../../../devdocs/FutureArchitecture/ScriptCompilationAndAOT.md). Prefer hot-reloadable bytecode for Studio and test builds and evaluate native AOT as the default for production builds.
 - [x] Capability-gated ProcessService for trusted tooling; no ambient game process authority (thanks godmothersfire!)
 - [ ] Implement the remaining data types to API parity
 - [x] Explicit execution domains and host-granted capability checks
@@ -408,6 +409,8 @@ accepted materialization/`Known`. Do not introduce a second streaming lifecycle.
 - [ ] **Partial:** ~~Ordered history with author checks in Team Create~~. Selective undo remains a separate design.
 
 ### Large worlds and continuous fuzzing
+
+- [ ] Revisit [world coordinate precision across spatial regions](../../../../../devdocs/FutureArchitecture/WorldCoordinatePrecision.md) after Independent Review and Unified Runtime Hosting finish. Compare position accuracy, compatibility and cost before choosing a representation.
 
 - [ ] **Partial:** ~~Default-space demand policy and independent SpatialRegion domains~~. Define general portal topology and cross-domain traversal.
 - [ ] Keep semantic region identity separate from internal SpatialSpaceId; portals provide candidates to existing residency/relevance owners

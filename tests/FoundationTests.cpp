@@ -3399,6 +3399,34 @@ namespace {
 		journal.Clear();
 	}
 
+	void TestWireValueByteCount() {
+		using namespace gargantuan;
+		const auto Compare = [](const WireValue &Value) {
+			const auto Encoded = EncodeWireValueJson(Value);
+			Check(Encoded && MeasureWireValueJsonBytes(Value) == Encoded->size(), "wire byte count differs from JSON");
+		};
+		for (const auto &Value : std::vector<WireValue>{
+			std::monostate{}, true, false, 0, -1, std::numeric_limits<int>::min(), std::numeric_limits<int>::max(),
+			0.0, -0.0, 1.25, std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::max(),
+			WireFloat{-0.0f}, WireFloat{0.1f}, WireFloat{std::numeric_limits<float>::max()}, WireVector2{1, 2},
+			std::string{}, std::string("a/\\\"\n\r\t\b\f"), std::string("\xC3\xA9\xE9\x9B\xAA\xF0\x9F\x95\x8A"),
+			std::string(MaximumProtocolStringBytes, 'a')}) Compare(Value);
+		for (int Byte = 1; Byte < 128; ++Byte) Compare(std::string(7, static_cast<char>(Byte)));
+
+		for (const auto &Value : std::vector<WireValue>{
+			std::numeric_limits<double>::quiet_NaN(), WireFloat{std::numeric_limits<float>::infinity()},
+			std::string("a\0b", 3), std::string("\xC3("), std::string(MaximumProtocolStringBytes + 1, 'a')}) {
+			const auto Encoded = EncodeWireValueJson(Value);
+			Check(!Encoded, "invalid wire fixture was accepted");
+			try {
+				(void)MeasureWireValueJsonBytes(Value);
+				Check(false, "invalid wire value measured successfully");
+			} catch (const std::invalid_argument &Error) {
+				Check(Encoded.error().Format() == Error.what(), "wire size error differs from writer");
+			}
+		}
+	}
+
 	void TestProtocolInputHardening() {
 		using namespace gargantuan;
 		using namespace gargantuan::InstanceSerialization;
@@ -9674,6 +9702,7 @@ int main(int ArgumentCount, char **Arguments) {
 	TestWorldCacheRetirement();
 	TestSnapshotBaseline();
 	TestWireJournalAndLoopbackReplication();
+	TestWireValueByteCount();
 	TestProtocolInputHardening();
 	TestSharedFrameRing();
 	TestClassExtensionRuntime();

@@ -1,7 +1,7 @@
 ---
 status: current
 owner: process-bootstrap
-last_verified: 2026-08-22
+last_verified: 2026-12-30
 related_code:
   - src/telemetry/
   - src/Main.cpp
@@ -21,8 +21,8 @@ session. The adapter contains the only telemetry ABI calls in this repository.
 The callback accepted by `EditorHost::Run` is a generic fail-open process
 observer used only to check a cached performance deadline after a request.
 
-Both Crash Reports and Performance Snapshots default disabled. With both
-disabled, the adapter does not try to load a library, create telemetry storage,
+Crash Reports and Performance Snapshots default disabled. With both
+disabled, the V1 adapter does not try to load a library, create telemetry storage,
 register crash observation, or start telemetry work. Standalone Engine enables
 a category only through the explicit process arguments
 `--telemetry-crashes` and `--telemetry-performance`.
@@ -49,7 +49,7 @@ script location, or project input:
 
 Windows uses `LoadLibraryExW` with DLL-directory and system-directory search
 constraints. Unix-like hosts use `dlopen` with immediate, local resolution.
-The adapter resolves exactly `GargantuanTelemetry_GetApi`, requests major ABI
+The V1 adapter resolves exactly `GargantuanTelemetry_GetApi`, requests major ABI
 1 with its caller table size, and validates the returned ABI, structure size,
 and every required V1 function pointer before initialization. There is no
 static telemetry link and Rust is not an Engine build dependency.
@@ -63,7 +63,47 @@ after successful initialization V1 remains mapped until process exit. Shutdown
 uses a 100 ms best-effort flush request and contains every returned error or
 exception.
 
-## Exact Engine and EditorHost data
+## Independent calibration capability
+
+`telemetry::CalibrationSharing` is an optional process owner with a separate,
+default-off opt-in. Neither existing consent bit, launch information nor any
+environment field enables this path. When disabled it does no discovery,
+collection or export. When enabled at host setup it uses the executable-adjacent
+library and resolves **only** `GargantuanTelemetry_GetCalibrationApi` with
+version 1. An absent or older library, wrong size, missing function, wrong
+version or refusal closes this path without affecting local calibration or V1.
+No V1 initialization, launch ID, event envelope, timestamp, storage path,
+performance schedule or transport is involved.
+
+The exact two-function table contains `SetConsent(u32)` and
+`Submit(const CalibrationSampleV1*)`. The input is six 32-bit words in order,
+size 24, version 1, three cost bands (upload, submission, synchronization,
+each 0 through 2) and a zero reserved word. The Rust owner retains at most
+four canonical bytes in volatile memory, version and those three bands. One
+attempt per owner is allowed. A refusal, drop or error has no retry. Explicit
+revocation and shutdown disable offers and ask the library to purge the slot
+immediately, even after a failed offer. Revocation is final for that session.
+The library stays mapped until the host owner is destroyed.
+
+There is **no external calibration transmission**. A single aggregate cannot
+establish anonymity. Network addresses and timing can link otherwise coarse
+observations. Any future transport requires separate review and consent.
+Only a qualification build exposes an in-memory test reader. The host tests
+accept `--calibration legacy|release|sink <library>` to verify these binaries
+without using any collector.
+
+In a standalone graphical process the combination
+`--grid-calibration auto --share-grid-calibration` permits the one
+in-memory aggregate. Automatic control alone, profile reuse, V1 crash
+consent and V1 performance consent all leave sharing disabled. Omit the
+sharing flag on the next launch to keep it off. The host closes the
+channel through `GridSession::RevokeSharing` and on teardown, with no
+retry or buffered export. Local calibration can continue after revocation.
+This is an engineering test sink. There is no collector or IP anonymity
+guarantee. The [host capacity checks](RendererBackendBoundary.md#safety-and-decisions)
+precede any offer.
+
+## Exact Engine and EditorHost V1 data
 
 Initialization forwards only:
 

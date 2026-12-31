@@ -210,7 +210,13 @@ namespace gargantuan {
 			TagMemberships.reserve(Subtree.size());
 			for (const auto &Node : Subtree) if (!Node->DetachedTags.empty())
 				TagMemberships.emplace_back(Node->GetObjectId(), Node->DetachedTags);
-			NewParent->Children.reserve(NewParent->Children.size() + 1);
+			// Allocate before changing ownership so appending the edge cannot fail
+			// after adoption. Leave room for later siblings on a wide parent.
+			auto &Siblings = NewParent->Children;
+			if (Siblings.size() == Siblings.capacity()) {
+				const auto Growth = std::max<std::size_t>(1, Siblings.size() / 2);
+				Siblings.reserve(std::min(MaximumPersistenceObjects, Siblings.size() + Growth));
+			}
 			NewDataModel->AdoptInstances(Subtree.size());
 			for (const auto &Node : Subtree) Node->OwningDataModel = NewDataModel;
 			try { NewDataModel->Tags.AdoptDetached(NewDataModel->GetObjectId(), TagMemberships); }

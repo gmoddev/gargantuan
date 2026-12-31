@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Team Fireworks
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/terrain/ChunkCodec.hpp"
+#include "../../../src/terrain/ChunkValidation.hpp"
 
 #include <algorithm>
 #include <array>
@@ -56,6 +57,9 @@ namespace {
         auto Decoded = DecodeChunk(Encoded, Chunk, Source.GetGrid());
         Verify(Decoded && Decoded->Key == Chunk && Decoded->Grid == Source.GetGrid(), "decoded binding");
         Verify(Decoded->Writes.size() == ValidWrites, "decoded owned sample count");
+        const auto NonEmpty = artifact_detail::ValidateChunkContents(Encoded, Chunk, Source.GetGrid());
+        Verify(NonEmpty && *NonEmpty == std::ranges::any_of(Decoded->Writes,
+            [](const auto &Write) { return Write.Value != AirSample; }), "validation agrees with full decode");
 
         Field Destination(Source.GetGrid());
         const auto LastValid = PointAt(Chunk, 63, 511);
@@ -113,6 +117,8 @@ namespace {
         Redundant.resize(ChunkArtifactHeaderBytes + 64, 0);
         SetLittleEndian(Redundant, 8, 64, 4);
         CheckError(DecodeChunk(Redundant, Key, HalfUnit), ChunkCodecError::NonCanonical, "bricked air alias rejected");
+        CheckError(artifact_detail::ValidateChunkContents(Redundant, Key, HalfUnit),
+            ChunkCodecError::NonCanonical, "validation rejects bricked air alias");
 
         ByteVector OverLimit(MaximumChunkArtifactBytes + 1, 0);
         CheckError(DecodeChunk(OverLimit, Key, HalfUnit), ChunkCodecError::LimitExceeded, "encoded byte limit");
@@ -120,6 +126,8 @@ namespace {
         std::stop_source Stop;
         Stop.request_stop();
         CheckError(DecodeChunk(Encoded, Key, HalfUnit, Stop.get_token()), ChunkCodecError::Canceled, "decode canceled");
+        CheckError(artifact_detail::ValidateChunkContents(Encoded, Key, HalfUnit, Stop.get_token()),
+            ChunkCodecError::Canceled, "validation canceled");
         const std::array Keys{Key};
         const auto Captured = Source.Capture(Keys);
         Verify(Captured.has_value(), "capture air");
@@ -212,6 +220,8 @@ namespace {
         InvalidSparse[Sparse + 1 + 64 + 1] = 127;
         SetLittleEndian(InvalidSparse, Sparse + 1 + 64 + 2, 0, 4);
         CheckError(DecodeChunk(InvalidSparse, Key, OneUnit), ChunkCodecError::NonCanonical, "sparse explicit default");
+        CheckError(artifact_detail::ValidateChunkContents(InvalidSparse, Key, OneUnit),
+            ChunkCodecError::NonCanonical, "validation checks later bricks after a non-air sample");
 
         std::cout << "[Terrain:ChunkCodec] mixed artifact bytes " << Encoded.size() << '\n';
     }
@@ -231,6 +241,8 @@ namespace {
         SetLittleEndian(InvalidOutside, ChunkArtifactHeaderBytes + 2, 211, 4);
         CheckError(DecodeChunk(InvalidOutside, Chunk, OneUnit), ChunkCodecError::NonCanonical,
             "constant extends outside owned domain");
+        CheckError(artifact_detail::ValidateChunkContents(InvalidOutside, Chunk, OneUnit),
+            ChunkCodecError::NonCanonical, "validation checks the clipped sample domain");
 
         Field Dense;
         std::vector<SampleWrite> Writes;

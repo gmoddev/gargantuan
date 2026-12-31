@@ -100,7 +100,7 @@ namespace gargantuan {
 		std::uint64_t TemporalMaterialWitness = 0, TemporalCandidateMaterial = 0;
 		SDLTemporalState Temporal;
 		SDL_GPUSampler *ShadowSampler = nullptr;
-		std::vector<std::unique_ptr<SDLRenderPass>> RenderPasses;
+		std::vector<SDLActiveRenderPass> RenderPasses;
 		std::unique_ptr<SDLMeshCache> MeshResources;
 		std::unique_ptr<SDLInstanceGpuCache> InstanceResources;
 		std::unique_ptr<SDLTextureCache> TextureResources;
@@ -119,6 +119,8 @@ namespace gargantuan {
 		std::unordered_map<ObjectId, std::uint64_t> ShadowPoseRevisions;
 		SDLRendererMetrics Metrics;
 		SDLVisualUploadBudget VisualUploadBudget;
+		SDLGridFrameCosts GridCosts;
+		bool TrackGridCosts = false;
 		std::uint32_t RemainingPaletteUploadFailures = 0;
 		std::uint32_t RemainingShaderCreationFailures = 0;
 		std::uint32_t RemainingPipelineCreationFailures = 0;
@@ -203,7 +205,9 @@ namespace gargantuan {
 				throw std::runtime_error(std::format("Failed to query renderer window size: {}", SDL_GetError()));
 			Resize(InitialWidth, InitialHeight);
 
-			for (const auto &Definition : GetSDLRenderPassConstructors()) {
+			const auto &Definitions = GetSDLRenderPassConstructors();
+			State->RenderPasses.reserve(Definitions.size());
+			for (const auto &Definition : Definitions) {
 				if (Definition.Target == SDLPassTarget::Resolve && !State->HdrSceneEnabled) continue;
 				if (State->RemainingShaderCreationFailures > 0) {
 					--State->RemainingShaderCreationFailures;
@@ -218,7 +222,7 @@ namespace gargantuan {
 					Pass->Destroy(State->Gpu);
 					throw std::runtime_error("[Render:Pipeline] injected pipeline creation failure");
 				}
-				State->RenderPasses.push_back(std::move(Pass));
+				State->RenderPasses.push_back({Definition.Phase, std::move(Pass)});
 			}
 		} catch (...) {
 			Destroy();
@@ -250,7 +254,7 @@ namespace gargantuan {
 			State->SkinPalettes->Destroy();
 			State->SkinPalettes.reset();
 		}
-		for (auto &Pass : State->RenderPasses) if (Pass) Pass->Destroy(State->Gpu);
+		for (auto &[Phase, Pass] : State->RenderPasses) if (Pass) Pass->Destroy(State->Gpu);
 		State->RenderPasses.clear();
 		if (State->Gpu) State->ShadowResources.Destroy(State->Gpu);
 		if (State->Gpu) State->MaterialSamplers.Destroy(State->Gpu);
@@ -292,7 +296,7 @@ namespace gargantuan {
 		State->TemporalHaveResourceWitness = false;
 		State->Metrics.TemporalSubmittedSequence = 0;
 		State->Metrics.TemporalCpuCapacityBytes = State->Temporal.GetCpuCapacityBytes();
-		for (auto &Pass : State->RenderPasses) Pass->ResetTemporalHistory();
+		for (auto &[Phase, Pass] : State->RenderPasses) Pass->ResetTemporalHistory();
 	}
 
 	void SDLRenderer::Draw(RenderPublicationPtr Publication) {
@@ -366,10 +370,19 @@ namespace gargantuan {
 			State->Metrics.EnvironmentApplications += Changes.EnvironmentsUpdated;
 			State->Metrics.LastProjectionNanoseconds = Nanoseconds(Clock::now() - ProjectionStart);
 			State->Metrics.CpuProjectionNanoseconds += State->Metrics.LastProjectionNanoseconds;
+			if (State->TrackGridCosts) {
+				State->GridCosts.MeshBytes = State->Metrics.UploadedBytes;
+				State->GridCosts.CameraTriangles = State->Metrics.CameraIndexedTriangles;
+			}
 			const auto MeshStart = Clock::now();
 			State->MeshResources->ApplyPublication(*Publication);
 			State->MeshResources->UploadToGpu();
 			State->Metrics.LastMeshApplicationNanoseconds = Nanoseconds(Clock::now() - MeshStart);
+			if (State->TrackGridCosts) {
+				State->GridCosts.MeshApplication = State->Metrics.LastMeshApplicationNanoseconds;
+				State->GridCosts.NarrowBatchSaving = State->MeshResources->NarrowBatchSaving();
+				State->GridCosts.MeshBytes = State->Metrics.UploadedBytes - State->GridCosts.MeshBytes;
+			}
 			const auto PaletteStart = Clock::now();
 			State->SkinPalettes->ApplyPublication(*Publication);
 			State->Metrics.LastPaletteApplicationNanoseconds = Nanoseconds(Clock::now() - PaletteStart);
@@ -505,7 +518,7 @@ namespace gargantuan {
 				Frame.DepthTexture = State->DepthTexture;
 				if (!WasSampleable && State->TemporalDepthSampleable) ++State->Metrics.TemporalDepthAllocations;
 				State->Metrics.TemporalDepthBytes = State->TemporalDepthSampleable ? std::uint64_t{Frame.Width} * Frame.Height * 4 : 0;
-				for (auto &Pass : State->RenderPasses) Frame.TemporalReady |= Pass->PrepareTemporal(State->Gpu, Frame);
+				for (auto &[Phase, Pass] : State->RenderPasses) Frame.TemporalReady |= Pass->PrepareTemporal(State->Gpu, Frame);
 				Frame.TemporalReady &= !State->TemporalMetadataUnavailable;
 				if (Frame.TemporalReady) {
 					try { State->Temporal.Begin(State->Projection, Frame.Width, Frame.Height); }
@@ -513,7 +526,7 @@ namespace gargantuan {
 						State->Temporal.Abort();
 						State->TemporalMetadataUnavailable = true;
 						Frame.TemporalReady = false;
-						for (auto &Pass : State->RenderPasses) Pass->ResetTemporalHistory();
+						for (auto &[Phase, Pass] : State->RenderPasses) Pass->ResetTemporalHistory();
 					}
 					if (Frame.TemporalReady) {
 						Frame.TemporalFrame = &State->Temporal;
@@ -546,12 +559,7 @@ namespace gargantuan {
 					Frame.EnableInstancing = false;
 				}
 			}
-			const auto &Definitions = GetSDLRenderPassConstructors();
-			std::size_t DefinitionIndex = 0;
-			for (std::size_t Index = 0; Index < State->RenderPasses.size(); ++Index) {
-				while (Definitions[DefinitionIndex].Target == SDLPassTarget::Resolve && !State->HdrSceneEnabled)
-					++DefinitionIndex;
-				const auto Phase = Definitions[DefinitionIndex++].Phase;
+			for (auto &[Phase, Pass] : State->RenderPasses) {
 				if (Frame.TemporalReady && Phase == SDLPassPhase::Resolve &&
 					(State->TemporalCandidateResidency != State->TextureResources->GetResidencyGeneration() ||
 					 State->TemporalCandidateMaterial != State->TextureResources->GetMaterialViewGeneration() ||
@@ -564,7 +572,7 @@ namespace gargantuan {
 				}
 				if (Phase == SDLPassPhase::Gui) State->Viewports.Draw(State->Gpu, Frame);
 				const auto PassStart = Clock::now();
-				if (auto *Recorded = State->RenderPasses[Index]->Draw(State->Gpu, Frame)) SDL_EndGPURenderPass(Recorded);
+				if (auto *Recorded = Pass->Draw(State->Gpu, Frame)) SDL_EndGPURenderPass(Recorded);
 				if (State->PostShadowFailure && Phase == SDLPassPhase::Shadow) {
 					State->PostShadowFailure = false;
 					throw std::runtime_error("[Renderer:Shadow] injected post-shadow failure");
@@ -595,7 +603,7 @@ namespace gargantuan {
 			if (Frame.TemporalRequested || State->TemporalPolicyActive) State->Temporal.Abort();
 			if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 			State->Viewports.OnFrameAborted();
-			for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+			for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameAborted();
 			if (State->Options.Offscreen) SDL_CancelGPUCommandBuffer(Frame.Commands);
 			else SDL_SubmitGPUCommandBuffer(Frame.Commands);
 			throw;
@@ -617,8 +625,11 @@ namespace gargantuan {
 			if (State->ShadowCache.OnFrameSubmitted()) ++State->Metrics.ShadowMapBuilds;
 			State->ShadowResources.OnFrameSubmitted();
 			State->Viewports.OnFrameSubmitted();
-			for (auto &Pass : State->RenderPasses) Pass->OnFrameSubmitted();
+			for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameSubmitted();
 			(void)State->SpotShadowAtlas.OnFrameSubmitted();
+			if (State->TrackGridCosts)
+				State->GridCosts.CameraTriangles = State->Metrics.CameraIndexedTriangles -
+												   State->GridCosts.CameraTriangles;
 			++State->Metrics.FramesSubmitted;
 			if (Publication->FullResync) ++State->Metrics.FullResyncs;
 		};
@@ -631,7 +642,7 @@ namespace gargantuan {
 				if (State->TemporalPolicyActive) State->Temporal.Abort();
 				if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 				State->Viewports.OnFrameAborted();
-				for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+				for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameAborted();
 				throw std::runtime_error(std::format("Failed to submit SDL GPU frame: {}", SDL_GetError()));
 			}
 			CommitFrame();
@@ -659,7 +670,7 @@ namespace gargantuan {
 				if (State->TemporalPolicyActive) State->Temporal.Abort();
 				if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 				State->Viewports.OnFrameAborted();
-				for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+				for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameAborted();
 				throw std::runtime_error(std::format("Failed to submit SDL GPU frame: {}", SDL_GetError()));
 			}
 			State->Metrics.LastGpuSubmitNanoseconds = Nanoseconds(Clock::now() - SubmitStart);
@@ -881,6 +892,7 @@ namespace gargantuan {
 	SDLRendererMeshInventory SDLRenderer::GetMeshInventory() const {
 		SDLRendererMeshInventory Result;
 		if (!State || !State->MeshResources) return Result;
+		Result.LogicalStagingBytes = State->MeshResources->GridStagingBytes();
 		std::unordered_map<std::uint64_t, std::vector<const RenderTerrainBlend *>> FieldGroups;
 		const auto SameField = [](const RenderTerrainBlend &A, const RenderTerrainBlend &B) {
 			return A.Palette == B.Palette &&
@@ -935,6 +947,45 @@ namespace gargantuan {
 			if (Mesh.CompactIndices) Visit(Mesh.CompactIndices.get(), Mesh.CompactIndices->size()*sizeof(std::uint16_t),
 				Mesh.CompactIndices->capacity()*sizeof(std::uint16_t), "BackendSharedMeshIndices16");
 		});
+	}
+
+	bool SDLRenderer::SetGridRenderBudget(GridRenderBudget Value) noexcept {
+		if (!Value.Valid() || !State || !State->MeshResources) return false;
+		State->MeshResources->SetSharedUploadBytes(Value.SharedUploadBytes);
+		return true;
+	}
+
+	SDLFrameCapacity SDLRenderer::GetFrameCapacity() const noexcept {
+		if (!State || !State->Gpu) return {};
+		const auto &M = State->Metrics;
+		const auto &B = State->VisualUploadBudget;
+		return {
+			M.FramesSubmitted,
+			M.FullResyncs,
+			M.GridStagingBusy,
+			// The full metrics snapshot obtains this cumulative counter from its owner.
+			State->TextureResources ? State->TextureResources->GetDeferredMaterialViewUploads() : 0,
+			M.LastGpuSubmitNanoseconds,
+			M.LastGpuCompletionWaitNanoseconds,
+			M.LastPresentationWaitNanoseconds,
+			static_cast<std::uint32_t>(State->Width),
+			static_cast<std::uint32_t>(State->Height),
+			State->TextureResources && State->MeshResources && State->MeshResources->HasGridMeshes() &&
+				!State->RequiresFullResync &&
+				(!B.Enabled || (B.Resources && B.Bytes >= SDLVisualUploadBudget::MaximumBytes / 4 &&
+								B.MipPixels >= SDLVisualUploadBudget::MaximumMipPixels / 4))
+		};
+	}
+
+	void SDLRenderer::TrackGridFrameCosts(bool Enabled) noexcept {
+		if (!State || State->TrackGridCosts == Enabled) return;
+		State->TrackGridCosts = Enabled;
+		if (State->MeshResources) State->MeshResources->TrackGridUploads(Enabled);
+		State->GridCosts = {};
+	}
+
+	SDLGridFrameCosts SDLRenderer::GetGridFrameCosts() const noexcept {
+		return State && State->TrackGridCosts ? State->GridCosts : SDLGridFrameCosts{};
 	}
 
 	SDLRendererMetrics SDLRenderer::GetMetrics() const {

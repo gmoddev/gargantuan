@@ -21,6 +21,10 @@ renderer code never reads Lighting Instances.
 
 The ordered dependencies are world scene-linear HDR -> optional luminance
 reduction/adaptation and bloom pyramid -> final scene resolve -> GUI.
+Both consumers keep the phase on each constructed pass. Direct SDR omits scene
+resolve. It still draws the nested ViewportFrame targets immediately before
+GUI, even though the list of active passes is shorter than the definition list.
+
 Exposure metering reads the scene before bloom or grading. Bloom combines with
 scene radiance before exposure, RGB balance and tone mapping. Saturation and
 contrast operate in display-linear space after tone mapping. Existing FXAA

@@ -34,6 +34,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -76,6 +77,8 @@ namespace {
 		const auto ConstructEnd = Clock::now();
 		auto Run = [&](std::string_view Backend, auto Encode, auto Decode) {
 			auto Warm = Encode(Value); if (!Warm) return false; auto WarmDecoded = Decode(*Warm); if (!WarmDecoded) return false;
+			// Verify the actual graph outside the timing intervals for either reader.
+			if (gargantuan::SerializeSnapshot(*WarmDecoded) != gargantuan::SerializeSnapshot(Value)) return false;
 			double EncodeMs = 0; double DecodeMs = 0; std::size_t Bytes = 0;
 			for (std::size_t RunIndex = 0; RunIndex < RunCount; ++RunIndex) {
 				const auto EncodeBegin = Clock::now(); auto Encoded = Encode(Value); const auto EncodeEnd = Clock::now();
@@ -91,7 +94,11 @@ namespace {
 			return true;
 		};
 		auto NlohmannEncode = [](const auto &SnapshotValue) -> std::optional<std::string> { return gargantuan::SerializeSnapshot(SnapshotValue); };
-		auto NlohmannDecode = [](std::string_view Text) -> std::optional<gargantuan::Snapshot> { auto Result = gargantuan::DeserializeSnapshot(Text); return Result.Value; };
+		auto NlohmannDecode = [](std::string_view Text) -> std::optional<gargantuan::Snapshot> {
+			auto Result = gargantuan::DeserializeSnapshot(Text);
+			// Returning the named result's member by value copies the entire graph.
+			return std::move(Result.Value);
+		};
 		#ifdef GARGANTUAN_WITH_GLAZE_SERIALIZATION_PROTOTYPE
 		auto GlazeEncode = [](const auto &SnapshotValue) -> std::optional<std::string> { auto Result = gargantuan::GlazePrototype::EncodeSnapshot(SnapshotValue); return Result ? std::optional<std::string>(std::move(*Result)) : std::nullopt; };
 		auto GlazeDecode = [](std::string_view Text) -> std::optional<gargantuan::Snapshot> { auto Result = gargantuan::GlazePrototype::DecodeSnapshot(Text); return Result ? std::optional<gargantuan::Snapshot>(std::move(*Result)) : std::nullopt; };

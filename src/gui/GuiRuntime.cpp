@@ -322,6 +322,7 @@ namespace gargantuan {
 		std::size_t PresentationVertices = 0;
 		std::size_t PresentationIndices = 0;
 		std::size_t LayoutPassesThisFrame = 0;
+		ObjectId DeferredLayoutRoot{};
 		std::size_t ShapedGlyphsThisFrame = 0;
 		std::size_t TextEditsThisFrame = 0;
 		std::size_t SelectionOperationsThisFrame = 0;
@@ -878,6 +879,16 @@ namespace gargantuan {
 			return true;
 		}
 
+		bool BeginLayoutPass(ObjectId Root) {
+			if (LayoutPassesThisFrame >= GuiLimits::MaximumLayoutPassesPerFrame) {
+				if (!DeferredLayoutRoot.IsValid()) DeferredLayoutRoot = Root;
+				AddDiagnostic("LayoutPassLimit", "GUI layout exhausted the per-frame Foundation 1 pass bound", Root);
+				return false;
+			}
+			++LayoutPassesThisFrame;
+			return true;
+		}
+
 		std::optional<RootCache> BuildRoot(const std::shared_ptr<ScreenGui> &Root) {
 			std::vector<WorkingNode> Working;
 			if (!CollectWorking(Root, Working)) return std::nullopt;
@@ -893,11 +904,7 @@ namespace gargantuan {
 			}
 			bool Converged = false;
 			for (std::size_t Pass = 0; Pass + 1 < GuiLimits::MaximumAutomaticSizePasses; ++Pass) {
-				if (LayoutPassesThisFrame >= GuiLimits::MaximumLayoutPassesPerFrame) {
-					AddDiagnostic("LayoutPassLimit", "GUI layout exhausted the per-frame Foundation 1 pass bound", Root->GetObjectId());
-					return std::nullopt;
-				}
-				++LayoutPassesThisFrame;
+				if (!BeginLayoutPass(Root->GetObjectId())) return std::nullopt;
 				bool Changed = false;
 				const auto ArrangeStart = Clock::now();
 				if (!ArrangePass(Root, Working, Lists, true, Changed)) return std::nullopt;
@@ -909,8 +916,7 @@ namespace gargantuan {
 			}
 			if (!Converged) {
 				AddDiagnostic("LayoutConvergence", "AutomaticSize did not converge; authored sizes were committed as a bounded fallback", Root->GetObjectId());
-				if (LayoutPassesThisFrame >= GuiLimits::MaximumLayoutPassesPerFrame) return std::nullopt;
-				++LayoutPassesThisFrame;
+				if (!BeginLayoutPass(Root->GetObjectId())) return std::nullopt;
 				bool Ignored = false;
 				if (!ArrangePass(Root, Working, Lists, false, Ignored)) return std::nullopt;
 			}
@@ -1449,7 +1455,6 @@ namespace gargantuan {
 					Request.Width <= 0.0f || Request.Height <= 0.0f) continue;
 				auto &Sample = ViewportSamples[Request.Viewport];
 				const auto Domain = Object->GetSpatialRegion().value_or(nullptr);
-				if (Domain) SampledDomains.insert(Domain->GetObjectId());
 				if (Sample.Scene && Sample.Scene->World != (Domain ? Domain->GetObjectId() : ObjectId{})) {
 					Sample.Scene.reset();
 					Sample.LastSample = Clock::time_point::min();
@@ -1467,10 +1472,10 @@ namespace gargantuan {
 					const auto Height = static_cast<std::uint32_t>(std::max(1.0f, std::round(Request.Height * Scale)));
 					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::ViewportExtract);
 					std::optional<RenderViewportScene> Scene;
-					if (Domain) {
+					if (Domain && Object->GetCurrentCamera()) {
 						try { Scene = DomainCaptures[Domain->GetObjectId()].Capture(*Object, *Domain, Animation, Width, Height); }
 						catch (const std::exception &) { DomainCaptures.erase(Domain->GetObjectId()); }
-					} else Scene = ExtractViewportScene(*Object, *ViewportAssets, Animation, Width, Height);
+					} else if (!Domain) Scene = ExtractViewportScene(*Object, *ViewportAssets, Animation, Width, Height);
 					if (Scene) {
 						Scene->AssetRevision = ViewportAssetRevision;
 						if (!Sample.Scene || !SameViewportScene(*Sample.Scene, *Scene))
@@ -1481,7 +1486,12 @@ namespace gargantuan {
 						Sample.Scene.reset();
 					}
 				}
-				if (Sample.Scene) Next[Count++] = Sample.Scene;
+				if (Sample.Scene) {
+					// A rate-limited scene still uses its reader. A blank preview
+					// does not, unless another viewport uses the same domain.
+					if (Domain) SampledDomains.insert(Domain->GetObjectId());
+					Next[Count++] = Sample.Scene;
+				}
 			}
 			std::erase_if(DomainCaptures, [&](const auto &Entry) { return !SampledDomains.contains(Entry.first); });
 			const auto Candidate = std::span(Next).first(Count);
@@ -2138,7 +2148,15 @@ namespace gargantuan {
 		bool AccessibilityChanged = false;
 		bool ForceAccessibilityRebuild = StructureChanged;
 		std::unordered_map<ObjectId, std::uint32_t> FailedDirty;
-		for (const auto &Root : Roots) {
+		// Resume at the first root denied a pass. Only scheduling rotates.
+		// MergeSnapshots still receives the canonical display and hit-test order.
+		std::size_t First = 0;
+		if (const auto Deferred = std::exchange(State->DeferredLayoutRoot, ObjectId{}); Deferred.IsValid()) {
+			const auto At = std::ranges::find(Roots, Deferred, [](const auto &Root) { return Root->GetObjectId(); });
+			if (At != Roots.end()) First = static_cast<std::size_t>(At - Roots.begin());
+		}
+		for (std::size_t Offset = 0; Offset < Roots.size(); ++Offset) {
+			const auto &Root = Roots[(First + Offset) % Roots.size()];
 			const auto Id = Root->GetObjectId();
 			const std::uint32_t Domains = State->RootDirty.contains(Id) ? State->RootDirty[Id] : DirtyNone;
 			if (Domains == DirtyNone) continue;

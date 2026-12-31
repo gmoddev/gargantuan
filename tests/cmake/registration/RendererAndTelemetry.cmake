@@ -1,3 +1,11 @@
+add_executable(gargantuan_grid_calibration_tests "tests/GridCalibrationTests.cpp")
+target_link_libraries(gargantuan_grid_calibration_tests PRIVATE gargantuan_grid_calibration)
+if(MSVC)
+	target_compile_options(gargantuan_grid_calibration_tests PRIVATE /EHsc)
+endif()
+add_test(NAME gargantuan_grid_calibration COMMAND gargantuan_grid_calibration_tests)
+set_tests_properties(gargantuan_grid_calibration PROPERTIES LABELS "renderer;blockgrid;headless" TIMEOUT 30)
+
 add_executable(gargantuan_renderer_publication_tests "tests/RendererPublicationTests.cpp")
 target_link_libraries(gargantuan_renderer_publication_tests PRIVATE gargantuan_core)
 add_executable(gargantuan_renderer_instance_record_tests "tests/RendererInstanceRecordCacheTests.cpp")

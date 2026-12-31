@@ -2,8 +2,9 @@
 
 #include "gargantuan/runtime/Snapshot.hpp"
 
+#include <cstddef>
 #include <optional>
-#include <span>
+#include <vector>
 
 namespace gargantuan {
 	// Private semantic validation shared by codec experiments. This is not a
@@ -16,13 +17,34 @@ namespace gargantuan {
 			static bool TryWrite(Instance &Target, std::string_view Property, const std::shared_ptr<Instance> &Value);
 		};
 
-		// An empty view uses the snapshot as-is. Otherwise every snapshot
-		// offset has either its committed properties or one staged replacement.
-		using ReplicaPropertyEdit = std::optional<decltype(SnapshotObject::Properties)>;
+		struct ReplicaValueEdit {
+			std::size_t Offset;
+			std::optional<decltype(SnapshotObject::Properties)> Properties;
+			std::optional<decltype(SnapshotObject::Attributes)> Attributes;
+		};
+
+		// Zero selects the committed object. Other slots address one private
+		// edit per touched identity. Within an edit each map is independent.
+		struct ReplicaValueEdits {
+			std::vector<std::size_t> Slots;
+			std::vector<ReplicaValueEdit> Changes;
+
+			const ReplicaValueEdit *Find(std::size_t Index) const {
+				if (Slots.empty() || !Slots[Index]) return nullptr;
+				return &Changes.at(Slots[Index] - 1);
+			}
+		};
+
+		// Only for edits over the applier's private, fully validated snapshot
+		// in the same frozen schema. False requires ordinary whole-graph loading.
+		bool PreflightReplicaAttributes(
+			const Snapshot &Committed, const ReplicaValueEdits &Edits, SnapshotLoadProfile &Profile
+		);
+
 		SnapshotLoadResult LoadReplicaSnapshot(
 			const Snapshot &Value,
 			SnapshotLoadProfile *Profile = nullptr,
-			std::span<const ReplicaPropertyEdit> Edits = {}
+			const ReplicaValueEdits &Edits = {}
 		);
 	}
 }

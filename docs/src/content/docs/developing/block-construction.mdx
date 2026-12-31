@@ -21,17 +21,110 @@ This wall has 25 blocks and one grid Instance. `Fill` includes the minimum coord
 local Hit = Wall:Raycast(Vector3.new(5.5, 8, 0.5), Vector3.new(0, -12, 0))
 if Hit then
 	print(Hit.Cell, Hit.Block.Definition)
-	Wall:RemoveBlock(Hit.Cell)
+	Wall:BreakBlock(Hit.Cell, Hit.Revision)
 end
 ```
 
 The direction vector includes the length of the ray segment. A grid raycast returns the individual block even where one collision shape serves several cells. To compare the grid against ordinary Parts in a world query, set `Params.IncludeBlockGrids = true` on a new `RaycastParams`, then call `workspace:Raycast`. An ordinary Part hit has no `GridHit`. Terrain participates when you also enable `IncludeTerrain`.
 
+To build against the face, check `Hit.AdjacentCell` and use `Wall:PlaceBlock(Hit.AdjacentCell, "Brick", Hit.Revision)` instead of breaking the target. A rotated grid supplies a local cell step as `Hit.FaceNormal`. The [guarded methods](../api/block-grid-and-spatial-domains.mdx#guarded-manipulation) reject stale picks and occupied destinations. In multiplayer, derive aim, reach and permissions on the server and repeat the world ray before committing. Client and server revisions are scoped to different owners.
+
+## Try mining and placement
+
+The Grid Workshop sample in `samples/GridWorkshop` creates a playable quarry. Run its project builder with a matching Engine build, open the project and press Play. Turn the character to aim at the stone wall. The gold brackets mark the predicted cell. Read its wear and hardness below the sight. E mines, B places a brick against the exposed face and R replaces a block. Try E, E, B at spawn. A separate pixel meter shows the last player's progress. The sample checks a fresh server ray before each edit and keeps the gameplay hardness table in Luau.
+
 ## Work in local coordinates
 
-`GetBlock(Cell)` returns the definition and orientation, or `nil` for verified air. On a network client check `IsRegionAvailable(Cell, Cell + Vector3.new(1, 1, 1))` first. A read outside the installed window raises an availability error. `CellToWorld` returns a cell center and `WorldToCell` locates the containing cell. For an empty grid, set `CellSize` to 0.5, 1 or 2 before building. Moving `CFrame` moves existing cells together. The same local coordinate continues to identify the same block.
+`GetBlock(Cell)` returns the definition and orientation, or `nil` for verified air. On a network client check `IsRegionAvailable(Cell, Cell + Vector3.new(1, 1, 1))` first. A read outside the installed window raises an availability error. `CellToWorld` returns a cell center and `WorldToCell` locates the containing cell. For an empty grid, set `CellSize` to 0.5, 1, 2, 3 or 4 before building. Moving `CFrame` moves existing cells together. The same local coordinate continues to identify the same block.
 
 Use `Clear(Min, MaxExclusive)` to remove a box. `ReadRegion` returns occupied cells and the revision of the read. Point and box edits are atomic. Keep opaque revision strings with their issuing grid and current world. In this implementation a single fill or clear visits up to 32,768 cells and a region read covers up to 4,096 cells. A large build can use several bounded edits. Each edit may also reach a physics or storage budget, so arrange large batches around meaningful application changes.
+
+## Paint a pixel board
+
+Use `PixelGrid.new` to draw on a rectangular slice of a BlockGrid. This server Script creates a sign with a gold border, a blue background and a sun. All three operations publish together. The bucket sees the outline even though readers still see the previous picture until commit.
+
+```luau
+local Grid = Instance.new("BlockGrid")
+Grid.Name = "Sign"
+Grid.CellSize = 0.5
+Grid.CanCollide = false
+Grid.Parent = game.Workspace
+Grid:DefineBlock("project:sky", { Color = Color3.fromRGB(64, 104, 156) })
+Grid:DefineBlock("project:gold", { Color = Color3.fromRGB(255, 207, 115) })
+
+local V = Vector2.new
+local Canvas = PixelGrid.new(Grid, Vector3.new(-16, 4, 0), V(32, 20), "XY")
+local Stroke = Canvas:BeginEdit(Canvas:GetRevision())
+Stroke:DrawRect(V(1, 1), V(31, 19), "project:gold")
+Stroke:FloodFill(V(2, 2), "project:sky")
+Stroke:FillCircle(V(15, 10), 5, "project:gold")
+Stroke:Commit()
+```
+
+The first pixel is `V(0, 0)`. On an upright XY board, positive Y points up. For a floor, choose `"XZ"`. Overlapping views of the same cells see each other's edits. Save the BlockGrid and recreate the view after loading.
+
+For a brush, call `Canvas:PickPixel(Origin, Direction)` with a world-space segment. It can pick empty pixels. Join consecutive valid positions with `Canvas:DrawLine(Previous, Current, Key)` and pass an explicit `nil` in place of the key to erase. Reset the previous position when the pointer leaves the board. For an occupied surface, use `Grid:Raycast` followed by `Canvas:CellToPixel(Hit.Cell)`. Check obstructions separately in the world when they matter.
+
+Only an authoritative Script can paint. A client should check `Canvas:IsRegionAvailable(Min, MaxExclusive)` before reading a streamed area. A server accepting input from players must check their permission and the intended board and region before applying an edit.
+
+For a wide mural, split the address space into tiles. A small window can straddle a seam while both sides change together. This server example paints across the boundary between columns 127 and 128.
+
+```luau
+local V = Vector2.new
+local Grid = Instance.new("BlockGrid")
+Grid.CanCollide = false
+Grid.Parent = game.Workspace
+local Board = PixelGrid.tiled(Grid, Vector3.new(-512, 0, 0), V(1024, 300), V(128, 128))
+local Index, LocalPixel = Board:Locate(V(128, 9))
+local Tile = Board:GetTile(Index)
+local Brush = Board:GetWindow(V(126, 9), V(130, 10))
+local Stroke = Brush:BeginEdit(Board:GetRevision())
+Stroke:DrawLine(V(0, 0), V(3, 0), "Brick")
+Stroke:Commit()
+assert(Tile:GetPixel(LocalPixel).Definition == "Brick")
+```
+
+See the [PixelGrid operations](../api/block-grid-and-spatial-domains.mdx#pixelgrid-views) and the working `samples/PixelGrid/Harbor.server.luau` example.
+
+## Spread a bucket fill across frames
+
+For a large area, start one [incremental fill](../api/block-grid-and-spatial-domains.mdx#incremental-flood-fill). Keep the revision from targeting. If another player edits the same owner, let the caller choose a fresh target. This helper returns the result of `pcall` so the game can handle that conflict.
+
+```luau
+local function PaintArea(View, Seed, Ink, Revision, StillPainting)
+	return pcall(function()
+		local Job = View:BeginFloodFill(Seed, Ink, nil, false, Revision)
+		while StillPainting() do
+			local Progress = Job:Step(512)
+			if Progress.Status == "Ready" then
+				return Job:Commit()
+			end
+			task.wait()
+		end
+		Job:Cancel()
+		return nil
+	end)
+end
+```
+
+The last commit still runs in one call. Use a smaller `GetWindow` if committing a complex pattern takes too long. The window edges bound the fill.
+
+## Keep distant grids legible
+
+An offline server Script can opt a world into distance-based drawing. Configure it once during startup, alongside any Terrain settings. Each call replaces the policy and omitted options take their defaults.
+
+```luau
+game.Workspace:ConfigureVisuals({
+	Enabled = true,
+	BlockGridLod = true,
+	LodEnterDistance = 128,
+	LodExitDistance = 96,
+})
+```
+
+At the far threshold a ready page can draw adjacent identical faces together. It switches back below the near threshold. A board keeps the walls of its holes, its front and its back. A quarry keeps exposed steps and cavities. Busy patterns, partial shapes and transparent materials can retain fine geometry. This trades a small additional mesh cache and preparation work for fewer distant triangles. Measure the trade in your scene.
+
+Painting, ray targeting, collision and saves still use the original cells. Keep checking streamed coverage before reads. A distant drawing gives no permission to edit. The setting lives for the session and this configuration call requires offline authority.
 
 ## Define an oriented block
 

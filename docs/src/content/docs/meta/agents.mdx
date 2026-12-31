@@ -148,6 +148,28 @@ production measurements without weakening their acceptance gates.
 Never stage, discard, rewrite, or commit unrelated work. When another task is
 active in the same worktree, stage explicit paths only.
 
+## Branch and worktree cleanup
+
+At campaign close, inventory the temporary branches and worktrees you created.
+Reuse a suitable existing checkout when isolation is unnecessary. Record the
+owning campaign, base and purpose when creating an experimental checkout.
+
+- Keep active experiments, open PR heads and bases, stacked dependencies,
+  locked worktrees and work owned by others. Check for dependent jobs and
+  preserve evidence needed to reproduce results outside disposable checkouts.
+- Verify that the destination contains the work. Check ancestry for ordinary
+  merges. For squashes, rebases or rewritten history, compare the full patch
+  or resulting trees, including follow-up commits. A closed PR alone proves
+  nothing about integration.
+- Remove clean, redundant campaign worktrees with Git before deleting their
+  local branches. Check tracked, untracked and ignored files first. Never
+  force-remove a dirty worktree. Retain uncertain or unique work for review.
+- GitHub automatically deletes eligible merged PR branches. For other remote
+  cleanup, verify authorization and the exact remote tip before deletion.
+  Stop if the tip changes. Avoid broad pruning and wildcard deletions.
+- Verify the remaining refs and worktrees. Report removals and list anything
+  retained with its reason and next owner.
+
 ## Definition of done
 
 A change is complete when:

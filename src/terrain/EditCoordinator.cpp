@@ -550,38 +550,75 @@ namespace gargantuan::terrain {
             const auto RestoredRevision = Storage.GetRevision();
             if (RestoredRevision == 0) return std::unexpected(EditStatus::InvalidInput);
 
+            // While Main stages one cohort, at most one more can prepare immutable
+            // snapshots. A slot stays at a fixed address through job completion,
+            // including early returns from an earlier cohort's admission.
+            struct StartupBatch {
+                std::vector<StartupSource> Sources;
+                std::expected<std::vector<ChunkPublicationCandidate>, EditStatus> Result;
+                std::shared_ptr<JobGroup> Work;
+
+                ~StartupBatch() {
+                    if (Work) Work->Wait();
+                }
+            };
+            std::array<StartupBatch, 2> Batches;
+            static_assert(Batches.size() <= MaximumOutstanding);
             auto Next = Footprint.Contour.begin();
-            while (Next != Footprint.Contour.end()) {
-                auto Sources = std::make_shared<std::vector<StartupSource>>();
-                Sources->reserve(MaximumCohortChunks);
-                for (; Next != Footprint.Contour.end() && Sources->size() < MaximumCohortChunks; ++Next) {
+            const auto Schedule = [&](StartupBatch &Batch) -> std::expected<void, EditStatus> {
+                Batch.Sources.clear();
+                Batch.Sources.reserve(MaximumCohortChunks);
+                for (; Next != Footprint.Contour.end() && Batch.Sources.size() < MaximumCohortChunks; ++Next) {
                     const auto Key = Next->first;
                     auto Dependencies = GetDependencies(std::span{&Key, 1});
                     if (!Dependencies) return std::unexpected(Convert(Dependencies.error()));
                     auto Samples = Storage.Capture(*Dependencies);
                     if (!Samples) return std::unexpected(Convert(Samples.error()));
-                    Sources->push_back({Key, std::move(*Samples)});
+                    Batch.Sources.push_back({Key, std::move(*Samples)});
                 }
-                using BatchResult = std::expected<std::vector<ChunkPublicationCandidate>, EditStatus>;
-                auto Result = std::make_shared<BatchResult>(std::unexpected(EditStatus::PreparationFailed));
-                auto Completed = std::make_shared<JobGroup>();
-                Jobs.Submit([Result, Sources, NeedCollision,CaptureMaterials] {
-                    *Result = PrepareStartupBatch(*Sources, NeedCollision,{},CaptureMaterials);
-                }, Completed);
-                Completed->Wait();
-                if (const auto Failure = Completed->GetFirstException()) std::rethrow_exception(Failure);
-                if (!*Result) return std::unexpected(Result->error());
+                Batch.Result = std::unexpected(EditStatus::PreparationFailed);
+                Batch.Work = std::make_shared<JobGroup>();
+                Jobs.Submit([&Batch, NeedCollision, CaptureMaterials] {
+                    Batch.Result = PrepareStartupBatch(Batch.Sources, NeedCollision, {}, CaptureMaterials);
+                }, Batch.Work);
+                return {};
+            };
+
+            // Report failures in contour order even when the later worker finishes first.
+            std::size_t Submitted = 0;
+            for (std::size_t Index = 0; Index < Submitted || Next != Footprint.Contour.end(); ++Index) {
+                while (Submitted - Index < Batches.size() && Next != Footprint.Contour.end()) {
+                    auto &Pending = Batches[Submitted++ % Batches.size()];
+                    try {
+                        const auto Sent = Schedule(Pending);
+                        if (Sent) continue;
+                        Pending.Result = std::unexpected(Sent.error());
+                    } catch (const std::bad_alloc &) {
+                        Pending.Result = std::unexpected(EditStatus::LimitExceeded);
+                    } catch (...) {
+                        Pending.Result = std::unexpected(EditStatus::PreparationFailed);
+                    }
+                    Next = Footprint.Contour.end();
+                }
+                auto &Batch = Batches[Index % Batches.size()];
+                if (Batch.Work) {
+                    Batch.Work->Wait();
+                    if (const auto Failure = Batch.Work->GetFirstException()) std::rethrow_exception(Failure);
+                    Batch.Work.reset();
+                }
+                if (!Batch.Result) return std::unexpected(Batch.Result.error());
+                const auto &Sources = Batch.Sources;
                 if (Storage.GetRevision() != RestoredRevision ||
-                    !std::ranges::all_of(*Sources, [&](const auto &Source) {
+                    !std::ranges::all_of(Sources, [&](const auto &Source) {
                         return Storage.IsCurrent(Source.Samples);
                     }))
                     return std::unexpected(EditStatus::Stale);
-                if (Result->value().empty()) continue;
+                if (Batch.Result->empty()) continue;
 
-                auto &Chunks = Result->value();
+                auto &Chunks = *Batch.Result;
                 for (const auto &Chunk : Chunks) {
-                    const auto Source = std::ranges::lower_bound(*Sources, Chunk.Key, {}, &StartupSource::Key);
-                    if (Source == Sources->end() || Source->Key != Chunk.Key)
+                    const auto Source = std::ranges::lower_bound(Sources, Chunk.Key, {}, &StartupSource::Key);
+                    if (Source == Sources.end() || Source->Key != Chunk.Key)
                         return std::unexpected(EditStatus::PreparationFailed);
                     const auto Version = Source->Samples.GetVersion(Chunk.Key);
                     if (!Version) return std::unexpected(Convert(Version.error()));

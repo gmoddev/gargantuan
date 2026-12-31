@@ -63,6 +63,7 @@ namespace gargantuan {
 		const auto scope = GetReplicationScopeId();
 		if (auto dataModel = GetDataModel()) dataModel->Tags.RemoveAll(scope, objectId);
 		Attributes.clear();
+		AttributeBytes = 0;
 		ExtensionValues.clear();
 		CustomPropertyValues.clear();
 		AttributeChangedSignals.clear();

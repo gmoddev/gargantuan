@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/terrain/Persistence.hpp"
 
+#include "ChunkRestore.hpp"
 #include "gargantuan/Profiler.hpp"
 #include "gargantuan/terrain/ChunkCodec.hpp"
 
@@ -280,21 +281,11 @@ namespace gargantuan::terrain {
                     Reference.ByteCount, Reference.ByteCount, Stop);
                 if (!Encoded)
                     return std::unexpected(Encoded.error());
-                auto Decoded = DecodeChunk(*Encoded, Reference.Key, Manifest->Grid, Stop);
-                if (!Decoded)
-                    return std::unexpected(Convert(Decoded.error()));
-
-                // Each key is unique and the detached field starts in air.
-                // Omit only exact defaults and preserve all other densities.
-                std::erase_if(Decoded->Writes, [](const auto &Write) { return Write.Value == AirSample; });
-                if (Decoded->Writes.empty())
-                    return std::unexpected(TerrainPersistenceError::CorruptArtifact);
-
                 const std::array Keys{Reference.Key};
                 auto Base = Destination->Capture(Keys);
                 if (!Base)
                     return std::unexpected(Convert(Base.error()));
-                auto Candidate = Field::Prepare(std::move(*Base), Decoded->Writes);
+                auto Candidate = field_detail::ChunkRestore::Decode(*Encoded, Reference.Key, std::move(*Base), Stop);
                 if (!Candidate)
                     return std::unexpected(Convert(Candidate.error()));
                 const auto Commit = Destination->Commit(std::move(*Candidate));

@@ -10,6 +10,7 @@
 #include "gargantuan/runtime/ProtocolInput.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -298,9 +299,10 @@ namespace gargantuan {
 		return *Decoded;
 	}
 
-	SerializationResult<std::string> EncodeWireValueJson(const WireValue &Value) {
+	template <typename Result>
+	static SerializationResult<Result> EncodeWithWireErrors(const auto &Encode) {
 		try {
-			return JsonCodec::Encode(JsonCodec::EncodeWireValue(Value), "WireValue");
+			return Encode();
 		} catch (const std::invalid_argument &Error) {
 			return SerializationFailure(SerializationErrorCode::InvalidValue, Error.what(), "$");
 		} catch (const std::exception &Error) {
@@ -311,6 +313,12 @@ namespace gargantuan {
 				Error.what()
 			);
 		}
+	}
+
+	SerializationResult<std::string> EncodeWireValueJson(const WireValue &Value) {
+		return EncodeWithWireErrors<std::string>([&] {
+			return JsonCodec::Encode(JsonCodec::EncodeWireValue(Value), "WireValue");
+		});
 	}
 
 	SerializationResult<WireValue> DecodeWireValueJson(std::string_view Encoded) {
@@ -325,10 +333,51 @@ namespace gargantuan {
 		return std::move(*Decoded);
 	}
 
+	namespace {
+		// A scalar's tag and field names are fixed. Derive their size from
+		// the actual writer once per type, without duplicating its schema.
+		template <typename Scalar> std::size_t ScalarEnvelopeBytes() {
+			static const auto Bytes = [] {
+				const auto Example = JsonCodec::EncodeWireValue(WireValue{Scalar{}});
+				return Example.dump().size() - Example.at("Value").dump().size();
+			}();
+			return Bytes;
+		}
+
+		SerializationResult<std::size_t> MeasureWireJson(const WireValue &Value) {
+			if (const auto *Boolean = std::get_if<bool>(&Value))
+				return ScalarEnvelopeBytes<bool>() + (*Boolean ? 4 : 5);
+			if (const auto *Integer = std::get_if<int>(&Value)) {
+				char Buffer[std::numeric_limits<int>::digits10 + 3];
+				const auto Digits = std::to_chars(Buffer, Buffer + sizeof(Buffer), *Integer);
+				return ScalarEnvelopeBytes<int>() + static_cast<std::size_t>(Digits.ptr - Buffer);
+			}
+			// Keep the writer's exact rounding, negative zero and escaping.
+			if (const auto *Number = std::get_if<double>(&Value)) {
+				ValidateProtocolWireValue(Value);
+				return ScalarEnvelopeBytes<double>() + Json(*Number).dump().size();
+			}
+			if (const auto *Number = std::get_if<WireFloat>(&Value)) {
+				ValidateProtocolWireValue(Value);
+				return ScalarEnvelopeBytes<WireFloat>() + Json(Number->Value).dump().size();
+			}
+			if (const auto *Text = std::get_if<std::string>(&Value)) {
+				ValidateProtocolWireValue(Value);
+				const bool Escaped = std::ranges::any_of(*Text, [](unsigned char Byte) {
+					return Byte < 0x20 || Byte == '"' || Byte == '\\';
+				});
+				return ScalarEnvelopeBytes<std::string>() + (Escaped ? Json(*Text).dump().size() : Text->size() + 2);
+			}
+			auto Encoded = EncodeWireValueJson(Value);
+			if (!Encoded) return std::unexpected(Encoded.error());
+			return Encoded->size();
+		}
+	}
+
 	std::size_t MeasureWireValueJsonBytes(const WireValue &Value) {
-		auto Encoded = EncodeWireValueJson(Value);
-		if (!Encoded) throw std::invalid_argument(Encoded.error().Format());
-		return Encoded->size();
+		const auto Bytes = EncodeWithWireErrors<std::size_t>([&] { return MeasureWireJson(Value); });
+		if (!Bytes) throw std::invalid_argument(Bytes.error().Format());
+		return *Bytes;
 	}
 
 	const SchemaEnumItem &ValidateSchemaEnumValue(

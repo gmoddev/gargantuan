@@ -822,7 +822,7 @@
       "Name": "BlockGrid",
       "Kind": "Class",
       "Source": "assets/classes/BlockGrid.luau",
-      "SourceSha256": "c072c68e90903f7a9e100a08927e84050018a33f729af462f3e6d2c208ef63db",
+      "SourceSha256": "af29c798168e797c13c5128a375e11f0c5f87471d70d551845a58b5a0181e2f2",
       "Description": "A discrete construction grid with native, automatically partitioned cells.",
       "Extends": "Instance",
       "Abstract": false,
@@ -926,6 +926,13 @@
           "AsLuau": true,
           "LuauSignature": "(self: BlockGrid, Expected: string?) -> { SetBlock: (unknown, Vector3, string, { Up: string, Front: string }?) -> (), RemoveBlock: (unknown, Vector3) -> (), Fill: (unknown, Vector3, Vector3, string, { Up: string, Front: string }?) -> (), Clear: (unknown, Vector3, Vector3) -> (), SetValue: (unknown, Vector3, string, boolean | number) -> (), CopyRegion: (unknown, Vector3, Vector3, Vector3) -> (), MoveRegion: (unknown, Vector3, Vector3, Vector3) -> (), WritePacked: (unknown, Vector3, Vector3, { Size: Vector3, Bindings: {[string]: string}, Palette: {{ Definition: string, Orientation: { Up: string, Front: string } }}, Cells: buffer }) -> (), Commit: (unknown) -> string, Cancel: (unknown) -> () }",
           "Description": "Starts a bounded edit guarded by the current or supplied revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "BreakBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3, Expected: string) -> string",
+          "Description": "Removes an occupied cell at the given revision.",
           "RequiredCapability": "MutateDataModel"
         },
         {
@@ -1083,9 +1090,16 @@
           "RequiredCapability": "MutateDataModel"
         },
         {
+          "Name": "PlaceBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3, Definition: string, Expected: string, Rotation: { Up: string, Front: string }?) -> string",
+          "Description": "Places a registered definition in air only at the given revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
           "Name": "Raycast",
           "AsLuau": true,
-          "LuauSignature": "(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?",
+          "LuauSignature": "(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?",
           "Description": "Returns the closest exact current cell hit on the world segment.",
           "RequiredCapability": "ReadDataModel"
         },
@@ -1118,10 +1132,24 @@
           "RequiredCapability": "MutateDataModel"
         },
         {
+          "Name": "ReplaceBlock",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Cell: Vector3, Definition: string, Expected: string, Rotation: { Up: string, Front: string }?) -> string",
+          "Description": "Updates an occupied cell at the given revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
           "Name": "ReplaceDefinition",
           "AsLuau": true,
           "LuauSignature": "(self: BlockGrid, Key: string, Spec: { Shape: (\"Cube\" | \"Slab\" | \"Wedge\" | \"Stairs\" | \"Mesh\")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: (\"Shape\" | \"None\" | \"Asset\")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }, Expected: string) -> string",
           "Description": "Replaces a registered definition at the expected grid revision.",
+          "RequiredCapability": "MutateDataModel"
+        },
+        {
+          "Name": "ReplaceRegion",
+          "AsLuau": true,
+          "LuauSignature": "(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Match: string?, Replacement: string?, Expected: string, Rotation: { Up: string, Front: string }?) -> (string, number)",
+          "Description": "Changes matching definitions in a bounded box at the given revision. Nil denotes air. Returns revision and changed count.",
           "RequiredCapability": "MutateDataModel"
         },
         {
@@ -6766,7 +6794,7 @@
       "Name": "WorldRoot",
       "Kind": "Class",
       "Source": "assets/classes/WorldRoot.luau",
-      "SourceSha256": "eca4d78eedb19241991edd976f7dd3ab62c8ddd95305c3fceccca3499caf2b24",
+      "SourceSha256": "f48c72c6b7cf750c752911a6ae24cfdeb18a9f3a211c0244e71e53d5cb710f00",
       "Description": "Abstract class for a physical 3D world.",
       "Extends": "Instance",
       "Abstract": true,
@@ -6850,13 +6878,13 @@
           "Name": "BoxCast",
           "Description": "Sweeps an oriented box along Direction.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Size: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Size: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         },
         {
           "Name": "CapsuleCast",
           "Description": "Sweeps a capsule along Direction. Height includes both caps; the local axis is Y.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Transform: CFrame, Radius: number, Height: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         },
         {
           "Name": "ConfigureVisuals",
@@ -6923,7 +6951,7 @@
           "Name": "Raycast",
           "Description": "Casts a bounded rigid-physics ray whose Direction magnitude is its maximum distance.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         },
         {
           "Name": "RequestCollisionArea",
@@ -6949,7 +6977,7 @@
           "Name": "SphereCast",
           "Description": "Sweeps a sphere; Direction magnitude is distance. Initial overlaps are ignored.",
           "AsLuau": true,
-          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+          "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         }
       ],
       "Signals": []
@@ -8098,6 +8126,7 @@
         "PlaySessionId",
         "PlaySessionState",
         "PlayStreamingDiagnostics",
+        "Presentation",
         "SimulationTimeline",
         "WorldStorage"
       ]
@@ -9182,6 +9211,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/render/GridRenderBudget.hpp",
+      "Types": [
+        "GridRenderBudget"
+      ]
+    },
+    {
       "Path": "include/gargantuan/render/Mesh.hpp",
       "Types": [
         "Mesh",
@@ -9206,6 +9241,7 @@
     {
       "Path": "include/gargantuan/render/RenderDirtyAccumulator.hpp",
       "Types": [
+        "Acknowledgement",
         "Entry",
         "RenderDirtyAccumulator",
         "RenderDirtyBatch",
@@ -9401,6 +9437,8 @@
       "Path": "include/gargantuan/render/SDLRenderer.hpp",
       "Types": [
         "Backend",
+        "SDLFrameCapacity",
+        "SDLGridFrameCosts",
         "SDLRenderer",
         "SDLRendererDeviceInfo",
         "SDLRendererMeshInventory",
@@ -10219,6 +10257,7 @@
         "BrushMode",
         "ChangedChunk",
         "ChunkInfo",
+        "ChunkRestore",
         "ChunkVersion",
         "CommitResult",
         "CommittedFieldCapture",

@@ -217,7 +217,19 @@ connection-slot phase, with at most two ticks of scheduling delay while the
 scheduler can accept work. Once admitted, the existing three-tick interval is
 measured from the last successful admission. A failed admission can be retried
 on the next eligible tick. A peer receives
-at most 16 active pose streams, with its own target selected first. The client
+at most 16 active pose streams, with its own eligible target selected first.
+Above that limit, the server keeps a per-recipient cursor in ObjectId order.
+On a stable view the first window stays for at least two sample intervals.
+At the connection's sample phase it can then advance by five identities
+per interval. Every new binding uses an ordinary publish and a fresh epoch.
+The old binding retires first. A blocked flush, outstanding reliable scheduler
+messages or a reported reliable queue of at least one send budget or half
+the queue limit defers optional rotation. Loss of eligibility still retires
+a binding immediately. At or below capacity all eligible streams remain.
+Rotation trades cadence on previously favoured streams and extra reliable
+controls for coverage. It cannot guarantee deadlines on a congested link.
+
+The client
 applies the latest valid authoritative sample to the local anchored body.
 The client can reuse the weak replica binding while its accepted structural
 sequence stays current. It rechecks anchoring, hierarchy and destruction before

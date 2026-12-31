@@ -4,6 +4,7 @@
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 #include "../terrain/EditCoordinator.hpp"
 #include "SessionSendAllowance.hpp"
+#include "PossessionPoseWindow.hpp"
 #include "SessionInterest.hpp"
 #include "ReliableByteAdmission.hpp"
 #include "PooledReliableServiceFeedback.hpp"
@@ -15,6 +16,7 @@
 #include "ReplicaNotifications.hpp"
 #include "SpatialAudience.hpp"
 #include "DomainTerrainEnvelope.hpp"
+#include "TerrainWindowFragment.hpp"
 #include "SpatialMotionWindow.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
@@ -71,8 +73,7 @@ namespace gargantuan::network {
 		constexpr std::uint32_t CharacterMagic = 0x52484347;
 		constexpr std::uint32_t RemoteMagic = 0x544d5247;
 		constexpr std::size_t MaximumGameSessionPollEventsPerCall = 128;
-		constexpr std::size_t MaximumPossessionPosesPerPeer = 16;
-		constexpr std::uint64_t PossessionPoseIntervalTicks = 3;
+		constexpr auto PossessionPoseIntervalTicks = detail::PossessionPoseWindow::Interval;
 		std::atomic<std::uint64_t> NextGameAdmissionRequestId{1};
 
 		std::uint64_t AllocateGameAdmissionRequestId() {
@@ -356,6 +357,7 @@ namespace gargantuan::network {
 			std::uint64_t ControlledPossessionRevision = 0;
 			std::uint64_t AcceptedStructuralSequence = 0;
 			std::map<ObjectId, PoseBinding> PossessionPoses;
+			detail::PossessionPoseWindow PoseWindow;
 			std::set<ObjectId> MaterializedCharacters;
 			detail::RemoteInterest Interest;
 			detail::SessionSendAllowance SendAllowance;
@@ -1078,22 +1080,27 @@ namespace gargantuan::network {
 				return PeerValue ? ResolveGrid(Connection,*PeerValue,Id,Staged) : nullptr;
 			};
 			const auto Interest = GetGridInterest(Connection,Value,Staged);
-			std::size_t Budget = MaximumGridStreamFragment;
 			std::optional<NetworkStatistics> Native;
-			if (const auto Idle = Lane->PendingFragmentTicks(TerrainTick)) {
-				// Sample only a pending literal and reuse the same read for the hard queue limit.
-				Native = Transport->GetStatistics(Connection);
-				if (Native && Native->EstimatedSendRateBytesPerSecond) {
-					const auto Local = Scheduler.GetStatistics(Connection);
-					Budget = GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, *Idle, GridIntervalUs);
+			bool Sampled = false;
+			// An optional joint camera/air delta may need the same estimate
+			// before offering it. Reuse the read for hard admission in this pass.
+			const auto Estimate = [&](std::uint64_t Idle) {
+				if (!Sampled) {
+					Native = Transport->GetStatistics(Connection);
+					Sampled = true;
 				}
-			}
+				if (!Native || !Native->EstimatedSendRateBytesPerSecond) return MaximumGridStreamFragment;
+				const auto Local = Scheduler.GetStatistics(Connection);
+				return GridFragmentBudget(*Native, Local ? Local->QueuedReliableBytes : 0, Idle, GridIntervalUs);
+			};
+			const auto Idle = Lane->PendingFragmentTicks(TerrainTick);
+			const auto Budget = Idle ? Estimate(*Idle) : MaximumGridStreamFragment;
 			const auto Send=[&](const GridStreamMessage &Frame) {
 				auto PeerValue=FindGridPeer(Connection,Lane,Staged);
 				return PeerValue && QueueTerrainFrame(Connection,*PeerValue,EncodeGridStream(Frame),
-					Frame.Kind == GridStreamKind::Fragment ? &Native : nullptr);
+					Sampled ? &Native : nullptr);
 			};
-			Lane->Pump(Find,Send,TerrainTick,Interest,Batch,Budget);
+			Lane->Pump(Find,Send,TerrainTick,Interest,Batch,Budget,[&] { return Estimate(0); });
 		}
 
 		void PumpGridPass() {
@@ -1241,17 +1248,13 @@ namespace gargantuan::network {
 				return;
 			}
 			if (Transfer.Cursor == Transfer.Offer.GetTransferBytes()) return;
-			const auto ManifestBytes = Transfer.Offer.ManifestByteCount;
-			const auto Slice = Transfer.Cursor < ManifestBytes
-				? std::as_bytes(std::span(Window.ManifestBytes)).subspan(Transfer.Cursor)
-				: GetTerrainSessionFragment(Window, Transfer.Cursor - ManifestBytes);
-			if (Slice.empty()) throw std::runtime_error("[Terrain:Network] Terrain transfer lost an immutable leaf");
-			const auto Capacity = Value.Limits.MaximumQueuedReliableBytes / 2 -
-				static_cast<std::size_t>(ReliableServiceEnvelopeBytes) - TerrainFragmentHeaderBytes;
-			const auto Fragment = Slice.first(std::min(Slice.size(), Capacity));
-			auto Frame = EncodeTerrainFragment({Value.SessionEpoch, Transfer.Offer.Identity.Serial,
-				static_cast<std::uint32_t>(Transfer.Cursor), Fragment});
-			if (QueueTerrainFrame(Connection, Value, std::move(Frame))) Transfer.Cursor += Fragment.size();
+			const auto Overhead = static_cast<std::size_t>(ReliableServiceEnvelopeBytes) + TerrainFragmentHeaderBytes;
+			const auto Budget = Value.Limits.MaximumQueuedReliableBytes / 2;
+			if (Budget <= Overhead) throw std::runtime_error("[Terrain:Network] Invalid terrain fragment capacity");
+			auto Frame = detail::EncodeTerrainWindowFragment(Window, Transfer.Offer, Transfer.Cursor, Budget - Overhead);
+			if (Frame.empty()) throw std::runtime_error("[Terrain:Network] Terrain transfer lost an immutable leaf");
+			const auto Count = Frame.size() - TerrainFragmentHeaderBytes;
+			if (QueueTerrainFrame(Connection, Value, std::move(Frame))) Transfer.Cursor += Count;
 		}
 
 		bool TerrainReleaseTimedOut(const Peer &Value) const {
@@ -2607,23 +2610,25 @@ namespace gargantuan::network {
 				if (PeerValue.Phase != PeerPhase::Ready || PendingPeerFailures.contains(Connection)) continue;
 				const auto *View = Replication->GetView(Connection);
 				if (!View) continue;
-				const auto Owned = PeerValue.ControlledPossession;
-				std::array<ObjectId, MaximumPossessionPosesPerPeer> Desired{};
-				std::size_t Count = 0;
-				{
+				const auto Window = [&] {
 					runtime_detail::WorkScope Selection(runtime_detail::WorkPhase::GameplayPoseRelevance);
-					std::size_t Visited = 0;
-					if (Owned.IsValid() && !IsTransferSubject(Owned) && ActivePossessionPoses.contains(Owned) && CanUseReplica(Connection,*View,Owned))
-						Desired[Count++] = Owned;
-					for (const auto &[Object, Pose] : ActivePossessionPoses) {
-						(void)Pose;
-						if (Count == Desired.size()) break;
-						++Visited;
-						if (Object != Owned && !IsTransferSubject(Object) && CanUseReplica(Connection,*View,Object)) Desired[Count++] = Object;
-					}
-					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GameplayPoseRelevance, Visited);
-				}
-				const auto Selected = std::span(Desired).first(Count);
+					const auto Result = PeerValue.PoseWindow.Select(ActivePossessionPoses, PeerValue.ControlledPossession,
+						Tick, Connection.Slot, [&](ObjectId Object) {
+							return !IsTransferSubject(Object) && CanUseReplica(Connection, *View, Object);
+						}, [&] {
+							// Do not churn reliable publish/retire controls on a blocked peer.
+							// Eligibility changes and loss of authority still take effect immediately.
+							if (PeerValue.SendAllowance.IsStopped()) return false;
+							const auto Local = Scheduler.GetStatistics(Connection);
+							if (!Local || Local->QueuedReliableMessages) return false;
+							const auto Native = Transport->GetStatistics(Connection);
+							return !Native || Native->QueuedReliableBytes.value_or(0) <
+								std::min(PeerValue.Limits.MaximumSendBytesPerTick, PeerValue.Limits.MaximumQueuedReliableBytes / 2);
+						});
+					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GameplayPoseRelevance, Result.Visited);
+					return Result;
+				}();
+				const auto Selected = std::span(Window.Desired).first(Window.Count);
 				for (auto Iterator = PeerValue.PossessionPoses.begin(); Iterator != PeerValue.PossessionPoses.end();) {
 					const auto Object = (Iterator++)->first;
 					if (std::ranges::find(Selected, Object) == Selected.end())

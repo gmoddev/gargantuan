@@ -70,7 +70,13 @@ worlds have a protected shell with readiness appropriate to their local field
 availability. [Luau, runtime and query contracts](TerrainObject.md)
 
 The native MC33 candidate emits chunk-local indexed surfaces with shareable
-edge choices, stable normals and material source references. Paint avoids
+edge choices, stable normals and material source references. Extraction
+validates the full sample halo and tests the signs of the eight cell
+corners using a rolling plane of row masks. Only mixed cells enter MC33.
+Zero density is air. Traversal still visits cells in increasing Z, Y and
+X order, preserving the sequence of edge insertion and triangle emission.
+Halo samples outside the owned cell corners still influence normals and
+the optional material field. Paint avoids
 geometry extraction. It refreshes render material grouping while retaining
 provider geometry. The initial SDL material descriptors use simple PBR color
 swatches by stable material ID, with a fallback descriptor for other IDs.
@@ -117,6 +123,16 @@ dataset, grid spacing and ordered signed chunk coordinates. The loader
 validates the byte limits, content hashes, key bindings and canonical
 encodings before installing a field with a new runtime lifetime. Runtime
 revisions and tickets are local to that lifetime.
+
+The loader restores each unique manifest key into a previously absent
+chunk. The GTCH reader packs its validated bricks in storage order into
+a detached page and drops the page if any later check fails. An all-air
+artifact cannot occupy a manifest entry. Non-default positive and zero
+densities still advance the geometry version. Only solid samples advance
+the material version on first insertion. The loader commits one prepared
+edit per chunk through the normal field limits and dependency checks.
+Live edits and callers requesting individual sample writes keep the
+general preparation path.
 
 Main captures committed pages and scene identities together. Worker
 preparation can continue against immutable inputs while the capture

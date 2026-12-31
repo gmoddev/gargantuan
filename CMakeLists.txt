@@ -499,8 +499,23 @@ endif()
 if(GARGANTUAN_WORK_TRACE)
 	target_compile_definitions(gargantuan_core PUBLIC GARGANTUAN_WORK_TRACE=1)
 endif()
-add_executable(gargantuan "src/Main.cpp" ${GARGANTUAN_TELEMETRY_HOST_SOURCES} ${SHADER_OUTPUTS})
-target_link_libraries(gargantuan PRIVATE gargantuan_core ${CMAKE_DL_LIBS})
+# Standalone host only. EditorHost, player and server do not own a calibration worker.
+add_library(gargantuan_grid_calibration STATIC
+	"src/host/calibration/GridCalibration.cpp"
+	"src/host/calibration/GridOptions.cpp"
+	"src/host/calibration/LocalGridProfile.cpp"
+	"src/host/calibration/PressureMonitor.cpp"
+)
+target_include_directories(gargantuan_grid_calibration PUBLIC "include" "src")
+if(WIN32)
+	target_link_libraries(gargantuan_grid_calibration PRIVATE pdh dxgi)
+endif()
+if(MSVC)
+	target_compile_options(gargantuan_grid_calibration PRIVATE /EHsc)
+endif()
+add_executable(gargantuan "src/Main.cpp" "src/host/calibration/GridSession.cpp"
+	${GARGANTUAN_TELEMETRY_HOST_SOURCES} ${SHADER_OUTPUTS})
+target_link_libraries(gargantuan PRIVATE gargantuan_grid_calibration gargantuan_core ${CMAKE_DL_LIBS})
 if(GARGANTUAN_RUNTIME_PACKAGE_OPENSSL_DLL)
 	add_custom_target(gargantuan_stage_package_openssl
 		COMMAND ${CMAKE_COMMAND}

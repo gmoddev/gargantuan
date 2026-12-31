@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -562,6 +563,32 @@ namespace gargantuan::terrain {
 				Values.reserve(std::min(Limit, std::max(Needed, Values.capacity() * 2)));
 		}
 
+		// One bit per owned X cell. Only a row of mixed-sign cells needs the
+		// eight corner values for MC33. Halo samples still supply gradients.
+		struct CellRow {
+			std::uint64_t AnySolid;
+			std::uint64_t AllSolid;
+		};
+
+		[[nodiscard]] CellRow GetCellRow(const SurfaceInput &Input, std::uint32_t Y, std::uint32_t Z) {
+			static_assert(MaximumSide <= std::numeric_limits<std::uint64_t>::digits);
+			const auto Width = Input.CellsX;
+			const auto Offset = ((Z + 1) * (Input.CellsY + 3) + Y + 1) * (Width + 3) + 1;
+			const auto *Samples = Input.Samples.data() + Offset;
+			std::uint64_t Left = 0;
+			for (std::uint32_t X = 0; X < Width; ++X)
+				Left |= std::uint64_t(Samples[X].Density < 0) << X;
+			// The right endpoint of the last cell can be sample 64. Insert it
+			// after shifting so the shift count never exceeds 63.
+			const auto Right = (Left >> 1) | (std::uint64_t(Samples[Width].Density < 0) << (Width - 1));
+			return {Left | Right, Left & Right};
+		}
+
+		[[nodiscard]] std::uint64_t CrossingCells(CellRow A, CellRow B, CellRow C, CellRow D) {
+			return (A.AnySolid | B.AnySolid | C.AnySolid | D.AnySolid) &
+				~(A.AllSolid & B.AllSolid & C.AllSolid & D.AllSolid);
+		}
+
 		struct Extraction {
 			const SurfaceInput &Input;
 			const SurfaceLimits &Limits;
@@ -709,17 +736,29 @@ namespace gargantuan::terrain {
 		if (AnySolid && AnyAir) {
 			try {
 				const auto EdgeCount = 3 * (Input.CellsX + 1) * (Input.CellsY + 1) * (Input.CellsZ + 1);
-				Extraction State{Input, Limits, Candidate, std::vector<std::uint32_t>(EdgeCount, MissingIndex)};
-				for (int Z = 0; Z < static_cast<int>(Input.CellsZ); ++Z) {
-					for (int Y = 0; Y < static_cast<int>(Input.CellsY); ++Y) {
+				Extraction State{Input, Limits, Candidate, {}};
+				std::array<CellRow, MaximumSide + 1> Front;
+				for (std::uint32_t Y = 0; Y <= Input.CellsY; ++Y)
+					Front[Y] = GetCellRow(Input, Y, 0);
+				for (std::uint32_t Z = 0; Z < Input.CellsZ; ++Z) {
+					auto Low = GetCellRow(Input, 0, Z + 1);
+					for (std::uint32_t Y = 0; Y < Input.CellsY; ++Y) {
 						if (Stop.stop_requested())
 							return SurfaceStatus::Canceled;
-						for (int X = 0; X < static_cast<int>(Input.CellsX); ++X) {
-							const auto Status = State.ExtractCell({X, Y, Z});
+						const auto High = GetCellRow(Input, Y + 1, Z + 1);
+						auto Cells = CrossingCells(Front[Y], Front[Y + 1], Low, High);
+						Front[Y] = Low;
+						Low = High;
+						if (Cells && State.EdgeVertices.empty())
+							State.EdgeVertices.assign(EdgeCount, MissingIndex);
+						for (; Cells; Cells &= Cells - 1) {
+							const auto X = std::countr_zero(Cells);
+							const auto Status = State.ExtractCell({X, static_cast<int>(Y), static_cast<int>(Z)});
 							if (Status != SurfaceStatus::Success)
 								return Status;
 						}
 					}
+					Front[Input.CellsY] = Low;
 				}
 				if (Input.CaptureMaterials && !Candidate.Vertices.empty()) {
 					Candidate.MaterialExtent = {Input.CellsX+3,Input.CellsY+3,Input.CellsZ+3};

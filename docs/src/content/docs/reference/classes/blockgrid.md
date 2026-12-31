@@ -178,6 +178,23 @@ Starts a bounded edit guarded by the current or supplied revision.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### BlockGrid.BreakBlock
+
+Removes an occupied cell at the given revision.
+
+```text
+(self: BlockGrid, Cell: Vector3, Expected: string) -> string
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### BlockGrid.CellToWorld
 
 Returns the world position of a cell center.
@@ -552,12 +569,29 @@ Moves an aligned sibling's occupied cells, preserving grid identity and conservi
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### BlockGrid.PlaceBlock
+
+Places a registered definition in air only at the given revision.
+
+```text
+(self: BlockGrid, Cell: Vector3, Definition: string, Expected: string, Rotation: { Up: string, Front: string }?) -> string
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### BlockGrid.Raycast
 
 Returns the closest exact current cell hit on the world segment.
 
 ```text
-(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, Revision: string }?
+(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?
 ```
 
 ```json
@@ -637,12 +671,46 @@ Clears one cell.
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### BlockGrid.ReplaceBlock
+
+Updates an occupied cell at the given revision.
+
+```text
+(self: BlockGrid, Cell: Vector3, Definition: string, Expected: string, Rotation: { Up: string, Front: string }?) -> string
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### BlockGrid.ReplaceDefinition
 
 Replaces a registered definition at the expected grid revision.
 
 ```text
 (self: BlockGrid, Key: string, Spec: { Shape: ("Cube" | "Slab" | "Wedge" | "Stairs" | "Mesh")?, Color: Color3?, Material: string?, TopMaterial: string?, BottomMaterial: string?, SideMaterial: string?, FaceMaterials: {[string]: string}?, FaceUV: {[string]: {QuarterTurns: number?, Scale: number?}}?, Mesh: string?, Collision: ("Shape" | "None" | "Asset")?, CollisionAsset: string?, Queryable: boolean?, Ports: {string}? }, Expected: string) -> string
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "MutateDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### BlockGrid.ReplaceRegion
+
+Changes matching definitions in a bounded box at the given revision. Nil denotes air. Returns revision and changed count.
+
+```text
+(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Match: string?, Replacement: string?, Expected: string, Rotation: { Up: string, Front: string }?) -> (string, number)
 ```
 
 ```json

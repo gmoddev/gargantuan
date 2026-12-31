@@ -12,6 +12,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 using namespace gargantuan;
 using namespace gargantuan::terrain;
@@ -29,13 +30,18 @@ namespace {
         Revision LastRevision{};
         bool PaintOnly{};
         unsigned FailInstallOnStage{};
+        std::vector<ChunkKey> *PreviewOrder{};
 
         std::expected<std::unique_ptr<StagedPublication>, EditStatus>
         Stage(GridSpec, std::span<const ChunkPublicationCandidate> Chunks) override {
             ++Stages;
             if (Deny) return std::unexpected(EditStatus::PublicationDenied);
             for (const auto &Chunk : Chunks) {
-                if (Chunk.Visual && Chunk.Collision.Indices.empty())
+                if (PreviewOrder) {
+                    if (!Chunk.Visual || !Chunk.Collision.Indices.empty())
+                        throw std::logic_error("unexpected preview payload");
+                    PreviewOrder->push_back(Chunk.Key);
+                } else if (Chunk.Visual && Chunk.Collision.Indices.empty())
                     throw std::logic_error("uncoupled visual and collision candidate");
                 if (!Chunk.GeometryChanged) PaintOnly = true;
                 else if (Chunk.Visual) ++GeometryChanges;
@@ -62,6 +68,43 @@ namespace {
 
     SphereBrush Brush(double X, BrushMode Mode = BrushMode::Add) {
         return {{X, 14.37, 15.61}, 3.25, Mode, 67434};
+    }
+
+    void TestOrderedStartup() {
+        Field World;
+        std::vector<ChunkKey> Expected;
+        // One solid sample inside each separated source chunk. Each produces
+        // eight contour candidates with exactly one nonempty mesh.
+        for (const auto X : {-7, -3, 1, 5, 9}) {
+            const SamplePoint Point{X * ChunkSide + 10, 12, 14};
+            Expected.push_back(GetChunkKey(Point));
+            auto Change = Field::Prepare(World.Capture(std::array{Expected.back()}).value(),
+                std::array{SampleWrite{Point, {-32000, 12}}}).value();
+            Require(World.Commit(std::move(Change)).has_value(), "preview seed committed");
+        }
+        const auto Before = World.GetRevision();
+        for (const auto Workers : {1u, 2u, 4u}) {
+            JobSystem Jobs(Workers, JobSystem::StartPolicy::OnFirstSubmission);
+            std::vector<ChunkKey> Order;
+            RecordingPublisher Failed;
+            Failed.PreviewOrder = &Order;
+            Failed.FailInstallOnStage = 2;
+            const auto Partial = PrepareTerrainPreviewCohorts(World, Jobs, Failed);
+            Require(!Partial && Partial.error() == EditStatus::Unavailable &&
+                Failed.Stages == 2 && Failed.Installs == 1 && Failed.Rollbacks == 1 &&
+                Order.size() == 2 && std::equal(Order.begin(), Order.end(), Expected.begin()),
+                "startup stops in contour order on installation failure");
+            Order.clear();
+            RecordingPublisher Complete;
+            Complete.PreviewOrder = &Order;
+            Require(PrepareTerrainPreviewCohorts(World, Jobs, Complete).has_value() && Order == Expected &&
+                Complete.Installs == Expected.size() && Complete.LastRevision == Before &&
+                World.GetRevision() == Before, "restart publishes once in order at the source revision");
+            Jobs.Shutdown(true);
+            const auto Closed = PrepareTerrainPreviewCohorts(World, Jobs, Complete);
+            Require(!Closed && Closed.error() == EditStatus::PreparationFailed &&
+                Order == Expected, "submit failure leaves all earlier admissions alone");
+        }
     }
 
     void TestDetachedPreparationSequencing() {
@@ -395,6 +438,7 @@ int main(int Argc, char **Argv) try {
             "resource limit has actionable stable category and diagnostic");
     }
     TestCompleteAndStale();
+    TestOrderedStartup();
     TestDetachedPreparationSequencing();
     TestExactGeometryReuse();
     TestDenialAndCancellation();

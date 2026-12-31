@@ -160,6 +160,93 @@ namespace {
 		Require(!Cache.Restore(Environment, nullptr, Restored), "a newly eligible caster invalidates empty depth");
 	}
 
+	void TestGridCasters() {
+		using Draws = std::vector<RenderObjectCreate>;
+		constexpr RenderMeshIdentity Fine{81, 1, RenderMeshDomain::BlockGrid};
+		constexpr RenderMeshIdentity Coarse{82, 1, RenderMeshDomain::BlockGrid};
+		auto Scene = InitialScene();
+		Scene.Creates.clear();
+		Scene.MeshCreates.front().Mesh = Fine;
+		auto Optional = Scene.MeshCreates.front();
+		Optional.Mesh = Coarse;
+		Scene.MeshCreates.push_back(Optional);
+		const RenderObjectCreate Page{.Item = {.Object = CASTER}, .Mesh = Fine};
+		const auto &Environment = Scene.Frame.Environment;
+		const glm::mat4 Matrix(1.0f);
+		const auto Check = [&](Draws Before, Draws After, bool Reuse, const char *Message, bool Deform = false) {
+			RenderProjection Projection;
+			Scene.BlockGridDraws = std::make_shared<const Draws>(Before);
+			(void)Projection.Apply(Scene);
+			RenderPublication Delta{.Id = 2, .BaseId = 1, .Frame = Scene.Frame};
+			if (Deform) {
+				Delta.MeshVertexUpdates.push_back(
+					{.Mesh = Fine,
+					 .VertexRevision = 2,
+					 .FirstVertex = 0,
+					 .Vertices = std::make_shared<const std::vector<RenderVertex>>(
+						 std::initializer_list<RenderVertex>{{{-.25f, -.5f, 0}}}
+					 ),
+					 .Bounds = {{-.25f, -.5f, 0}, {.5f, .5f, 0}}}
+				);
+			} else
+				Delta.BlockGridDraws = std::make_shared<const Draws>(After);
+			SDLDirectionalShadowCache Cache;
+			Cache.BeginRecording();
+			if (!Before.empty()) Cache.DependOnMesh(Fine);
+			Cache.FinishRecording(Environment, nullptr, Matrix, true, !Before.empty());
+			Require(Cache.OnFrameSubmitted(), "grid map submitted");
+			Cache.ApplyPublication(Projection, Delta);
+			(void)Projection.Apply(Delta);
+			glm::mat4 Restored;
+			Require(Cache.Restore(Environment, nullptr, Restored) == Reuse, Message);
+		};
+		Check({}, {Page}, false, "visible grid addition invalidates empty depth");
+		Check({Page}, {}, false, "hiding the final grid invalidates depth even if its mesh survives");
+		Check({Page}, {Page}, true, "identical complete replacement preserves grid depth");
+		Check({Page}, {Page}, false, "grid deformation invalidates depth without a new draw list", true);
+		auto Extra = Page;
+		Extra.LogicalInstance = 19;
+		Extra.Item.ModelMatrix[3].x = 2;
+		Extra.Item.InverseModelMatrix[3].x = -2;
+		Check({Page}, {Page, Extra}, false, "additional grid instance sharing a mesh changes depth");
+		Extra.Item.CastShadow = false;
+		Check({Page}, {Page, Extra}, true, "a noncasting addition preserves grid depth");
+		auto Changed = Page;
+		Changed.Item.ModelMatrix[3].x = 1;
+		Changed.Item.InverseModelMatrix[3].x = -1;
+		Check({Page}, {Changed}, false, "moving a page invalidates the previous projection");
+		Changed = Page;
+		Changed.Visible = false;
+		Check({Page}, {Changed}, false, "grid visibility contributes to shadow eligibility");
+		Changed = Page;
+		Changed.Material.BaseColorFactor.r = .5f;
+		Changed.GeometryVariants = std::make_shared<const std::vector<RenderGeometryVariant>>(
+			std::initializer_list<RenderGeometryVariant>{{Coarse, 1, 1, nullptr, 10, 8}}
+		);
+		Check({Page}, {Changed}, true, "visual LOD and opaque tint do not change the fine caster");
+		Changed.Material.DoubleSided = !Page.Material.DoubleSided;
+		Check({Page}, {Changed}, false, "grid caster sidedness affects depth");
+
+		RenderProjection Projection;
+		Scene.BlockGridDraws.reset();
+		(void)Projection.Apply(Scene);
+		SDLDirectionalShadowCache Cache;
+		const auto Distant = glm::translate(Matrix, glm::vec3(-10, 0, 0));
+		Cache.BeginCascadeRecording(0);
+		Cache.FinishCascadeRecording(0, Environment, nullptr, Matrix, true, false);
+		Cache.BeginCascadeRecording(1);
+		Cache.FinishCascadeRecording(1, Environment, nullptr, Distant, true, false);
+		Require(Cache.OnFrameSubmitted(), "empty cascades submitted");
+		RenderPublication Delta{.Id = 2, .BaseId = 1, .Frame = Scene.Frame};
+		Delta.BlockGridDraws = std::make_shared<const Draws>(1, Page);
+		Cache.ApplyPublication(Projection, Delta);
+		glm::mat4 Restored;
+		Require(!Cache.RestoreCascade(0, Environment, nullptr, Matrix, Restored), "grid enters the near cascade");
+		Require(
+			Cache.RestoreCascade(1, Environment, nullptr, Distant, Restored), "unaffected grid cascade is reusable"
+		);
+	}
+
 	void TestCascadePlan() {
 		RenderCameraSnapshot Camera;
 		Camera.Position = {0.0f, 3.0f, 0.0f};
@@ -334,6 +421,7 @@ namespace {
 
 int main() try {
 	TestCache();
+	TestGridCasters();
 	TestCascadePlan();
 	TestCascadeIndependence();
 	TestUnboundedCasterMotion();

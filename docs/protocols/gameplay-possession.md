@@ -42,3 +42,9 @@ Out-of-order, stale-epoch and duplicate samples do not change the current
 pose. The client stores at most four samples per stream over fifteen
 ticks, with six ticks of presentation delay and no extrapolation.
 Structural removal and reliable Unpublish retire the corresponding lifetime.
+
+The server selects at most 16 simultaneous bindings per recipient. Under
+oversubscription it keeps the eligible owner's binding, retires displaced
+remote bindings before publishing replacements and keeps the same
+connection-slot sample phase. Re-entry uses a new epoch even when the
+structural object remains live. Clients continue to reject old snapshots.

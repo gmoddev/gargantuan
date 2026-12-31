@@ -149,7 +149,15 @@ replacement presentation without moving validation out of native runtime.
 
 Headless or renderer-unavailable Engine instances keep the default ScreenGui
 absent while discovery, selection, hold timing, and `Triggered` remain fully
-functional. Interaction has no Node, entitlement, MCP, Studio, telemetry, or
+functional. EditorHost chooses presentation when Play starts. A viewport
+configured before launch enables the same default interaction UI as graphical
+Player, including every world opened by that application. The gameplay side
+produces deferred graphical publications without owning a GPU. Without a
+configured viewport, Play keeps the headless default. A later resize or
+transport change does not restart scripts or replace the policy. Stop and
+restart Play to adopt a newly configured viewport.
+
+Interaction has no Node, entitlement, MCP, Studio, telemetry, or
 network dependency.
 
 ## Persistence, Studio, and Play

@@ -172,6 +172,17 @@ int main() {
 				"budget denial releases temporary Box3D mesh data");
 		}
 	}
+	{
+		// Nonzero, sparse global IDs shared across several chunks, ending
+		// with a shorter chunk. First-use order must survive every rollover.
+		auto Input = Grid(24, 24);
+		constexpr std::int32_t Prefix = 8192;
+		Input.Vertices.insert(Input.Vertices.begin(), Prefix, b3Vec3{});
+		for (auto &Index : Input.Indices) Index += Prefix;
+		const auto Result = BuildBox3DMeshChunks(Input.Vertices, Input.Indices, Budget);
+		Check(Result && Result->Chunks.size() == 5, "sparse high vertex IDs span five chunks");
+		if (Result) CheckFlagsAndCoverage(Input, *Result);
+	}
 	Check(b3GetByteCount() == InitialBox3DBytes,
 		"all successful and denied chunk sets release Box3D mesh data");
 	if (Failures) return 1;

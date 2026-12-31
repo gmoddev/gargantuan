@@ -1,11 +1,14 @@
 #include "gargantuan/network/GameplayPose.hpp"
 #include "gargantuan/network/Transport.hpp"
+#include "../src/network/PossessionPoseWindow.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
 #include <numbers>
+#include <set>
 
 namespace {
 	using namespace gargantuan;
@@ -20,6 +23,86 @@ namespace {
 		if (Condition) return;
 		std::cerr << "[Gameplay:PoseTests] " << Message << '\n';
 		std::exit(1);
+	}
+
+	void TestPoseWindow() {
+		using Window = gargantuan::network::detail::PossessionPoseWindow;
+		const ObjectId Owner{64, 1};
+		// A split first packet can activate the lowest identity one tick
+		// later than the rest. Keep the initial grants independent of that
+		// split for every connection phase, then make bounded progress.
+		for (std::uint32_t Slot = 1; Slot <= Window::Interval; ++Slot) {
+			Window Split, Whole;
+			std::map<ObjectId, bool> Full;
+			for (unsigned I = 1; I <= 64; ++I) Full.emplace(ObjectId{I, 1}, true);
+			auto Partial = Full;
+			Partial.erase(ObjectId{1, 1});
+			auto Read = [&](Window &State, const auto &Roster, unsigned Tick) {
+				return State.Select(Roster, Owner, Tick, Slot, [](ObjectId) { return true; }, [] { return true; });
+			};
+			Read(Split, Partial, 1);
+			Read(Whole, Full, 1);
+			std::set<ObjectId> Seen;
+			for (unsigned Tick = 2; Tick <= 64; ++Tick) {
+				const auto View = Read(Split, Full, Tick);
+				Check(View.Desired == Read(Whole, Full, Tick).Desired,
+					"split activation stranded a member of the initial pose window");
+				Seen.insert(View.Desired.begin(), View.Desired.end());
+			}
+			Check(Seen.size() == Full.size(), "delayed activation prevented a full rotation");
+		}
+		for (const unsigned Size : {0u, 1u, 16u, 17u, 24u, 31u, 32u, 40u, 48u, 64u, 512u}) {
+			Window State;
+			std::map<ObjectId, bool> Active;
+			for (unsigned I = 1; I <= Size; ++I) Active.emplace(ObjectId{I, 1}, true);
+			std::set<ObjectId> Seen, Previous;
+			for (unsigned Tick = 1; Tick <= 330; ++Tick) {
+				const auto Read = [&] {
+					return State.Select(Active, Owner, Tick, 5, [](ObjectId) { return true; }, [] { return true; });
+				};
+				const auto View = Read();
+				Check(View.Count == std::min<std::size_t>(Size, MaximumGameplayPoseReplicas) &&
+					View.Visited <= Size, "Wrong number of eligible pose bindings or a repeated visit");
+				if (Size >= 64) Check(View.Desired.front() == Owner, "Owner lost its reserved stream");
+				Check(Read().Desired == View.Desired, "A repeated tick changed the selection");
+				std::set<ObjectId> Current;
+				std::size_t Changed = 0;
+				for (std::size_t I = 0; I < View.Count; ++I) {
+					const auto Object = View.Desired[I];
+					Check(Active.contains(Object) && Current.insert(Object).second, "Invalid or repeated binding");
+					Seen.insert(Object);
+					Changed += !Previous.contains(Object);
+				}
+				if (Tick > 1) Check(Changed <= Window::Step && (!Changed || Tick % 3 == 2),
+					"Stable roster churned outside its phase or exceeded the switch budget");
+				Previous = Current;
+			}
+			Check(Seen.size() == Size, "Stable recipients starved behind the stream cap");
+		}
+		Window State;
+		std::map<ObjectId, bool> Active;
+		for (unsigned I = 1; I <= 64; ++I) Active.emplace(ObjectId{I, 1}, I % 2 == 0);
+		bool Allow = false;
+		const auto Read = [&](unsigned Tick) {
+			return State.Select(Active, Owner, Tick, 3, [&](ObjectId Id) { return Active.at(Id); },
+				[&] { return Allow; });
+		};
+		const auto Initial = Read(1);
+		for (unsigned Tick = 2; Tick <= 21; ++Tick)
+			Check(Read(Tick).Desired == Initial.Desired, "Switched streams against pressure");
+		Allow = true;
+		const auto Later = Read(24);
+		Check(Later.Desired != Initial.Desired, "Failed to resume service");
+		Allow = false;
+		const auto First = Later.Desired[1];
+		Active.erase(First);
+		Active.emplace(ObjectId{First.Slot, 2}, true);
+		Active[Owner] = false;
+		const auto Replaced = Read(25);
+		Check(Replaced.Count == MaximumGameplayPoseReplicas && Replaced.Desired[0] == ObjectId{First.Slot, 2},
+			"Cursor did not resolve the new generation");
+		for (const auto Id : Replaced.Desired)
+			Check(Active.contains(Id) && Active.at(Id), "Blocked peer retained an ineligible target");
 	}
 
 	GameplayPoseControl Publish(ObjectId Object = Part, std::uint64_t Epoch = 1) {
@@ -138,6 +221,7 @@ namespace {
 }
 
 int main() {
+	TestPoseWindow();
 	TestCodecAndChannelIsolation();
 	TestInterpolationAndDiscontinuity();
 	TestMaterializationAndCapacity();

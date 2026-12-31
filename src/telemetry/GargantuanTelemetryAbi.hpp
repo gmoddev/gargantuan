@@ -90,6 +90,27 @@ namespace gargantuan::telemetry::abi {
 		std::uint32_t MaximumCount;
 	};
 
+	// Independent capability. No V1 initialization, envelope, identifiers or strings.
+	struct CalibrationSampleV1 {
+		std::uint32_t StructSize;
+		std::uint32_t AbiVersion;
+		std::uint32_t UploadCostBand;
+		std::uint32_t SubmitCostBand;
+		std::uint32_t SyncCostBand;
+		std::uint32_t Reserved;
+	};
+
+	struct CalibrationApiV1 {
+		std::uint32_t StructSize;
+		std::uint32_t AbiVersion;
+		Status(GARGANTUAN_TELEMETRY_CALL *SetConsent)(std::uint32_t);
+		Status(GARGANTUAN_TELEMETRY_CALL *Submit)(const CalibrationSampleV1 *);
+	};
+
+	using GetCalibrationApiFn = Status(GARGANTUAN_TELEMETRY_CALL *)(std::uint32_t, std::uint32_t, CalibrationApiV1 *);
+	static_assert(sizeof(CalibrationSampleV1) == 24);
+	static_assert(sizeof(CalibrationApiV1) == 8 + 2 * sizeof(void *));
+
 	using InitializeFn = Status(GARGANTUAN_TELEMETRY_CALL *)(const InitializeV1 *);
 	using SetConsentFn = Status(GARGANTUAN_TELEMETRY_CALL *)(std::uint32_t, std::uint32_t);
 	using SetPhaseFn = Status(GARGANTUAN_TELEMETRY_CALL *)(std::uint32_t);

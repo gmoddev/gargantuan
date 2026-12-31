@@ -1227,8 +1227,19 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "src/blockgrid/PixelGrid.cpp",
+        "src/blockgrid/PixelGrid.hpp",
+        "src/blockgrid/State.cpp",
+        "src/classes/BlockGridAdvanced.cpp",
+        "src/classes/BlockGridManipulation.cpp",
         "src/network/BlockGridPeer.cpp",
         "src/network/GameSession.cpp",
+        "src/render/BlockGridVisualAggregation.cpp",
+        "src/scripting/LibPixelGrid.cpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/MixedGridTests.cpp",
+        "tests/blockgrid/PixelGridRasterTests.cpp",
+        "tests/blockgrid/PixelGridTests.cpp",
         "tests/blockgrid/gameplay/PoweredGate.luau"
       ],
       "Status": "Unverified",
@@ -3753,7 +3764,7 @@
       "Path": "devdocs/CurrentArchitecture/RendererBackendBoundary.md",
       "Purpose": "Renderer backend boundary",
       "LastMeaningfulUpdate": {
-        "Date": "2026-08-22",
+        "Date": "2026-12-30",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -3765,6 +3776,7 @@
         "include/gargantuan/editor/EditorViewport.hpp",
         "include/gargantuan/render/",
         "src/editor/EditorViewport.cpp",
+        "src/host/calibration/",
         "src/render/",
         "src/render/sdl/"
       ],
@@ -4423,7 +4435,9 @@
         "src/render/GpuMesh.cpp",
         "src/render/MeshProvider.cpp",
         "src/render/sdl/SDLGpuMesh.hpp",
-        "tests/EditorViewportSmoke.cpp"
+        "src/render/sdl/SDLMeshCache.hpp",
+        "tests/EditorViewportSmoke.cpp",
+        "tests/RendererMeshBackingChecks.hpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -4450,10 +4464,14 @@
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
+        "src/render/DirectionalShadowCache.cpp",
         "src/render/passes/ShadowPass.cpp",
         "src/render/sdl/SDLShadowVisibility.hpp",
+        "tests/DirectionalShadowCacheTests.cpp",
         "tests/SDLShadowVisibilityTests.cpp",
-        "tests/ShadowFoundation5GpuTests.cpp"
+        "tests/ShadowFoundation5GpuTests.cpp",
+        "tests/SpotShadowAtlasTests.cpp",
+        "tests/blockgrid/hardware/GridVisual.hpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -5127,7 +5145,7 @@
       "Path": "devdocs/CurrentArchitecture/TelemetryIntegration.md",
       "Purpose": "Optional telemetry host integration",
       "LastMeaningfulUpdate": {
-        "Date": "2026-08-22",
+        "Date": "2026-12-30",
         "Basis": "Document-declared verification/review date; scope remains revision-specific"
       },
       "LastPathCommit": {
@@ -6254,6 +6272,19 @@
       ]
     },
     {
+      "Path": "devdocs/FutureArchitecture/ScriptCompilationAndAOT.md",
+      "Purpose": "Luau compiler and production AOT investigation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/RuntimeScriptCode.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/FutureArchitecture/SolidGeometryCompilerResearch.md",
       "Purpose": "Solid geometry compiler research",
       "LastMeaningfulUpdate": null,
@@ -6294,6 +6325,25 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/FutureArchitecture/WorldCoordinatePrecision.md",
+      "Purpose": "World coordinate precision across spatial regions",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/datatypes/CFrame.hpp",
+        "include/gargantuan/datatypes/Vector3.hpp",
+        "include/gargantuan/runtime/SpatialRegionIndex.hpp",
+        "include/gargantuan/runtime/SpatialTypes.hpp",
+        "src/content/docs/developing/block-construction.mdx",
+        "src/network/CharacterProtocol.cpp",
+        "src/network/ReplicationRelevance.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
@@ -9365,6 +9415,152 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GridCalibration.md",
+      "Purpose": "Offline grid calibration and the aggregate test channel",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/GridSession.cpp",
+        "tests/GridCalibrationTests.cpp",
+        "tests/OptionalTelemetryTests.cpp",
+        "tests/RendererMeshBackingChecks.hpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/hardware/AnalyzeHardware.py",
+        "tests/blockgrid/hardware/GridCalibrationTrial.hpp",
+        "tests/blockgrid/hardware/RunHardware.py",
+        "tests/blockgrid/hardware/TracePlans.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationAdmission.md",
+      "Purpose": "Containing the first frame of a grid",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "tests/blockgrid/MixedGridLodTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationDiagnostics.md",
+      "Purpose": "Pressure, camera and upload controls for grid calibration",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/PressureMonitor.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationMonitor.md",
+      "Purpose": "What the grid capacity monitor costs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/PressureMonitor.cpp",
+        "tests/blockgrid/hardware/GridHardware.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationRelease.md",
+      "Purpose": "Grid release checks on two physical GPUs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/blockgrid/hardware/AnalyzeHardware.py",
+        "tests/blockgrid/hardware/RunHardware.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridHardwareQualification.md",
+      "Purpose": "PixelGrid, BlockGrid and mixed mining on two physical GPUs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "src/render/MeshProvider.cpp",
+        "src/render/Renderer.cpp",
+        "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/MixedGridSessionTests.cpp",
+        "tests/blockgrid/SummarizeGridSessions.py",
+        "tests/blockgrid/hardware",
+        "tests/blockgrid/hardware/AnalyzeHardware.py",
+        "tests/blockgrid/hardware/GridScene.hpp",
+        "tests/blockgrid/hardware/GridStamps.inl",
+        "tests/blockgrid/hardware/GridVisual.hpp",
+        "tests/blockgrid/hardware/HardwareDevice.hpp",
+        "tests/blockgrid/hardware/HardwareGuard.py",
+        "tests/blockgrid/hardware/PackHardware.py",
+        "tests/blockgrid/hardware/Profile.cmake",
+        "tests/blockgrid/hardware/TracePlans.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridMeshUploads.md",
+      "Purpose": "Incremental grid uploads under sustained mining",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "src/render/GpuMesh.cpp",
+        "src/render/MeshProvider.cpp",
+        "src/render/Renderer.cpp",
+        "tests/RendererMeshBackingChecks.hpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/hardware",
+        "tests/blockgrid/hardware/CompareMeshes.py",
+        "tests/blockgrid/hardware/GridSoak.hpp",
+        "tests/blockgrid/hardware/GridStamps.inl",
+        "tests/blockgrid/hardware/GridVisual.hpp",
+        "tests/blockgrid/hardware/Profile.cmake"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridSharedStaging.md",
+      "Purpose": "Shared staging and mixed grid frame times",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "src/render/GpuMesh.cpp",
+        "src/render/MeshProvider.cpp",
+        "tests/RendererMeshBackingChecks.hpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/hardware/RunHardware.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GroundworkClosedEnvelopeDeclaration.md",
       "Purpose": "GWI1 closed exterior declaration reference",
       "LastMeaningfulUpdate": null,
@@ -9592,6 +9788,34 @@
       },
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/PixelGridWorkshop.md",
+      "Purpose": "PixelGrid and BlockGrid working together",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/blockgrid/PixelGrid.cpp",
+        "src/blockgrid/ReplicaPages.cpp",
+        "src/blockgrid/State.cpp",
+        "src/classes/BlockGridAdvanced.cpp",
+        "src/content/docs/api/block-grid-and-spatial-domains.mdx",
+        "src/floodfill.cpp",
+        "src/host/server/FarmAdmissionEvidence.hpp",
+        "src/network/BlockGridPeer.cpp",
+        "src/render/BlockGridPublication.cpp",
+        "src/render/BlockGridVisualAggregation.cpp",
+        "tests/blockgrid/BlockGridFieldTests.cpp",
+        "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/GridWorkshopSessionTests.cpp",
+        "tests/blockgrid/MixedGridLodTests.cpp",
+        "tests/blockgrid/MixedGridSessionTests.cpp",
+        "tests/blockgrid/MixedGridTests.cpp"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",
@@ -13900,6 +14124,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/src/content/docs/reference/datatypes/pixelgrid.md",
+      "Purpose": "PixelGrid native binding",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/LibPixelGrid.cpp"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain source-linked developer entry point and validate links/examples",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/src/content/docs/reference/datatypes/population.md",
       "Purpose": "Population native binding",
       "LastMeaningfulUpdate": null,
@@ -14615,6 +14852,34 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "samples/EmberBasin/README.md",
+      "Purpose": "Ember Basin",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/blockgrid/hardware/Profile.cmake"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/EmberBasin/Validation.md",
+      "Purpose": "Ember Basin qualification",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/PressureMonitor.hpp",
+        "src/network/BlockGridPeer.hpp",
+        "tests/blockgrid/hardware/GridStamps.inl"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "samples/FirstCompleteGame/README.md",
       "Purpose": "First Complete Game",
       "LastMeaningfulUpdate": null,
@@ -14668,6 +14933,21 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "assets/NOTICE.md"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Maintain setup, authority and sample-specific execution limits",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "samples/GridWorkshop/README.md",
+      "Purpose": "Grid Workshop",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/blockgrid/GridWorkshopPlay.py",
+        "tests/blockgrid/GridWorkshopSessionTests.cpp",
+        "tests/blockgrid/gameplay/MiningCompetition.luau"
       ],
       "Status": "Current",
       "StatusLabel": "Current and authoritative",

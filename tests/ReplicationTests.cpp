@@ -19,6 +19,7 @@
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/runtime/AttributeValidation.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/services/Players.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -680,7 +681,262 @@ namespace {
 			BeforeDeferred.TryNext() && Replica.GetNextSequence() == BeforeDeferred.TryNext()->TryNext() &&
 			Replica.Resolve(Id) == Restored && Restored->GetAttributeValue("Score") == WireValue(9),
 			"an attribute observer after commit can apply the next frame on the same receiver");
+
+		const AttributeReplicationUpdate Remove{Id, "Score", std::nullopt};
+		auto Mixed = Frame(10);
+		Mixed.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{0.5f}}});
+		Mixed.Operations.push_back({Epoch, Remove});
+		const auto Unchanged = Replica.GetNextSequence();
+		auto Duplicate = Mixed;
+		Duplicate.Operations.push_back({Epoch, Remove});
+		std::string Order;
+		const auto TestScore = Restored->GetAttributeSignal("Score")->Connect([&](std::monostate) { Order += 'A'; });
+		const auto TestValue = Restored->GetPropertyChangedSignal("Transparency")->Connect(
+			[&](std::monostate) { Order += 'P'; });
+		Check(Replica.ApplyFrame(Duplicate).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == Unchanged && Order.empty() && Replica.Resolve(Id) == Restored &&
+			Restored->GetAttributeValue("Score") == WireValue(9) && Restored->GetTransparency() == 0.f,
+			"a repeated removal rejects the entire candidate before live mutation");
+		const auto MixedBytes = EncodeReplicationFrame(Mixed);
+		runtime_detail::WorkSample Staged{};
+		{
+			runtime_detail::WorkCapture Capture(&Staged);
+			Check(MixedBytes && Replica.ApplyBytes(*MixedBytes).Succeeded(), "the corrected mixed frame applies");
+		}
+		TestScore->Disconnect();
+		TestValue->Disconnect();
+		Check(Staged.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientCopiedIdentities)] == 1 &&
+			Staged.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientPreflightIdentities)] ==
+				Baseline.Frame->Operations.size() &&
+			!Restored->GetAttributeValue("Score") && Restored->GetTransparency() == 0.5f && Order == "APA",
+			"both maps share one edited identity, full preflight and ordered live delivery");
+		auto Missing = Frame(11);
+		Missing.Operations.front().Intent = Remove;
+		Check(Replica.ApplyFrame(Missing).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.Resolve(Id) == Restored, "a committed empty map replaces its nonempty predecessor");
+		const auto Late = Replica.GetNextSequence();
+		auto Interrupted = Frame(12);
+		Interrupted.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{2.f}}});
+		Interrupted.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{0.75f}}});
+		const auto InterruptedResult = Replica.ApplyFrame(Interrupted);
+		const auto Recovered = std::dynamic_pointer_cast<Part>(Replica.Resolve(Id));
+		Check(InterruptedResult.Status == ReplicaApplyStatus::SemanticRejection && Replica.GetNextSequence() == Late &&
+			Recovered && !Recovered->GetAttributeValue("Score") && Recovered->GetTransparency() == 0.5f,
+			"late rejection restores both maps from the last committed mixed frame");
 		Replica.Reset();
+		World->Destroy();
+	}
+
+	void TestReplicaAttributePreflight() {
+		auto World = std::make_shared<DataModel>();
+		auto Body = std::make_shared<Part>();
+		auto Owner = std::make_shared<Folder>();
+		auto Event = std::make_shared<RemoteEvent>();
+		auto Other = std::make_shared<RemoteFunction>();
+		Body->SetParent(World);
+		Owner->SetParent(World);
+		Event->SetParent(Owner);
+		Other->SetParent(World);
+		const auto Epoch = ReplicationEpoch(16);
+		ReplicationCoordinator Coordinator(World);
+		const auto Baseline = Coordinator.AddPeer({708, 1}, Epoch);
+		ReplicaApplier Replica, Reference;
+		if (!Baseline.Succeeded() || !Replica.ApplyFrame(*Baseline.Frame).Succeeded() ||
+			!Reference.ApplyFrame(*Baseline.Frame).Succeeded())
+			throw std::runtime_error("Missing Attribute preflight baseline");
+		const auto A = Body->GetObjectId(), B = Owner->GetObjectId(), C = Event->GetObjectId(), D = Other->GetObjectId();
+		const auto Original = Replica.Resolve(A);
+		if (!Original || !Replica.Resolve(B) || !Replica.Resolve(C) || !Replica.Resolve(D))
+			throw std::runtime_error("Missing Attribute projection targets");
+		const auto Key = ScriptSecurityContext::CoreTrusted();
+		const auto Frame = [&] {
+			return ReplicationFrame{ReplicationProtocolVersion, ReplicationMessageKind::Incremental,
+				Epoch, Replica.GetNextSequence()};
+		};
+		const auto Add = [&](ReplicationFrame &F, ObjectId Id, std::string Name, std::optional<WireValue> Value) {
+			F.Operations.push_back({Epoch, AttributeReplicationUpdate{Id, std::move(Name), std::move(Value)}});
+		};
+		// An equal native property mixed into the reference forces the ordinary
+		// full projection. Compare the observable maps and stream position.
+		const auto Compare = [&](ReplicationFrame F, bool Accept, std::size_t Checked) {
+			runtime_detail::WorkSample Work{};
+			const auto Bytes = EncodeReplicationFrame(F);
+			if (!Bytes) throw std::runtime_error("Attribute frame was not locally valid");
+			ReplicaApplyResult Actual;
+			{
+				runtime_detail::WorkCapture Capture(&Work);
+				Actual = Replica.ApplyBytes(*Bytes);
+			}
+			F.Operations.push_back({Epoch, PropertyReplicationUpdate{A, "Transparency", WireFloat{0.f}}});
+			const auto Expected = Reference.ApplyFrame(F);
+			Check(Actual.Succeeded() == Accept && Actual.Status == Expected.Status &&
+				Replica.GetNextSequence() == Reference.GetNextSequence(), "Attribute reference status and sequence");
+			if (Accept)
+				Check(Work.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientPreflightIdentities)] ==
+					Checked, "only eligible native Attribute maps use independent preflight");
+			for (const auto Id : {A, B, C, D}) {
+				auto First = Replica.Resolve(Id), Second = Reference.Resolve(Id);
+				Check(First && Second && First->GetAttributeValues(Key) == Second->GetAttributeValues(Key),
+					"independent and complete Attribute projection agree");
+			}
+			Check(Replica.Resolve(A) == Original, "rejection before commit and accepted edits retain live identity");
+		};
+		std::string Order;
+		auto HeardA = Original->GetAttributeSignal("Value")->Connect([&](std::monostate) { Order += 'A'; });
+		auto HeardB = Replica.Resolve(B)->GetAttributeSignal("Value")->Connect([&](std::monostate) { Order += 'B'; });
+		auto First = Frame();
+		Add(First, A, "Value", WireValue(1));
+		Add(First, B, "Value", WireValue(2));
+		Add(First, C, "Value", WireValue(3));
+		Add(First, A, "Value", WireValue(4));
+		Compare(First, true, 3);
+		Check(Order == "ABA", "independent preflight preserves interleaved notifications");
+		const auto Position = Replica.GetNextSequence();
+		auto Overflow = Frame();
+		Add(Overflow, A, "Value", WireValue(6));
+		for (std::size_t I = 0; I < MaximumAttributesPerInstance; ++I)
+			Add(Overflow, B, "N" + std::to_string(I), WireValue(static_cast<int>(I)));
+		Compare(Overflow, false, 0);
+		auto TooManyBytes = Frame();
+		Add(TooManyBytes, A, "Value", WireValue(5));
+		for (int I = 0; I < 5; ++I)
+			Add(TooManyBytes, C, "S" + std::to_string(I), WireValue(std::string(3900, 'x')));
+		Compare(TooManyBytes, false, 0);
+		Check(Order == "ABA" && Replica.GetNextSequence() == Position &&
+			Original->GetAttributeValue("Value") == WireValue(4), "invalid final maps do not expose a live prefix");
+		// A fresh validation target and a full projection must agree exactly at
+		// the limits, including the encoded payload and names charged per key.
+		const auto EmptyBytes = ValidateAttributeValue(WireValue(std::string{}));
+		const auto Length = MaximumAttributeBytesPerInstance / 4 - 1 - EmptyBytes;
+		auto AtLimit = Frame();
+		Add(AtLimit, B, "Value", std::nullopt);
+		for (const auto Letter : std::string("ABCD"))
+			Add(AtLimit, B, std::string(1, Letter), WireValue(std::string(Length, 'x')));
+		Compare(AtLimit, true, 1);
+		Check(ValidateAttributeCollection(Replica.Resolve(B)->GetAttributeValues(Key)) == MaximumAttributeBytesPerInstance,
+			"independent Attribute preflight accepts the last available byte");
+		auto OneMore = Frame();
+		Add(OneMore, B, "D", WireValue(std::string(Length + 1, 'x')));
+		Compare(OneMore, false, 0);
+		auto Empty = Frame();
+		for (const auto Letter : std::string("ABCD")) Add(Empty, B, std::string(1, Letter), std::nullopt);
+		Compare(Empty, true, 1);
+		const std::array<WireValue, 11> Kinds{
+			true, 42, 2.5, WireFloat{1.5f}, std::string("escaped\n\t\""), WireVector2{1, 2}, WireVector3{1, 2, 3},
+			WireColor3{0, .5f, 1}, WireUDim{.5f, -1}, WireUDim2{{0, 4}, {1, -5}},
+			WireCFrame{{1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1}}
+		};
+		auto AtCount = Frame(), Clear = Frame();
+		for (std::size_t I = 0; I < MaximumAttributesPerInstance; ++I) {
+			auto Name = I ? "K" + std::to_string(I) : std::string(MaximumAttributeNameBytes, 'X');
+			Add(AtCount, B, Name, Kinds[I % Kinds.size()]);
+			Add(Clear, B, Name, std::nullopt);
+		}
+		Compare(AtCount, true, 1);
+		Clear.Sequence = Replica.GetNextSequence();
+		Compare(Clear, true, 1);
+		Check(Order == "ABAB" && Replica.Resolve(B)->GetAttributeValues(Key).empty(),
+			"boundary edits expose one live Value removal and clear every supported kind");
+		// The incremental sequence below removes Value before replacing it.
+		// A clear leaves no such key, so verify that rejection separately and
+		// restore the original precondition in both projections.
+		auto Absent = Frame();
+		Add(Absent, B, "Value", std::nullopt);
+		Compare(Absent, false, 0);
+		auto Restore = Frame();
+		Add(Restore, B, "Value", WireValue(2));
+		Compare(Restore, true, 1);
+		Check(Order == "ABABB" && Replica.Resolve(B)->GetAttributeValue("Value") == WireValue(2),
+			"recreating the missing key delivers only the successful notification");
+		for (int I = 0; I < 32; ++I) {
+			auto Increment = Frame();
+			Add(Increment, A, "Value", WireValue(I));
+			Add(Increment, B, "Value", std::nullopt);
+			Add(Increment, B, "Value", WireValue(I + 1));
+			Add(Increment, C, "K" + std::to_string(I), WireValue(I + 2));
+			Compare(Increment, true, 3);
+		}
+		auto Full = Frame();
+		Add(Full, A, "Value", WireValue(73));
+		Add(Full, D, "Value", WireValue(74));
+		Compare(Full, true, Baseline.Frame->Operations.size());
+		HeardA->Disconnect();
+		HeardB->Disconnect();
+		auto Intermediate = Frame();
+		Add(Intermediate, A, "Value", WireValue(75));
+		for (int I = 0; I < 5; ++I)
+			Add(Intermediate, B, "S" + std::to_string(I), WireValue(std::string(3900, 'y')));
+		Add(Intermediate, B, "S4", std::nullopt);
+		const auto Prior = Replica.GetNextSequence();
+		Check(Replica.ApplyFrame(Intermediate).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == Prior && Replica.Resolve(A) && Replica.Resolve(B) && Replica.Resolve(A) != Original &&
+			Replica.Resolve(A)->GetAttributeValue("Value") == WireValue(73) &&
+			!Replica.Resolve(B)->GetAttributeValue("S0"),
+			"temporary Attribute overflow in a valid final map still rejects and restores the committed snapshot");
+		auto Retry = Frame();
+		Add(Retry, A, "Value", WireValue(76));
+		Check(Replica.ApplyFrame(Retry).Succeeded() && Replica.Resolve(A)->GetAttributeValue("Value") == WireValue(76),
+			"Attribute preflight follows the committed state after recovery");
+
+		// Live objects can be detached or locally edited. Only the committed
+		// snapshot proves which keys exist and what rollback must restore.
+		auto Detached = Replica.Resolve(A);
+		if (!Detached || Detached->ApplyAttributeMutation("Local", WireValue(8), Key) != MutationStatus::Success)
+			throw std::runtime_error("Missing local Attribute fixture");
+		Detached->SetParent(std::nullopt);
+		auto RemoveLocal = Frame();
+		Add(RemoveLocal, A, "Local", std::nullopt);
+		const auto Sequence = Replica.GetNextSequence();
+		Check(Replica.ApplyFrame(RemoveLocal).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == Sequence && Detached->GetAttributeValue("Local") == WireValue(8),
+			"a local key cannot justify a removal from committed state");
+		auto Update = Frame();
+		Add(Update, A, "Value", WireValue(77));
+		Check(Replica.ApplyFrame(Update).Succeeded() && Replica.Resolve(A) == Detached && !Detached->GetParent() &&
+			Detached->GetAttributeValue("Local") == WireValue(8) && Detached->GetAttributeValue("Value") == WireValue(77),
+			"live delivery retains independent local edits");
+		for (int I = 0; I < 4; ++I)
+			if (Detached->ApplyAttributeMutation("Local" + std::to_string(I), WireValue(std::string(3900, 'x')), Key)
+				!= MutationStatus::Success) throw std::runtime_error("Local Attribute population failed");
+		auto LocalOverflow = Frame();
+		Add(LocalOverflow, B, "Value", WireValue(78));
+		Add(LocalOverflow, A, "Network", WireValue(std::string(3900, 'y')));
+		const auto Before = Replica.GetNextSequence();
+		int Fired = 0;
+		auto Pending = Replica.Resolve(B)->GetAttributeSignal("Value")->Connect([&](std::monostate) { ++Fired; });
+		const auto Failed = Replica.ApplyFrameWithDeferredSignals(LocalOverflow, {});
+		Pending->Disconnect();
+		auto Restored = Replica.Resolve(A);
+		Check(Failed.Status == ReplicaApplyStatus::SemanticRejection && !Fired && Replica.GetNextSequence() == Before &&
+			Restored && Restored != Detached && Restored->GetParent() && !Restored->GetAttributeValue("Local") &&
+			Restored->GetAttributeValue("Value") == WireValue(77) && !Restored->GetAttributeValue("Network") &&
+			Replica.Resolve(B)->GetAttributeValue("Value") == WireValue(32),
+			"a local capacity collision discards deferred signals and restores the authoritative snapshot");
+		Check(Replica.ApplyFrame(LocalOverflow).Succeeded() && Replica.Resolve(A) == Restored &&
+			Restored->GetAttributeValue("Network") == WireValue(std::string(3900, 'y')),
+			"identical retry succeeds against the restored world");
+
+		bool Reloaded = false;
+		auto Replace = Restored->GetAttributeSignal("Value")->Once([&](std::monostate) {
+			Replica.Reset();
+			Reloaded = Replica.ApplyFrame(*Baseline.Frame).Succeeded();
+		});
+		auto Interrupted = Frame();
+		Add(Interrupted, A, "Value", WireValue(79));
+		const auto Superseded = Replica.ApplyFrame(Interrupted);
+		Replace->Disconnect();
+		auto Missing = Frame();
+		Add(Missing, A, "Value", std::nullopt);
+		Check(Reloaded && Superseded.Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.Resolve(A) && Replica.Resolve(A) != Restored && !Replica.Resolve(A)->GetAttributeValue("Value") &&
+			Replica.ApplyFrame(Missing).Status == ReplicaApplyStatus::SemanticRejection,
+			"an invalidated outer preflight cannot change a replacement baseline");
+		auto Reused = Frame();
+		Add(Reused, C, "Value", WireValue(80));
+		Check(Replica.ApplyFrame(Reused).Succeeded() && Replica.Resolve(C)->GetAttributeValue("Value") == WireValue(80),
+			"a replacement baseline starts its own validated history");
+		Replica.Reset();
+		Reference.Reset();
 		World->Destroy();
 	}
 
@@ -1722,6 +1978,7 @@ int main() {
 	TestRepeatedReplicaPropertyPreflight();
 	TestChangedReplicaPreflight();
 	TestReplicaAttributeRecovery();
+	TestReplicaAttributePreflight();
 	TestReplicaTransactionLayout();
 	TestDeferredReplicaObserverFailure();
 	TestReplicaCharacterTransferWithPendingPossessionRelease();

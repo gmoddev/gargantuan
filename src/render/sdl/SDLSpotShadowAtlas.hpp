@@ -68,20 +68,8 @@ namespace gargantuan {
 					const auto *Object = Find(Pose.Object);
 					return Object && Object->Visible && Object->Item.CastShadow;
 				});
-			bool DeformableCasterChanged = false;
-			if (!Publication.MeshVertexUpdates.empty()) {
-				std::unordered_set<RenderMeshIdentity, RenderMeshIdentityHash> EditedMeshes;
-				for (const auto &Update : Publication.MeshVertexUpdates) EditedMeshes.insert(Update.Mesh);
-				DeformableCasterChanged = std::ranges::any_of(Objects, [&](const auto &Entry) {
-					return Entry.second.Visible && Entry.second.Item.CastShadow && Entry.second.Mesh &&
-						EditedMeshes.contains(*Entry.second.Mesh);
-				}) || std::ranges::any_of(Publication.Creates, [&](const auto &Create) {
-					return Create.Visible && Create.Item.CastShadow && Create.Mesh && EditedMeshes.contains(*Create.Mesh);
-				}) || std::ranges::any_of(Publication.Updates, [&](const auto &Update) {
-					return Update.Visible && Update.Item.CastShadow && Update.Mesh && EditedMeshes.contains(*Update.Mesh);
-				});
-			}
-			const bool UnboundedCasterChange = PoseCasterChanged || DeformableCasterChanged;
+			const bool UnboundedCasterChange = PoseCasterChanged || SDLShadowCasterDeformed(Before, Publication);
+			const SDLGridShadowChanges Grid(Before, Publication);
 			for (auto &Slot : Slots) {
 				if (!Slot.Light || !Slot.Committed) continue;
 				const auto Relevant = [&](const auto &Object) {
@@ -93,19 +81,28 @@ namespace gargantuan {
 					const auto *Object = Find(Id);
 					return Object && Relevant(*Object);
 				};
-				if (UnboundedCasterChange || std::ranges::any_of(Publication.Creates, Relevant) ||
-					std::ranges::any_of(Publication.Removes,
-						[&](const auto &Remove) { return WasRelevant(Remove.Object); }) ||
-					std::ranges::any_of(Publication.Updates, [&](const auto &Update) {
-						return SDLShadowObjectChanged(Find(Update.Object), Update) &&
-							(WasRelevant(Update.Object) || Relevant(Update));
-					}) ||
-					std::ranges::any_of(Publication.MeshRemoves,
-						[&](const auto &Remove) { return Slot.Meshes.contains(Remove.Mesh); }) ||
-					std::ranges::any_of(Publication.TextureUpdates,
-						[&](const auto &Update) { return Slot.Masks.contains(Update.Texture); }) ||
-					std::ranges::any_of(Publication.TextureRemoves,
-						[&](const auto &Remove) { return Slot.Masks.contains(Remove.Texture); })) {
+				if (UnboundedCasterChange || Grid.Affects(Relevant) ||
+					std::ranges::any_of(Publication.Creates, Relevant) ||
+					std::ranges::any_of(
+						Publication.Removes, [&](const auto &Remove) { return WasRelevant(Remove.Object); }
+					) ||
+					std::ranges::any_of(
+						Publication.Updates,
+						[&](const auto &Update) {
+							return SDLShadowObjectChanged(Find(Update.Object), Update) &&
+								   (WasRelevant(Update.Object) || Relevant(Update));
+						}
+					) ||
+					std::ranges::any_of(
+						Publication.MeshRemoves, [&](const auto &Remove) { return Slot.Meshes.contains(Remove.Mesh); }
+					) ||
+					std::ranges::any_of(
+						Publication.TextureUpdates,
+						[&](const auto &Update) { return Slot.Masks.contains(Update.Texture); }
+					) ||
+					std::ranges::any_of(Publication.TextureRemoves, [&](const auto &Remove) {
+						return Slot.Masks.contains(Remove.Texture);
+					})) {
 					Slot.Committed = false;
 					Slot.CommittedPoses.clear();
 				}

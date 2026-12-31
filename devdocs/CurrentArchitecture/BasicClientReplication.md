@@ -157,13 +157,13 @@ protocol and never enters a `ReplicationFrame`.
 
 `ReplicaApplier` separates framing, semantic projection, validation, and live
 application. It first decodes a complete bounded frame, applies every operation
-to a candidate snapshot state, and performs `LoadReplicaSnapshot` preflight,
-which begins with complete static semantic validation. It does not repeat that
-identical pass beforehand. A frame consisting solely of native property values
-exactly equal to the already validated semantic snapshot reuses that preflight;
+to a candidate snapshot state, and preflights it before touching the live graph.
+Ordinary `LoadReplicaSnapshot` preflight begins with complete static semantic
+validation. It does not repeat that identical pass beforehand. A frame consisting
+solely of native property values exactly equal to the validated semantic snapshot
+can reuse that preflight. In both cases
 all live writes still execute to correct predicted/local presentation state.
-Any changed value or other operation requires complete candidate preflight.
-Only then may an incremental frame touch the live client graph.
+Every changed value requires fresh candidate checks.
 
 Incremental commit applies under journal suppression and deferred signals so
 observers cannot see an operation prefix. Existing client `Instance` identities
@@ -194,23 +194,44 @@ Repeated native assignments reuse both the snapshot and its validation only
 when every value matches the committed input. A change in representation,
 including signed zero, requires fresh preflight.
 
-For changes consisting entirely of native property writes, the transaction
-allocates a temporary table of optional property maps in snapshot order.
-The first write to each source identity copies its map. Further writes edit
-that same private copy. Static validation and native loading read the same
-view, using committed maps for the remaining objects. Preflight sees the
-final value of each property. Live application still executes **every**
-setter in wire order, including repeats. An invalid intermediate setter can
-therefore fail after preflight. Before successful commit the old maps remain
-available for recovery. On success the transaction swaps the edited maps
-into the same snapshot offsets. Mixed frames, custom properties, extensions,
-attributes, tags and structural changes still use a complete candidate.
+For changes consisting entirely of native property writes and Attribute
+writes or removals in any combination, the transaction creates one private
+edit per affected source identity. The first write to either map copies
+just that map. A removal must find the key in the candidate at that step.
+Static validation and native loading use the same final maps, including
+empty replacements. Live application
+still executes **every** setter in wire order, including repeats. An invalid
+intermediate setter can therefore fail after preflight. Before successful
+commit the old maps remain available for recovery. On success the transaction
+swaps the edited maps into the same snapshot offsets. Frames with custom
+properties, extensions, tags or structural changes use a complete candidate.
 
-This saves copying, while preflight still checks and constructs the entire
-world. The table has one temporary slot per object and does not persist
-between frames. `ClientCopiedIdentities` counts distinct source identities
-whose property maps or complete records were copied. `CandidateCopyNanoseconds`
-includes target lookup and staging for the property-only path. Compare the
+An Attribute-only increment can reuse preflight of the unchanged portion
+of the committed snapshot in the same frozen schema generation. The edited
+targets must all be native `Folder`, `Part` or `RemoteEvent` instances without
+extension or custom property state. For these classes the native writers and
+hierarchy rules do not read Attributes. Attribute types cannot refer to another
+object and the count and byte limits apply per object. A change to any of
+these assumptions requires removing the affected class from the list.
+
+Every edited map still passes full protocol and Attribute collection checks.
+Preflight constructs a detached instance of the same definition and shares
+the setter's target eligibility check. This shortcut requires an initially
+empty map. Inserting the final keys once in order would visit exactly the
+count and byte prefixes covered by collection validation. No observer can
+see this temporary object. The validation input comes from the private
+snapshot, independent of any local changes to the live receiver. The normal
+commit still applies each intermediate operation and can reject it. A schema
+change, an unlisted target or a mixed increment takes the whole-graph path.
+Reset clears the generation. Only a successful complete load establishes it.
+The preflight identity counter counts native objects actually constructed.
+
+Whole-graph preflight still checks and constructs the entire world for
+mixed edits. The staging table uses one temporary index per object. Its edit storage
+reserves at most the smaller of the operation and object counts. Neither
+persists between frames. `ClientCopiedIdentities` counts distinct source
+identities whose maps or complete records were copied. `CandidateCopyNanoseconds`
+includes target lookup and staging for value edits. Compare the
 sum with `SemanticValidationNanoseconds` for total preparation.
 
 During one replica load the static pass records frozen class definitions

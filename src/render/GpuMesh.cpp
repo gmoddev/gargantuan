@@ -2,10 +2,12 @@
 #include "terrain/ThroughputTrace.hpp"
 #include "gargantuan/render/Mesh.hpp"
 #include "gargantuan/render/SDLRenderer.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <format>
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -28,22 +30,51 @@ namespace gargantuan {
 			return Bounds;
 		}
 
-		Mesh ConvertMesh(const RenderMeshCreate &MeshData) {
+		using CopyWindow = SDLGridUploadBatch::Window;
+
+		bool IsImmutableGrid(const SDLGpuMesh &Value) {
+			return Value.ImmutableCreate && Value.ImmutableCreate->Mesh.Domain == RenderMeshDomain::BlockGrid &&
+				!Value.ImmutableCreate->Skinned && !Value.TerrainBlend && Value.PublishedIndices32;
+		}
+
+		// Compare only known active bytes. In particular, a grow into retained
+		// capacity must write the entire new tail, even after an exact-prefix shrink.
+		// Trim common ends, leaving at most one four-byte aligned copy per buffer.
+		CopyWindow ChangedBytes(std::span<const std::byte> Before, std::span<const std::byte> After) {
+			std::size_t First = 0, End = After.size();
+			for (const std::size_t Step : {256u, 4u}) {
+				const auto Common = std::min(Before.size(), End);
+				while (Common - First >= Step &&
+					!std::memcmp(Before.data() + First, After.data() + First, Step))
+					First += Step;
+				if (End > Before.size()) continue;
+				while (End - First >= Step &&
+					!std::memcmp(Before.data() + End - Step, After.data() + End - Step, Step))
+					End -= Step;
+			}
+			return {static_cast<std::uint32_t>(First), static_cast<std::uint32_t>(End - First)};
+		}
+
+		Mesh ConvertMesh(const RenderMeshCreate &MeshData, std::vector<Vertex> Storage) {
 			if (!MeshData.Vertices || !MeshData.HasIndexData() || !MeshData.GetIndexCount() ||
 				MeshData.GetIndexCount() % 3 || !MeshData.AreIndicesInRange(MeshData.Vertices->size()))
 				throw std::invalid_argument("[Renderer:Mesh] Invalid index payload");
 			Mesh Result;
+			Result.Vertices = std::move(Storage);
+			Result.Vertices.clear();
 			Result.Vertices.reserve(MeshData.Vertices->size());
 			for (std::size_t Index = 0; Index < MeshData.Vertices->size(); ++Index) {
 				const auto &Source = MeshData.Vertices->at(Index);
-				Vertex Converted{Source.Position, Source.Normal, Source.TextureCoordinate};
+				auto &Converted = Result.Vertices.emplace_back();
+				Converted.Position = Source.Position;
+				Converted.Normal = Source.Normal;
+				Converted.UV = Source.TextureCoordinate;
 				Converted.Tangent = Source.Tangent;
 				Converted.Tint = Source.Tint;
 				if (MeshData.SkinInfluences) {
 					Converted.Joints = MeshData.SkinInfluences->at(Index).Joints;
 					Converted.Weights = MeshData.SkinInfluences->at(Index).Weights;
 				}
-				Result.Vertices.push_back(Converted);
 			}
 			return Result;
 		}
@@ -69,8 +100,8 @@ namespace gargantuan {
 		ImmutablePositionBounds = GetImmutablePositionBounds(Vertices);
 	}
 
-	SDLGpuMesh::SDLGpuMesh(const RenderMeshCreate &MeshData, SDLRendererMetrics *MetricsValue)
-		: SDLGpuMesh(ConvertMesh(MeshData), MetricsValue) {
+	SDLGpuMesh::SDLGpuMesh(const RenderMeshCreate &MeshData, SDLRendererMetrics *MetricsValue, std::vector<Vertex> Storage)
+		: SDLGpuMesh(ConvertMesh(MeshData, std::move(Storage)), MetricsValue) {
 		TopologyRevision = MeshData.TopologyRevision;
 		VertexRevision = MeshData.VertexRevision;
 		TerrainBlend = MeshData.TerrainBlend;
@@ -121,8 +152,8 @@ namespace gargantuan {
 			Result.ReferencedIndexBytes = CompactIndices->size() * sizeof(std::uint16_t);
 			Result.ReferencedIndexCapacityBytes = CompactIndices->capacity() * sizeof(std::uint16_t);
 		}
-		Result.LogicalVertexBufferBytes = VertexBuffer ? VertexBufferSize : 0;
-		Result.LogicalIndexBufferBytes = IndexBuffer ? IndexBufferSize : 0;
+		Result.LogicalVertexBufferBytes = VertexBuffer ? VertexCapacity : 0;
+		Result.LogicalIndexBufferBytes = IndexBuffer ? IndexCapacity : 0;
 		Result.LogicalUploadStagingBytes = TransferBuffer ? TransferBufferSize : 0;
 		if (TerrainBlend && TransferBuffer) {
 			const auto Bytes = TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1;
@@ -140,6 +171,7 @@ namespace gargantuan {
 		SDL_GPUBufferCreateInfo info = {.usage = SDL_GPU_BUFFERUSAGE_VERTEX, .size = VertexBufferSize};
 		VertexBuffer = SDL_CreateGPUBuffer(gpu, &info);
 		if (!VertexBuffer) throw std::runtime_error(std::format("Failed to create vertex buffer: {}", SDL_GetError()));
+		VertexCapacity = VertexBufferSize;
 		if (Metrics) ++Metrics->VertexBufferCreations;
 
 		return VertexBuffer;
@@ -153,33 +185,29 @@ namespace gargantuan {
 		SDL_GPUBufferCreateInfo info = {.usage = SDL_GPU_BUFFERUSAGE_INDEX, .size = IndexBufferSize};
 		IndexBuffer = SDL_CreateGPUBuffer(gpu, &info);
 		if (!IndexBuffer) throw std::runtime_error(std::format("Failed to create index buffer: {}", SDL_GetError()));
+		IndexCapacity = IndexBufferSize;
 		if (Metrics) ++Metrics->IndexBufferCreations;
 
 		return IndexBuffer;
 	}
 
-	SDL_GPUTransferBuffer *SDLGpuMesh::CreateTransferBuffer(SDL_GPUDevice *gpu) {
+	SDL_GPUTransferBuffer *SDLGpuMesh::CreateTransferBuffer(SDL_GPUDevice *gpu, SDLGpuMesh *Donor) {
 		const auto Required = VertexBufferSize + IndexBufferSize + static_cast<std::uint32_t>(
 			TerrainBlend ? TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1 : 0);
-		if (TransferBuffer && TransferBufferSize < Required) DestroyTransferBuffer(gpu);
-		if (TransferBuffer) {
-			return TransferBuffer;
+		if (TransferBuffer && TransferBufferSize >= Required) return TransferBuffer;
+		const bool Refill = Donor && !TransferBuffer && IsImmutableGrid(*this) && IsImmutableGrid(*Donor) &&
+			Donor->TransferBuffer && Donor->TransferBufferSize >= Required;
+		if (Refill) {
+			TransferBuffer = std::exchange(Donor->TransferBuffer, nullptr);
+			TransferBufferSize = std::exchange(Donor->TransferBufferSize, 0);
+		} else {
+			GetStagingBuffer(gpu, Required);
 		}
 
-		SDL_GPUTransferBufferCreateInfo info = {
-			.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD,
-			.size = Required,
-		};
-
-		TransferBuffer = SDL_CreateGPUTransferBuffer(gpu, &info);
-		if (!TransferBuffer)
-			throw std::runtime_error(std::format("Failed to create mesh transfer buffer: {}", SDL_GetError()));
-		if (Metrics) ++Metrics->TransferBufferCreations;
-
-		void *pointer = SDL_MapGPUTransferBuffer(gpu, TransferBuffer, false);
+		// A prior submission may still read the donor. Cycle before replacing every active byte.
+		void *pointer = SDL_MapGPUTransferBuffer(gpu, TransferBuffer, Refill);
 		if (!pointer) {
-			SDL_ReleaseGPUTransferBuffer(gpu, TransferBuffer);
-			TransferBuffer = nullptr;
+			DestroyTransferBuffer(gpu);
 			throw std::runtime_error(std::format("Failed to map mesh transfer buffer: {}", SDL_GetError()));
 		}
 		std::memcpy(pointer, Vertices.data(), VertexBufferSize);
@@ -196,20 +224,17 @@ namespace gargantuan {
 			else *Destination=255;
 		}
 		SDL_UnmapGPUTransferBuffer(gpu, TransferBuffer);
-		TransferBufferSize = info.size;
-
 		return TransferBuffer;
 	}
 
-	SDL_GPUTransferBuffer *SDLGpuMesh::CreateVertexTransferBuffer(SDL_GPUDevice *Gpu) {
+	SDL_GPUTransferBuffer *SDLGpuMesh::GetStagingBuffer(SDL_GPUDevice *Gpu, std::uint32_t Required) {
+		if (TransferBuffer && TransferBufferSize < Required) DestroyTransferBuffer(Gpu);
 		if (TransferBuffer) return TransferBuffer;
-		// Initial index/material bytes have no consumer in a vertex-only update.
-		// Retain one vertex-capacity transfer for subsequent mutable updates.
 		const SDL_GPUTransferBufferCreateInfo Info{
-			.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = VertexBufferSize};
+			.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = Required};
 		TransferBuffer = SDL_CreateGPUTransferBuffer(Gpu, &Info);
 		if (!TransferBuffer)
-			throw std::runtime_error(std::format("[Renderer:Mesh] Could not allocate vertex staging: {}", SDL_GetError()));
+			throw std::runtime_error(std::format("[Renderer:Mesh] Could not allocate mesh staging: {}", SDL_GetError()));
 		TransferBufferSize = Info.size;
 		if (Metrics) ++Metrics->TransferBufferCreations;
 		return TransferBuffer;
@@ -223,10 +248,11 @@ namespace gargantuan {
 		TransferBufferSize = 0;
 	}
 
-	void SDLGpuMesh::Upload(SDL_GPUDevice *gpu, SDL_GPUCopyPass *copyPass) {
+	void SDLGpuMesh::Upload(SDL_GPUDevice *gpu, SDL_GPUCopyPass *copyPass, SDLGridUploadBatch *Batch, SDLGpuMesh *Donor) {
 		terrain::trace::Scope Trace("GpuMeshUploadSubmission", 0, 0, 0, 0, 0,
 			static_cast<std::uint64_t>(VertexBufferSize) + IndexBufferSize);
-		auto transferBuffer = CreateTransferBuffer(gpu);
+		if (Batch && Batch->TryStage(*this, {0, VertexBufferSize}, {0, IndexBufferSize})) return;
+		auto transferBuffer = CreateTransferBuffer(gpu, Donor);
 
 		SDL_GPUTransferBufferLocation vertexSource{.transfer_buffer = transferBuffer, .offset = 0};
 		SDL_GPUBufferRegion vertexDestination{.buffer = CreateVertexBuffer(gpu), .offset = 0, .size = VertexBufferSize};
@@ -265,6 +291,146 @@ namespace gargantuan {
 		}
 	}
 
+	std::uint32_t SDLGridStaging::Bytes() const {
+		std::uint32_t Total = 0;
+		for (const auto &Slot : Pages) if (Slot.Buffer) Total += PageBytes;
+		return Total;
+	}
+
+	void SDLGridStaging::Destroy(SDL_GPUDevice *Gpu) {
+		// SDL retires submitted uses even when the logical owner goes away.
+		for (auto &Slot : Pages) {
+			if (Slot.Fence) SDL_ReleaseGPUFence(Gpu, Slot.Fence);
+			if (Slot.Buffer) SDL_ReleaseGPUTransferBuffer(Gpu, Slot.Buffer);
+			Slot = {};
+		}
+	}
+
+	SDLGridStaging::Page *SDLGridStaging::Acquire(SDL_GPUDevice *Gpu, SDLRendererMetrics *Metrics) {
+		for (auto &Slot : Pages) {
+			if (Slot.Fence) {
+				if (!SDL_QueryGPUFence(Gpu, Slot.Fence)) continue;
+				SDL_ReleaseGPUFence(Gpu, Slot.Fence);
+				Slot.Fence = nullptr;
+			}
+			if (!Slot.Buffer) {
+				const SDL_GPUTransferBufferCreateInfo Info{.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, .size = PageBytes};
+				Slot.Buffer = SDL_CreateGPUTransferBuffer(Gpu, &Info);
+				if (!Slot.Buffer)
+					throw std::runtime_error(std::format("[Renderer:Mesh] Grid staging allocation failed: {}", SDL_GetError()));
+				if (Metrics) ++Metrics->TransferBufferCreations;
+			}
+			return &Slot;
+		}
+		if (Metrics) ++Metrics->GridStagingBusy;
+		return nullptr;
+	}
+
+	SDLGridUploadBatch::~SDLGridUploadBatch() {
+		if (Mapped) SDL_UnmapGPUTransferBuffer(Gpu, Current->Buffer);
+	}
+
+	bool SDLGridUploadBatch::TryStage(SDLGpuMesh &Mesh, Window Vertices, Window Indices) {
+		const auto Valid = [](Window Part, std::uint32_t Limit) {
+			return (Part.Offset | Part.Size) % 4 == 0 && Part.Offset <= Limit && Part.Size <= Limit - Part.Offset;
+		};
+		if ((Current ? !Mapped : !Available) || Mesh.TransferBuffer || !IsImmutableGrid(Mesh) ||
+			!Valid(Vertices, Mesh.VertexBufferSize) || !Valid(Indices, Mesh.IndexBufferSize)) return false;
+		const auto Bytes = Vertices.Size + Indices.Size;
+		if (!Bytes || Bytes > SDLGridStaging::PageBytes / 2 || Count + 2 > Copies.size()) return false;
+		if (Comparison) Comparison->Include(Bytes);
+		if (Bytes > PerMeshLimit || Bytes > SDLGridStaging::PageBytes - Used) return false;
+		if (!Current) {
+			Current = Available->Acquire(Gpu, Mesh.Metrics);
+			Available = nullptr; // If busy, use dedicated transfers for the rest of this packet.
+			if (!Current) return false;
+			Mapped = static_cast<std::byte *>(SDL_MapGPUTransferBuffer(Gpu, Current->Buffer, false));
+			if (!Mapped)
+				throw std::runtime_error(std::format("[Renderer:Mesh] Grid staging map failed: {}", SDL_GetError()));
+		}
+		const auto Append = [&](SDL_GPUBuffer *Buffer, Window Part, const void *Source) {
+			std::memcpy(Mapped + Used, static_cast<const std::byte *>(Source) + Part.Offset, Part.Size);
+			Copies[Count++] = {.buffer = Buffer, .offset = Part.Offset, .size = Part.Size};
+			Used += Part.Size;
+		};
+		if (Vertices.Size) Append(Mesh.CreateVertexBuffer(Gpu), Vertices, Mesh.Vertices.data());
+		if (Indices.Size) Append(Mesh.CreateIndexBuffer(Gpu), Indices, Mesh.PublishedIndices32->data());
+		return true;
+	}
+
+	void SDLGridUploadBatch::Encode(SDL_GPUCopyPass *Pass, SDLRendererMetrics *Metrics) {
+		if (!Mapped) return;
+		SDL_UnmapGPUTransferBuffer(Gpu, Current->Buffer);
+		Mapped = nullptr;
+		SDL_GPUTransferBufferLocation Source{.transfer_buffer = Current->Buffer, .offset = 0};
+		for (std::size_t I = 0; I < Count; ++I) {
+			SDL_UploadToGPUBuffer(Pass, &Source, &Copies[I], false);
+			Source.offset += Copies[I].size;
+		}
+		if (Metrics) {
+			Metrics->UploadOperations += Count;
+			Metrics->UploadedBytes += Used;
+		}
+	}
+
+	bool SDLGridUploadBatch::Submit(SDL_GPUCommandBuffer *Commands) {
+		if (!Current) return SDL_SubmitGPUCommandBuffer(Commands);
+		Current->Fence = SDL_SubmitGPUCommandBufferAndAcquireFence(Commands);
+		return Current->Fence != nullptr;
+	}
+
+	bool SDLGpuMesh::TryUploadGrid(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass, SDLGpuMesh &Retired,
+		SDLGridUploadBatch &Batch) {
+		static_assert(sizeof(Vertex) % 4 == 0);
+		const auto Fits = [](std::uint32_t Size, std::uint32_t Capacity) {
+			return Size <= Capacity && Capacity - Size <= Capacity / 8;
+		};
+		if (!IsImmutableGrid(*this) || !IsImmutableGrid(Retired) || !Retired.VertexBuffer || !Retired.IndexBuffer ||
+			!Fits(VertexBufferSize, Retired.VertexCapacity) || !Fits(IndexBufferSize, Retired.IndexCapacity) ||
+			ImmutableCreate->Bounds.Minimum != Retired.ImmutableCreate->Bounds.Minimum ||
+			ImmutableCreate->Bounds.Maximum != Retired.ImmutableCreate->Bounds.Maximum)
+			return false;
+
+		// Bounds are a pairing hint only. Compare the actual uploaded layout, including
+		// winding and tint. Keep this create's identity, CPU backing and recovery proof.
+		const auto V = std::as_bytes(std::span(Vertices));
+		const auto I = std::as_bytes(std::span(*PublishedIndices32));
+		const auto VertexRange = ChangedBytes(std::as_bytes(std::span(Retired.Vertices)), V);
+		const auto IndexRange = ChangedBytes(std::as_bytes(std::span(*Retired.PublishedIndices32)), I);
+		VertexBuffer = std::exchange(Retired.VertexBuffer, nullptr);
+		IndexBuffer = std::exchange(Retired.IndexBuffer, nullptr);
+		VertexCapacity = std::exchange(Retired.VertexCapacity, 0);
+		IndexCapacity = std::exchange(Retired.IndexCapacity, 0);
+		TransferBuffer = std::exchange(Retired.TransferBuffer, nullptr);
+		TransferBufferSize = std::exchange(Retired.TransferBufferSize, 0);
+
+		const auto Bytes = VertexRange.Size + IndexRange.Size;
+		if (!Bytes) return true;
+		terrain::trace::Scope Trace("GpuMeshUploadSubmission", 0, 0, 0, 0, 0, Bytes);
+		if (!TransferBuffer && Batch.TryStage(*this, VertexRange, IndexRange)) return true;
+		auto *Staging = GetStagingBuffer(Gpu, Bytes);
+		// Never write a transfer still referenced by prior work. Destinations
+		// remain on their current backing so untouched bytes survive the copy.
+		auto *Mapped = static_cast<std::byte *>(SDL_MapGPUTransferBuffer(Gpu, Staging, true));
+		if (!Mapped) throw std::runtime_error(std::format("[Renderer:Mesh] Grid upload map failed: {}", SDL_GetError()));
+		if (VertexRange.Size) std::memcpy(Mapped, V.data() + VertexRange.Offset, VertexRange.Size);
+		if (IndexRange.Size) std::memcpy(Mapped + VertexRange.Size, I.data() + IndexRange.Offset, IndexRange.Size);
+		SDL_UnmapGPUTransferBuffer(Gpu, Staging);
+		const auto Copy = [&](SDL_GPUBuffer *Buffer, CopyWindow Range, std::uint32_t Offset) {
+			if (!Range.Size) return;
+			const SDL_GPUTransferBufferLocation Source{.transfer_buffer = Staging, .offset = Offset};
+			const SDL_GPUBufferRegion Target{.buffer = Buffer, .offset = Range.Offset, .size = Range.Size};
+			SDL_UploadToGPUBuffer(CopyPass, &Source, &Target, false);
+			if (Metrics) {
+				++Metrics->UploadOperations;
+				Metrics->UploadedBytes += Range.Size;
+			}
+		};
+		Copy(VertexBuffer, VertexRange, 0);
+		Copy(IndexBuffer, IndexRange, VertexRange.Size);
+		return true;
+	}
+
 	void SDLGpuMesh::UploadVertices(
 		SDL_GPUDevice *Gpu,
 		SDL_GPUCopyPass *CopyPass,
@@ -293,7 +459,8 @@ namespace gargantuan {
 			Destination.Tint = Source.Tint;
 		}
 		const auto Bytes = static_cast<std::uint32_t>(UpdatedVertices.size() * sizeof(Vertex));
-		auto *RangeTransfer = VertexOnlyStaging ? CreateVertexTransferBuffer(Gpu) : CreateTransferBuffer(Gpu);
+		// Initial index/material bytes have no consumer in a vertex-only update.
+		auto *RangeTransfer = VertexOnlyStaging ? GetStagingBuffer(Gpu, VertexBufferSize) : CreateTransferBuffer(Gpu);
 		auto *Mapped = SDL_MapGPUTransferBuffer(Gpu, RangeTransfer, true);
 		if (!Mapped)
 			throw std::runtime_error(std::format("Failed to map dynamic mesh transfer buffer: {}", SDL_GetError()));
@@ -324,11 +491,13 @@ namespace gargantuan {
 		if (VertexBuffer) {
 			SDL_ReleaseGPUBuffer(gpu, VertexBuffer);
 			VertexBuffer = nullptr;
+			VertexCapacity = 0;
 		}
 
 		if (IndexBuffer) {
 			SDL_ReleaseGPUBuffer(gpu, IndexBuffer);
 			IndexBuffer = nullptr;
+			IndexCapacity = 0;
 		}
 	}
 } // namespace gargantuan

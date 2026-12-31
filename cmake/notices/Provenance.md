@@ -26,6 +26,16 @@ Source kits contain this directory and the editable tooling. Directory-only
 tool distributions must include `Lute.txt`; the batteries README records that
 requirement. The targeted compliance test rejects omission or changed terms.
 
+### Runtime data and nested SDL components
+
+Both Player and Server carry two additional complete notices. The pinned
+[Transvoxel tables](../../src/terrain/transitions/README.md) use Eric Lengyel's
+MIT terms from the adjacent `LICENSE` in `notices/Gargantuan.txt`. The SDL pin
+`f87239e71e42da91ca317a12eefb82cfbf3393eb` contains Adrien Descamps' BSD
+3-Clause converter under `src/video/yuv2rgb`. Its own `LICENSE` goes in
+`notices/SDL3.txt`. Staging and release inventory verification check the full
+texts after normalizing line endings. Review both checks when upgrading a pin.
+
 ## Remaining permissions for any future relicensing
 
 Third-party notice compliance is distinct from Engine relicensing. MIT/BSD

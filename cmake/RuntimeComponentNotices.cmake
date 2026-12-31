@@ -15,6 +15,16 @@ function(GargantuanAppendNoticeExcerpt Output Title Input First Last)
 	file(APPEND "${Output}" "\n\n${Title}\n\n${Excerpt}\n")
 endfunction()
 
+function(GargantuanAppendReviewedLicense Output Name Input Expected)
+	file(READ "${Input}" Terms)
+	string(REPLACE "\r\n" "\n" Terms "${Terms}")
+	string(SHA256 Actual "${Terms}")
+	if(NOT Actual STREQUAL Expected)
+		message(FATAL_ERROR "Review the changed ${Name} license before staging this runtime")
+	endif()
+	file(APPEND "${Output}" "\n\n-----BEGIN ${Name} LICENSE-----\n${Terms}\n-----END ${Name} LICENSE-----\n")
+endfunction()
+
 function(GargantuanWriteComponentNotices Directory)
 	file(READ "${GARGANTUAN_SOURCE_DIR}/third_party/meshoptimizer/LICENSE.md" MeshoptimizerLicense)
 	file(APPEND "${Directory}/Gargantuan.txt" "\n\nmeshoptimizer - Arseny Kapoulkine; MIT\nPinned source9e1f07b159d3cb777f1c67ed31fc11fd117986f4\n${MeshoptimizerLicense}\n")
@@ -25,9 +35,14 @@ function(GargantuanWriteComponentNotices Directory)
 	endif()
 	file(READ "${Bc7License}" Bc7LicenseText)
 	file(APPEND "${Directory}/Gargantuan.txt" "\n\nScalar bc7enc - Richard Geldreich, Jr.; MIT alternative selected\nPinned source b9438627eef73a1157e84201b6fa6eb2ffd6d9f0\n${Bc7LicenseText}\n")
+	GargantuanAppendReviewedLicense("${Directory}/Gargantuan.txt" "Transvoxel"
+		"${GARGANTUAN_SOURCE_DIR}/src/terrain/transitions/LICENSE"
+		"fb06f8bb2f732d2df558c0d0f951b6ad4b95711410adaf840ba22b477e274749")
 	set(Sdl "${GARGANTUAN_SOURCE_DIR}/vendor/sdl")
 	set(SdlNotice "${Directory}/SDL3.txt")
 	file(COPY_FILE "${Sdl}/LICENSE.txt" "${SdlNotice}")
+	GargantuanAppendReviewedLicense("${SdlNotice}" "yuv2rgb" "${Sdl}/src/video/yuv2rgb/LICENSE"
+		"f7d74004cc75778cae46c5f0139f244d67c07ef64cf51937e8272352197dcb18")
 	GargantuanAppendNoticeExcerpt("${SdlNotice}" "X.Org keysym translation" "${Sdl}/src/events/imKStoUCS.c"
 		"Copyright (C) 2003" "*/")
 	GargantuanAppendNoticeExcerpt("${SdlNotice}" "SunPro fdlibm" "${Sdl}/src/libm/e_atan2.c"

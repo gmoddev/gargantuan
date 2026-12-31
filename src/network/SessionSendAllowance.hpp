@@ -8,6 +8,7 @@ namespace gargantuan::network::detail {
 	class SessionSendAllowance final {
 	  public:
 		void Reset() noexcept { Bytes = 0; Messages = 0; Stopped = false; }
+		[[nodiscard]] bool IsStopped() const noexcept { return Stopped; }
 
 		SchedulerFlushResult Flush(INetworkScheduler &Scheduler, ConnectionId Connection, const NetworkLimits &Limits) {
 			if (!Limits.IsValid()) return {.Status = SchedulerFlushStatus::InvalidBudget};

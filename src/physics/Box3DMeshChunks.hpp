@@ -119,7 +119,8 @@ namespace gargantuan::physics_detail {
 				Result.Chunks.push_back(std::move(Global));
 				return std::move(Result);
 			}
-			if (!Box3DMeshChunkDetail::ValidArray(*Global, Global->flagsOffset, TriangleCount) ||
+			if (Global->vertexCount < 3 || static_cast<std::size_t>(Global->vertexCount) > Vertices.size() ||
+				!Box3DMeshChunkDetail::ValidArray(*Global, Global->flagsOffset, TriangleCount) ||
 				!Box3DMeshChunkDetail::ValidArray(*Global, Global->triangleOffset,
 					TriangleCount * sizeof(b3MeshTriangle)) ||
 				!Box3DMeshChunkDetail::ValidArray(*Global, Global->vertexOffset,
@@ -132,26 +133,42 @@ namespace gargantuan::physics_detail {
 				MaximumBox3DMeshChunkTriangles;
 			Result.Chunks.reserve(ChunkCount);
 			std::size_t StagingBytes = GlobalBytes;
+			// The global builder returns dense vertex IDs. Give each chunk a
+			// disjoint range in the index stream so an older entry is always
+			// smaller than First. Zero denotes an unused slot. At most one word
+			// per input vertex and one set of chunk arrays for the entire build.
+			// Some meshes have many unreferenced vertices. Keep their scratch
+			// proportional to one chunk instead of clearing a full vertex table.
+			const auto VertexCount = static_cast<std::size_t>(Global->vertexCount);
+			const bool Dense = VertexCount <= Indices.size();
+			std::vector<std::uint32_t> LocalByGlobal(Dense ? VertexCount : 0);
+			std::unordered_map<std::int32_t, std::uint32_t> Sparse;
+			if (!Dense) Sparse.reserve(3 * MaximumBox3DMeshChunkTriangles);
+			std::vector<b3Vec3> LocalVertices;
+			std::vector<std::int32_t> LocalIndices;
+			std::vector<std::uint8_t> Ordinals;
+			LocalVertices.reserve(3 * MaximumBox3DMeshChunkTriangles);
+			LocalIndices.reserve(3 * MaximumBox3DMeshChunkTriangles);
+			Ordinals.reserve(MaximumBox3DMeshChunkTriangles);
 			for (std::size_t Base = 0; Base < TriangleCount; Base += MaximumBox3DMeshChunkTriangles) {
 				if (Canceled()) return std::unexpected("Mesh preparation canceled");
 				const auto Count = std::min(MaximumBox3DMeshChunkTriangles, TriangleCount - Base);
-				std::vector<b3Vec3> LocalVertices;
-				std::vector<std::int32_t> LocalIndices;
-				std::vector<std::uint8_t> Ordinals;
-				std::unordered_map<std::int32_t, std::int32_t> LocalByGlobal;
-				LocalVertices.reserve(3 * Count);
-				LocalIndices.reserve(3 * Count);
-				Ordinals.reserve(Count);
-				LocalByGlobal.reserve(3 * Count);
+				const auto First = static_cast<std::uint32_t>(3 * Base + 1);
+				LocalVertices.clear();
+				if (!Dense) Sparse.clear();
+				LocalIndices.clear();
+				Ordinals.clear();
 				for (std::size_t Offset = 0; Offset < Count; ++Offset) {
 					const auto &Triangle = GlobalTriangles[Base + Offset];
 					for (const auto GlobalIndex : {Triangle.index1, Triangle.index2, Triangle.index3}) {
 						if (GlobalIndex < 0 || GlobalIndex >= Global->vertexCount)
 							return std::unexpected("Box3D global triangle index is invalid");
-						const auto [Found, Inserted] = LocalByGlobal.try_emplace(GlobalIndex,
-							static_cast<std::int32_t>(LocalVertices.size()));
-						if (Inserted) LocalVertices.push_back(GlobalVertices[GlobalIndex]);
-						LocalIndices.push_back(Found->second);
+						auto &Entry = Dense ? LocalByGlobal[static_cast<std::size_t>(GlobalIndex)] : Sparse[GlobalIndex];
+						if (Entry < First) {
+							Entry = First + static_cast<std::uint32_t>(LocalVertices.size());
+							LocalVertices.push_back(GlobalVertices[GlobalIndex]);
+						}
+						LocalIndices.push_back(static_cast<std::int32_t>(Entry - First));
 					}
 					Ordinals.push_back(static_cast<std::uint8_t>(Offset));
 				}

@@ -107,8 +107,25 @@ replication state, physics state, or schema surface.
 Accumulator capture is retried until a complete publication is successfully
 constructed and acknowledged. Hard limits bound scopes, live consumers, distinct identities,
 deformable bytes, UI bytes, publication bytes, and diagnostics. Limit failure
-requests an exceptional full resync; it never emits a partial delta. The
-general `ChangeJournal` remains independently bounded and is not the renderer's
+requests an exceptional full resync. Each loss advances the recovery version,
+including losses between capture and acknowledgement. A reader behind the
+latest scoped loss must rebuild from authoritative state. Once a reader
+recovers, only readers with a usable base retain individual object records.
+The recovery requirement remains until every reader has caught up or left.
+Each active reader tracks local and global recovery separately in each world.
+Rebuilding one world cannot clear another live subscription's obligation.
+A new subscription inherits the reader's last global acknowledgement, including
+one from a full publication at the scope limit. The publisher always requests
+a full initial view on a world switch.
+Each captured batch identifies the live subscription that produced it.
+Returning a batch after release and reentry cannot consume changes from the
+new subscription, even if the same reader returns to the same world.
+After checking recovery, UI state, estimates and diagnostics, a reader with
+no newer version can skip the retained object table. Acknowledgement only
+rescans that table when the removal boundary advances or a saturated byte
+estimate needs to be recomputed. Other readers keep all usable records.
+An exhausted version counter requires full recovery on every capture.
+The general `ChangeJournal` remains independently bounded and is not the renderer's
 volume queue.
 
 ## Timing and identity

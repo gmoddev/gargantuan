@@ -50,6 +50,9 @@ namespace gargantuan {
 		std::size_t EstimatedUiBytes = 0;
 		std::vector<RenderDirtyRecord> Records;
 		std::vector<std::string> Diagnostics;
+		// Opaque receipt for this reader's current subscription to Scope.
+		// Zero denotes a full publication without a retained subscription.
+		std::uint64_t Subscription = 0;
 	};
 
 	struct RenderDirtyProfile {
@@ -96,14 +99,20 @@ namespace gargantuan {
 			std::size_t EstimatedDeformableBytes = 0;
 			std::uint64_t Version = 0;
 		};
+		struct Acknowledgement {
+			std::uint64_t Local = 0;
+			std::uint64_t Global = 0;
+			std::uint64_t Subscription = 0;
+		};
 		struct ScopeState {
 			std::uint64_t NextVersion = 1;
+			std::uint64_t PrunedThrough = 0;
 			std::uint64_t FullResyncVersion = 0;
 			std::uint64_t UiVersion = 0;
 			std::size_t EstimatedDeformableBytes = 0;
 			std::size_t EstimatedUiBytes = 0;
 			std::unordered_map<ObjectId, Entry> Entries;
-			std::unordered_map<RenderDirtyConsumerId, std::uint64_t> ConsumerVersions;
+			std::unordered_map<RenderDirtyConsumerId, Acknowledgement> ConsumerVersions;
 			std::vector<std::string> Diagnostics;
 		};
 
@@ -115,9 +124,12 @@ namespace gargantuan {
 		RenderDirtyLimits Limits;
 		mutable std::mutex Mutex;
 		std::unordered_map<ObjectId, ScopeState> Scopes;
+		// Initial state for a fresh subscription only. Each existing world
+		// retains its own recovery obligation.
 		std::unordered_map<RenderDirtyConsumerId, std::uint64_t> ConsumerGlobalVersions;
 		std::uint64_t GlobalFailureVersion = 0;
 		std::uint64_t NextGlobalVersion = 1;
+		std::uint64_t NextSubscription = 1;
 		std::atomic<RenderDirtyConsumerId> NextConsumer = 1;
 		std::atomic<bool> ProfilingEnabled = false;
 		std::atomic<std::uint64_t> ProfileClassificationCalls = 0;

@@ -82,6 +82,9 @@ namespace gargantuan::network {
 		void CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 
 		Snapshot SemanticState;
+		// Generation of the last complete materialization of this semantic
+		// graph. Never infer validation from the mutable client receiver.
+		std::uint64_t ValidatedGeneration = 0;
 		// Sorted offsets into SemanticState only. Invalidated on layout change and Reset.
 		std::vector<std::size_t> SemanticOrder;
 		SnapshotLoadResult Receiver;

@@ -1396,6 +1396,225 @@ namespace {
 		Accumulator.ReleaseConsumer(SecondConsumer);
 	}
 
+	void TestDelayedRecoveryReceipt() {
+		using namespace gargantuan;
+		const ObjectId World{101, 1}, Secondary{102, 1}, Outside{103, 1};
+		for (const bool Global : {false, true}) {
+			RenderDirtyLimits Limits;
+			Limits.MaximumScopes = 2;
+			RenderDirtyAccumulator Dirty(Limits);
+			const auto Fast = Dirty.CreateConsumer(), Late = Dirty.CreateConsumer(), Exact = Dirty.CreateConsumer();
+			for (const auto Reader : {Fast, Late, Exact}) {
+				Dirty.Acknowledge(Dirty.Capture(World, Reader));
+				Dirty.Acknowledge(Dirty.Capture(Secondary, Reader));
+			}
+			if (Global) Dirty.Mark(Outside, {8, 1}, RenderUpdateDomain::Transform);
+			else Dirty.RequestFullResync(World, "lost detail");
+			const auto Before = Dirty.Capture(World, Late);
+			Dirty.Acknowledge(Dirty.Capture(World, Fast));
+			Dirty.Mark(World, {1, 1}, RenderUpdateDomain::Transform);
+			const auto Through = Dirty.Capture(World, Exact);
+			Dirty.MarkUi(World, 77);
+			const auto Advanced = Dirty.Capture(World, Fast);
+			Check(Before.FullResyncRequired && Through.FullResyncRequired && !Advanced.FullResyncRequired &&
+				Advanced.Records.size() == 1 && Advanced.UiDirty, "delayed repair fixture covers both kinds of loss");
+			Dirty.Acknowledge(Advanced);
+			Check(Dirty.GetPendingObjectCount(World) == 0, "readers awaiting recovery still release object detail");
+			Dirty.Acknowledge(Before);
+			const auto Retry = Dirty.Capture(World, Late);
+			Check(Retry.FullResyncRequired && Retry.UiDirty && Retry.Records.empty(),
+				Global ? "late global repair missed an evicted transform" : "late local repair missed an evicted transform");
+			Dirty.Acknowledge(Through);
+			const auto UiOnly = Dirty.Capture(World, Exact);
+			Check(!UiOnly.FullResyncRequired && UiOnly.UiDirty && UiOnly.EstimatedUiBytes == 77,
+				"an exact transform receipt can still consume the later retained UI change");
+			Dirty.Acknowledge(UiOnly);
+			Dirty.Acknowledge(Retry);
+			Dirty.Acknowledge(Before);
+			const auto Settled = Dirty.Capture(World, Late);
+			Check(!Settled.FullResyncRequired && !Settled.UiDirty && Settled.Records.empty(),
+				"the old acknowledgement cannot undo the second repair");
+			Check(Dirty.Capture(Secondary, Late).FullResyncRequired == Global,
+				"repair of one world leaves other recovery obligations alone");
+		}
+	}
+
+	void TestRepeatedDirtyLoss() {
+		using namespace gargantuan;
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 1;
+		Limits.MaximumDistinctObjects = 2;
+		Limits.MaximumDiagnostics = 1;
+		RenderDirtyAccumulator Dirty(Limits);
+		const ObjectId Scope{100, 1};
+		const auto Fast = Dirty.CreateConsumer();
+		const auto Slow = Dirty.CreateConsumer();
+		(void)Dirty.Capture(Scope, Slow);
+		const auto Mark = [&](std::uint32_t Slot) {
+			Dirty.Mark(Scope, {Slot, 1}, RenderUpdateDomain::Transform);
+		};
+		Mark(1);
+		Mark(2);
+		Mark(3);
+		const auto First = Dirty.Capture(Scope, Fast);
+		Mark(4);
+		Dirty.Acknowledge(First);
+		const auto Second = Dirty.Capture(Scope, Fast);
+		Check(First.FullResyncRequired && Second.FullResyncRequired &&
+			Second.CaptureVersion > First.CaptureVersion && Second.Diagnostics.size() == 1,
+			"a loss during capture survives the previous acknowledgement and diagnostic cap");
+		Dirty.Acknowledge(Second);
+		Check(!Dirty.GetPendingObjectCount(Scope), "a stalled reader awaiting recovery pinned old detail");
+		Mark(5);
+		const auto Incremental = Dirty.Capture(Scope, Fast);
+		Check(!Incremental.FullResyncRequired && Incremental.Records.size() == 1 &&
+			Incremental.Records.front().Object == ObjectId{5, 1}, "recovered reader missed the next movement");
+		Dirty.Acknowledge(Incremental);
+		const auto Late = Dirty.Capture(Scope, Slow);
+		Check(Late.FullResyncRequired && Late.Records.empty(), "slow reader lost its rebuild requirement");
+
+		Dirty.RequestFullResync(Scope, "second recovery while another consumer is behind");
+		Dirty.Acknowledge(Late);
+		const auto Retry = Dirty.Capture(Scope, Fast);
+		Check(Retry.FullResyncRequired && Dirty.Capture(Scope, Slow).FullResyncRequired,
+			"an earlier acknowledgement masked a second loss");
+		Mark(6);
+		Dirty.Acknowledge(Retry);
+		Dirty.Acknowledge(Dirty.Capture(Scope, Slow));
+		const auto Newer = Dirty.Capture(Scope, Fast);
+		Check(!Newer.FullResyncRequired && Newer.Records.size() == 1 && Newer.Records.front().Object == ObjectId{6, 1},
+			"recovery reclaimed a write newer than the successful capture");
+		Dirty.Acknowledge(Newer);
+
+		const ObjectId Other{200, 1};
+		Dirty.Mark(Other, {1, 1}, RenderUpdateDomain::Transform);
+		const auto Global = Dirty.Capture(Scope, Fast);
+		Dirty.Acknowledge(Global);
+		Dirty.Mark(Other, {2, 1}, RenderUpdateDomain::Transform);
+		const auto Repeated = Dirty.Capture(Scope, Fast);
+		Check(Global.FullResyncRequired && Repeated.FullResyncRequired &&
+			Repeated.GlobalCaptureVersion > Global.GlobalCaptureVersion, "a waiting reader masked a new global loss");
+		Dirty.ReleaseConsumer(Slow);
+		Dirty.Acknowledge(Repeated);
+		Check(!Dirty.Capture(Scope, Fast).FullResyncRequired, "releasing the last lagging reader prevented recovery");
+		Dirty.ReleaseConsumer(Fast);
+	}
+
+	void TestDirtyByteRecovery() {
+		using namespace gargantuan;
+		RenderDirtyAccumulator Dirty;
+		const ObjectId Scope{100, 1};
+		const auto Reader = Dirty.CreateConsumer();
+		const auto Vertices = RenderUpdateDomain::DeformableVertices;
+		const auto Maximum = std::numeric_limits<std::size_t>::max();
+		Dirty.Mark(Scope, {1, 1}, Vertices, Maximum - 7);
+		Dirty.Mark(Scope, {2, 1}, Vertices, 20);
+		const auto Saturated = Dirty.Capture(Scope, Reader);
+		Check(Saturated.FullResyncRequired && Saturated.EstimatedDeformableBytes == Maximum, "estimate wrapped");
+		Dirty.Mark(Scope, {2, 1}, Vertices, 40);
+		Dirty.Acknowledge(Saturated);
+		const auto Retained = Dirty.Capture(Scope, Reader);
+		Check(Retained.FullResyncRequired && Retained.Records.size() == 1 && Retained.EstimatedDeformableBytes == 40,
+			"old acknowledgement corrupted the estimate for newer deformable vertices");
+		Dirty.Acknowledge(Retained);
+		Dirty.Mark(Scope, {1, 1}, Vertices, 64);
+		Dirty.Mark(Scope, {1, 1}, Vertices, 32);
+		Dirty.Mark(Scope, {1, 1}, RenderUpdateDomain::Transform);
+		const auto Normal = Dirty.Capture(Scope, Reader);
+		Check(!Normal.FullResyncRequired && Normal.EstimatedDeformableBytes == 32,
+			"recovery must restore normal replacement and coalescing");
+		Dirty.ReleaseConsumer(Reader);
+	}
+
+	void TestGlobalRecoveryPerScope() {
+		using namespace gargantuan;
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 2;
+		RenderDirtyAccumulator Dirty(Limits);
+		const ObjectId First{100, 1}, Second{200, 1}, Third{300, 1};
+		const auto Reader = Dirty.CreateConsumer();
+		Dirty.Acknowledge(Dirty.Capture(First, Reader));
+		Dirty.Acknowledge(Dirty.Capture(Second, Reader));
+		Dirty.Mark(Third, {1, 1}, RenderUpdateDomain::Transform);
+		const auto Recovery = Dirty.Capture(First, Reader);
+		Check(Recovery.FullResyncRequired, "global failure did not reach the first scope");
+		Dirty.Acknowledge(Recovery);
+		const auto Pending = Dirty.Capture(Second, Reader);
+		Check(!Dirty.Capture(First, Reader).FullResyncRequired && Pending.FullResyncRequired,
+			"one world cleared a shared consumer's rebuild obligation in another world");
+		Dirty.Acknowledge(Pending);
+		Check(!Dirty.Capture(Second, Reader).FullResyncRequired, "second scope could not recover");
+		Dirty.ReleaseConsumer(Reader);
+	}
+
+	void TestCaughtUpDirtyReader() {
+		using namespace gargantuan;
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 1;
+		RenderDirtyAccumulator Dirty(Limits);
+		const auto Fast = Dirty.CreateConsumer(), Slow = Dirty.CreateConsumer();
+		const ObjectId Scope{100, 1};
+		Dirty.Acknowledge(Dirty.Capture(Scope, Slow));
+		for (unsigned Index = 1; Index <= 256; ++Index)
+			Dirty.Mark(Scope, {Index, 1}, RenderUpdateDomain::DeformableVertices, 8);
+		Dirty.Acknowledge(Dirty.Capture(Scope, Fast));
+		const auto Quiet = Dirty.Capture(Scope, Fast);
+		Check(Quiet.Records.empty() && Quiet.Records.capacity() == 0 && Quiet.EstimatedDeformableBytes == 2048 &&
+			!Quiet.FullResyncRequired && Dirty.GetPendingObjectCount(Scope) == 256,
+			"a caught-up reader must preserve estimates without reserving the other reader's records");
+		Dirty.Acknowledge(Quiet);
+		Dirty.Mark(Scope, {255, 1}, RenderUpdateDomain::Transform);
+		const auto Single = Dirty.Capture(Scope, Fast);
+		Check(Single.Records.size() == 1 && Single.Records.capacity() < 256 &&
+			Single.Records.front().Object == ObjectId{255, 1}, "incremental capacity followed the slow reader");
+		Dirty.Acknowledge(Single);
+		Dirty.MarkUi(Scope, 12);
+		const auto Ui = Dirty.Capture(Scope, Fast);
+		Check(Ui.UiDirty && Ui.Records.empty() && Ui.EstimatedUiBytes == 12, "UI-only state was skipped");
+		Dirty.Acknowledge(Ui);
+		const auto Backlog = Dirty.Capture(Scope, Slow);
+		Check(Backlog.UiDirty && Backlog.Records.size() == 256, "slow reader lost its outstanding records");
+		Dirty.Acknowledge(Backlog);
+		Check(Dirty.GetPendingObjectCount(Scope) == 0, "retained objects survived both acknowledgements");
+		Dirty.Mark({200, 1}, {1, 1}, RenderUpdateDomain::Transform);
+		Check(Dirty.Capture(Scope, Fast).FullResyncRequired, "no new local version hid a global failure");
+		Dirty.ReleaseConsumer(Fast);
+		Dirty.ReleaseConsumer(Slow);
+	}
+
+	void TestDirtySubscriptionReentry() {
+		using namespace gargantuan;
+		const ObjectId Scope{100, 1}, Other{200, 1}, Part{1, 1};
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 1;
+		RenderDirtyAccumulator Dirty(Limits);
+		const auto Reader = Dirty.CreateConsumer();
+		for (bool Clear : {false, true}) {
+			for (int Index = 0; Index < 5; ++Index) Dirty.Mark(Scope, Part, RenderUpdateDomain::Transform);
+			const auto Late = Dirty.Capture(Scope, Reader);
+			if (Clear) Dirty.Clear();
+			else Dirty.ReleaseConsumer(Reader, Scope);
+			Dirty.Acknowledge(Dirty.Capture(Scope, Reader));
+			Dirty.Mark(Scope, Part, RenderUpdateDomain::Material);
+			Dirty.MarkUi(Scope, 16);
+			Dirty.Acknowledge(Late);
+			const auto Newer = Dirty.Capture(Scope, Reader);
+			Check(Newer.Records.size() == 1 && Newer.Records.front().Domains == RenderUpdateDomain::Material &&
+				Newer.UiDirty, "a delayed receipt consumed changes from a new subscription");
+			Dirty.Acknowledge(Newer);
+		}
+		const auto Overflow = Dirty.Capture(Other, Reader);
+		Check(Overflow.FullResyncRequired, "scope limit requires independent recovery");
+		Dirty.Clear();
+		Dirty.Mark(Scope, Part, RenderUpdateDomain::Transform);
+		Dirty.Mark(Other, Part, RenderUpdateDomain::Transform);
+		Dirty.Acknowledge(Overflow);
+		const auto Pending = Dirty.Capture(Scope, Reader);
+		Check(Pending.FullResyncRequired && Pending.GlobalCaptureVersion > Overflow.GlobalCaptureVersion,
+			"a late scope overflow receipt hid a global loss after clear");
+		Dirty.ReleaseConsumer(Reader);
+	}
+
 	void TestSingleObjectBatchDirtyParity() {
 		using namespace gargantuan;
 		RenderDirtyAccumulator Ordinary;
@@ -2567,6 +2786,12 @@ int main(int Argc,char**Argv) {
 		TestOptionalTerrainPublicationBudget();
 		TestHierarchicalTerrainPublicationBudget();
 		TestDirtyAccumulatorBoundsAndConsumers();
+		TestRepeatedDirtyLoss();
+		TestDelayedRecoveryReceipt();
+		TestGlobalRecoveryPerScope();
+		TestDirtySubscriptionReentry();
+		TestCaughtUpDirtyReader();
+		TestDirtyByteRecovery();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();
 		TestRenderingEffectsPublication();

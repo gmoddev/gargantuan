@@ -15,14 +15,14 @@ namespace gargantuan::network::detail {
 		);
 		[[nodiscard]] const Snapshot *PreflightCandidate(const Snapshot &Committed) const {
 			if (Reuse) return nullptr;
-			return Edits.empty() ? &Candidate : &Committed;
+			return Edits.Changes.empty() ? &Candidate : &Committed;
 		}
-		[[nodiscard]] std::span<const runtime_detail::ReplicaPropertyEdit> PropertyEdits() const { return Edits; }
+		[[nodiscard]] const runtime_detail::ReplicaValueEdits &ValueEdits() const { return Edits; }
 		void Commit(Snapshot &Committed, std::vector<std::size_t> &Order) noexcept;
 
 	  private:
 		Snapshot Candidate;
-		std::vector<runtime_detail::ReplicaPropertyEdit> Edits;
+		runtime_detail::ReplicaValueEdits Edits;
 		bool Reuse = false;
 		bool LayoutChanged = false;
 	};
