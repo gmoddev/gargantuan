@@ -53,9 +53,9 @@ namespace {
 				LastTerrain.Retired += Mesh.Mesh.Domain == RenderMeshDomain::Terrain;
 			for (const auto &Mesh : Publication->MeshCreates) {
 				if (Mesh.Mesh.Domain != RenderMeshDomain::Terrain) continue;
+				Require(Mesh.Vertices && Mesh.HasIndexData(), "terrain creation requires vertices and one index payload");
 				++LastTerrain.Created;
-				LastTerrain.UploadBytes += Mesh.Vertices->size() * sizeof(RenderVertex) +
-					Mesh.Indices->size() * sizeof(std::uint32_t);
+				LastTerrain.UploadBytes += Mesh.Vertices->size() * sizeof(RenderVertex) + Mesh.GetIndexBytes();
 			}
 			for (const auto &Mesh : Publication->MeshVertexUpdates)
 				if (Mesh.Mesh.Domain == RenderMeshDomain::Terrain)

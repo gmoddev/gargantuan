@@ -326,7 +326,8 @@ namespace gargantuan {
 		const InstanceSerialization::TerrainSceneAdmission &AdmitTerrain,
 		PlayScriptSources Sources,
 		const InstanceSerialization::DomainTerrainAdmission &AdmitDomains,const blockgrid::SegmentMap* GridSegments,
-		std::shared_ptr<IAudioOutput> SharedAudio, bool ApplicationChild, const WorldSlot *Slot
+		std::shared_ptr<IAudioOutput> SharedAudio, bool ApplicationChild, const WorldSlot *Slot,
+		Presentation Output
 	) : Id(SessionId), State(PlaySessionState::Starting), LaunchAuthoringRevision(AuthoringRevision) {
 		if (Id.Value == 0 || AuthoringRevision == 0) throw std::invalid_argument("Play session identity and revision must be nonzero");
 		std::istringstream Input(std::move(LaunchContents));
@@ -379,6 +380,7 @@ namespace gargantuan {
 		RuntimeRenderer = std::make_unique<HeadlessRenderer>(Vector2(Width, Height),
 			HeadlessRenderer::PublicationMode::DeferredGpuPresentation);
 		EngineProviderConfiguration Providers{.AudioEnabled = AudioEnabled};
+		Providers.EnableDefaultInteractionPresentation = Output == Presentation::Viewport;
 		Providers.AudioOutput = std::move(SharedAudio);
 		Providers.Persistence = std::move(Persistence);
 		RuntimeEngine = std::make_unique<Engine>(

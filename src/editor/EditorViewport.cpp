@@ -203,7 +203,7 @@ namespace gargantuan {
 		EditorViewportReadbackMetrics ReadbackMetrics;
 		std::uint64_t NextReadbackSequence = 1, LastPresentedSequence = 0;
 		std::chrono::steady_clock::time_point LastImageStarted{};
-		std::vector<std::unique_ptr<SDLRenderPass>> RenderPasses;
+		std::vector<SDLActiveRenderPass> RenderPasses;
 		std::unique_ptr<SDLMeshCache> MeshResources;
 		std::unique_ptr<SDLInstanceGpuCache> InstanceResources;
 		bool EnableInstancing = false;
@@ -244,7 +244,7 @@ namespace gargantuan {
 			TemporalMetadataUnavailable = false;
 			TemporalHaveResourceWitness = false;
 			Metrics.TemporalSubmittedSequence = 0;
-			for (auto &Pass : RenderPasses) Pass->ResetTemporalHistory();
+			for (auto &[Phase, Pass] : RenderPasses) Pass->ResetTemporalHistory();
 			RequiresFullResync = true;
 			Viewports.Destroy(Gpu, Metrics);
 			MeshResources->Destroy();
@@ -264,7 +264,7 @@ namespace gargantuan {
 			if (InstanceResources) { InstanceResources->Destroy(); InstanceResources.reset(); }
 			if (TextureResources) { TextureResources->Destroy(); TextureResources.reset(); }
 			if (SkinPalettes) { SkinPalettes->Destroy(); SkinPalettes.reset(); }
-			for (auto &Pass : RenderPasses) if (Pass) Pass->Destroy(Gpu);
+			for (auto &[Phase, Pass] : RenderPasses) if (Pass) Pass->Destroy(Gpu);
 			RenderPasses.clear();
 			if (Gpu) ShadowResources.Destroy(Gpu);
 			if (Gpu) MaterialSamplers.Destroy(Gpu);
@@ -402,11 +402,15 @@ namespace gargantuan {
 		}
 		try {
 			State->RecreateTargets();
-			for (const auto &Definition : GetSDLRenderPassConstructors()) {
+			const auto &Definitions = GetSDLRenderPassConstructors();
+			State->RenderPasses.reserve(Definitions.size());
+			for (const auto &Definition : Definitions) {
 				if (Definition.Target == SDLPassTarget::Resolve && !State->HdrSceneEnabled) continue;
 				const auto Format = State->HdrSceneEnabled && Definition.Target == SDLPassTarget::Scene
 					? SDLHdrSceneFormat : State->ColorFormat;
-				State->RenderPasses.push_back(Definition.Construct(State->Gpu, Format, &State->Metrics));
+				auto Pass = Definition.Construct(State->Gpu, Format, &State->Metrics);
+				if (!Pass) throw std::runtime_error("Failed to construct viewport pass");
+				State->RenderPasses.push_back({Definition.Phase, std::move(Pass)});
 			}
 		} catch (...) {
 			State->Destroy();
@@ -424,7 +428,7 @@ namespace gargantuan {
 		State->TemporalHaveResourceWitness = false;
 		State->Metrics.TemporalSubmittedSequence = 0;
 		State->Metrics.TemporalCpuCapacityBytes = State->Temporal.GetCpuCapacityBytes();
-		for (auto &Pass : State->RenderPasses) Pass->ResetTemporalHistory();
+		for (auto &[Phase, Pass] : State->RenderPasses) Pass->ResetTemporalHistory();
 	}
 
 	void EditorViewportRenderer::SetEffectsQuality(const RenderEffectsQuality &Quality) {
@@ -630,7 +634,7 @@ namespace gargantuan {
 				Frame.DepthTexture = State->DepthTexture;
 				if (!WasSampleable && State->TemporalDepthSampleable) ++State->Metrics.TemporalDepthAllocations;
 				State->Metrics.TemporalDepthBytes = State->TemporalDepthSampleable ? std::uint64_t{Frame.Width} * Frame.Height * 4 : 0;
-				for (auto &Pass : State->RenderPasses) Frame.TemporalReady |= Pass->PrepareTemporal(State->Gpu, Frame);
+				for (auto &[Phase, Pass] : State->RenderPasses) Frame.TemporalReady |= Pass->PrepareTemporal(State->Gpu, Frame);
 				Frame.TemporalReady &= !State->TemporalMetadataUnavailable;
 				if (Frame.TemporalReady) {
 					try { State->Temporal.Begin(State->Projection, Frame.Width, Frame.Height); }
@@ -638,7 +642,7 @@ namespace gargantuan {
 						State->Temporal.Abort();
 						State->TemporalMetadataUnavailable = true;
 						Frame.TemporalReady = false;
-						for (auto &Pass : State->RenderPasses) Pass->ResetTemporalHistory();
+						for (auto &[Phase, Pass] : State->RenderPasses) Pass->ResetTemporalHistory();
 					}
 					if (Frame.TemporalReady) {
 						Frame.TemporalFrame = &State->Temporal;
@@ -667,9 +671,8 @@ namespace gargantuan {
 					Frame.EnableInstancing = false;
 				}
 			}
-			const auto &Definitions = GetSDLRenderPassConstructors();
-			for (std::size_t Index = 0; Index < State->RenderPasses.size(); ++Index) {
-				if (Frame.TemporalReady && Definitions[Index].Phase == SDLPassPhase::Resolve &&
+			for (auto &[Phase, Pass] : State->RenderPasses) {
+				if (Frame.TemporalReady && Phase == SDLPassPhase::Resolve &&
 					(State->TemporalCandidateResidency != State->TextureResources->GetResidencyGeneration() ||
 					 State->TemporalCandidateMaterial != State->TextureResources->GetMaterialViewGeneration() ||
 					 State->TemporalCandidateMask != State->TextureResources->GetMaskViewGeneration())) {
@@ -679,17 +682,17 @@ namespace gargantuan {
 					State->TemporalCandidateMaterial = State->TextureResources->GetMaterialViewGeneration();
 					++State->Metrics.TemporalResets;
 				}
-				if (Definitions[Index].Phase == SDLPassPhase::Gui) State->Viewports.Draw(State->Gpu, Frame);
-				if (auto *Recorded = State->RenderPasses[Index]->Draw(State->Gpu, Frame)) SDL_EndGPURenderPass(Recorded);
-				if (State->PostShadowFailure && Definitions[Index].Phase == SDLPassPhase::Shadow) {
+				if (Phase == SDLPassPhase::Gui) State->Viewports.Draw(State->Gpu, Frame);
+				if (auto *Recorded = Pass->Draw(State->Gpu, Frame)) SDL_EndGPURenderPass(Recorded);
+				if (State->PostShadowFailure && Phase == SDLPassPhase::Shadow) {
 					State->PostShadowFailure = false;
 					throw std::runtime_error("[Renderer:Shadow] injected post-shadow failure");
 				}
-				if (State->PostSkyFailure && Definitions[Index].Phase == SDLPassPhase::Sky) {
+				if (State->PostSkyFailure && Phase == SDLPassPhase::Sky) {
 					State->PostSkyFailure = false;
 					throw std::runtime_error("[Renderer:Probe] injected post-sky failure");
 				}
-				if (State->PostResolveFailure && Definitions[Index].Phase == SDLPassPhase::Resolve) {
+				if (State->PostResolveFailure && Phase == SDLPassPhase::Resolve) {
 					State->PostResolveFailure = false;
 					throw std::runtime_error("[Renderer:PostProcessing] injected post-resolve failure");
 				}
@@ -698,7 +701,7 @@ namespace gargantuan {
 			if (Frame.TemporalRequested || State->TemporalPolicyActive) State->Temporal.Abort();
 			if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 			State->Viewports.OnFrameAborted();
-			for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+			for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameAborted();
 			SDL_CancelGPUCommandBuffer(Commands);
 			throw;
 		}
@@ -708,7 +711,7 @@ namespace gargantuan {
 				if (State->TemporalPolicyActive) State->Temporal.Abort();
 				if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 				State->Viewports.OnFrameAborted();
-				for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+				for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameAborted();
 				SDL_CancelGPUCommandBuffer(Commands);
 				throw std::runtime_error(std::format("Failed to begin viewport download: {}", SDL_GetError()));
 			}
@@ -724,7 +727,7 @@ namespace gargantuan {
 			if (State->TemporalPolicyActive) State->Temporal.Abort();
 			if (State->InstanceResources) State->InstanceResources->OnFrameAborted();
 			State->Viewports.OnFrameAborted();
-			for (auto &Pass : State->RenderPasses) Pass->OnFrameAborted();
+			for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameAborted();
 			throw std::runtime_error(std::format("Failed to submit viewport frame: {}", SDL_GetError()));
 		}
 		// Commit cache state on successful submission, independently of readback.
@@ -751,7 +754,7 @@ namespace gargantuan {
 		if (DownloadBgra) State->ReadbackMetrics.ColorDownloadBytes += Bytes;
 		State->ShadowResources.OnFrameSubmitted();
 		State->Viewports.OnFrameSubmitted();
-		for (auto &Pass : State->RenderPasses) Pass->OnFrameSubmitted();
+		for (auto &[Phase, Pass] : State->RenderPasses) Pass->OnFrameSubmitted();
 		(void)State->SpotShadowAtlas.OnFrameSubmitted();
 	}
 
@@ -1088,7 +1091,7 @@ namespace gargantuan {
 					if (std::filesystem::exists(Output)) throw std::runtime_error("[Renderer:IblDevice] Fresh output directory required");
 					Commands = SDL_AcquireGPUCommandBuffer(State->Gpu);
 					if (!Commands) throw std::runtime_error(SDL_GetError());
-					for (const auto &Pass : State->RenderPasses) Pass->CollectIblDeviceCapture(Capture, Commands);
+					for (const auto &[Phase, Pass] : State->RenderPasses) Pass->CollectIblDeviceCapture(Capture, Commands);
 					Capture.Complete(Commands);
 					Capture.Write(Output);
 					std::fprintf(stderr, "[Renderer:IblDevice] Exported device bytes at frame %llu RequiredStagesPresent=%u\n",

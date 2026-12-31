@@ -135,6 +135,11 @@ namespace gargantuan {
 		std::function<std::unique_ptr<SDLRenderPass>(SDL_GPUDevice *, SDL_GPUTextureFormat, SDLRendererMetrics *)>;
 	enum class SDLPassTarget { Scene, Output, Resolve };
 	enum class SDLPassPhase { Shadow, Sky, Opaque, Resolve, Gui };
+	// Optional stages can be absent. Keep the phase with the pass we constructed.
+	struct SDLActiveRenderPass {
+		SDLPassPhase Phase;
+		std::unique_ptr<SDLRenderPass> Pass;
+	};
 	struct SDLRenderPassDefinition {
 		SDLRenderPassConstructor Construct;
 		SDLPassTarget Target;
