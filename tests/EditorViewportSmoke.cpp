@@ -109,8 +109,10 @@ namespace {
 		return Batch;
 	}
 
-	void CheckViewportComposition() {
-		EditorViewportRenderer Renderer(96, 48);
+	void CheckViewportComposition(bool EnableHdrScene) {
+		EditorViewportRenderer Renderer(96, 48, EnableHdrScene);
+		if (!EnableHdrScene && Renderer.UsesHdrScene())
+			throw std::runtime_error("[Render:ViewportFrame] Direct SDR fallback did not activate");
 		auto First = MakePublication(96, 48, 1);
 		First->Frame.Environment.EnvironmentColor = {0.02f, 0.02f, 0.45f};
 		const ObjectId Left{1, 1};
@@ -1091,7 +1093,8 @@ int main(int ArgumentCount, char **Arguments) try {
 	CheckCompactTraversal();
 	CheckCompactTraversal(RenderVisibilityMode::Indexed);
 	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--compact-traversal") return 0;
-	CheckViewportComposition();
+	CheckViewportComposition(true);
+	CheckViewportComposition(false);
 	if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--viewport-composition") return 0;
 	const bool RequireHdr = ArgumentCount == 2 && std::string_view(Arguments[1]) == "--require-hdr";
 	{
