@@ -1,5 +1,42 @@
 # Known issues
 
+## Ember Basin / coverage and admission during traversal
+
+**Open.** The sample admits one sector per measured step. A four-metre
+margin lets the streaming anchor trail the camera. A completed ring around
+that anchor can omit an outer sector in the camera's window. Check current
+sector readiness, camera coverage and rendered attachments independently.
+Sector replacement can also exceed the frame budget. Replacing a client
+still interrupts the other views. See the [original measurements](samples/EmberBasin/Validation.md)
+and [counter definitions](samples/EmberBasin/README.md).
+
+## Replication / cost of validating small increments
+
+**Partially mitigated.** Selected Attribute-only increments can reuse a
+validated snapshot. A rename or mixed edit can still require native
+construction of the entire projected graph. Payload size alone is a poor
+estimate of receiver cost. Keep the [eligibility and rollback rules](devdocs/CurrentArchitecture/BasicClientReplication.md)
+and `TestReplicaAttributePreflight` together when extending this path.
+
+## Rendering / missing UI under layout pressure, direct SDR or Play
+
+**Corrected on the covered paths.** Continuous invalidation could starve
+later GUI roots. Deferred work resumes across passes while paint order
+stays fixed. See `TestDeferredLayoutProgress`. Omitting HDR resolve could
+also move nested viewport rendering past GUI composition. Each active
+pass now carries its own phase. `CheckViewportComposition` exercises both
+paths. Configuring a viewport before EditorHost Play starts enables the
+same default interaction UI as graphical Player. A headless launch keeps
+its original policy until Play restarts. See [interaction startup](devdocs/CurrentArchitecture/InteractionFoundation1.md)
+and [the application test](tests/StandaloneLifecycleStudio.py).
+
+## Terrain / inconsistent source length in ordered delivery
+
+**Corrected.** A retained leaf must match its declared extent before the
+session can expose a slice. An inconsistent leaf yields no fragment.
+Earlier complete ranges remain available. [Game session tests](tests/GameSessionTests.cpp)
+cover both shorter and longer sources.
+
 ## Grid admission can exceed a frame budget
 
 **Mitigated for automatic calibration.** In the [original re-entry trials](devdocs/Validation/GridCalibration.md#re-entry-and-interruptions),
