@@ -12,6 +12,15 @@ It is **off by default**. It runs locally. No library or data sharing
 is needed. A separate opt-in can offer a single four-byte summary to
 an in-memory test channel. This version cannot send it over a network.
 
+This page records the original P10 measurements. The
+[admission study](GridCalibrationAdmission.md) explains why automatic
+compact pages now have a smaller admission allowance. The
+[monitor study](GridCalibrationMonitor.md) separates the effects
+of starting the Windows counters from polling them. Use the
+[release comparison](GridCalibrationRelease.md) for behavior after
+those changes. A request for 16-cell pages can now leave a large
+field at 32 cells.
+
 In the original P10 comparison, changing from 32 to 16 cells per visual
 page reduced upload volume during repeated edits and increased draws.
 Once the new owners were in use, offline mixed service p95 fell from

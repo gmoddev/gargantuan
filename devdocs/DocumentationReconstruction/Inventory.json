@@ -9404,12 +9404,54 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/GridCalibrationAdmission.md",
+      "Purpose": "Containing the first frame of a grid",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/render/BlockGridPublication.cpp",
+        "tests/blockgrid/MixedGridLodTests.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/GridCalibrationDiagnostics.md",
       "Purpose": "Pressure, camera and upload controls for grid calibration",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "src/host/calibration/PressureMonitor.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationMonitor.md",
+      "Purpose": "What the grid capacity monitor costs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/host/calibration/PressureMonitor.cpp",
+        "tests/blockgrid/hardware/GridHardware.cpp"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/Validation/GridCalibrationRelease.md",
+      "Purpose": "Grid release checks on two physical GPUs",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/blockgrid/hardware/AnalyzeHardware.py",
+        "tests/blockgrid/hardware/RunHardware.py"
       ],
       "Status": "Historical",
       "StatusLabel": "Historical evidence requiring preservation",

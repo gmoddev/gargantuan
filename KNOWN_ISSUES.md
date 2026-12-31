@@ -9,7 +9,9 @@ helped later edits but admitted 34 meshes at once. Automatic requests now
 use a [shared admission allowance](devdocs/CurrentArchitecture/RendererBackendBoundary.md)
 on first visibility. Large owners stay at 32 cells. Explicit 16-cell
 requests can still incur the full cost. Even the 32-cell controls missed
-8.33 ms at re-entry. There is no hard deadline guarantee.
+8.33 ms at re-entry. In the [new automatic comparison](devdocs/Validation/GridCalibrationRelease.md),
+all 96 automatic re-entries met 60 Hz and missed 120 Hz. The manual
+controls still had long frames. There is no hard deadline guarantee.
 
 ## Intermittent CPU delays while editing grids on the RX test PC
 
@@ -22,6 +24,14 @@ their deadlines. The [matched traces](devdocs/Validation/GridSharedStaging.md#rx
 show why the delay can affect many later frames. They do not establish
 a driver, scheduler or allocation cause. Keep missed slots and interrupted
 runs when testing any proposed remedy.
+
+The [release controls](devdocs/Validation/GridCalibrationRelease.md)
+still saw long CPU delays, including 18 slow mixed frames before any
+observation in one RX process. Its 77.650 ms frame spent 40.159 ms
+publishing and 29.680 ms on mesh handling. GPU execution measured
+0.209 ms. Separately, the reference build had a 420.843 ms gap between
+frames. These events have different timing signatures. Neither has
+an established cause. Keep calibration and sharing opt-in.
 
 ## Grid shadows after admitting more pages
 
