@@ -215,8 +215,11 @@ object and the count and byte limits apply per object. A change to any of
 these assumptions requires removing the affected class from the list.
 
 Every edited map still passes full protocol and Attribute collection checks.
-Every final key goes through the native mutation gateway on a fresh detached
-object of the same definition. The validation input comes from the private
+Preflight constructs a detached instance of the same definition and shares
+the setter's target eligibility check. This shortcut requires an initially
+empty map. Inserting the final keys once in order would visit exactly the
+count and byte prefixes covered by collection validation. No observer can
+see this temporary object. The validation input comes from the private
 snapshot, independent of any local changes to the live receiver. The normal
 commit still applies each intermediate operation and can reject it. A schema
 change, an unlisted target or a mixed increment takes the whole-graph path.

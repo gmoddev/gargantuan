@@ -158,17 +158,23 @@ namespace gargantuan {
 		return signal;
 	}
 
+	MutationStatus AttributeCandidate::CheckWrite(Instance &Object, const ScriptSecurityContext &SecurityContext) {
+		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
+		if (!SecurityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
+		if (dynamic_cast<Terrain *>(&Object)) return MutationStatus::ProtectedObject;
+		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
+			GetInstanceServicePolicy(Object) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
+		Object.AssertIsAlive();
+		return MutationStatus::Success;
+	}
+
 	MutationStatus Instance::ApplyAttributeMutation(
 		std::string_view AttributeName,
 		std::optional<WireValue> Value,
 		const ScriptSecurityContext &SecurityContext
 	) {
-		if (GetCurrentExecutionDomain() != ExecutionDomain::Main) return MutationStatus::WrongExecutionDomain;
-		if (!SecurityContext.HasCapability(ScriptCapability::MutateDataModel)) return MutationStatus::Unauthorized;
-		if (dynamic_cast<Terrain *>(this)) return MutationStatus::ProtectedObject;
-		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
-			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
-		AssertIsAlive();
+		const auto Status = AttributeCandidate::CheckWrite(*this, SecurityContext);
+		if (Status != MutationStatus::Success) return Status;
 		AttributeCandidate Candidate(Attributes, AttributeBytes, AttributeName, Value);
 		if (!Candidate.Bytes) return MutationStatus::Success;
 		CommitState(*this, [&] { Candidate.Exchange(Attributes, AttributeBytes); }, [&] {

@@ -1,4 +1,5 @@
 #include "gargantuan/runtime/Snapshot.hpp"
+#include "AttributeCandidate.hpp"
 
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/classes/Character.hpp"
@@ -933,9 +934,11 @@ namespace gargantuan {
 		Profile.ValidationNanoseconds += Check;
 		RecordReportedWork(WorkPhase::SnapshotValidation, Check);
 
-		// Exercise the real native Attribute gateway with all final keys on
-		// a fresh, unobserved target. Live order, authority, revision, signal
-		// and rollback checks still run for every operation at commit.
+		// Check native construction and the same target gate as the live
+		// setter. Starting from an empty map, inserting unique keys in map
+		// order increases the count and byte charge monotonically. The
+		// complete validation above has therefore checked every prefix.
+		const auto Trusted = ScriptSecurityContext::CoreTrusted();
 		for (const auto &Edit : Edits.Changes) {
 			const auto &Object = Committed.Objects[Edit.Offset];
 			const auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(Object.ClassSchemaId);
@@ -944,11 +947,9 @@ namespace gargantuan {
 				!InstanceClassRegistry::IsConstructible(*Definition)) return false;
 			auto Target = InstanceClassRegistry::Construct(*Definition);
 			if (!Target) throw std::invalid_argument("Replica Attribute target construction failed");
-			for (const auto &[Name, Value] : *Edit.Attributes) {
-				if (Target->ApplyAttributeMutation(Name, Value, ScriptSecurityContext::CoreTrusted()) !=
-					MutationStatus::Success)
-					throw std::invalid_argument("Snapshot attribute value was rejected");
-			}
+			if (Target->GetDataModel() || !Target->GetAttributeValues(Trusted).empty()) return false;
+			if (!Edit.Attributes->empty() && AttributeCandidate::CheckWrite(*Target, Trusted) != MutationStatus::Success)
+				throw std::invalid_argument("Snapshot attribute target was rejected");
 		}
 		const auto Apply = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - Validated).count();
 		Profile.PropertiesNanoseconds += Apply;

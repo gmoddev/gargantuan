@@ -804,6 +804,50 @@ namespace {
 		Compare(TooManyBytes, false, 0);
 		Check(Order == "ABA" && Replica.GetNextSequence() == Position &&
 			Original->GetAttributeValue("Value") == WireValue(4), "invalid final maps do not expose a live prefix");
+		// A fresh validation target and a full projection must agree exactly at
+		// the limits, including the encoded payload and names charged per key.
+		const auto EmptyBytes = ValidateAttributeValue(WireValue(std::string{}));
+		const auto Length = MaximumAttributeBytesPerInstance / 4 - 1 - EmptyBytes;
+		auto AtLimit = Frame();
+		Add(AtLimit, B, "Value", std::nullopt);
+		for (const auto Letter : std::string("ABCD"))
+			Add(AtLimit, B, std::string(1, Letter), WireValue(std::string(Length, 'x')));
+		Compare(AtLimit, true, 1);
+		Check(ValidateAttributeCollection(Replica.Resolve(B)->GetAttributeValues(Key)) == MaximumAttributeBytesPerInstance,
+			"independent Attribute preflight accepts the last available byte");
+		auto OneMore = Frame();
+		Add(OneMore, B, "D", WireValue(std::string(Length + 1, 'x')));
+		Compare(OneMore, false, 0);
+		auto Empty = Frame();
+		for (const auto Letter : std::string("ABCD")) Add(Empty, B, std::string(1, Letter), std::nullopt);
+		Compare(Empty, true, 1);
+		const std::array<WireValue, 11> Kinds{
+			true, 42, 2.5, WireFloat{1.5f}, std::string("escaped\n\t\""), WireVector2{1, 2}, WireVector3{1, 2, 3},
+			WireColor3{0, .5f, 1}, WireUDim{.5f, -1}, WireUDim2{{0, 4}, {1, -5}},
+			WireCFrame{{1, 2, 3, 1, 0, 0, 0, 1, 0, 0, 0, 1}}
+		};
+		auto AtCount = Frame(), Clear = Frame();
+		for (std::size_t I = 0; I < MaximumAttributesPerInstance; ++I) {
+			auto Name = I ? "K" + std::to_string(I) : std::string(MaximumAttributeNameBytes, 'X');
+			Add(AtCount, B, Name, Kinds[I % Kinds.size()]);
+			Add(Clear, B, Name, std::nullopt);
+		}
+		Compare(AtCount, true, 1);
+		Clear.Sequence = Replica.GetNextSequence();
+		Compare(Clear, true, 1);
+		Check(Order == "ABAB" && Replica.Resolve(B)->GetAttributeValues(Key).empty(),
+			"boundary edits expose one live Value removal and clear every supported kind");
+		// The incremental sequence below removes Value before replacing it.
+		// A clear leaves no such key, so verify that rejection separately and
+		// restore the original precondition in both projections.
+		auto Absent = Frame();
+		Add(Absent, B, "Value", std::nullopt);
+		Compare(Absent, false, 0);
+		auto Restore = Frame();
+		Add(Restore, B, "Value", WireValue(2));
+		Compare(Restore, true, 1);
+		Check(Order == "ABABB" && Replica.Resolve(B)->GetAttributeValue("Value") == WireValue(2),
+			"recreating the missing key delivers only the successful notification");
 		for (int I = 0; I < 32; ++I) {
 			auto Increment = Frame();
 			Add(Increment, A, "Value", WireValue(I));
