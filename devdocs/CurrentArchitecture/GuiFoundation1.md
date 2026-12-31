@@ -104,7 +104,11 @@ intrinsic physical dimensions divided by DPI. `AutomaticSize` applies on X, Y,
 or both. Measure/arrange is capped and either commits one complete coherent root
 or retains the prior root. A non-convergent automatic dependency receives a
 bounded diagnostic and authored-size fallback only when another bounded pass is
-available.
+available. If the shared pass budget runs out, the next reconciliation starts
+layout at the first root denied a pass, provided its generation is still
+present. It wraps once through the roots. This changes only layout scheduling.
+Snapshot merge, painting and hit testing retain display order. Continuous
+updates can still leave some roots one or more frames behind.
 
 Rotation is inherited as an affine transform about each object's center. Visual
 vertices and descendant geometry use the committed transform. Hit testing first

@@ -647,6 +647,65 @@ namespace {
 		CheckLayout(150.0f, false, "disabling AutomaticSize retires layout ownership and restores the authored size");
 	}
 
+	void TestDeferredLayoutProgress() {
+		using namespace gargantuan;
+		for (const bool Mixed : {false, true}) {
+			auto Game = std::make_shared<DataModel>();
+			GuiRuntime Runtime(Game, std::filesystem::path(DefaultGuiFontPath));
+			Runtime.SetViewport({400, 300, 1.0f, {}});
+			std::array<std::shared_ptr<ScreenGui>, 8> Roots;
+			std::array<std::shared_ptr<Frame>, 8> Children;
+			for (std::size_t I = 0; I < Roots.size(); ++I) {
+				auto &Root = Roots[I];
+				Root = std::make_shared<ScreenGui>();
+				Root->SetDisplayOrder(static_cast<int>(Roots.size() - I));
+				Root->SetParent(Game);
+				auto Panel = std::make_shared<Frame>();
+				Panel->SetSize(UDim2::fromOffset(100, 30));
+				if (!Mixed || I != 2) Panel->SetAutomaticSize(Enums::AutomaticSize::X);
+				Panel->SetParent(Root);
+				Children[I] = std::make_shared<Frame>();
+				Children[I]->SetSize(UDim2::fromOffset(40, 20));
+				Children[I]->SetParent(Panel);
+			}
+			(void)Runtime.Reconcile();
+			(void)Runtime.Reconcile();
+			std::size_t Deferred = Roots.size();
+			for (int Width = 41; Width <= 52; ++Width) {
+				for (auto &Child : Children) Child->SetSize(UDim2::fromOffset(Width, 20));
+				(void)Runtime.Reconcile();
+				const auto Snapshot = Runtime.GetPresentedLayout();
+				std::size_t PreviousOrder = Snapshot->Nodes.size();
+				Deferred = Roots.size();
+				for (std::size_t I = 0; I < Children.size(); ++I) {
+					const auto *Node = FindNode(Snapshot, Children[I]->GetObjectId());
+					Check(Node && Node->PaintOrder < PreviousOrder, "rotating work changed display order");
+					if (!Node) continue;
+					PreviousOrder = Node->PaintOrder;
+					if (!Near(Node->Bounds.Width, static_cast<float>(Width))) {
+						Deferred = I;
+						Check(Near(Node->Bounds.Width, static_cast<float>(Width - 1)),
+							"a continuously dirty automatic root missed two consecutive frames");
+					}
+				}
+			}
+			Check(Deferred < Roots.size(), "fixture failed to exhaust the layout pass budget");
+			if (Deferred == Roots.size()) continue;
+			// The highest index among deferred roots appears first in display order.
+			const auto Removed = Children[Deferred]->GetObjectId();
+			Roots[Deferred]->Destroy();
+			(void)Runtime.Reconcile();
+			(void)Runtime.Reconcile();
+			const auto Snapshot = Runtime.GetPresentedLayout();
+			Check(!FindNode(Snapshot, Removed), "a removed deferred root survived layout");
+			for (std::size_t I = 0; I < Children.size(); ++I) {
+				if (I == Deferred) continue;
+				const auto *Node = FindNode(Snapshot, Children[I]->GetObjectId());
+				Check(Node && Near(Node->Bounds.Width, 52.0f), "remaining roots failed to settle after removal");
+			}
+		}
+	}
+
 	void TestRotationOrderingAndAlpha() {
 		using namespace gargantuan;
 		auto Game = std::make_shared<DataModel>();
@@ -2418,6 +2477,7 @@ int main() {
 		RunTest("PlatformSessionDiscovery", TestPlatformSessionDiscovery);
 		RunTest("AutomaticSizeListAndClipping", TestAutomaticSizeListAndClipping);
 		RunTest("AutomaticSizePolicyTransition", TestAutomaticSizePolicyTransition);
+		RunTest("DeferredLayoutProgress", TestDeferredLayoutProgress);
 		RunTest("RotationOrderingAndAlpha", TestRotationOrderingAndAlpha);
 		RunTest("StarterGuiPreviewAndRuntimeRoots", TestStarterGuiPreviewAndRuntimeRoots);
 		RunTest("InputRoutingFocusAndMutationSafety", TestInputRoutingFocusAndMutationSafety);
