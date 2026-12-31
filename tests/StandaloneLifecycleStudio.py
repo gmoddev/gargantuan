@@ -57,6 +57,20 @@ def Main():
         assert(Started.Ok and Started.Value.WorldId == Slot.WorldId and Started.Value.SaveId == Slot.SaveId)
         print("[Lifecycle:StudioWorld] " .. Started.Value.SaveId)""")
         Controller["Properties"]["Source"]["String"] = Source
+        Gameplay = next(Node for Node in Scene["Children"] if Node["Name"] == "GameScripts")
+        Observer = next(Node for Node in Gameplay["Children"] if Node["Name"] == "GameplayObserver")
+        Observer["Properties"]["Source"]["String"] += """
+local Checked = false
+game:GetService("RunService").PostSimulation:Connect(function()
+    if Checked then return end
+    Checked = true
+    local Enabled = game:GetService("InteractionService").DefaultPresentationEnabled
+    local Root = game:FindFirstChild("DefaultInteractionGui")
+    assert((Root ~= nil) == Enabled)
+    if Root then assert(Root:IsA("ScreenGui") and not Root.Archivable and Root:FindFirstChild("Prompt")) end
+    print("[Lifecycle:Interaction] " .. tostring(Enabled))
+end)
+"""
         ScenePath.write_text(json.dumps(Scene), encoding="utf-8")
         DataRoot = Path(Scratch) / "PlayData"
         DataRoot.mkdir()
@@ -77,8 +91,10 @@ def Main():
             Before = Host.Call("GetSnapshot")["Snapshot"]
             Previous = None
             PersistentSlot = None
-            for Mode, Declared in (("Disposable", False), ("Persistent", False),
-                                   ("Persistent", False), ("Disposable", True)):
+            for Mode, Declared, Viewport in (("Disposable", False, False), ("Persistent", False, False),
+                                             ("Persistent", False, True), ("Disposable", True, True)):
+                if Viewport:
+                    Host.Call("ConfigureViewport", Width=640, Height=360)
                 if Declared:
                     assert Host.Call("GetSnapshot")["Snapshot"] == Before
                     SetRoot("WorldDataVersion", "StudioData1")
@@ -117,6 +133,8 @@ def Main():
                 Log = "\n".join(Messages)
                 assert "[Lifecycle:Acceptance] Offline cycles complete" in Log, Log[-2200:]
                 assert Log.count("[Lifecycle:Acceptance] Gameplay startup") == Options.cycles, Log[-2200:]
+                Expected = "true" if Viewport else "false"
+                assert Log.count("[Lifecycle:Interaction] " + Expected) == Options.cycles, Log[-2200:]
                 Slot = next(Message.split("[Lifecycle:StudioSlot] ")[1].split()[0] for Message in Messages
                             if "[Lifecycle:StudioSlot] " in Message)
                 assert Log.count("[Lifecycle:StudioWorld] " + Slot) == Options.cycles, Log[-2200:]

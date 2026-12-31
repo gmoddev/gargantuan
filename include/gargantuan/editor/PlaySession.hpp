@@ -90,6 +90,8 @@ namespace gargantuan {
 		static constexpr std::size_t MaximumDiagnostics = 256;
 		static constexpr std::size_t MaximumDiagnosticBytes = 2048;
 
+		enum class Presentation { Headless, Viewport };
+
 		PlaySession(
 			PlaySessionId Id,
 			std::string LaunchContents,
@@ -106,7 +108,8 @@ namespace gargantuan {
 			const InstanceSerialization::DomainTerrainAdmission &AdmitDomains = {},
 			const blockgrid::SegmentMap* GridSegments=nullptr,
 			std::shared_ptr<IAudioOutput> SharedAudio = {},
-			bool ApplicationChild = false, const WorldSlot *Slot = nullptr
+			bool ApplicationChild = false, const WorldSlot *Slot = nullptr,
+			Presentation Output = Presentation::Headless
 		);
 		using WorldFactory = std::function<std::unique_ptr<PlaySession>(
 			std::uint32_t, std::uint32_t, std::shared_ptr<IAudioOutput>, const WorldSlot *,
