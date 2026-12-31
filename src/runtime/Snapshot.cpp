@@ -99,6 +99,14 @@ namespace gargantuan {
 			};
 		}
 
+		void ValidateSnapshotAttributes(const decltype(SnapshotObject::Attributes) &Attributes) {
+			for (const auto &[Name, Value] : Attributes) {
+				(void)Name;
+				ValidateProtocolWireValue(Value);
+			}
+			(void)ValidateAttributeCollection(Attributes);
+		}
+
 		void ValidateSnapshotForLoad(
 			const Snapshot &SnapshotValue, ReplicaLoadPlan *Plan = nullptr, const ReplicaValueEdits &Edits = {}
 		) {
@@ -177,11 +185,7 @@ namespace gargantuan {
 					}
 				}
 
-				for (const auto &[Name, Value] : Attributes) {
-					(void)Name;
-					ValidateProtocolWireValue(Value);
-				}
-				(void)ValidateAttributeCollection(Attributes);
+				ValidateSnapshotAttributes(Attributes);
 				if (Object.Extensions.size() > MaximumCustomExtensionDefinitions)
 					throw std::invalid_argument("Snapshot extension state exceeds its definition limit");
 				std::size_t ExtensionCount = 0;
@@ -903,6 +907,53 @@ namespace gargantuan {
 			result.Objects.clear();
 		}
 		return result;
+	}
+
+	bool runtime_detail::PreflightReplicaAttributes(
+		const Snapshot &Committed, const ReplicaValueEdits &Edits, SnapshotLoadProfile &Profile
+	) {
+		if (Edits.Changes.empty() || Edits.Slots.size() != Committed.Objects.size()) return false;
+		// These native classes have no Attribute-dependent property writers,
+		// hierarchy rules, reference resolution or service initialization. The
+		// staged maps cannot alter any other input to the committed preflight.
+		// Extend this list only after reviewing those dependencies.
+		for (const auto &Edit : Edits.Changes) {
+			if (Edit.Properties || !Edit.Attributes || Edit.Offset >= Committed.Objects.size() ||
+				Edits.Find(Edit.Offset) != &Edit) return false;
+			const auto &Object = Committed.Objects[Edit.Offset];
+			if ((Object.ClassName != "Folder" && Object.ClassName != "Part" && Object.ClassName != "RemoteEvent") ||
+				!Object.Extensions.empty() || !Object.CustomProperties.empty()) return false;
+		}
+		AssertAuthoritativeMutation("PreflightReplicaAttributes");
+		using Clock = std::chrono::steady_clock;
+		auto Started = Clock::now();
+		for (const auto &Edit : Edits.Changes) ValidateSnapshotAttributes(*Edit.Attributes);
+		const auto Validated = Clock::now();
+		const auto Check = std::chrono::duration_cast<std::chrono::nanoseconds>(Validated - Started).count();
+		Profile.ValidationNanoseconds += Check;
+		RecordReportedWork(WorkPhase::SnapshotValidation, Check);
+
+		// Exercise the real native Attribute gateway with all final keys on
+		// a fresh, unobserved target. Live order, authority, revision, signal
+		// and rollback checks still run for every operation at commit.
+		for (const auto &Edit : Edits.Changes) {
+			const auto &Object = Committed.Objects[Edit.Offset];
+			const auto *Definition = InstanceClassRegistry::GetDefinitionBySchemaId(Object.ClassSchemaId);
+			if (!Definition || Definition->ConstructionKind != SchemaClassConstructionKind::Native ||
+				Definition->ClassName != Object.ClassName || Definition->DefinitionVersion != Object.ClassDefinitionVersion ||
+				!InstanceClassRegistry::IsConstructible(*Definition)) return false;
+			auto Target = InstanceClassRegistry::Construct(*Definition);
+			if (!Target) throw std::invalid_argument("Replica Attribute target construction failed");
+			for (const auto &[Name, Value] : *Edit.Attributes) {
+				if (Target->ApplyAttributeMutation(Name, Value, ScriptSecurityContext::CoreTrusted()) !=
+					MutationStatus::Success)
+					throw std::invalid_argument("Snapshot attribute value was rejected");
+			}
+		}
+		const auto Apply = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - Validated).count();
+		Profile.PropertiesNanoseconds += Apply;
+		RecordReportedWork(WorkPhase::SnapshotProperties, Apply);
+		return true;
 	}
 
 	SnapshotLoadResult LoadSnapshot(const Snapshot &Value, SnapshotLoadProfile *Profile) {

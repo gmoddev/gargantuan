@@ -35,6 +35,12 @@ namespace gargantuan {
 			}
 		};
 
+		// Only for edits over the applier's private, fully validated snapshot
+		// in the same frozen schema. False requires ordinary whole-graph loading.
+		bool PreflightReplicaAttributes(
+			const Snapshot &Committed, const ReplicaValueEdits &Edits, SnapshotLoadProfile &Profile
+		);
+
 		SnapshotLoadResult LoadReplicaSnapshot(
 			const Snapshot &Value,
 			SnapshotLoadProfile *Profile = nullptr,

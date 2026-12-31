@@ -12,6 +12,7 @@
 #include "gargantuan/datatypes/Enum.hpp"
 #include "gargantuan/datatypes/Signal.hpp"
 #include "gargantuan/reflection/InstanceClassRegistry.hpp"
+#include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
@@ -182,8 +183,16 @@ namespace gargantuan::network {
 		const auto *Candidate = Transaction.PreflightCandidate(SemanticState);
 		if (!Candidate) return {};
 		runtime_detail::WorkScope Preflight(runtime_detail::WorkPhase::ReplicaNativePreflight);
-		runtime_detail::CountWork(runtime_detail::WorkCounter::ClientPreflightIdentities, Candidate->Objects.size());
 		ScopedChangeJournalSuppression SuppressReplicaJournal;
+		const auto &Lifecycle = GetRuntimeSchemaLifecycle();
+		if (ValidatedGeneration && Lifecycle.GetPhase() == RuntimeSchemaLifecyclePhase::Runtime &&
+			ValidatedGeneration == Lifecycle.GetActiveGeneration() && Candidate == &SemanticState &&
+			runtime_detail::PreflightReplicaAttributes(*Candidate, Transaction.ValueEdits(), Metrics.ValidationLoad)) {
+			runtime_detail::CountWork(
+				runtime_detail::WorkCounter::ClientPreflightIdentities, Transaction.ValueEdits().Changes.size());
+			return {};
+		}
+		runtime_detail::CountWork(runtime_detail::WorkCounter::ClientPreflightIdentities, Candidate->Objects.size());
 		auto Loaded = runtime_detail::LoadReplicaSnapshot(
 			*Candidate, &Metrics.ValidationLoad, Transaction.ValueEdits()
 		);
@@ -423,7 +432,9 @@ namespace gargantuan::network {
 			detail::ReplicaTransaction Transaction;
 			Transaction.Prepare(Frame, SemanticState, SemanticOrder, Metrics);
 			PhaseStarted = std::chrono::steady_clock::now();
+			const auto Generation = GetRuntimeSchemaLifecycle().GetActiveGeneration();
 			auto Loaded = Preflight(Transaction);
+			const bool Materialized = static_cast<bool>(Loaded.Root);
 			FinishPhase(Metrics.ValidationLoadNanoseconds);
 			if (Frame.Kind == ReplicationMessageKind::Incremental) {
 				LiveCommitStarted = true;
@@ -436,6 +447,7 @@ namespace gargantuan::network {
 			}
 			FinishPhase(Metrics.LiveApplyNanoseconds);
 			Transaction.Commit(SemanticState, SemanticOrder);
+			if (Materialized) ValidatedGeneration = Generation;
 			Epoch = Frame.Epoch;
 			NextSequence = *FollowingSequence;
 			++Metrics.FramesApplied;
@@ -465,6 +477,7 @@ namespace gargantuan::network {
 	}
 
 	void ReplicaApplier::Reset() {
+		ValidatedGeneration = 0;
 		SemanticState = {};
 		SemanticOrder = std::vector<std::size_t>{};
 		Receiver = {};
