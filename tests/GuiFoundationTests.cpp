@@ -674,7 +674,9 @@ namespace {
 			for (int Width = 41; Width <= 52; ++Width) {
 				for (auto &Child : Children) Child->SetSize(UDim2::fromOffset(Width, 20));
 				(void)Runtime.Reconcile();
-				const auto Snapshot = Runtime.GetPresentedLayout();
+				const auto Snapshot = Runtime.GetCommittedLayout();
+				Check(Snapshot != nullptr, "runtime must commit a layout during sustained edits");
+				if (!Snapshot) return;
 				std::size_t PreviousOrder = Snapshot->Nodes.size();
 				Deferred = Roots.size();
 				for (std::size_t I = 0; I < Children.size(); ++I) {
@@ -696,7 +698,9 @@ namespace {
 			Roots[Deferred]->Destroy();
 			(void)Runtime.Reconcile();
 			(void)Runtime.Reconcile();
-			const auto Snapshot = Runtime.GetPresentedLayout();
+			const auto Snapshot = Runtime.GetCommittedLayout();
+			Check(Snapshot != nullptr, "runtime must commit a layout after removing a deferred root");
+			if (!Snapshot) return;
 			Check(!FindNode(Snapshot, Removed), "a removed deferred root survived layout");
 			for (std::size_t I = 0; I < Children.size(); ++I) {
 				if (I == Deferred) continue;
