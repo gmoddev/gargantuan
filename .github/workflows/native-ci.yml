@@ -240,6 +240,9 @@ jobs:
       - name: Check recipient source recovery and public artifact boundaries
         run: python tools/distribution/test_release_compliance.py
 
+      - name: Check Player and Server release inventories
+        run: python tests/RuntimeReleaseInventoryTests.py
+
       - name: Build engine and registered test targets
         shell: cmd
         run: |
