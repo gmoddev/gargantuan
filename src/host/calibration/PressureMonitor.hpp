@@ -26,6 +26,32 @@ namespace gargantuan::calibration {
 		ProviderFailure
 	};
 
+	// Leave the provider closed for the first five one-second wakes.
+	// After two consecutive negative checks, withhold the next three
+	// background polls. No work is queued. A new poll must prime rates again.
+	class PressureSchedule final {
+	  public:
+		constexpr bool Skip() noexcept {
+			if (!Remaining) return false;
+			--Remaining;
+			return true;
+		}
+		constexpr void Record(PressureState Result) noexcept {
+			const bool Negative = Result != PressureState::Clear && Result != PressureState::Recovering &&
+								  Result != PressureState::NoFrames && Result != PressureState::Unsupported;
+			if (Negative && Previous) {
+				Remaining = 3;
+				Previous = false;
+			} else {
+				Previous = Negative;
+			}
+		}
+
+	  private:
+		unsigned Remaining = 5;
+		bool Previous{};
+	};
+
 	// Every number is a host-local safety signal. Negative means unavailable.
 	struct Capacity {
 		double Cpu = -1, Ready = -1, Gpu = -1, OtherGpu = -1, DiskQueue = -1, DiskBusy = -1;

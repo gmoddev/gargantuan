@@ -299,6 +299,17 @@ the loop.
   512 MiB of local video headroom. The worker uses the active adapter's DXGI
   budgets and total dedicated usage. Process and adapter tokens are transient
   on that worker and never form part of an aggregate.
+- During initial startup the worker skips its first five one-second
+  checks. A new session therefore cannot open the Windows provider
+  before its sixth wake. Missing frames or low memory may delay this
+  further. Elapsed time never grants permission.
+- The first negative poll clears the permission witness immediately.
+  After two consecutive negative host checks the worker skips the next
+  three checks and discards its rate baseline. It then needs a priming
+  poll and two clear measurements. Missing frames are cheap to reject
+  without a provider call. They break a run of consecutive refusals,
+  as do clearance and priming. This delay can postpone learning on a
+  host that has just recovered.
 - Discard an interrupted observation window. Require 32 healthy frames and
   250 ms before recovery. Arm only a prospective sample, accept every fifth
   healthy submission at most once per 2 ms and recheck before use. The

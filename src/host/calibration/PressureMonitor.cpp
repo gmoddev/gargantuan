@@ -307,10 +307,16 @@ namespace gargantuan::calibration {
 				}
 				std::unique_ptr<HostCounters> Counters;
 				bool Primed = false, PreviousSafe = false;
+				PressureSchedule Delay;
 				while (WaitForSingleObject(Stopping, 1000) == WAIT_TIMEOUT) {
+					if (Delay.Skip()) {
+						Primed = false;
+						continue;
+					}
 					const auto Start = Now();
 					auto Next = Poll(Counters, Name, Primed, Start);
 					if (Next == PressureState::Unsupported) break;
+					Delay.Record(Next);
 					Primed = Next == PressureState::Recovering || Next == PressureState::Clear ||
 							 Next == PressureState::Cpu || Next == PressureState::Gpu || Next == PressureState::Disk ||
 							 Next == PressureState::Network;

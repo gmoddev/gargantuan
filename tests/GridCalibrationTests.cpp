@@ -127,6 +127,34 @@ namespace {
 		Check(std::filesystem::remove(Folder), "cache test cleanup");
 	}
 
+	void CheckPressureSchedule() {
+		using enum PressureState;
+		for (auto Cause : {Unknown, Cpu, Gpu, Disk, Network, Memory, Video,
+						   MissingBudget, MissingUsage, Slow, ProviderFailure}) {
+			PressureSchedule Delay;
+			for (unsigned I = 0; I < 5; ++I) Check(Delay.Skip(), "provider opened during startup");
+			Check(!Delay.Skip(), "unexpected initial busy interval");
+			Delay.Record(Cause);
+			Check(!Delay.Skip(), "one denial delayed recovery");
+			Delay.Record(Disk);
+			for (unsigned I = 0; I < 3; ++I)
+				Check(Delay.Skip(), "repeated denial allowed an early query");
+			Check(!Delay.Skip(), "busy pause exceeded three ticks");
+			Delay.Record(Cause);
+			Check(!Delay.Skip(), "prior denial survived the pause");
+		}
+		for (auto Reset : {Clear, NoFrames, Recovering, Unsupported}) {
+			PressureSchedule Delay;
+			for (unsigned I = 0; I < 5; ++I) Check(Delay.Skip(), "provider opened during startup");
+			for (unsigned I = 0; I < 64; ++I) {
+				Check(!Delay.Skip(), "missed an eligible recheck");
+				Delay.Record(Network);
+				Check(!Delay.Skip(), "separate refusals pooled");
+				Delay.Record(Reset);
+			}
+		}
+	}
+
 	void CheckCapacity() {
 		const Capacity Idle{20, 0, 40, 2, .1, 3, 200, 0, .5, .5, .4, .3, 8ull << 30, 2ull << 30};
 		Check(
@@ -416,6 +444,7 @@ int main() try {
 	CheckControls();
 	CheckLocalProfile();
 	CheckCapacity();
+	CheckPressureSchedule();
 	CheckGate();
 	CheckCosts();
 	CheckUnevenTransfers();
