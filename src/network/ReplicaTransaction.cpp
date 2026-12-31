@@ -95,6 +95,15 @@ namespace gargantuan::network::detail {
 			}
 		}
 
+		void ApplyAttributeUpdate(
+			decltype(SnapshotObject::Attributes) &Attributes, const AttributeReplicationUpdate &Update
+		) {
+			if (Update.Value)
+				Attributes[Update.AttributeName] = *Update.Value;
+			else if (!Attributes.erase(Update.AttributeName))
+				throw std::invalid_argument("Attribute removal targets an absent value");
+		}
+
 		struct CommittedLookup {
 			const Snapshot &State;
 			const std::vector<std::size_t> &Order;
@@ -107,26 +116,38 @@ namespace gargantuan::network::detail {
 				return *Position;
 			}
 
-			bool PrepareProperties(
-				const ReplicationFrame &Frame, std::vector<runtime_detail::ReplicaPropertyEdit> &Edits
-			) const {
+			bool PrepareValues(const ReplicationFrame &Frame, runtime_detail::ReplicaValueEdits &Edits) const {
 				if (!std::ranges::all_of(Frame.Operations, [](const auto &Operation) {
+					if (std::holds_alternative<AttributeReplicationUpdate>(Operation.Intent)) return true;
 					const auto *Update = std::get_if<PropertyReplicationUpdate>(&Operation.Intent);
 					return Update && !Update->DeclaringClassSchemaId;
 				})) return false;
 				// Keep the last value for static and native preflight. Live commit
 				// still visits every setter in wire order, including repeated keys.
-				Edits.resize(State.Objects.size());
-				for (const auto &Operation : Frame.Operations) {
-					const auto &Update = std::get<PropertyReplicationUpdate>(Operation.Intent);
-					const auto Offset = Find(WireObjectId::FromObjectId(Update.Object));
+				Edits.Slots.resize(State.Objects.size());
+				Edits.Changes.reserve(std::min(Frame.Operations.size(), State.Objects.size()));
+				const auto Stage = [&](ObjectId Id) -> runtime_detail::ReplicaValueEdit & {
+					const auto Offset = Find(WireObjectId::FromObjectId(Id));
 					if (!Offset) throw std::invalid_argument("Replication operation targets an unpublished object");
-					auto &Edit = Edits[*Offset];
-					if (!Edit) {
-						Edit.emplace(State.Objects[*Offset].Properties);
+					auto &Slot = Edits.Slots[*Offset];
+					if (!Slot) {
+						Edits.Changes.push_back({*Offset, std::nullopt, std::nullopt});
+						Slot = Edits.Changes.size();
 						runtime_detail::CountWork(runtime_detail::WorkCounter::ClientCopiedIdentities);
 					}
-					(*Edit)[Update.PropertyName] = Update.Value;
+					return Edits.Changes[Slot - 1];
+				};
+				for (const auto &Operation : Frame.Operations) {
+					if (const auto *Update = std::get_if<AttributeReplicationUpdate>(&Operation.Intent)) {
+						auto &Edit = Stage(Update->Object);
+						if (!Edit.Attributes) Edit.Attributes.emplace(State.Objects[Edit.Offset].Attributes);
+						ApplyAttributeUpdate(*Edit.Attributes, *Update);
+					} else {
+						const auto &Property = std::get<PropertyReplicationUpdate>(Operation.Intent);
+						auto &Edit = Stage(Property.Object);
+						if (!Edit.Properties) Edit.Properties.emplace(State.Objects[Edit.Offset].Properties);
+						(*Edit.Properties)[Property.PropertyName] = Property.Value;
+					}
 				}
 				return true;
 			}
@@ -231,10 +252,7 @@ namespace gargantuan::network::detail {
 															  : std::nullopt;
 								if (TrackChildren && Object->Parent) Children[*Object->Parent].insert(Object->Id);
 							} else if constexpr (std::is_same_v<Type, AttributeReplicationUpdate>) {
-								if (Value.Value)
-									Object->Attributes[Value.AttributeName] = *Value.Value;
-								else if (!Object->Attributes.erase(Value.AttributeName))
-									throw std::invalid_argument("Attribute removal targets an absent value");
+								ApplyAttributeUpdate(Object->Attributes, Value);
 							} else if constexpr (std::is_same_v<Type, TagAddedReplication>) {
 								if (std::ranges::find(Object->Tags, Value.TagName) != Object->Tags.end())
 									throw std::invalid_argument("Tag add duplicates membership");
@@ -288,8 +306,8 @@ namespace gargantuan::network::detail {
 			Reuse = std::ranges::all_of(Frame.Operations, [&](const auto &Op) { return Lookup.Matches(Op); });
 			if (!Reuse) {
 				const auto CopyStarted = std::chrono::steady_clock::now();
-				const bool PropertiesOnly = Lookup.PrepareProperties(Frame, Edits);
-				if (!PropertiesOnly) {
+				const bool ValuesOnly = Lookup.PrepareValues(Frame, Edits);
+				if (!ValuesOnly) {
 					Candidate = Committed;
 					runtime_detail::CountWork(
 						runtime_detail::WorkCounter::ClientCopiedIdentities, Candidate.Objects.size()
@@ -300,7 +318,7 @@ namespace gargantuan::network::detail {
 				const auto CopyTime = std::chrono::duration_cast<std::chrono::nanoseconds>(Copied - CopyStarted).count();
 				Metrics.CandidateCopyNanoseconds += CopyTime;
 				runtime_detail::RecordReportedWork(runtime_detail::WorkPhase::ReplicaCandidateCopy, CopyTime);
-				if (!PropertiesOnly) {
+				if (!ValuesOnly) {
 					IncrementalPlan Plan(Candidate, Lookup, std::ranges::any_of(Frame.Operations, IsRemoval));
 					for (const auto &Operation : Frame.Operations) Plan.Apply(Operation);
 					LayoutChanged = !Plan.Lifecycle.empty();
@@ -324,9 +342,12 @@ namespace gargantuan::network::detail {
 
 	void ReplicaTransaction::Commit(Snapshot &Committed, std::vector<std::size_t> &Order) noexcept {
 		if (Reuse) return;
-		if (!Edits.empty()) {
-			for (std::size_t Index = 0; Index < Edits.size(); ++Index)
-				if (Edits[Index]) Committed.Objects[Index].Properties.swap(*Edits[Index]);
+		if (!Edits.Changes.empty()) {
+			for (auto &Edit : Edits.Changes) {
+				auto &Object = Committed.Objects[Edit.Offset];
+				if (Edit.Properties) Object.Properties.swap(*Edit.Properties);
+				if (Edit.Attributes) Object.Attributes.swap(*Edit.Attributes);
+			}
 			return;
 		}
 		if (LayoutChanged) Order.clear();

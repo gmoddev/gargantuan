@@ -185,7 +185,7 @@ namespace gargantuan::network {
 		runtime_detail::CountWork(runtime_detail::WorkCounter::ClientPreflightIdentities, Candidate->Objects.size());
 		ScopedChangeJournalSuppression SuppressReplicaJournal;
 		auto Loaded = runtime_detail::LoadReplicaSnapshot(
-			*Candidate, &Metrics.ValidationLoad, Transaction.PropertyEdits()
+			*Candidate, &Metrics.ValidationLoad, Transaction.ValueEdits()
 		);
 		if (!Loaded.Succeeded())
 			throw std::invalid_argument(Loaded.Errors.empty() ? "Replica materialization failed" : Loaded.Errors.front());

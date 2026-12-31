@@ -680,6 +680,48 @@ namespace {
 			BeforeDeferred.TryNext() && Replica.GetNextSequence() == BeforeDeferred.TryNext()->TryNext() &&
 			Replica.Resolve(Id) == Restored && Restored->GetAttributeValue("Score") == WireValue(9),
 			"an attribute observer after commit can apply the next frame on the same receiver");
+
+		const AttributeReplicationUpdate Remove{Id, "Score", std::nullopt};
+		auto Mixed = Frame(10);
+		Mixed.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{0.5f}}});
+		Mixed.Operations.push_back({Epoch, Remove});
+		const auto Unchanged = Replica.GetNextSequence();
+		auto Duplicate = Mixed;
+		Duplicate.Operations.push_back({Epoch, Remove});
+		std::string Order;
+		const auto TestScore = Restored->GetAttributeSignal("Score")->Connect([&](std::monostate) { Order += 'A'; });
+		const auto TestValue = Restored->GetPropertyChangedSignal("Transparency")->Connect(
+			[&](std::monostate) { Order += 'P'; });
+		Check(Replica.ApplyFrame(Duplicate).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.GetNextSequence() == Unchanged && Order.empty() && Replica.Resolve(Id) == Restored &&
+			Restored->GetAttributeValue("Score") == WireValue(9) && Restored->GetTransparency() == 0.f,
+			"a repeated removal rejects the entire candidate before live mutation");
+		const auto MixedBytes = EncodeReplicationFrame(Mixed);
+		runtime_detail::WorkSample Staged{};
+		{
+			runtime_detail::WorkCapture Capture(&Staged);
+			Check(MixedBytes && Replica.ApplyBytes(*MixedBytes).Succeeded(), "the corrected mixed frame applies");
+		}
+		TestScore->Disconnect();
+		TestValue->Disconnect();
+		Check(Staged.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientCopiedIdentities)] == 1 &&
+			Staged.Counters[static_cast<std::size_t>(runtime_detail::WorkCounter::ClientPreflightIdentities)] ==
+				Baseline.Frame->Operations.size() &&
+			!Restored->GetAttributeValue("Score") && Restored->GetTransparency() == 0.5f && Order == "APA",
+			"both maps share one edited identity, full preflight and ordered live delivery");
+		auto Missing = Frame(11);
+		Missing.Operations.front().Intent = Remove;
+		Check(Replica.ApplyFrame(Missing).Status == ReplicaApplyStatus::SemanticRejection &&
+			Replica.Resolve(Id) == Restored, "a committed empty map replaces its nonempty predecessor");
+		const auto Late = Replica.GetNextSequence();
+		auto Interrupted = Frame(12);
+		Interrupted.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{2.f}}});
+		Interrupted.Operations.push_back({Epoch, PropertyReplicationUpdate{Id, "Transparency", WireFloat{0.75f}}});
+		const auto InterruptedResult = Replica.ApplyFrame(Interrupted);
+		const auto Recovered = std::dynamic_pointer_cast<Part>(Replica.Resolve(Id));
+		Check(InterruptedResult.Status == ReplicaApplyStatus::SemanticRejection && Replica.GetNextSequence() == Late &&
+			Recovered && !Recovered->GetAttributeValue("Score") && Recovered->GetTransparency() == 0.5f,
+			"late rejection restores both maps from the last committed mixed frame");
 		Replica.Reset();
 		World->Destroy();
 	}

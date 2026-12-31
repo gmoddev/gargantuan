@@ -194,23 +194,24 @@ Repeated native assignments reuse both the snapshot and its validation only
 when every value matches the committed input. A change in representation,
 including signed zero, requires fresh preflight.
 
-For changes consisting entirely of native property writes, the transaction
-allocates a temporary table of optional property maps in snapshot order.
-The first write to each source identity copies its map. Further writes edit
-that same private copy. Static validation and native loading read the same
-view, using committed maps for the remaining objects. Preflight sees the
-final value of each property. Live application still executes **every**
-setter in wire order, including repeats. An invalid intermediate setter can
-therefore fail after preflight. Before successful commit the old maps remain
-available for recovery. On success the transaction swaps the edited maps
-into the same snapshot offsets. Mixed frames, custom properties, extensions,
-attributes, tags and structural changes still use a complete candidate.
+For changes consisting entirely of native property writes and Attribute
+writes or removals in any combination, the transaction creates one private
+edit per affected source identity. The first write to either map copies
+just that map. A removal must find the key in the candidate at that step.
+Static validation and native loading read the same final maps, including
+empty replacements, alongside all untouched committed state. Live application
+still executes **every** setter in wire order, including repeats. An invalid
+intermediate setter can therefore fail after preflight. Before successful
+commit the old maps remain available for recovery. On success the transaction
+swaps the edited maps into the same snapshot offsets. Frames with custom
+properties, extensions, tags or structural changes use a complete candidate.
 
 This saves copying, while preflight still checks and constructs the entire
-world. The table has one temporary slot per object and does not persist
-between frames. `ClientCopiedIdentities` counts distinct source identities
-whose property maps or complete records were copied. `CandidateCopyNanoseconds`
-includes target lookup and staging for the property-only path. Compare the
+world. The table uses one temporary index per object. Its edit storage
+reserves at most the smaller of the operation and object counts. Neither
+persists between frames. `ClientCopiedIdentities` counts distinct source
+identities whose maps or complete records were copied. `CandidateCopyNanoseconds`
+includes target lookup and staging for value edits. Compare the
 sum with `SemanticValidationNanoseconds` for total preparation.
 
 During one replica load the static pass records frozen class definitions
