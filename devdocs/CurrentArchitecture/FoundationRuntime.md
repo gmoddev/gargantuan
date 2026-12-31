@@ -107,7 +107,10 @@ and every descendant as a new parent.
 
 Never-adopted Instances may form a detached subtree. Their first parent in a
 DataModel atomically adopts that bounded subtree after lifecycle, schema, depth,
-count, ownership, and object-reference preflight. `Parent = nil` after adoption
+count, ownership, and object-reference preflight. When the destination child
+vector is full, first adoption reserves geometrically up to the object limit
+before charging ownership or importing tags. Appending the edge then requires
+no allocation. `Parent = nil` after adoption
 retains its DataModel association. An adopted Instance cannot migrate to another
 DataModel. See `PostPlayValidation.md` for the complete state matrix.
 

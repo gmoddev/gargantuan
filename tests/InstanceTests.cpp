@@ -274,6 +274,28 @@ namespace {
 			World->GetOwnedInstanceCount() == Count + 3, "unparented clone retires its subtree once");
 	}
 
+	void WideAdoption() {
+		auto World = std::make_shared<DataModel>();
+		auto Parent = Named("Parent", World);
+		const auto InitialCount = World->GetOwnedInstanceCount();
+		constexpr std::size_t Count = 1024;
+		std::size_t MovedSlots = 0;
+		Nodes Expected;
+		for (std::size_t Index = 0; Index < Count; ++Index) {
+			const auto Capacity = Parent->Children.capacity();
+			Expected.push_back(Named("Child", Parent));
+			if (Parent->Children.capacity() != Capacity) MovedSlots += Index;
+		}
+		Check(MovedSlots <= 4 * Count, "first adoption moved too many existing siblings");
+		Check(Parent->GetChildren() == Expected && World->GetOwnedInstanceCount() == InitialCount + Count,
+			"wide adoption changed sibling order or ownership");
+		const auto Capacity = Parent->Children.capacity();
+		Expected.back()->Destroy();
+		Expected.back() = Named("Replacement", Parent);
+		Check(Parent->Children.capacity() == Capacity && Parent->GetChildren() == Expected &&
+			World->GetOwnedInstanceCount() == InitialCount + Count, "vacated sibling slot was not reused");
+	}
+
 	void TagAdoptionRollback() {
 		auto World = std::make_shared<DataModel>();
 		auto Parent = Named("Parent", World);
@@ -746,6 +768,7 @@ int main() {
 		ReentrantParentSignal();
 		ReentrantRemoval();
 		AdoptionAndClone();
+		WideAdoption();
 		TagAdoptionRollback();
 		RejectedChanges();
 		ProtectedHierarchy();
