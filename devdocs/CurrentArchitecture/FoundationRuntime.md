@@ -74,6 +74,12 @@ Instance holds the original storage through notification and swaps it back
 if journal publication throws. An exception in a listener occurs after
 the commit.
 
+The [wire byte counter](../../src/runtime/WireCodec.cpp) derives each scalar
+envelope size from the JSON writer once per type. Integer and boolean tokens
+and unescaped UTF-8 strings need no document. Floating-point tokens and
+escaped strings use the same JSON formatter as publication. All other types
+use the complete encoder. Limits remain defined by the encoded byte count.
+
 [Attribute delivery](../../src/classes/InstanceDynamicState.cpp) looks up
 an existing signal only after committing a change. It keeps the signal
 alive through dispatch. A listener can retire the receiver, which clears
