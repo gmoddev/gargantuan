@@ -3,6 +3,7 @@
 #include "gargantuan/classes/Part.hpp"
 #include "gargantuan/classes/Frame.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/runtime/AttributeValidation.hpp"
 #include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/runtime/WireCodec.hpp"
 #include "gargantuan/editor/EditorHost.hpp"
@@ -491,6 +492,48 @@ namespace {
 		if (InvalidateIdentity) ObjectRegistry::Get().Invalidate(InvalidationFixture->A->GetObjectId());
 		else InvalidationFixture->World->AdvanceAuthoritativeRevision();
 	}
+	void TestAttributeJournalRollback() {
+		const std::string Full(MaximumAttributeValueBytes - ValidateAttributeValue(WireValue(std::string{})), 'x');
+		const auto Final = Full.substr(4);
+		for (const auto &Change : std::vector<AttributeUpdatedChange>{
+			{"D", WireValue(Final)}, {"B", WireValue(1)}, {"C", std::nullopt}}) {
+			Fixture F;
+			for (const auto *Key : {"A", "B", "C"})
+				Require(F.A->ApplyAttributeMutation(Key, WireValue(Full)) == MutationStatus::Success, "attribute setup");
+			const auto Scope = F.World->GetObjectId();
+			const auto Cursor = ChangeJournal::Get().CreateCursor(Scope);
+			const auto Before = F.A->GetAttributeValues();
+			const auto Revision = F.World->GetAuthoritativeRevision();
+			F.A->GetAttributeSignal(Change.AttributeName)->Connect([&](auto) { ++F.Fires; });
+			PreparedPropertyTestAccess::SetSequence(Scope, std::numeric_limits<std::uint64_t>::max());
+			bool Rejected = false;
+			try {
+				F.A->ApplyAttributeMutation(Change.AttributeName, Change.Value);
+			} catch (const std::overflow_error &) {
+				Rejected = true;
+			} catch (...) {
+				PreparedPropertyTestAccess::SetSequence(Scope, Cursor.NextSequence);
+				throw;
+			}
+			PreparedPropertyTestAccess::SetSequence(Scope, Cursor.NextSequence);
+			Require(Rejected && F.A->GetAttributeValues() == Before && !F.Fires &&
+				F.World->GetAuthoritativeRevision() == Revision && ChangeJournal::Get().Read(Cursor).Records.empty(),
+				"journal failure did not restore the exact attribute state");
+
+			// An inflated count rejects the exact fit. An understated one admits an extra byte.
+			Require(F.A->ApplyAttributeMutation("D", WireValue(Final)) == MutationStatus::Success &&
+				ValidateAttributeCollection(F.A->GetAttributeValues()) == MaximumAttributeBytesPerInstance,
+				"failed mutation consumed the remaining byte budget");
+			bool Oversize = false;
+			try {
+				F.A->ApplyAttributeMutation("D", WireValue(Final + "x"));
+			} catch (const std::invalid_argument &) {
+				Oversize = true;
+			}
+			Require(Oversize && F.A->GetAttributeValue("D") == WireValue(Final), "failed mutation released excess bytes");
+		}
+	}
+
 	void TestFinalValidationAndRetention() {
 		{
 			Fixture F;
@@ -870,6 +913,7 @@ int main(int argc, char **argv) {
 		std::cerr << "[Prepared:Test] stages\n"; TestStageFailures();
 		std::cerr << "[Prepared:Test] allocations\n"; TestEveryAllocation();
 		TestOrdinaryJournalBatchAllocationRollback();
+		TestAttributeJournalRollback();
 		std::cerr << "[Prepared:Test] denials\n"; TestDenialsAndNotifications();
 		std::cerr << "[Prepared:Test] bounds/costs\n"; TestBoundsAndCosts();
 		TestFinalValidationAndRetention();

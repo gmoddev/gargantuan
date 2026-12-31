@@ -46,14 +46,13 @@ namespace gargantuan {
 
 		// Publish only after installing the validated candidate. The caller
 		// owns the old storage through notification and decides which signals fire.
-		template <class State>
-		void CommitState(Instance &Object, State &Current, State &Candidate, const auto &Publish) {
+		void CommitState(Instance &Object, const auto &Exchange, const auto &Publish) {
 			if (auto Model = Object.GetDataModel()) Model->EnsureAuthoritativeRevisionAvailable();
-			Current.swap(Candidate);
+			Exchange();
 			try {
 				Publish();
 			} catch (...) {
-				Current.swap(Candidate);
+				Exchange();
 				throw;
 			}
 			if (auto Model = Object.GetDataModel()) Model->AdvanceAuthoritativeRevision();
@@ -170,9 +169,9 @@ namespace gargantuan {
 		if (SecurityContext.Domain == ScriptExecutionDomain::Client &&
 			GetInstanceServicePolicy(*this) == SchemaServicePolicy::Replicated) return MutationStatus::Unauthorized;
 		AssertIsAlive();
-		AttributeCandidate Candidate(Attributes, AttributeName, Value);
-		if (!Candidate.Values) return MutationStatus::Success;
-		CommitState(*this, Attributes, *Candidate.Values, [&] {
+		AttributeCandidate Candidate(Attributes, AttributeBytes, AttributeName, Value);
+		if (!Candidate.Bytes) return MutationStatus::Success;
+		CommitState(*this, [&] { Candidate.Exchange(Attributes, AttributeBytes); }, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), AttributeUpdatedChange{
 				Candidate.Key, Value
 			});
@@ -244,7 +243,7 @@ namespace gargantuan {
 		auto Candidate = ExtensionValues;
 		SetOverride(Candidate, extensionId, propertyName, value, property->DefaultValue);
 		(void)ValidateExtensionOverrides(this, Candidate);
-		CommitState(*this, ExtensionValues, Candidate, [&] {
+		CommitState(*this, [&] { ExtensionValues.swap(Candidate); }, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), ExtensionPropertyUpdatedChange{
 				extensionId, definitionVersion, std::string(propertyName), std::move(value)
 			});
@@ -310,7 +309,7 @@ namespace gargantuan {
 		auto Candidate = CustomPropertyValues;
 		SetOverride(Candidate, declaringClassId, propertyName, value, property->DefaultValue);
 		(void)ValidateCustomPropertyOverrides(this, Candidate);
-		CommitState(*this, CustomPropertyValues, Candidate, [&] {
+		CommitState(*this, [&] { CustomPropertyValues.swap(Candidate); }, [&] {
 			ChangeJournal::Get().Commit(GetReplicationScopeId(), GetObjectId(), PropertyUpdatedChange{
 				std::string(propertyName), value, true, declaringClassId, definitionVersion
 			});

@@ -5,8 +5,10 @@
 #include "gargantuan/runtime/ProtocolInput.hpp"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace gargantuan {
 	namespace {
@@ -53,27 +55,32 @@ namespace gargantuan {
 	}
 
 	namespace {
-		std::size_t ValidateCollection(const std::map<std::string, WireValue> &Attributes, const auto &Measure) {
-			if (Attributes.size() > MaximumAttributesPerInstance)
+		void CheckCount(std::size_t Count) {
+			if (Count > MaximumAttributesPerInstance)
 				throw std::invalid_argument("Instance exceeds its attribute count limit");
-			std::size_t Bytes = 0;
-			for (const auto &[Name, Value] : Attributes) {
-				ValidateAttributeName(Name);
-				Bytes += Name.size() + Measure(Value);
-				if (Bytes > MaximumAttributeBytesPerInstance || Bytes > MaximumReplicatedAttributeBytesPerInstance)
-					throw std::invalid_argument("Instance exceeds its aggregate attribute byte limit");
-			}
-			return Bytes;
+		}
+
+		void CheckBytes(std::size_t Bytes) {
+			if (Bytes > MaximumAttributeBytesPerInstance || Bytes > MaximumReplicatedAttributeBytesPerInstance)
+				throw std::invalid_argument("Instance exceeds its aggregate attribute byte limit");
 		}
 	}
 
 	std::size_t ValidateAttributeCollection(const std::map<std::string, WireValue> &Attributes) {
-		return ValidateCollection(Attributes, ValidateAttributeValue);
+		CheckCount(Attributes.size());
+		std::size_t Bytes = 0;
+		for (const auto &[Name, Value] : Attributes) {
+			ValidateAttributeName(Name);
+			Bytes += Name.size() + ValidateAttributeValue(Value);
+			CheckBytes(Bytes);
+		}
+		return Bytes;
 	}
 
 	AttributeCandidate::AttributeCandidate(
-		const Storage &Current, std::string_view Name, const std::optional<WireValue> &Value
+		const Storage &Current, std::uint16_t CurrentBytes, std::string_view Name, const std::optional<WireValue> &Value
 	) {
+		static_assert(MaximumAttributeBytesPerInstance <= std::numeric_limits<std::uint16_t>::max());
 		ValidateAttributeName(Name);
 		const auto EncodedBytes = Value ? ValidateAttributeValue(*Value) : 0;
 
@@ -85,18 +92,31 @@ namespace gargantuan {
 			return;
 		}
 
-		auto &Next = Values.emplace(Current);
-		if (!Value) {
-			Next.erase(Key);
-			(void)ValidateAttributeCollection(Next);
-			return;
+		std::size_t NextBytes = CurrentBytes;
+		if (Found == Current.end()) {
+			CheckCount(Current.size() + 1);
+		} else if (Current.size() == 1) {
+			NextBytes = 0;
+		} else {
+			const auto Previous = Key.size() + ValidateAttributeValue(Found->second);
+			if (Previous > NextBytes) throw std::logic_error("Inconsistent Instance attribute byte count");
+			NextBytes -= Previous;
 		}
+		if (Value) {
+			NextBytes += Key.size() + EncodedBytes;
+			CheckBytes(NextBytes);
+			Storage Detached;
+			Entry = Detached.extract(Detached.emplace(Key, *Value).first);
+		}
+		Bytes = static_cast<std::uint16_t>(NextBytes);
+	}
 
-		// The replacement is a copy of the value validated above. Reuse its
-		// encoded size only for that entry in this one collection check.
-		const auto &Replacement = Next.insert_or_assign(Key, *Value).first->second;
-		(void)ValidateCollection(Next, [&](const WireValue &Entry) {
-			return &Entry == &Replacement ? EncodedBytes : ValidateAttributeValue(Entry);
-		});
+	void AttributeCandidate::Exchange(Storage &Current, std::uint16_t &CurrentBytes) noexcept {
+		// The same key, nonthrowing string comparison and equal allocators make
+		// install and rollback symmetric. Neither needs a new node.
+		auto Previous = Current.extract(Key);
+		if (Entry) Current.insert(std::move(Entry));
+		Entry = std::move(Previous);
+		std::swap(CurrentBytes, *Bytes);
 	}
 }

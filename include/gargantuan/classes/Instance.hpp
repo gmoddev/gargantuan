@@ -8,6 +8,7 @@
 #include "gargantuan/runtime/WireValue.hpp"
 #include "gargantuan/scripting/Userdata.hpp"
 
+#include <cstdint>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -80,6 +81,11 @@ namespace gargantuan {
 		mutable std::mutex IdentityMutex;
 		bool DestroyingState = false;
 
+	  private:
+		// Sum of committed Attribute key bytes and encoded wire value bytes.
+		std::uint16_t AttributeBytes{};
+
+	  public:
 		const InstanceProperty *FindProperty(std::string name);
 		[[nodiscard]] std::optional<WireValue> ReadPropertyWireValue(std::string_view PropertyName) const;
 		const Self::Method *FindMethod(std::string name);

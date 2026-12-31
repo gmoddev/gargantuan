@@ -63,16 +63,19 @@ A listener can destroy its receiver and erase the signal from the map.
 Retirement disconnects reflected signals first and property signals second,
 after detachment and before publishing the final destruction record.
 
-The [attribute candidate](../../src/runtime/AttributeCandidate.hpp)
-prepares a replacement map only for an admitted change. It validates the
-name and value before checking for equality or a missing deletion. The
-[validator](../../src/runtime/AttributeValidation.cpp) checks the entire
-candidate against the count and encoded byte limits. The size from the
-input check applies only to its exact copy in the candidate. All other
-entries and every value in a standalone collection are measured in full.
-Instance holds the original storage through notification and swaps it back
-if journal publication throws. An exception in a listener occurs after
-the commit.
+Each Instance keeps the sum of committed Attribute key bytes and encoded
+value bytes. The [candidate](../../src/runtime/AttributeCandidate.hpp)
+validates the name and value before checking for equality or a missing
+deletion. It subtracts the displaced entry and adds the proposed one, checks
+the existing limits and prepares a node for a set. The map and count change
+together before publication. If the journal throws, exchanging the node and
+count again restores both without allocating. The displaced entry survives
+through notification. A listener can commit another write or throw after
+the commit. Destruction clears the map and count together.
+
+The count belongs only to the private live map. It is never serialized or
+trusted on input. The [collection validator](../../src/runtime/AttributeValidation.cpp)
+still measures every entry in a standalone collection.
 
 The [wire byte counter](../../src/runtime/WireCodec.cpp) derives each scalar
 envelope size from the JSON writer once per type. Integer and boolean tokens
