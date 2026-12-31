@@ -214,6 +214,14 @@ authored distances. Invalid settings are rejected as a unit. Defaults stay
   automatic limits in the actual transfer order with two integer byte totals
   and the signed difference in the number of transfers that fit. This
   comparison needs no extra copy, allocation, GPU query or mesh handle.
+- When the normal grid replacement cannot reuse geometry, an immutable grid
+  larger than 32 KiB can take a dedicated upload buffer retired from the
+  same local incremental packet. Choose the smallest capacity that fits with
+  at most one eighth unused. Charge the full capacity, cycle the transfer
+  before writing and upload all new vertex and index bytes. This never
+  transfers geometry, identity, bounds or an upload witness. No spare
+  survives the packet. Full recovery, release after submission, the shared
+  pages and transfers for other domains retain their existing policies.
 - Passive frame counters expose submission, existing completion and presentation
   waits, visual admission, staging pressure and the texture cache's live
   deferral count. A frame with no resident grid has no calibration capacity.

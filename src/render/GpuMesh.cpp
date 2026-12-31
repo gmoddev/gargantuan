@@ -191,13 +191,21 @@ namespace gargantuan {
 		return IndexBuffer;
 	}
 
-	SDL_GPUTransferBuffer *SDLGpuMesh::CreateTransferBuffer(SDL_GPUDevice *gpu) {
+	SDL_GPUTransferBuffer *SDLGpuMesh::CreateTransferBuffer(SDL_GPUDevice *gpu, SDLGpuMesh *Donor) {
 		const auto Required = VertexBufferSize + IndexBufferSize + static_cast<std::uint32_t>(
 			TerrainBlend ? TerrainBlend->MaterialField ? TerrainBlend->MaterialField->size() : 1 : 0);
 		if (TransferBuffer && TransferBufferSize >= Required) return TransferBuffer;
-		GetStagingBuffer(gpu, Required);
+		const bool Refill = Donor && !TransferBuffer && IsImmutableGrid(*this) && IsImmutableGrid(*Donor) &&
+			Donor->TransferBuffer && Donor->TransferBufferSize >= Required;
+		if (Refill) {
+			TransferBuffer = std::exchange(Donor->TransferBuffer, nullptr);
+			TransferBufferSize = std::exchange(Donor->TransferBufferSize, 0);
+		} else {
+			GetStagingBuffer(gpu, Required);
+		}
 
-		void *pointer = SDL_MapGPUTransferBuffer(gpu, TransferBuffer, false);
+		// A prior submission may still read the donor. Cycle before replacing every active byte.
+		void *pointer = SDL_MapGPUTransferBuffer(gpu, TransferBuffer, Refill);
 		if (!pointer) {
 			DestroyTransferBuffer(gpu);
 			throw std::runtime_error(std::format("Failed to map mesh transfer buffer: {}", SDL_GetError()));
@@ -240,11 +248,11 @@ namespace gargantuan {
 		TransferBufferSize = 0;
 	}
 
-	void SDLGpuMesh::Upload(SDL_GPUDevice *gpu, SDL_GPUCopyPass *copyPass, SDLGridUploadBatch *Batch) {
+	void SDLGpuMesh::Upload(SDL_GPUDevice *gpu, SDL_GPUCopyPass *copyPass, SDLGridUploadBatch *Batch, SDLGpuMesh *Donor) {
 		terrain::trace::Scope Trace("GpuMeshUploadSubmission", 0, 0, 0, 0, 0,
 			static_cast<std::uint64_t>(VertexBufferSize) + IndexBufferSize);
 		if (Batch && Batch->TryStage(*this, {0, VertexBufferSize}, {0, IndexBufferSize})) return;
-		auto transferBuffer = CreateTransferBuffer(gpu);
+		auto transferBuffer = CreateTransferBuffer(gpu, Donor);
 
 		SDL_GPUTransferBufferLocation vertexSource{.transfer_buffer = transferBuffer, .offset = 0};
 		SDL_GPUBufferRegion vertexDestination{.buffer = CreateVertexBuffer(gpu), .offset = 0, .size = VertexBufferSize};

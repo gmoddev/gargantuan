@@ -92,10 +92,11 @@ namespace gargantuan {
 			std::vector<Vertex> Storage = {});
 		SDL_GPUBuffer *CreateVertexBuffer(SDL_GPUDevice *Gpu);
 		SDL_GPUBuffer *CreateIndexBuffer(SDL_GPUDevice *Gpu);
-		SDL_GPUTransferBuffer *CreateTransferBuffer(SDL_GPUDevice *Gpu);
+		SDL_GPUTransferBuffer *CreateTransferBuffer(SDL_GPUDevice *Gpu, SDLGpuMesh *Donor = nullptr);
 		SDL_GPUTransferBuffer *GetStagingBuffer(SDL_GPUDevice *Gpu, std::uint32_t Required);
 		void DestroyTransferBuffer(SDL_GPUDevice *Gpu);
-		void Upload(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass, SDLGridUploadBatch *Batch = nullptr);
+		void Upload(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass, SDLGridUploadBatch *Batch = nullptr,
+			SDLGpuMesh *Donor = nullptr);
 		// Only for a fresh replacement and a retired local mesh in one incremental packet.
 		bool TryUploadGrid(SDL_GPUDevice *Gpu, SDL_GPUCopyPass *CopyPass, SDLGpuMesh &Retired, SDLGridUploadBatch &Batch);
 		void UploadVertices(

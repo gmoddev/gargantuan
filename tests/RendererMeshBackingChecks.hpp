@@ -371,6 +371,30 @@ inline void GridReplacements(SDL_GPUDevice *Device, const Readback &QueueCheck, 
 	Require(Recovered, "grid did not recover after upload failure");
 	QueueCheck(*Recovered)();
 
+	// A sector replacement changes the bounds. Always allocate fresh geometry,
+	// even if the entire new payload fits the retired dedicated transfer.
+	constexpr auto Triangle = 3 * Stride;
+	static_assert(447 * Triangle > SDLGridStaging::PageBytes / 2);
+	auto Incoming = Grid(448, true, true);
+	Incoming.Bounds.Maximum.x += 2;
+	const auto *Outgoing = Replace(Grid(512, false, false), false, 512 * Triangle);
+	const auto CheckOutgoing = QueueCheck(*Outgoing);
+	const auto PreviousTransfers = Metrics.TransferBufferCreations;
+	const auto *Arrived = Replace(Incoming, false, 448 * Triangle);
+	const auto CheckArrival = QueueCheck(*Arrived);
+	Require(Metrics.TransferBufferCreations == PreviousTransfers + unsigned(Release) &&
+		Arrived->GetBackingAccounting().LogicalUploadStagingBytes == (Release ? 0 : 512 * Triangle),
+		"sector handoff lost staging capacity or crossed release policy");
+	// Retained capacity stays bounded by the original allocation, even over successive handoffs.
+	const auto CheckSmaller = QueueCheck(*Replace(Grid(447, true, false), false, 447 * Triangle));
+	Require(Metrics.TransferBufferCreations == PreviousTransfers + unsigned(Release) + 1,
+		"excess staging capacity was retained");
+	Incoming.Mesh.Slot = ++Slot;
+	const auto CheckGrowth = QueueCheck(*Replace(Incoming, false, 448 * Triangle));
+	Require(Metrics.TransferBufferCreations == PreviousTransfers + unsigned(Release) + 2,
+		"undersized staging was reused");
+	CheckOutgoing(); CheckArrival(); CheckSmaller(); CheckGrowth();
+
 	// Only the second create may reuse this CPU array. The first compares
 	// against it to compute the GPU copy before relinquishing ownership.
 	for (unsigned Triangles : {32u, 28u, 27u, 33u}) {

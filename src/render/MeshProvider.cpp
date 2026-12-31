@@ -33,6 +33,20 @@ namespace gargantuan {
 				return false;
 			}
 
+			// A different sector needs fresh geometry, but its full upload can use a
+			// dedicated transfer retired in this packet. Leave small-page admission alone.
+			SDLGpuMesh *FindStaging(const SDLGpuMesh &Fresh) const {
+				const auto Required = std::uint64_t(Fresh.VertexBufferSize) + Fresh.IndexBufferSize;
+				if (Required <= SDLGridStaging::PageBytes / 2) return nullptr;
+				SDLGpuMesh *Best = nullptr;
+				for (const auto &Mesh : Meshes) {
+					const auto Capacity = Mesh->TransferBufferSize;
+					if (!Mesh->TransferBuffer || Capacity < Required || Capacity - Required > Capacity / 8) continue;
+					if (!Best || Capacity < Best->TransferBufferSize) Best = Mesh.get();
+				}
+				return Best;
+			}
+
 			std::vector<Vertex> TakeStorage(const RenderMeshCreate &Input) {
 				if (Input.Mesh.Domain != RenderMeshDomain::BlockGrid || !Input.Vertices || !Input.Indices ||
 					Input.SkinInfluences || Input.TerrainBlend) return {};
@@ -160,8 +174,11 @@ namespace gargantuan {
 				Position->second = std::move(Mesh);
 				const bool Grid = Create.Mesh.Domain == RenderMeshDomain::BlockGrid;
 				if (Grid) ++LocalGrids;
-				if (!Grid || !Retired.TryUpload(*Position->second, CopyPass, Batch))
-					Position->second->Upload(Gpu, CopyPass, Grid && Share ? &Batch : nullptr);
+				if (!Grid || !Retired.TryUpload(*Position->second, CopyPass, Batch)) {
+					auto &Fresh = *Position->second;
+					Fresh.Upload(Gpu, CopyPass, Grid && Share ? &Batch : nullptr,
+						Grid && !ReleaseUploadStaging ? Retired.FindStaging(Fresh) : nullptr);
+				}
 				if (ReleaseUploadStaging) InitialUploads.push_back(Position->second.get());
 				if (Metrics && CpuSkinned) ++Metrics->CpuSkinnedVertexUploads;
 			}
