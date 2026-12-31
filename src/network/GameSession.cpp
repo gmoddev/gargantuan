@@ -15,6 +15,7 @@
 #include "ReplicaNotifications.hpp"
 #include "SpatialAudience.hpp"
 #include "DomainTerrainEnvelope.hpp"
+#include "TerrainWindowFragment.hpp"
 #include "SpatialMotionWindow.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
@@ -1246,17 +1247,13 @@ namespace gargantuan::network {
 				return;
 			}
 			if (Transfer.Cursor == Transfer.Offer.GetTransferBytes()) return;
-			const auto ManifestBytes = Transfer.Offer.ManifestByteCount;
-			const auto Slice = Transfer.Cursor < ManifestBytes
-				? std::as_bytes(std::span(Window.ManifestBytes)).subspan(Transfer.Cursor)
-				: GetTerrainSessionFragment(Window, Transfer.Cursor - ManifestBytes);
-			if (Slice.empty()) throw std::runtime_error("[Terrain:Network] Terrain transfer lost an immutable leaf");
-			const auto Capacity = Value.Limits.MaximumQueuedReliableBytes / 2 -
-				static_cast<std::size_t>(ReliableServiceEnvelopeBytes) - TerrainFragmentHeaderBytes;
-			const auto Fragment = Slice.first(std::min(Slice.size(), Capacity));
-			auto Frame = EncodeTerrainFragment({Value.SessionEpoch, Transfer.Offer.Identity.Serial,
-				static_cast<std::uint32_t>(Transfer.Cursor), Fragment});
-			if (QueueTerrainFrame(Connection, Value, std::move(Frame))) Transfer.Cursor += Fragment.size();
+			const auto Overhead = static_cast<std::size_t>(ReliableServiceEnvelopeBytes) + TerrainFragmentHeaderBytes;
+			const auto Budget = Value.Limits.MaximumQueuedReliableBytes / 2;
+			if (Budget <= Overhead) throw std::runtime_error("[Terrain:Network] Invalid terrain fragment capacity");
+			auto Frame = detail::EncodeTerrainWindowFragment(Window, Transfer.Offer, Transfer.Cursor, Budget - Overhead);
+			if (Frame.empty()) throw std::runtime_error("[Terrain:Network] Terrain transfer lost an immutable leaf");
+			const auto Count = Frame.size() - TerrainFragmentHeaderBytes;
+			if (QueueTerrainFrame(Connection, Value, std::move(Frame))) Transfer.Cursor += Count;
 		}
 
 		bool TerrainReleaseTimedOut(const Peer &Value) const {

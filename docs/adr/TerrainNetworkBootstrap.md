@@ -50,6 +50,15 @@ return. Fragment size leaves room for the reliable envelope and other
 traffic at the negotiated queue ceiling. A capture superseded before
 offer admission is refreshed under its original deadline.
 
+Both Workspace and named-domain senders leave an optional manifest in
+its own fragments. They fill the remaining fragments from consecutive
+non-reused leaves up to the smaller of the negotiated payload allowance
+and 16 KiB. A leaf boundary need not cost another scheduler turn. The
+offset addresses the same ordered byte stream. A missing range rejects
+the whole pending fragment and only an accepted enqueue moves the cursor.
+Reassembly, individual artifact verification, movement fencing and the
+one queued fragment rule remain unchanged.
+
 ## Collision cutover
 
 The initial detached field enters Workspace before the client Engine

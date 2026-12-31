@@ -1,5 +1,6 @@
 #include "../src/network/GameSessionTestAccess.hpp"
 #include "../src/network/SessionInterest.hpp"
+#include "../src/network/TerrainWindowFragment.hpp"
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 #include "../src/host/common/FarmPublicationEvidence.hpp"
 #include "../src/host/common/FarmLifecycleEvidence.hpp"
@@ -1691,6 +1692,59 @@ namespace {
 				std::ranges::count(Fixture.Provider->Released, RequestId) == 1,
 				"verification timeout cancels and rejects late approval before Player creation");
 		}
+	}
+
+	void TestTerrainFragmentPacking() {
+		using gargantuan::network::detail::EncodeTerrainWindowFragment;
+		// The reference wire stream is the concatenation of the non-reused
+		// leaves. Include adjacent small leaves and one spanning several frames.
+		TerrainSessionWindow Window{};
+		Window.ManifestBytes.assign(terrain::TerrainManifestHeaderBytes, 7);
+		Window.ManifestDigest = AssetContentId::Hash(Window.ManifestBytes);
+		std::vector<std::uint8_t> Payload;
+		const auto Add = [&](std::size_t Count, bool Reused, std::uint8_t Value) {
+			auto &Range = Window.Artifacts.emplace_back();
+			Range.Offset = Payload.size();
+			Range.Size = Count;
+			Range.Reused = Reused;
+			Range.Source = std::make_shared<const std::vector<std::uint8_t>>(Count, Value);
+			if (!Reused) Payload.insert(Payload.end(), Count, Value);
+		};
+		Add(3, false, 12);
+		Add(157, true, 18);
+		Add(35, false, 20);
+		Add(2 * MaximumTerrainFragmentBytes + 6, false, 31);
+		Add(48, false, 44);
+		Window.Size = Payload.size();
+		TerrainWindowOffer Offer{{7, 11, 3, Window.ManifestDigest}, Window.Center, 0,
+			static_cast<std::uint32_t>(Window.Size)};
+		for (bool Manifest : {false, true}) {
+			Offer.ManifestByteCount = Manifest ? static_cast<std::uint32_t>(Window.ManifestBytes.size()) : 0;
+			for (std::size_t Budget : {std::size_t{29}, std::size_t{7'581}, MaximumTerrainFragmentBytes,
+				 MaximumTerrainFragmentBytes * 2}) {
+				const auto Capacity = std::min(Budget, MaximumTerrainFragmentBytes);
+				const auto AssertStream = [&](const auto &Bytes, std::size_t Start) {
+					for (std::size_t At = 0; At < Bytes.size(); At += Capacity) {
+						const auto Part = std::as_bytes(std::span(Bytes)).subspan(At, std::min(Capacity, Bytes.size() - At));
+						const auto Cursor = static_cast<std::uint32_t>(At + Start);
+						const auto Packed = EncodeTerrainWindowFragment(Window, Offer, Cursor, Budget);
+						Check(!Packed.empty() && Packed == EncodeTerrainFragment({7, 11, Cursor, Part}) &&
+							DecodeTerrainFragment(Packed).has_value(), "budgeted terrain frames reproduce the byte stream");
+					}
+				};
+				if (Manifest) AssertStream(Window.ManifestBytes, 0);
+				AssertStream(Payload, Offer.ManifestByteCount);
+			}
+		}
+		Offer.ManifestByteCount = 0;
+		Check(EncodeTerrainWindowFragment(Window, Offer, 0, 0).empty() &&
+			EncodeTerrainWindowFragment(Window, Offer, Window.Size, 32).empty() &&
+			EncodeTerrainWindowFragment(Window, Offer, Window.Size + 1, 32).empty(),
+			"no fragment is emitted past the transfer or without capacity");
+		Window.Artifacts[2].Source.reset();
+		Check(EncodeTerrainWindowFragment(Window, Offer, 0, 32).empty() &&
+			!EncodeTerrainWindowFragment(Window, Offer, 0, 3).empty(),
+			"a missing later leaf rejects a crossing fragment without losing a complete earlier one");
 	}
 
 #if defined(GARGANTUAN_WITH_GNS)
@@ -5366,6 +5420,7 @@ int main(int ArgumentCount, char **Arguments) {
 		TestFarmServiceTimingEvidence();
 		TestFarmOrdinaryEvidence();
 		TestProtocolBounds();
+		TestTerrainFragmentPacking();
 		TestAuthenticatedAdmission();
 		TestAcceptedRemoteRetirement();
 		TestRemoteInterestBoundaries();

@@ -113,15 +113,13 @@ void SendDomainTerrain(ConnectionId Connection, Peer &Value, DomainTerrainDelive
 		return;
 	}
 	if (Pending.Cursor == Pending.Offer.GetTransferBytes()) return;
-	const auto ManifestSize = Pending.Offer.ManifestByteCount;
-	const auto Slice = Pending.Cursor < ManifestSize ?
-		std::as_bytes(std::span(Pending.Window->ManifestBytes)).subspan(Pending.Cursor) :
-		GetTerrainSessionFragment(*Pending.Window,Pending.Cursor-ManifestSize);
 	const auto Overhead = static_cast<std::size_t>(ReliableServiceEnvelopeBytes) + DomainTerrainHeaderBytes + TerrainFragmentHeaderBytes;
-	if (Slice.empty() || Value.Limits.MaximumQueuedReliableBytes/2 <= Overhead)
+	const auto Budget = Value.Limits.MaximumQueuedReliableBytes / 2;
+	if (Budget <= Overhead)
 		throw std::runtime_error("[Terrain:Domain] Invalid terrain fragment capacity");
-	const auto Count = std::min({Slice.size(), MaximumTerrainFragmentBytes, Value.Limits.MaximumQueuedReliableBytes/2-Overhead});
-	auto Frame = EncodeTerrainFragment({Value.SessionEpoch,Pending.Offer.Identity.Serial,static_cast<std::uint32_t>(Pending.Cursor),Slice.first(Count)});
+	auto Frame = detail::EncodeTerrainWindowFragment(*Pending.Window, Pending.Offer, Pending.Cursor, Budget - Overhead);
+	if (Frame.empty()) throw std::runtime_error("[Terrain:Domain] Terrain transfer lost an immutable leaf");
+	const auto Count = Frame.size() - TerrainFragmentHeaderBytes;
 	if (QueueDomainTerrain(Connection,Value,State,Frame)) Pending.Cursor += Count;
 }
 
