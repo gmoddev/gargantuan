@@ -1396,6 +1396,49 @@ namespace {
 		Accumulator.ReleaseConsumer(SecondConsumer);
 	}
 
+	void TestDelayedRecoveryReceipt() {
+		using namespace gargantuan;
+		const ObjectId World{101, 1}, Secondary{102, 1}, Outside{103, 1};
+		for (const bool Global : {false, true}) {
+			RenderDirtyLimits Limits;
+			Limits.MaximumScopes = 2;
+			RenderDirtyAccumulator Dirty(Limits);
+			const auto Fast = Dirty.CreateConsumer(), Late = Dirty.CreateConsumer(), Exact = Dirty.CreateConsumer();
+			for (const auto Reader : {Fast, Late, Exact}) {
+				Dirty.Acknowledge(Dirty.Capture(World, Reader));
+				Dirty.Acknowledge(Dirty.Capture(Secondary, Reader));
+			}
+			if (Global) Dirty.Mark(Outside, {8, 1}, RenderUpdateDomain::Transform);
+			else Dirty.RequestFullResync(World, "lost detail");
+			const auto Before = Dirty.Capture(World, Late);
+			Dirty.Acknowledge(Dirty.Capture(World, Fast));
+			Dirty.Mark(World, {1, 1}, RenderUpdateDomain::Transform);
+			const auto Through = Dirty.Capture(World, Exact);
+			Dirty.MarkUi(World, 77);
+			const auto Advanced = Dirty.Capture(World, Fast);
+			Check(Before.FullResyncRequired && Through.FullResyncRequired && !Advanced.FullResyncRequired &&
+				Advanced.Records.size() == 1 && Advanced.UiDirty, "delayed repair fixture covers both kinds of loss");
+			Dirty.Acknowledge(Advanced);
+			Check(Dirty.GetPendingObjectCount(World) == 0, "readers awaiting recovery still release object detail");
+			Dirty.Acknowledge(Before);
+			const auto Retry = Dirty.Capture(World, Late);
+			Check(Retry.FullResyncRequired && Retry.UiDirty && Retry.Records.empty(),
+				Global ? "late global repair missed an evicted transform" : "late local repair missed an evicted transform");
+			Dirty.Acknowledge(Through);
+			const auto UiOnly = Dirty.Capture(World, Exact);
+			Check(!UiOnly.FullResyncRequired && UiOnly.UiDirty && UiOnly.EstimatedUiBytes == 77,
+				"an exact transform receipt can still consume the later retained UI change");
+			Dirty.Acknowledge(UiOnly);
+			Dirty.Acknowledge(Retry);
+			Dirty.Acknowledge(Before);
+			const auto Settled = Dirty.Capture(World, Late);
+			Check(!Settled.FullResyncRequired && !Settled.UiDirty && Settled.Records.empty(),
+				"the old acknowledgement cannot undo the second repair");
+			Check(Dirty.Capture(Secondary, Late).FullResyncRequired == Global,
+				"repair of one world leaves other recovery obligations alone");
+		}
+	}
+
 	void TestRepeatedDirtyLoss() {
 		using namespace gargantuan;
 		RenderDirtyLimits Limits;
@@ -2744,6 +2787,7 @@ int main(int Argc,char**Argv) {
 		TestHierarchicalTerrainPublicationBudget();
 		TestDirtyAccumulatorBoundsAndConsumers();
 		TestRepeatedDirtyLoss();
+		TestDelayedRecoveryReceipt();
 		TestGlobalRecoveryPerScope();
 		TestDirtySubscriptionReentry();
 		TestCaughtUpDirtyReader();

@@ -13,6 +13,17 @@ requests can still incur the full cost. Even the 32-cell controls missed
 all 96 automatic re-entries met 60 Hz and missed 120 Hz. The manual
 controls still had long frames. There is no hard deadline guarantee.
 
+## Late render repair could miss a later object change
+
+**Corrected at the accumulator boundary.** With multiple consumers in one
+world, a full repair can be captured before a different reader releases
+a newer transform. Acknowledging that old repair previously allowed an
+empty incremental result. The recovery boundary now includes the latest
+discarded change. `TestDelayedRecoveryReceipt` covers local and global loss,
+another world, a receipt exactly at the boundary and later UI work. The
+interleaving is a direct accumulator test. Its frequency during ordinary
+synchronous publication has not been established.
+
 ## Intermittent CPU delays while editing grids on the RX test PC
 
 **Open.** Very long frames occurred with both the previous range uploader

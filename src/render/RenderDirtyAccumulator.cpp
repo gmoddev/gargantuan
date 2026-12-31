@@ -402,6 +402,12 @@ namespace gargantuan {
 					++EntryPosition;
 					continue;
 				}
+				// A slow reader might already have a repair in flight. Its
+				// receipt can cover the original loss but miss a later edit that
+				// the recovered readers now release. Require coverage of the
+				// last discarded edit, leaving separately retained UI usable.
+				if (EntryPosition->second.Version > MinimumAcknowledged)
+					State.FullResyncVersion = std::max(State.FullResyncVersion, EntryPosition->second.Version);
 				EntryPosition = State.Entries.erase(EntryPosition);
 			}
 			State.EstimatedDeformableBytes = RetainedBytes;
