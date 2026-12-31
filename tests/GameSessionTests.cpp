@@ -5132,6 +5132,19 @@ end)
 #endif
 				std::cout << '\n';
 			}
+			if (Measure && !Scale && Network && PeerCount > 16) {
+				// All pairs must be current at a quiet point, including identities beyond
+				// the first sixteen. A single moving owner can hide a frozen audience.
+				for (auto &Client : Clients) {
+					for (const auto &Target : Targets) {
+						auto Remote = std::dynamic_pointer_cast<Part>(
+							Client.Runtime->Workspace->FindFirstChild(Target->GetName(), std::nullopt));
+						Check(Remote && glm::length(Remote->GetPosition()) > 1 &&
+							glm::length(Target->GetPosition() - Remote->GetPosition()) < 6,
+							"an eligible remote pose stopped advancing under stream pressure");
+					}
+				}
+			}
 			LivePlayers[0]->SetPossession(std::nullopt);
 			LivePlayers[1]->SetPossession(Drone);
 			for (int Index = 0; Index < 15; ++Index) Frame();
@@ -5245,6 +5258,7 @@ int main(int ArgumentCount, char **Arguments) {
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession") {
 			TestGenericPossessionRuntime();
+			TestGenericPossessionRuntime(false, 32, true);
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--generic-possession-workload") {

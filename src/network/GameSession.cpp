@@ -4,6 +4,7 @@
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 #include "../terrain/EditCoordinator.hpp"
 #include "SessionSendAllowance.hpp"
+#include "PossessionPoseWindow.hpp"
 #include "SessionInterest.hpp"
 #include "ReliableByteAdmission.hpp"
 #include "PooledReliableServiceFeedback.hpp"
@@ -72,8 +73,7 @@ namespace gargantuan::network {
 		constexpr std::uint32_t CharacterMagic = 0x52484347;
 		constexpr std::uint32_t RemoteMagic = 0x544d5247;
 		constexpr std::size_t MaximumGameSessionPollEventsPerCall = 128;
-		constexpr std::size_t MaximumPossessionPosesPerPeer = 16;
-		constexpr std::uint64_t PossessionPoseIntervalTicks = 3;
+		constexpr auto PossessionPoseIntervalTicks = detail::PossessionPoseWindow::Interval;
 		std::atomic<std::uint64_t> NextGameAdmissionRequestId{1};
 
 		std::uint64_t AllocateGameAdmissionRequestId() {
@@ -357,6 +357,7 @@ namespace gargantuan::network {
 			std::uint64_t ControlledPossessionRevision = 0;
 			std::uint64_t AcceptedStructuralSequence = 0;
 			std::map<ObjectId, PoseBinding> PossessionPoses;
+			detail::PossessionPoseWindow PoseWindow;
 			std::set<ObjectId> MaterializedCharacters;
 			detail::RemoteInterest Interest;
 			detail::SessionSendAllowance SendAllowance;
@@ -2609,23 +2610,25 @@ namespace gargantuan::network {
 				if (PeerValue.Phase != PeerPhase::Ready || PendingPeerFailures.contains(Connection)) continue;
 				const auto *View = Replication->GetView(Connection);
 				if (!View) continue;
-				const auto Owned = PeerValue.ControlledPossession;
-				std::array<ObjectId, MaximumPossessionPosesPerPeer> Desired{};
-				std::size_t Count = 0;
-				{
+				const auto Window = [&] {
 					runtime_detail::WorkScope Selection(runtime_detail::WorkPhase::GameplayPoseRelevance);
-					std::size_t Visited = 0;
-					if (Owned.IsValid() && !IsTransferSubject(Owned) && ActivePossessionPoses.contains(Owned) && CanUseReplica(Connection,*View,Owned))
-						Desired[Count++] = Owned;
-					for (const auto &[Object, Pose] : ActivePossessionPoses) {
-						(void)Pose;
-						if (Count == Desired.size()) break;
-						++Visited;
-						if (Object != Owned && !IsTransferSubject(Object) && CanUseReplica(Connection,*View,Object)) Desired[Count++] = Object;
-					}
-					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GameplayPoseRelevance, Visited);
-				}
-				const auto Selected = std::span(Desired).first(Count);
+					const auto Result = PeerValue.PoseWindow.Select(ActivePossessionPoses, PeerValue.ControlledPossession,
+						Tick, Connection.Slot, [&](ObjectId Object) {
+							return !IsTransferSubject(Object) && CanUseReplica(Connection, *View, Object);
+						}, [&] {
+							// Do not churn reliable publish/retire controls on a blocked peer.
+							// Eligibility changes and loss of authority still take effect immediately.
+							if (PeerValue.SendAllowance.IsStopped()) return false;
+							const auto Local = Scheduler.GetStatistics(Connection);
+							if (!Local || Local->QueuedReliableMessages) return false;
+							const auto Native = Transport->GetStatistics(Connection);
+							return !Native || Native->QueuedReliableBytes.value_or(0) <
+								std::min(PeerValue.Limits.MaximumSendBytesPerTick, PeerValue.Limits.MaximumQueuedReliableBytes / 2);
+						});
+					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::GameplayPoseRelevance, Result.Visited);
+					return Result;
+				}();
+				const auto Selected = std::span(Window.Desired).first(Window.Count);
 				for (auto Iterator = PeerValue.PossessionPoses.begin(); Iterator != PeerValue.PossessionPoses.end();) {
 					const auto Object = (Iterator++)->first;
 					if (std::ranges::find(Selected, Object) == Selected.end())

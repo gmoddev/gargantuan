@@ -178,6 +178,17 @@ also covers a mixed attribute rollback and retry. The cost of
 [full-world preflight](devdocs/Validation/RuntimeNetworkIntegration.md#replica-apply)
 remains open.
 
+## Networking / Remote possession under stream pressure
+
+**Under review.** Above 16 eligible moving possessions, selecting the same
+ordered prefix leaves some visible replicas frozen while each owner's
+authority advances normally. The server now rotates a bounded subset of
+the remote streams. It retains the owner, receiver cap, phase, structural
+checks and epoch rules. This adds reliable control traffic and longer gaps
+between updates on previously favoured bodies. A blocked connection can
+still defer rotation. See [player runtime](devdocs/CurrentArchitecture/PlayerRuntime.md#network-possession-input-and-pose)
+and the multi-client regression in `gargantuan_gameplay_possession_session`.
+
 ## Networking / Remote retirement and temporary loss of visibility
 
 **Corrected locally in `00971886c`, included in `98287bd32`, pending main.**
