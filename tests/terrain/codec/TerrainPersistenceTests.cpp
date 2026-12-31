@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Team Fireworks
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/terrain/Persistence.hpp"
+#include "gargantuan/terrain/ChunkCodec.hpp"
 
 #include <algorithm>
 #include <array>
@@ -355,6 +356,67 @@ namespace {
         MeasureNative(Current, First, Second, Artifacts);
     }
 
+    void CheckBrickRestore() {
+        constexpr auto Low = FloorChunk(-MaximumSampleCoordinate);
+        constexpr auto High = FloorChunk(MaximumSampleCoordinate);
+        constexpr ChunkKey Edge{Low, Low, Low}, Center{}, Last{High, High, High};
+        const auto Dataset = GetTerrainDatasetId(Project);
+        for (const auto Mode : {BrickStorageMode::DensePalette, BrickStorageMode::LosslessColumns}) {
+            TerrainPersistenceLimits Limits;
+            Limits.RestoredField.BrickStorage = Mode;
+            Field Original({-1}, Limits.RestoredField);
+            // The first valid sample is offset by one on all three axes.
+            WriteOne(Original, Edge, PointAt(Edge, 1, 1, 1), {0, 0});
+            FillRock(Original, Center);
+            const std::array Mixed{
+                SampleWrite{PointAt(Last, 31, 31, 31), {-120, Paint}},
+                SampleWrite{PointAt(Last, 7, 8, 9), {12, 0}},
+                SampleWrite{PointAt(Last, 8, 7, 8), {-1, Rock}},
+            };
+            Write(Original, Last, Mixed);
+            const auto Saved = Take(CaptureTerrain(Original, Project, Dataset), "capture boundary bricks");
+            Store Artifacts;
+            Artifacts.Put(Saved);
+            Limits.RestoredField.OwnedBytes = Original.GetStats().OwnedBytes;
+            const auto Restored = Take(LoadTerrain(Project, Dataset, Saved.ManifestDigest, Artifacts.GetReader(), Limits),
+                "restore at the exact byte limit");
+            Verify(Restored->GetStats().OwnedBytes == Limits.RestoredField.OwnedBytes &&
+                Restored->GetStats().MaterializedPages == 3 && Restored->GetRevision() == Original.GetRevision(),
+                "restored storage matches explicit edits");
+            for (const auto Key : {Edge, Center, Last}) {
+                Verify(Restored->GetVersion(Key) == Original.GetVersion(Key) &&
+                    Restored->ContainsSolid(Key) == Original.ContainsSolid(Key),
+                    "restore preserves separate geometry and material versions and solid masks");
+            }
+            const auto Again = Take(CaptureTerrain(*Restored, Project, Dataset), "recapture restored bricks");
+            Verify(Again.ManifestDigest == Saved.ManifestDigest, "recaptured bricks retain exact canonical bytes");
+            --Limits.RestoredField.OwnedBytes;
+            Deny(LoadTerrain(Project, Dataset, Saved.ManifestDigest, Artifacts.GetReader(), Limits),
+                TerrainPersistenceError::LimitExceeded, "one missing byte rejects restore");
+        }
+        Field Empty;
+        const std::array Keys{Center};
+        auto Air = Take(EncodeChunk(Take(Empty.Capture(Keys), "capture air"), Center), "encode air");
+        const TerrainChunkRef Ref{Center, {AssetContentId::Hash(Air).Bytes}, static_cast<std::uint32_t>(Air.size())};
+        Verify(!EncodeTerrainManifest({Project, Dataset, Empty.GetGrid(), {Ref}}),
+            "a canonical air payload is too short for a materialized entry");
+        Field Solid;
+        FillRock(Solid, Center);
+        auto Alias = Take(EncodeChunk(Take(Solid.Capture(Keys), "capture uniform rock"), Center), "encode rock");
+        Verify(Alias.size() == ChunkArtifactHeaderBytes + 6, "uniform sample byte count");
+        // Encode the default density and material under the non-air constant tag.
+        std::fill(Alias.end() - 6, Alias.end(), 0);
+        Alias[ChunkArtifactHeaderBytes] = 0xff;
+        Alias[ChunkArtifactHeaderBytes + 1] = 0x7f;
+        const auto Digest = AssetContentId::Hash(Alias);
+        Store Artifacts;
+        const TerrainChunkRef Wrong{Center, {Digest.Bytes}, static_cast<std::uint32_t>(Alias.size())};
+        Artifacts.Artifacts[{TerrainArtifactPurpose::Chunk, Digest}] = std::make_shared<const Bytes>(std::move(Alias));
+        const auto Manifest = Artifacts.AddManifest({Project, Dataset, Empty.GetGrid(), {Wrong}});
+        Deny(LoadTerrain(Project, Dataset, Manifest, Artifacts.GetReader()), TerrainPersistenceError::CorruptArtifact,
+            "a hash-valid constant alias for air is rejected");
+    }
+
     void CheckEmpty() {
         Field Empty;
         const auto Dataset = GetTerrainDatasetId(Project);
@@ -375,6 +437,7 @@ namespace {
 
 int main() {
     CheckEmpty();
+    CheckBrickRestore();
     CheckClosure();
     std::cout << "[Terrain:Persistence] verified exact native capture, restore, reuse and denial checks\n";
 }

@@ -3,6 +3,7 @@
 #include "gargantuan/terrain/ChunkCodec.hpp"
 
 #include "ArtifactBytes.hpp"
+#include "ChunkRestore.hpp"
 #include "ChunkValidation.hpp"
 #include "gargantuan/Profiler.hpp"
 
@@ -337,7 +338,8 @@ namespace gargantuan::terrain {
     }
 
     static std::expected<bool, ChunkCodecError> ReadChunk(std::span<const std::uint8_t> Bytes,
-        ChunkKey ExpectedKey, GridSpec ExpectedGrid, std::stop_token Stop, std::vector<SampleWrite> *Writes) {
+        ChunkKey ExpectedKey, GridSpec ExpectedGrid, std::stop_token Stop, std::vector<SampleWrite> *Writes,
+        field_detail::ChunkRestore *Restore = nullptr) {
         if (Stop.stop_requested())
             return std::unexpected(ChunkCodecError::Canceled);
         if (!terrain::IsValid(ExpectedKey) || !IsV1Grid(ExpectedGrid))
@@ -397,6 +399,8 @@ namespace gargantuan::terrain {
                         return std::unexpected(Error.error());
                     Constant.Observe(Samples, Brick);
                 }
+                if (Restore)
+                    Restore->Add(Brick, Samples);
                 if (!NeedPoints)
                     continue;
                 for (std::size_t I = 0; I < Samples.size(); ++I) {
@@ -434,5 +438,28 @@ namespace gargantuan::terrain {
         std::span<const std::uint8_t> Bytes, ChunkKey Key, GridSpec Grid, std::stop_token Stop) {
         G_PROFILE("Terrain::ValidateChunkContents");
         return ReadChunk(Bytes, Key, Grid, Stop, nullptr);
+    }
+
+    std::expected<PreparedEdit, ChunkCodecError> field_detail::ChunkRestore::Decode(
+        std::span<const std::uint8_t> Bytes, ChunkKey Key, Snapshot Base, std::stop_token Stop) {
+        G_PROFILE("Terrain::RestoreChunk");
+        if (!Base.FieldIdentity || Base.Entries.size() != 1 || Base.Entries.front().first != Key ||
+            Base.Entries.front().second.Version != ChunkVersion{} || Base.Entries.front().second.Data)
+            return std::unexpected(ChunkCodecError::InvalidBinding);
+        ChunkRestore Restore(Base.BrickStorage);
+        const auto Result = ReadChunk(Bytes, Key, Base.GetGrid(), Stop, nullptr, &Restore);
+        if (!Result)
+            return std::unexpected(Result.error());
+        // Air is a valid GTCH value but has no entry in a materialized manifest.
+        if (!*Result || !Restore.Data)
+            return std::unexpected(ChunkCodecError::InvalidBinding);
+        try {
+            auto Candidate = Restore.Finish(std::move(Base));
+            if (Candidate.GetReservationBytes() > MaximumPreparedBytes)
+                return std::unexpected(ChunkCodecError::LimitExceeded);
+            return Candidate;
+        } catch (const std::bad_alloc &) {
+            return std::unexpected(ChunkCodecError::OutOfMemory);
+        }
     }
 }

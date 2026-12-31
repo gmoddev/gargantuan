@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/terrain/Field.hpp"
 #include "gargantuan/Profiler.hpp"
+#include "terrain/ChunkRestore.hpp"
 #include "terrain/HeightColumns.hpp"
 
 #include <algorithm>
@@ -361,6 +362,31 @@ namespace gargantuan::terrain {
     }
 
     PreparedEdit::PreparedEdit(Snapshot Base) : Preview(std::move(Base)) {}
+
+    void field_detail::ChunkRestore::Add(std::size_t Index, const std::array<Sample, BrickSamples> &Samples) {
+        auto Packed = PackBrick(Samples, Storage);
+        if (!Packed) return;
+        if (!Data) {
+            Data = std::make_shared<Page>();
+            Data->Bytes = sizeof(Page);
+        }
+        Data->Bytes += Packed->Bytes();
+        Data->Bricks[Index] = std::move(Packed);
+        if (std::ranges::any_of(Samples, [](Sample Value) { return Value.Density < 0; }))
+            Data->SolidBricks |= std::uint64_t{1} << Index;
+    }
+
+    PreparedEdit field_detail::ChunkRestore::Finish(Snapshot Base) {
+        PreparedEdit Result(std::move(Base));
+        auto &[Key, Target] = Result.Preview.Entries.front();
+        Result.Expected.push_back(Target.Version);
+        // Every non-air sample changes density. A valid sample has a nonzero
+        // material exactly when its density is negative.
+        Result.Changes.push_back({Key, true, Data->SolidBricks != 0});
+        Result.ReservedBytes = DirectoryRecordBytes + Data->Bytes;
+        Target.Data = std::move(Data);
+        return Result;
+    }
 
     std::expected<std::vector<ChunkKey>, FieldError> GetRegionChunks(SampleBox Bounds, int Halo) {
         if (!IsValid(Bounds, Halo)) return std::unexpected(FieldError::InvalidBounds);

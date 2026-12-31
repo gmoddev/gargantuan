@@ -91,6 +91,7 @@ namespace gargantuan::terrain {
 
     namespace field_detail {
         struct Page;
+        class ChunkRestore;
         struct SnapshotLease {};
         // Accountable storage and dependency versions have separate lifetimes.
         // An empty modified record still remembers its prior versions.
@@ -133,6 +134,7 @@ namespace gargantuan::terrain {
     private:
         friend class Field;
         friend class CommittedFieldCapture;
+        friend class field_detail::ChunkRestore;
         using Record = std::pair<ChunkKey, field_detail::Entry>;
         [[nodiscard]] const field_detail::Entry *Find(ChunkKey Key) const noexcept;
 
@@ -171,6 +173,7 @@ namespace gargantuan::terrain {
 
     private:
         friend class Field;
+        friend class field_detail::ChunkRestore;
         explicit PreparedEdit(Snapshot Base);
 
         Snapshot Preview;

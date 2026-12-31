@@ -118,6 +118,16 @@ validates the byte limits, content hashes, key bindings and canonical
 encodings before installing a field with a new runtime lifetime. Runtime
 revisions and tickets are local to that lifetime.
 
+The loader restores each unique manifest key into a previously absent
+chunk. The GTCH reader packs its validated bricks in storage order into
+a detached page and drops the page if any later check fails. An all-air
+artifact cannot occupy a manifest entry. Non-default positive and zero
+densities still advance the geometry version. Only solid samples advance
+the material version on first insertion. The loader commits one prepared
+edit per chunk through the normal field limits and dependency checks.
+Live edits and callers requesting individual sample writes keep the
+general preparation path.
+
 Main captures committed pages and scene identities together. Worker
 preparation can continue against immutable inputs while the capture
 observes the previously committed state. Ordinary Save reuses the last
