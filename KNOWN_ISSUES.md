@@ -1,5 +1,34 @@
 # Known issues
 
+## EditorHost Play could omit the default interaction prompt
+
+**Corrected for configured launches.** Play deferred rendering to the
+viewport, so a displayed game could inherit headless interaction settings.
+Keyboard collection worked while clicks and touches had no prompt to hit.
+Play now records whether the viewport was configured at launch and keeps
+that choice across application world changes. An unconfigured launch keeps the
+headless UI policy. Restart Play to adopt a later viewport configuration.
+The [lifecycle test](tests/StandaloneLifecycleStudio.py) checks the policy
+and the actual GUI in both cases. [Interaction](devdocs/CurrentArchitecture/InteractionFoundation1.md)
+describes the launch boundary. Play and Player still have distinct clocks.
+
+## Direct SDR could omit nested viewport content
+
+**Corrected in both SDL consumers.** Omitting scene resolve shortened the
+pass list. Looking up the phase in the original list could skip the nested
+viewports before GUI composition. Each active pass now carries its own
+phase. The [viewport smoke test](tests/EditorViewportSmoke.cpp) checks
+composition with resolve disabled as well as the normal configuration.
+See the [pass order](devdocs/CurrentArchitecture/RenderingFoundation6PostProcessing.md).
+
+## Offscreen terrain observer could fail on compact indices
+
+**Corrected in the test fixture.** The [terrain LOD observer](tests/terrain/lod/TerrainLodOffscreen.cpp)
+assumed every new mesh had a wide index vector and could abort before
+validating the rendered terrain. It now checks for vertices and one valid
+index payload, then counts bytes using the selected index width. Camera,
+geometry, collision and residency checks are unchanged.
+
 ## Grid admission can exceed a frame budget
 
 **Mitigated for automatic calibration.** In the [original re-entry trials](devdocs/Validation/GridCalibration.md#re-entry-and-interruptions),
