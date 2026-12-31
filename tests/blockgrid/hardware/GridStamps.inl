@@ -94,6 +94,10 @@ __declspec(dllexport) void GridBegin(void)
 static void GridCopy(VulkanRenderer *Renderer, VulkanCommandBuffer *Command, VulkanBuffer *Buffer, VkDeviceSize Size)
 {
 	if (!Probe.Armed || Probe.Failed || !(Buffer->usage & (SDL_GPU_BUFFERUSAGE_VERTEX | SDL_GPU_BUFFERUSAGE_INDEX))) return;
+	// A HUD streams its own vertices inside the active render command after
+	// scene passes. That time belongs to the render interval, never the
+	// independent mesh transfer. Keep rejecting a second transfer command.
+	if (Probe.Command == Command && Probe.Owner == Renderer && !Probe.Ended) return;
 	if ((!Probe.Owner && !GridSetup(Renderer)) || Renderer != Probe.Owner ||
 		Probe.CopyEnded || (Probe.Copy && Probe.Copy != Command)) {
 		Probe.Failed = true;

@@ -28,6 +28,7 @@ GargantuanAddCoreTest(mixed_grid_lod "tests/blockgrid/MixedGridLodTests.cpp"
 target_include_directories(gargantuan_mixed_grid_lod_tests PRIVATE "src")
 if(GARGANTUAN_GRID_HARDWARE_PROFILE)
 	include("${CMAKE_CURRENT_SOURCE_DIR}/tests/blockgrid/hardware/Profile.cmake")
+	include("${CMAKE_CURRENT_SOURCE_DIR}/samples/EmberBasin/Sample.cmake")
 endif()
 target_compile_definitions(gargantuan_pixel_grid_tests PRIVATE
 	GARGANTUAN_PIXEL_SAMPLE="${CMAKE_CURRENT_SOURCE_DIR}/samples/PixelGrid/Harbor.server.luau"
