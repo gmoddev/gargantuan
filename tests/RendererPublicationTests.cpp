@@ -1396,6 +1396,67 @@ namespace {
 		Accumulator.ReleaseConsumer(SecondConsumer);
 	}
 
+	void TestRepeatedDirtyLoss() {
+		using namespace gargantuan;
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 1;
+		Limits.MaximumDistinctObjects = 2;
+		Limits.MaximumDiagnostics = 1;
+		RenderDirtyAccumulator Dirty(Limits);
+		const ObjectId Scope{100, 1};
+		const auto Fast = Dirty.CreateConsumer();
+		const auto Slow = Dirty.CreateConsumer();
+		(void)Dirty.Capture(Scope, Slow);
+		const auto Mark = [&](std::uint32_t Slot) {
+			Dirty.Mark(Scope, {Slot, 1}, RenderUpdateDomain::Transform);
+		};
+		Mark(1);
+		Mark(2);
+		Mark(3);
+		const auto First = Dirty.Capture(Scope, Fast);
+		Mark(4);
+		Dirty.Acknowledge(First);
+		const auto Second = Dirty.Capture(Scope, Fast);
+		Check(First.FullResyncRequired && Second.FullResyncRequired &&
+			Second.CaptureVersion > First.CaptureVersion && Second.Diagnostics.size() == 1,
+			"a loss during capture survives the previous acknowledgement and diagnostic cap");
+		Dirty.Acknowledge(Second);
+		Check(!Dirty.GetPendingObjectCount(Scope), "a stalled reader awaiting recovery pinned old detail");
+		Mark(5);
+		const auto Incremental = Dirty.Capture(Scope, Fast);
+		Check(!Incremental.FullResyncRequired && Incremental.Records.size() == 1 &&
+			Incremental.Records.front().Object == ObjectId{5, 1}, "recovered reader missed the next movement");
+		Dirty.Acknowledge(Incremental);
+		const auto Late = Dirty.Capture(Scope, Slow);
+		Check(Late.FullResyncRequired && Late.Records.empty(), "slow reader lost its rebuild requirement");
+
+		Dirty.RequestFullResync(Scope, "second recovery while another consumer is behind");
+		Dirty.Acknowledge(Late);
+		const auto Retry = Dirty.Capture(Scope, Fast);
+		Check(Retry.FullResyncRequired && Dirty.Capture(Scope, Slow).FullResyncRequired,
+			"an earlier acknowledgement masked a second loss");
+		Mark(6);
+		Dirty.Acknowledge(Retry);
+		Dirty.Acknowledge(Dirty.Capture(Scope, Slow));
+		const auto Newer = Dirty.Capture(Scope, Fast);
+		Check(!Newer.FullResyncRequired && Newer.Records.size() == 1 && Newer.Records.front().Object == ObjectId{6, 1},
+			"recovery reclaimed a write newer than the successful capture");
+		Dirty.Acknowledge(Newer);
+
+		const ObjectId Other{200, 1};
+		Dirty.Mark(Other, {1, 1}, RenderUpdateDomain::Transform);
+		const auto Global = Dirty.Capture(Scope, Fast);
+		Dirty.Acknowledge(Global);
+		Dirty.Mark(Other, {2, 1}, RenderUpdateDomain::Transform);
+		const auto Repeated = Dirty.Capture(Scope, Fast);
+		Check(Global.FullResyncRequired && Repeated.FullResyncRequired &&
+			Repeated.GlobalCaptureVersion > Global.GlobalCaptureVersion, "a waiting reader masked a new global loss");
+		Dirty.ReleaseConsumer(Slow);
+		Dirty.Acknowledge(Repeated);
+		Check(!Dirty.Capture(Scope, Fast).FullResyncRequired, "releasing the last lagging reader prevented recovery");
+		Dirty.ReleaseConsumer(Fast);
+	}
+
 	void TestSingleObjectBatchDirtyParity() {
 		using namespace gargantuan;
 		RenderDirtyAccumulator Ordinary;
@@ -2567,6 +2628,7 @@ int main(int Argc,char**Argv) {
 		TestOptionalTerrainPublicationBudget();
 		TestHierarchicalTerrainPublicationBudget();
 		TestDirtyAccumulatorBoundsAndConsumers();
+		TestRepeatedDirtyLoss();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();
 		TestRenderingEffectsPublication();

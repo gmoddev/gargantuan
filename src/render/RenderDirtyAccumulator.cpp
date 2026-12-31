@@ -89,28 +89,18 @@ namespace gargantuan {
 	}
 
 	void RenderDirtyAccumulator::MarkFailure(ScopeState &State, std::string Diagnostic) noexcept {
-		if (State.FullResyncVersion == 0) {
-			State.FullResyncVersion = State.NextVersion;
-			if (State.NextVersion != std::numeric_limits<std::uint64_t>::max()) ++State.NextVersion;
-		}
+		// An earlier loss may already be captured or acknowledged by a faster
+		// reader. Even when the diagnostics are full, each loss needs a version.
+		State.FullResyncVersion = State.NextVersion;
+		if (State.NextVersion != std::numeric_limits<std::uint64_t>::max()) ++State.NextVersion;
 		if (State.Diagnostics.size() >= Limits.MaximumDiagnostics) return;
 		try { State.Diagnostics.push_back(std::move(Diagnostic)); }
 		catch (...) { MarkGlobalFailureLocked(); }
 	}
 
 	void RenderDirtyAccumulator::MarkGlobalFailureLocked() noexcept {
-		if (GlobalFailureVersion != 0) {
-			if (ConsumerGlobalVersions.empty()) return;
-			for (const auto &[Consumer, Version] : ConsumerGlobalVersions) {
-				(void)Consumer;
-				if (Version < GlobalFailureVersion) return;
-			}
-		}
-		if (NextGlobalVersion == std::numeric_limits<std::uint64_t>::max()) {
-			GlobalFailureVersion = NextGlobalVersion;
-			return;
-		}
-		GlobalFailureVersion = NextGlobalVersion++;
+		GlobalFailureVersion = NextGlobalVersion;
+		if (NextGlobalVersion != std::numeric_limits<std::uint64_t>::max()) ++NextGlobalVersion;
 	}
 
 	void RenderDirtyAccumulator::MarkGlobalFailure() noexcept {
@@ -322,10 +312,12 @@ namespace gargantuan {
 			.Scope = Scope,
 			.Consumer = Consumer,
 			.GlobalCaptureVersion = GlobalFailureVersion,
-			.FullResyncRequired = GlobalFailureVersion > GlobalConsumer->second,
+			.FullResyncRequired = GlobalFailureVersion > GlobalConsumer->second ||
+				GlobalFailureVersion == std::numeric_limits<std::uint64_t>::max(),
 		};
-		Batch.CaptureVersion = State.NextVersion == std::numeric_limits<std::uint64_t>::max()
-			? State.NextVersion : State.NextVersion - 1;
+		// The saturated version can no longer identify distinct writes. Never
+		// acknowledge it as a usable incremental base.
+		Batch.CaptureVersion = State.NextVersion - 1;
 		const auto ConsumerVersion = State.ConsumerVersions.at(Consumer);
 		Batch.FullResyncRequired = Batch.FullResyncRequired || State.FullResyncVersion > ConsumerVersion;
 		Batch.UiDirty = State.UiVersion > ConsumerVersion;
@@ -354,12 +346,18 @@ namespace gargantuan {
 		if (Consumer == State.ConsumerVersions.end()) return;
 		Consumer->second = std::max(Consumer->second, Batch.CaptureVersion);
 		std::uint64_t MinimumAcknowledged = std::numeric_limits<std::uint64_t>::max();
+		auto DetailThrough = MinimumAcknowledged;
 		for (const auto &[ConsumerId, Version] : State.ConsumerVersions) {
 			(void)ConsumerId;
 			MinimumAcknowledged = std::min(MinimumAcknowledged, Version);
+			if (Version >= State.FullResyncVersion) DetailThrough = std::min(DetailThrough, Version);
 		}
+		// Readers awaiting a scoped rebuild cannot use individual deltas. Keep
+		// their recovery obligation, but let recovered readers reclaim detail.
+		// Until any reader catches up, retain the ordinary retry boundary.
+		if (DetailThrough == std::numeric_limits<std::uint64_t>::max()) DetailThrough = MinimumAcknowledged;
 		for (auto EntryPosition = State.Entries.begin(); EntryPosition != State.Entries.end();) {
-			if (EntryPosition->second.Version > MinimumAcknowledged) {
+			if (EntryPosition->second.Version > DetailThrough) {
 				++EntryPosition;
 				continue;
 			}
