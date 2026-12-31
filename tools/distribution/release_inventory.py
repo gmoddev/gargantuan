@@ -91,9 +91,9 @@ def Verify(Root, Role, Review, RetrievedSource=None):
             raise ValueError("Incomplete release notice: " + PathName)
     Source = Review["Source"]
     Notice = (Root / "notices/Gargantuan.txt").read_text(encoding="utf-8")
-    VerifyComponentTerms(Notice, "Transvoxel", "83e1991655f02148e22ef93de107f45fac4ffea573ce59df154a1546333fab39")
+    VerifyComponentTerms(Notice, "Transvoxel", "fb06f8bb2f732d2df558c0d0f951b6ad4b95711410adaf840ba22b477e274749")
     VerifyComponentTerms((Root / "notices/SDL3.txt").read_text(encoding="utf-8"), "yuv2rgb",
-                         "577769384d44f033ec1ccc28393f25055981fc3aecfeab87c8ed44810473277d")
+                         "f7d74004cc75778cae46c5f0139f244d67c07ef64cf51937e8272352197dcb18")
     if (not re.fullmatch("(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", Source.get("Revision", "")) or not Source.get("RetrievalEvidence") or not Source.get("RecipientDirections")
         or Source["RecipientDirections"] not in Notice or Source["Revision"] not in Notice):
         raise ValueError("Missing matched-source recipient retrieval evidence")

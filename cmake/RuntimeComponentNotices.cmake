@@ -37,12 +37,12 @@ function(GargantuanWriteComponentNotices Directory)
 	file(APPEND "${Directory}/Gargantuan.txt" "\n\nScalar bc7enc - Richard Geldreich, Jr.; MIT alternative selected\nPinned source b9438627eef73a1157e84201b6fa6eb2ffd6d9f0\n${Bc7LicenseText}\n")
 	GargantuanAppendReviewedLicense("${Directory}/Gargantuan.txt" "Transvoxel"
 		"${GARGANTUAN_SOURCE_DIR}/src/terrain/transitions/LICENSE"
-		"83e1991655f02148e22ef93de107f45fac4ffea573ce59df154a1546333fab39")
+		"fb06f8bb2f732d2df558c0d0f951b6ad4b95711410adaf840ba22b477e274749")
 	set(Sdl "${GARGANTUAN_SOURCE_DIR}/vendor/sdl")
 	set(SdlNotice "${Directory}/SDL3.txt")
 	file(COPY_FILE "${Sdl}/LICENSE.txt" "${SdlNotice}")
 	GargantuanAppendReviewedLicense("${SdlNotice}" "yuv2rgb" "${Sdl}/src/video/yuv2rgb/LICENSE"
-		"577769384d44f033ec1ccc28393f25055981fc3aecfeab87c8ed44810473277d")
+		"f7d74004cc75778cae46c5f0139f244d67c07ef64cf51937e8272352197dcb18")
 	GargantuanAppendNoticeExcerpt("${SdlNotice}" "X.Org keysym translation" "${Sdl}/src/events/imKStoUCS.c"
 		"Copyright (C) 2003" "*/")
 	GargantuanAppendNoticeExcerpt("${SdlNotice}" "SunPro fdlibm" "${Sdl}/src/libm/e_atan2.c"
