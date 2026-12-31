@@ -162,7 +162,11 @@ authored GTCH payload after admission.
 
 GTMF v1 and GTCH v1 are unchanged. A `GTS1` envelope in the existing manifest
 namespace contains the versioned definition, complete authored directory and
-all modified-leaf references, including explicit-air overrides. Complete capture
+all modified-leaf references, including explicit-air overrides. Authored leaf
+reads and override restoration verify the digest and run the GTCH decoder
+without building Field writes. It still checks every brick and rejects non-air
+samples outside the sample domain. A stored leaf must contain at least one
+non-air sample. Explicit air uses the index entry without a payload. Complete capture
 includes nonresident baseline and override artifacts. Raw serialization cannot
 silently omit an empty resident Field with a logical source. Cloning a source
 domain is denied until a distinct source-slot policy exists.

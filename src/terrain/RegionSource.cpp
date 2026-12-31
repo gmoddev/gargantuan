@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/terrain/RegionSource.hpp"
 #include "gargantuan/terrain/ChunkCodec.hpp"
+#include "ChunkValidation.hpp"
 #include "gargantuan/persistence/PersistenceProvider.hpp"
 
 #include <nlohmann/json.hpp>
@@ -106,8 +107,7 @@ namespace gargantuan::terrain {
         if (At == Baseline.Chunks.end() || At->Key != Key) return SourceRegion{Key, {}};
         auto Bytes = Verified(Reader, {TerrainArtifactPurpose::Chunk, {At->Digest.Bytes}}, At->ByteCount, At->ByteCount);
         if (!Bytes) return std::unexpected(Bytes.error());
-        const auto Decoded = DecodeChunk(*Bytes, Key, Definition.Grid);
-        if (!Decoded || std::ranges::all_of(Decoded->Writes, [](const auto &Write) { return Write.Value == AirSample; }))
+        if (!artifact_detail::ValidateChunkContents(*Bytes, Key, Definition.Grid).value_or(false))
             return std::unexpected(RegionSourceError::Corrupt);
         return SourceRegion{Key, std::make_shared<const std::vector<std::uint8_t>>(std::move(*Bytes)), {At->Digest.Bytes}};
     } catch (const std::bad_alloc &) { return std::unexpected(RegionSourceError::Budget); }
@@ -265,8 +265,7 @@ namespace gargantuan::terrain {
                         return std::unexpected(RegionSourceError::Corrupt);
                     auto Data = Verified(OverrideReader, {TerrainArtifactPurpose::Chunk, *Digest}, Size, Size);
                     if (!Data) return std::unexpected(Data.error());
-                    const auto Decoded = DecodeChunk(*Data, Key, Definition.Grid);
-                    if (!Decoded || std::ranges::all_of(Decoded->Writes, [](const auto &Write) { return Write.Value == AirSample; }))
+                    if (!artifact_detail::ValidateChunkContents(*Data, Key, Definition.Grid).value_or(false))
                         return std::unexpected(RegionSourceError::Corrupt);
                     Total += Size;
                     Region.Bytes = std::make_shared<const std::vector<std::uint8_t>>(std::move(*Data));

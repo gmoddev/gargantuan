@@ -143,6 +143,23 @@ namespace {
             [](const TerrainArtifactId &, std::size_t) -> std::expected<Bytes, TerrainPersistenceError> { throw std::runtime_error("injected"); }));
         Require(!Throwing->ReadAuthored({0, 0, 0}), "reader exception becomes explicit source failure");
         Require(!Throwing->Capture(Project, Dataset), "missing nonresident artifact prevents a truncated successful snapshot");
+
+        Manifest.Chunks.front().Key = {1, 0, 0};
+        auto Mismatched = Take(RegionSource::Create(Definition(RegionSourceKind::Authored), Manifest, Files.Reader()));
+        const auto Read = Mismatched->ReadAuthored({1, 0, 0});
+        Require(!Read && Read.error() == RegionSourceError::Corrupt, "matching hash does not excuse a wrong leaf key");
+
+        Field Empty;
+        const auto Air = Take(EncodeChunk(Take(Empty.Capture(std::array{ChunkKey{}})), {}));
+        const auto Digest = AssetContentId::Hash(Air);
+        Files.Files[{TerrainArtifactPurpose::Chunk, Digest}] = Air;
+        Root = Json::parse(Take(Source->EncodeRoot()));
+        Root["Revision"] = 2;
+        Root["Regions"] = Json::array({Json::array({0, 0, 0, Digest.ToString(), Air.size()})});
+        const auto Restored = Source->RestoreRoot(Encode(Root), Files.Reader());
+        Require(!Restored && Restored.error() == RegionSourceError::Corrupt &&
+            Source->GetRevision() == 1 && Source->GetOverrides().empty(),
+            "explicit air must use the empty reference even if the artifact is canonical");
     }
 }
 int main() try {
