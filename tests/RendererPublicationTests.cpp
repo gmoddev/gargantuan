@@ -1504,6 +1504,41 @@ namespace {
 		Dirty.ReleaseConsumer(Reader);
 	}
 
+	void TestCaughtUpDirtyReader() {
+		using namespace gargantuan;
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 1;
+		RenderDirtyAccumulator Dirty(Limits);
+		const auto Fast = Dirty.CreateConsumer(), Slow = Dirty.CreateConsumer();
+		const ObjectId Scope{100, 1};
+		Dirty.Acknowledge(Dirty.Capture(Scope, Slow));
+		for (unsigned Index = 1; Index <= 256; ++Index)
+			Dirty.Mark(Scope, {Index, 1}, RenderUpdateDomain::DeformableVertices, 8);
+		Dirty.Acknowledge(Dirty.Capture(Scope, Fast));
+		const auto Quiet = Dirty.Capture(Scope, Fast);
+		Check(Quiet.Records.empty() && Quiet.Records.capacity() == 0 && Quiet.EstimatedDeformableBytes == 2048 &&
+			!Quiet.FullResyncRequired && Dirty.GetPendingObjectCount(Scope) == 256,
+			"a caught-up reader must preserve estimates without reserving the other reader's records");
+		Dirty.Acknowledge(Quiet);
+		Dirty.Mark(Scope, {255, 1}, RenderUpdateDomain::Transform);
+		const auto Single = Dirty.Capture(Scope, Fast);
+		Check(Single.Records.size() == 1 && Single.Records.capacity() < 256 &&
+			Single.Records.front().Object == ObjectId{255, 1}, "incremental capacity followed the slow reader");
+		Dirty.Acknowledge(Single);
+		Dirty.MarkUi(Scope, 12);
+		const auto Ui = Dirty.Capture(Scope, Fast);
+		Check(Ui.UiDirty && Ui.Records.empty() && Ui.EstimatedUiBytes == 12, "UI-only state was skipped");
+		Dirty.Acknowledge(Ui);
+		const auto Backlog = Dirty.Capture(Scope, Slow);
+		Check(Backlog.UiDirty && Backlog.Records.size() == 256, "slow reader lost its outstanding records");
+		Dirty.Acknowledge(Backlog);
+		Check(Dirty.GetPendingObjectCount(Scope) == 0, "retained objects survived both acknowledgements");
+		Dirty.Mark({200, 1}, {1, 1}, RenderUpdateDomain::Transform);
+		Check(Dirty.Capture(Scope, Fast).FullResyncRequired, "no new local version hid a global failure");
+		Dirty.ReleaseConsumer(Fast);
+		Dirty.ReleaseConsumer(Slow);
+	}
+
 	void TestDirtySubscriptionReentry() {
 		using namespace gargantuan;
 		const ObjectId Scope{100, 1}, Other{200, 1}, Part{1, 1};
@@ -2711,6 +2746,7 @@ int main(int Argc,char**Argv) {
 		TestRepeatedDirtyLoss();
 		TestGlobalRecoveryPerScope();
 		TestDirtySubscriptionReentry();
+		TestCaughtUpDirtyReader();
 		TestDirtyByteRecovery();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();

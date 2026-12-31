@@ -106,6 +106,7 @@ namespace gargantuan {
 		};
 		struct ScopeState {
 			std::uint64_t NextVersion = 1;
+			std::uint64_t PrunedThrough = 0;
 			std::uint64_t FullResyncVersion = 0;
 			std::uint64_t UiVersion = 0;
 			std::size_t EstimatedDeformableBytes = 0;

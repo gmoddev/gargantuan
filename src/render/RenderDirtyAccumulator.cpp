@@ -340,7 +340,15 @@ namespace gargantuan {
 		Batch.EstimatedDeformableBytes = State.EstimatedDeformableBytes;
 		Batch.EstimatedUiBytes = State.EstimatedUiBytes;
 		Batch.Diagnostics = State.Diagnostics;
-		Batch.Records.reserve(State.Entries.size());
+		// Retained objects can all belong to a slower reader. Every newer
+		// entry needs a distinct version until the counter saturates.
+		auto Capacity = State.Entries.size();
+		if (State.NextVersion != std::numeric_limits<std::uint64_t>::max()) {
+			if (ConsumerVersion >= Batch.CaptureVersion) return Batch;
+			const auto NewVersions = Batch.CaptureVersion - ConsumerVersion;
+			if (NewVersions < Capacity) Capacity = static_cast<std::size_t>(NewVersions);
+		}
+		Batch.Records.reserve(Capacity);
 		for (const auto &[Object, EntryValue] : State.Entries)
 			if (EntryValue.Version > ConsumerVersion)
 				Batch.Records.push_back({Object, EntryValue.Domains, EntryValue.EstimatedDeformableBytes, EntryValue.Version});
@@ -384,16 +392,21 @@ namespace gargantuan {
 		// their recovery obligation, but let recovered readers reclaim detail.
 		// Until any reader catches up, retain the ordinary retry boundary.
 		if (DetailThrough == std::numeric_limits<std::uint64_t>::max()) DetailThrough = MinimumAcknowledged;
-		std::size_t RetainedBytes = 0;
-		for (auto EntryPosition = State.Entries.begin(); EntryPosition != State.Entries.end();) {
-			if (EntryPosition->second.Version > DetailThrough) {
-				RetainedBytes = AddBytes(RetainedBytes, EntryPosition->second.EstimatedDeformableBytes);
-				++EntryPosition;
-				continue;
+		// A new mark can only move its record forward. A reader stuck at
+		// the same version cannot make more entries eligible for removal.
+		if (DetailThrough > State.PrunedThrough || State.EstimatedDeformableBytes == SaturatedBytes) {
+			std::size_t RetainedBytes = 0;
+			for (auto EntryPosition = State.Entries.begin(); EntryPosition != State.Entries.end();) {
+				if (EntryPosition->second.Version > DetailThrough) {
+					RetainedBytes = AddBytes(RetainedBytes, EntryPosition->second.EstimatedDeformableBytes);
+					++EntryPosition;
+					continue;
+				}
+				EntryPosition = State.Entries.erase(EntryPosition);
 			}
-			EntryPosition = State.Entries.erase(EntryPosition);
+			State.EstimatedDeformableBytes = RetainedBytes;
+			State.PrunedThrough = std::max(State.PrunedThrough, DetailThrough);
 		}
-		State.EstimatedDeformableBytes = RetainedBytes;
 		if (State.UiVersion != 0 && State.UiVersion <= MinimumAcknowledged) {
 			State.UiVersion = 0;
 			State.EstimatedUiBytes = 0;

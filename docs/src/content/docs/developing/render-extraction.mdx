@@ -120,6 +120,10 @@ a full initial view on a world switch.
 Each captured batch identifies the live subscription that produced it.
 Returning a batch after release and reentry cannot consume changes from the
 new subscription, even if the same reader returns to the same world.
+After checking recovery, UI state, estimates and diagnostics, a reader with
+no newer version can skip the retained object table. Acknowledgement only
+rescans that table when the removal boundary advances or a saturated byte
+estimate needs to be recomputed. Other readers keep all usable records.
 An exhausted version counter requires full recovery on every capture.
 The general `ChangeJournal` remains independently bounded and is not the renderer's
 volume queue.
