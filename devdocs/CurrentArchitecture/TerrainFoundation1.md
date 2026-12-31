@@ -70,7 +70,13 @@ worlds have a protected shell with readiness appropriate to their local field
 availability. [Luau, runtime and query contracts](TerrainObject.md)
 
 The native MC33 candidate emits chunk-local indexed surfaces with shareable
-edge choices, stable normals and material source references. Paint avoids
+edge choices, stable normals and material source references. Extraction
+validates the full sample halo and tests the signs of the eight cell
+corners using a rolling plane of row masks. Only mixed cells enter MC33.
+Zero density is air. Traversal still visits cells in increasing Z, Y and
+X order, preserving the sequence of edge insertion and triangle emission.
+Halo samples outside the owned cell corners still influence normals and
+the optional material field. Paint avoids
 geometry extraction. It refreshes render material grouping while retaining
 provider geometry. The initial SDL material descriptors use simple PBR color
 swatches by stable material ID, with a fallback descriptor for other IDs.

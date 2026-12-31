@@ -263,6 +263,39 @@ namespace {
 		Require(Case4(1) == 2 && Case4(100) == 1, "interior saddle should change patch connectivity");
 	}
 
+	void TestCrossingRows() {
+		// Non-cubic slabs include both endpoints and the last bit of a 64-cell row.
+		for (const unsigned X : {1u, 2u, 31u, 32u, 33u, 63u, 64u}) {
+			constexpr unsigned Y = 3, Z = 5;
+			for (const auto End : {0u, X}) {
+				for (const bool Invert : {false, true}) {
+					std::vector<Sample> Samples;
+					for (unsigned I = 0; I < (X + 3) * (Y + 3) * (Z + 3); ++I) {
+						const bool AtEnd = I % (X + 3) == End + 1;
+						Samples.push_back(AtEnd != Invert ? Sample{-7, 3} : Sample{0, 0});
+					}
+					SurfaceMesh Mesh;
+					const SurfaceInput Input{Samples, X, Y, Z, 1, true};
+					Require(ExtractSurface(Input, {}, Mesh) == SurfaceStatus::Success, "endpoint slab");
+					Require(Mesh.Vertices.size() == (Y + 1) * (Z + 1) && Mesh.Indices.size() == 6 * Y * Z &&
+						Mesh.MaterialField.size() == Samples.size(), "complete slab and material halo");
+					for (const auto &Vertex : Mesh.Vertices)
+						Require(Vertex.EdgeAxis == 0 && Vertex.EdgeStart == (End ? X - 1 : 0) &&
+							Vertex.Material == 3, "lattice edge, axis and material");
+				}
+			}
+		}
+		Field Halo({0, 0, 0}, 8, [](int X, int Y, int Z) { return X < 0 || Y == 9 || Z == 9 ? -1 : 0; });
+		SurfaceMesh Mesh;
+		Mesh.Indices.push_back(7);
+		Require(ExtractSurface(Halo.View(), {512, 0, 0}, Mesh) == SurfaceStatus::Success &&
+			Mesh.Vertices.empty() && Mesh.Indices.empty(), "an exterior sign change produces no owned cells");
+		Mesh.Indices.push_back(7);
+		Halo.Samples.back() = {-1, 0};
+		Require(ExtractSurface(Halo.View(), {}, Mesh) == SurfaceStatus::InvalidInput &&
+			Mesh.Indices.size() == 1 && Mesh.Indices.front() == 7, "inactive rows still validate the full halo");
+	}
+
 	void TestSeams() {
 		for (int Axis = 0; Axis < 3; ++Axis) {
 			const auto U = (Axis + 1) % 3, V = (Axis + 2) % 3;
@@ -446,6 +479,7 @@ int main(int Argc, char **Argv) {
 			return 0;
 		}
 		TestCases();
+		TestCrossingRows();
 		TestSeams();
 		TestNormalsAndFailures();
 		TestCollision();
