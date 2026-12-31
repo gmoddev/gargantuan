@@ -65,7 +65,11 @@ On Main, GuiRuntime admits visible and unclipped ViewportFrames and samples
 a bounded set of supported children. It compares each completed scene to the
 previous one. Static scenes retain the same immutable description and
 reuse the color target. Hidden or fully clipped views have no extraction
-walk. RenderPublication carries a replacement list of active immutable
+walk. Spatial views share one capture per domain while at least one
+viewport presents its sampled scene, including between rate-limited samples.
+If the last sample goes blank, GuiRuntime releases the domain reader.
+Restoring a camera can rebuild the view from current state.
+RenderPublication carries a replacement list of active immutable
 scenes alongside the existing GUI batches. Each viewport batch holds a
 generation-safe viewport ObjectId distinct from the ordinary asset texture
 namespace. EditorHost placement may transform and clip the GUI quad

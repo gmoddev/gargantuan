@@ -1449,7 +1449,6 @@ namespace gargantuan {
 					Request.Width <= 0.0f || Request.Height <= 0.0f) continue;
 				auto &Sample = ViewportSamples[Request.Viewport];
 				const auto Domain = Object->GetSpatialRegion().value_or(nullptr);
-				if (Domain) SampledDomains.insert(Domain->GetObjectId());
 				if (Sample.Scene && Sample.Scene->World != (Domain ? Domain->GetObjectId() : ObjectId{})) {
 					Sample.Scene.reset();
 					Sample.LastSample = Clock::time_point::min();
@@ -1467,10 +1466,10 @@ namespace gargantuan {
 					const auto Height = static_cast<std::uint32_t>(std::max(1.0f, std::round(Request.Height * Scale)));
 					runtime_detail::RecordWorkUnits(runtime_detail::WorkPhase::ViewportExtract);
 					std::optional<RenderViewportScene> Scene;
-					if (Domain) {
+					if (Domain && Object->GetCurrentCamera()) {
 						try { Scene = DomainCaptures[Domain->GetObjectId()].Capture(*Object, *Domain, Animation, Width, Height); }
 						catch (const std::exception &) { DomainCaptures.erase(Domain->GetObjectId()); }
-					} else Scene = ExtractViewportScene(*Object, *ViewportAssets, Animation, Width, Height);
+					} else if (!Domain) Scene = ExtractViewportScene(*Object, *ViewportAssets, Animation, Width, Height);
 					if (Scene) {
 						Scene->AssetRevision = ViewportAssetRevision;
 						if (!Sample.Scene || !SameViewportScene(*Sample.Scene, *Scene))
@@ -1481,7 +1480,12 @@ namespace gargantuan {
 						Sample.Scene.reset();
 					}
 				}
-				if (Sample.Scene) Next[Count++] = Sample.Scene;
+				if (Sample.Scene) {
+					// A rate-limited scene still uses its reader. A blank preview
+					// does not, unless another viewport uses the same domain.
+					if (Domain) SampledDomains.insert(Domain->GetObjectId());
+					Next[Count++] = Sample.Scene;
+				}
 			}
 			std::erase_if(DomainCaptures, [&](const auto &Entry) { return !SampledDomains.contains(Entry.first); });
 			const auto Candidate = std::span(Next).first(Count);

@@ -13,6 +13,7 @@
 #include "gargantuan/classes/ViewportFrame.hpp"
 #include "gargantuan/gui/GuiRuntime.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/render/RenderExtractor.hpp"
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
@@ -109,6 +110,37 @@ namespace {
 				Scoped->Objects.front().Visual.Item.Object == (FirstDomain ? InA : InB)->GetObjectId(),
 				"domain camera leaked a foreign object or its private presentation children");
 		}
+		// Sample two cameras in the same region, then blank them one at a time.
+		Viewport->SetMaxUpdateRate(60.0f);
+		Second->SetMaxUpdateRate(60.0f);
+		Second->SetSpatialRegion(A);
+		const auto Resample = [&] {
+			std::this_thread::sleep_for(std::chrono::milliseconds(22));
+			(void)Gui.Reconcile();
+			(void)Projection.Apply(*Publish());
+		};
+		const auto Pending = [&] { return RenderDirtyAccumulator::Get().GetPendingObjectCount(World->GetObjectId()); };
+		Resample();
+		Check(Projection.GetViewports().size() == 2, "two views cannot share a domain capture");
+		Viewport->SetCurrentCamera(std::nullopt);
+		Resample();
+		Check(Projection.GetViewports().size() == 1 && Projection.GetViewports().front()->Viewport == Second->GetObjectId(),
+			"blanking one camera removed another domain view");
+		InA->SetCFrame(CFrame(1, 0, 0));
+		(void)Projection.Apply(*Publish());
+		Check(Pending() != 0, "the remaining view lost its dirty reader between samples");
+		Second->SetCurrentCamera(std::nullopt);
+		Resample();
+		InA->SetCFrame(CFrame(2, 0, 0));
+		(void)Projection.Apply(*Publish());
+		Check(Projection.GetViewports().empty() && Pending() == 0, "empty previews retained a dirty reader");
+		Viewport->SetCurrentCamera(CameraValue);
+		Resample();
+		Check(Projection.GetViewports().size() == 1 && Projection.GetViewports().front()->World == A->GetObjectId() &&
+			Projection.GetViewports().front()->Objects.size() == 1 &&
+			Projection.GetViewports().front()->Objects.front().Visual.Item.ModelMatrix[3].x == 2.0f,
+			"restored camera failed to reacquire the current domain transform");
+
 		Second->Destroy();
 		A->SetParent(nullptr);
 		(void)Gui.Reconcile(); (void)Projection.Apply(*Publish());
