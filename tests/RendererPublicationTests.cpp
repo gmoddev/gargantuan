@@ -1504,6 +1504,39 @@ namespace {
 		Dirty.ReleaseConsumer(Reader);
 	}
 
+	void TestDirtySubscriptionReentry() {
+		using namespace gargantuan;
+		const ObjectId Scope{100, 1}, Other{200, 1}, Part{1, 1};
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 1;
+		RenderDirtyAccumulator Dirty(Limits);
+		const auto Reader = Dirty.CreateConsumer();
+		for (bool Clear : {false, true}) {
+			for (int Index = 0; Index < 5; ++Index) Dirty.Mark(Scope, Part, RenderUpdateDomain::Transform);
+			const auto Late = Dirty.Capture(Scope, Reader);
+			if (Clear) Dirty.Clear();
+			else Dirty.ReleaseConsumer(Reader, Scope);
+			Dirty.Acknowledge(Dirty.Capture(Scope, Reader));
+			Dirty.Mark(Scope, Part, RenderUpdateDomain::Material);
+			Dirty.MarkUi(Scope, 16);
+			Dirty.Acknowledge(Late);
+			const auto Newer = Dirty.Capture(Scope, Reader);
+			Check(Newer.Records.size() == 1 && Newer.Records.front().Domains == RenderUpdateDomain::Material &&
+				Newer.UiDirty, "a delayed receipt consumed changes from a new subscription");
+			Dirty.Acknowledge(Newer);
+		}
+		const auto Overflow = Dirty.Capture(Other, Reader);
+		Check(Overflow.FullResyncRequired, "scope limit requires independent recovery");
+		Dirty.Clear();
+		Dirty.Mark(Scope, Part, RenderUpdateDomain::Transform);
+		Dirty.Mark(Other, Part, RenderUpdateDomain::Transform);
+		Dirty.Acknowledge(Overflow);
+		const auto Pending = Dirty.Capture(Scope, Reader);
+		Check(Pending.FullResyncRequired && Pending.GlobalCaptureVersion > Overflow.GlobalCaptureVersion,
+			"a late scope overflow receipt hid a global loss after clear");
+		Dirty.ReleaseConsumer(Reader);
+	}
+
 	void TestSingleObjectBatchDirtyParity() {
 		using namespace gargantuan;
 		RenderDirtyAccumulator Ordinary;
@@ -2677,6 +2710,7 @@ int main(int Argc,char**Argv) {
 		TestDirtyAccumulatorBoundsAndConsumers();
 		TestRepeatedDirtyLoss();
 		TestGlobalRecoveryPerScope();
+		TestDirtySubscriptionReentry();
 		TestDirtyByteRecovery();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();

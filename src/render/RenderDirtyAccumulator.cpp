@@ -264,16 +264,16 @@ namespace gargantuan {
 			if (NextConsumer.compare_exchange_weak(Result, Result + 1, std::memory_order_relaxed)) break;
 		}
 		std::scoped_lock Lock(Mutex);
-		if (Consumers.size() >= Limits.MaximumConsumers)
+		if (ConsumerGlobalVersions.size() >= Limits.MaximumConsumers)
 			throw std::length_error("Render dirty consumer limit exceeded");
-		Consumers.insert(Result);
+		ConsumerGlobalVersions.emplace(Result, 0);
 		return Result;
 	}
 
 	void RenderDirtyAccumulator::ReleaseConsumer(RenderDirtyConsumerId Consumer, ObjectId Scope) {
 		if (Consumer == InvalidRenderDirtyConsumerId) return;
 		std::scoped_lock Lock(Mutex);
-		if (!Scope.IsValid()) Consumers.erase(Consumer);
+		if (!Scope.IsValid()) ConsumerGlobalVersions.erase(Consumer);
 		for (auto Position = Scopes.begin(); Position != Scopes.end();) {
 			if (Scope.IsValid() && Position->first != Scope) {
 				++Position;
@@ -295,7 +295,8 @@ namespace gargantuan {
 		if (Consumer == InvalidRenderDirtyConsumerId)
 			throw std::invalid_argument("Render dirty capture requires a valid consumer");
 		std::scoped_lock Lock(Mutex);
-		if (!Consumers.contains(Consumer))
+		const auto GlobalConsumer = ConsumerGlobalVersions.find(Consumer);
+		if (GlobalConsumer == ConsumerGlobalVersions.end())
 			throw std::invalid_argument("Render dirty capture consumer is not registered");
 		auto Found = Scopes.find(Scope);
 		if (Found == Scopes.end()) {
@@ -313,13 +314,22 @@ namespace gargantuan {
 			Found = Scopes.emplace(Scope, ScopeState{}).first;
 		}
 		auto &State = Found->second;
-		const auto &Acknowledged = State.ConsumerVersions.try_emplace(Consumer).first->second;
+		auto Reader = State.ConsumerVersions.find(Consumer);
+		if (Reader == State.ConsumerVersions.end()) {
+			if (NextSubscription == std::numeric_limits<std::uint64_t>::max())
+				throw std::overflow_error("Render dirty subscription identity exhausted");
+			Reader = State.ConsumerVersions.emplace(Consumer, Acknowledgement{
+				.Global = GlobalConsumer->second, .Subscription = NextSubscription++
+			}).first;
+		}
+		const auto &Acknowledged = Reader->second;
 		RenderDirtyBatch Batch{
 			.Scope = Scope,
 			.Consumer = Consumer,
 			.GlobalCaptureVersion = GlobalFailureVersion,
 			.FullResyncRequired = GlobalFailureVersion > Acknowledged.Global ||
 				GlobalFailureVersion == std::numeric_limits<std::uint64_t>::max(),
+			.Subscription = Acknowledged.Subscription,
 		};
 		// The saturated version can no longer identify distinct writes. Never
 		// acknowledge it as a usable incremental base.
@@ -342,11 +352,21 @@ namespace gargantuan {
 		if (!Batch.Scope.IsValid() || Batch.Consumer == InvalidRenderDirtyConsumerId)
 			throw std::invalid_argument("Render dirty acknowledgement requires a valid scope and consumer");
 		std::scoped_lock Lock(Mutex);
+		auto GlobalConsumer = ConsumerGlobalVersions.find(Batch.Consumer);
+		if (GlobalConsumer == ConsumerGlobalVersions.end()) return;
+		// Even a scope rejected at capacity can complete a full publication.
+		// This initial watermark never advances another live subscription.
+		if (Batch.Subscription == 0) {
+			if (Batch.FullResyncRequired)
+				GlobalConsumer->second = std::max(GlobalConsumer->second, Batch.GlobalCaptureVersion);
+			return;
+		}
 		auto Found = Scopes.find(Batch.Scope);
 		if (Found == Scopes.end()) return;
 		auto &State = Found->second;
 		auto Consumer = State.ConsumerVersions.find(Batch.Consumer);
-		if (Consumer == State.ConsumerVersions.end()) return;
+		if (Consumer == State.ConsumerVersions.end() || Consumer->second.Subscription != Batch.Subscription) return;
+		GlobalConsumer->second = std::max(GlobalConsumer->second, Batch.GlobalCaptureVersion);
 		// A global failure affects every world. This publication only rebuilt
 		// the world identified by the batch, even for a shared consumer.
 		auto &Acknowledged = Consumer->second;
@@ -387,8 +407,13 @@ namespace gargantuan {
 	void RenderDirtyAccumulator::Clear() {
 		std::scoped_lock Lock(Mutex);
 		Scopes.clear();
+		// Never recycle receipt identities or global versions. A caller can
+		// still return a batch captured before Clear().
 		GlobalFailureVersion = 0;
-		NextGlobalVersion = 1;
+		for (auto &[Consumer, Version] : ConsumerGlobalVersions) {
+			(void)Consumer;
+			Version = 0;
+		}
 	}
 
 	std::size_t RenderDirtyAccumulator::GetPendingObjectCount(ObjectId Scope) const {
