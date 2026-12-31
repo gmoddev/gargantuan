@@ -52,6 +52,10 @@ return c({
 		SetAssemblyVelocity = Native("(self: BlockGrid, Linear: Vector3, Angular: Vector3, Expected: string) -> string", "Sets world-space linear and angular velocity on a dynamic construction.", true),
 		GetAssemblyState = Native('(self: BlockGrid) -> { Mode: "Static" | "Dynamic", CFrame: CFrame, LinearVelocity: Vector3, AngularVelocity: Vector3, Mass: number, CenterOfMass: Vector3, LocalCenterOfMass: Vector3, LocalInertia: {Vector3} }', "Reads current native mass, center, inertia columns, pose and velocity."),
 		SetBlock = Native("(self: BlockGrid, Cell: Vector3, Definition: string, Rotation: " .. Rotation .. "?) -> string", "Places a built-in or registered definition at an integer cell.", true),
+		PlaceBlock = Native("(self: BlockGrid, Cell: Vector3, Definition: string, Expected: string, Rotation: " .. Rotation .. "?) -> string", "Places a registered definition in air only at the given revision.", true),
+		BreakBlock = Native("(self: BlockGrid, Cell: Vector3, Expected: string) -> string", "Removes an occupied cell at the given revision.", true),
+		ReplaceBlock = Native("(self: BlockGrid, Cell: Vector3, Definition: string, Expected: string, Rotation: " .. Rotation .. "?) -> string", "Updates an occupied cell at the given revision.", true),
+		ReplaceRegion = Native("(self: BlockGrid, Min: Vector3, MaxExclusive: Vector3, Match: string?, Replacement: string?, Expected: string, Rotation: " .. Rotation .. "?) -> (string, number)", "Changes matching definitions in a bounded box at the given revision. Nil denotes air. Returns revision and changed count.", true),
 		DefineBlock = Native("(self: BlockGrid, Key: string, Spec: " .. Definition .. ") -> string", "Registers a project definition and returns the current grid revision.", true),
 		ReplaceDefinition = Native("(self: BlockGrid, Key: string, Spec: " .. Definition .. ", Expected: string) -> string", "Replaces a registered definition at the expected grid revision.", true),
 		GetDefinitionDigest = Native("(self: BlockGrid, Key: string) -> string", "Returns the canonical SHA-256 digest of a definition."),
@@ -70,6 +74,6 @@ return c({
 		CellToWorld = Native("(self: BlockGrid, Cell: Vector3) -> Vector3", "Returns the world position of a cell center."),
 		GetCollisionInfo = Native("(self: BlockGrid) -> { Available: boolean, Ready: boolean, ReservedPieces: number, PreparedProviders: number, InstalledProviders: number, WorldReservedPieces: number, MaximumProviders: number, MaximumWorldPieces: number }", "Observes current native collision reservations and preparation without advancing publication. Piece and provider counts differ for grouped static cuboids; these are diagnostics, not future edit admission guarantees."),
 		WorldToCell = Native("(self: BlockGrid, Position: Vector3) -> Vector3", "Returns the local cell containing the world point."),
-		Raycast = Native("(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: " .. Block .. ", Position: Vector3, Normal: Vector3, Revision: string }?", "Returns the closest exact current cell hit on the world segment."),
+		Raycast = Native("(self: BlockGrid, Origin: Vector3, Direction: Vector3) -> { Cell: Vector3, Block: " .. Block .. ", Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?", "Returns the closest exact current cell hit on the world segment."),
 	},
 })

@@ -22,6 +22,7 @@ description: Native Luau constructors, returned value types, task, require, and 
 | `TweenInfo` | `TweenInfo.new(...)` | `LibTweenInfo.cpp`, `src/datatypes/TweenInfo.cpp` |
 | `Tween` | Returned by `TweenService:Create` | `src/classes/Tween.cpp`; [property tweens](../input-gui-and-media/#property-tweens) |
 | `Vector2`, `Vector3` | `Vector2.new(X?, Y?)`, `Vector3.new(X?, Y?, Z?)` | `LibVector2.cpp`, `LibVector3.cpp`, vector bindings |
+| `PixelGrid` | `PixelGrid.new(Grid, Origin, Size, Plane?)` | `LibPixelGrid.cpp` exposes a [2D view of a BlockGrid](../block-grid-and-spatial-domains/#pixelgrid-views) |
 | `AnimationTrack` | Returned by `Animator:LoadAnimation`; no constructor global | `src/animation/AnimationTrack.cpp` |
 | Base globals | `game`, `workspace`, `print(...)`, `warn(...)`, `_RUNTIME` | `LibBase.cpp`. The `workspace` global refers to the current VM’s `game:GetService("Workspace")`. |
 | Module loader | `require(...)` | `LibRequire.cpp`, `ModuleResolution.cpp` |

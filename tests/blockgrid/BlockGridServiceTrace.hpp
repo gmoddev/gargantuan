@@ -104,13 +104,17 @@ namespace gargantuan::blockgrid::test {
 		};
 		struct Latency { int Sample; std::uint64_t Ticks, Ns, Callback; };
 		struct GridTraffic {
-			std::size_t Frames{}, Bytes{}, Fragments{}, Literal{}, Largest{}, Cancellations{};
+			std::size_t Frames{}, Bytes{}, Fragments{}, Literal{}, Largest{}, Cancellations{}, Offers{}, Retaining{};
 			void Observe(std::span<const std::byte> Payload) {
 				const auto Frame = DecodeGridStream(Payload);
 				if (!Frame) throw std::runtime_error("malformed outbound grid frame");
 				++Frames;
 				Bytes += Payload.size();
 				if (Frame->Kind == GridStreamKind::Forget) ++Cancellations;
+				if (Frame->Kind == GridStreamKind::Offer) {
+					++Offers;
+					if (Frame->RetainsController) ++Retaining;
+				}
 				if (Frame->Kind != GridStreamKind::Fragment) return;
 				++Fragments;
 				Literal += Frame->Fragment.size();

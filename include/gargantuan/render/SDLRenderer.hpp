@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "gargantuan/render/GridRenderBudget.hpp"
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/render/RenderVisibility.hpp"
 #include "gargantuan/render/RenderResourceInventory.hpp"
@@ -43,6 +44,19 @@ namespace gargantuan {
 		std::function<void(std::array<std::uint8_t, 3>)> PresentedPixel;
 	};
 
+	// Constant-time views of owner-domain counters. Neither accessor queries the device.
+	struct SDLFrameCapacity {
+		std::uint64_t Frames{}, Resyncs{}, StagingBusy{}, DeferredUploads{};
+		std::uint64_t Submit{}, CompletionWait{}, PresentationWait{};
+		std::uint32_t Width{}, Height{};
+		bool UploadCapacity{};
+	};
+
+	struct SDLGridFrameCosts {
+		std::uint64_t MeshApplication{}, MeshBytes{}, CameraTriangles{};
+		std::int32_t NarrowBatchSaving{};
+	};
+
 	struct SDLRendererMetrics {
 		RenderVisibilityStatistics Visibility;
 		std::uint64_t FramesSubmitted = 0;
@@ -57,6 +71,7 @@ namespace gargantuan {
 		std::uint64_t VertexBufferCreations = 0;
 		std::uint64_t IndexBufferCreations = 0;
 		std::uint64_t TransferBufferCreations = 0;
+		std::uint64_t GridStagingBusy = 0;
 		std::uint64_t BufferReallocations = 0;
 		std::uint64_t BufferCycleRequests = 0;
 		std::uint64_t TextureCreations = 0;
@@ -295,6 +310,10 @@ namespace gargantuan {
 		[[nodiscard]] SDLRendererDeviceInfo GetDeviceInfo() const;
 		[[nodiscard]] std::uint64_t GetSubmittedFrames() const;
 		[[nodiscard]] SDLRendererMetrics GetMetrics() const;
+		[[nodiscard]] bool SetGridRenderBudget(GridRenderBudget Value) noexcept;
+		[[nodiscard]] SDLFrameCapacity GetFrameCapacity() const noexcept;
+		void TrackGridFrameCosts(bool Enabled) noexcept;
+		[[nodiscard]] SDLGridFrameCosts GetGridFrameCosts() const noexcept;
 		// Quiescent owner-domain diagnostics. Borrowed vector-object addresses are
 		// deduplication witnesses during the callback, never persistent resource IDs.
 		void VisitResourceBackings(const std::function<void(const void *, std::uint64_t, std::uint64_t, const char *)> &Visit) const;

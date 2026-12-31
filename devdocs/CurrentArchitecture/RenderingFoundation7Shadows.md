@@ -4,6 +4,9 @@ owner: rendering
 related_code:
   - src/render/passes/ShadowPass.cpp
   - src/render/sdl/SDLShadowVisibility.hpp
+  - src/render/DirectionalShadowCache.cpp
+  - tests/DirectionalShadowCacheTests.cpp
+  - tests/SpotShadowAtlasTests.cpp
   - tests/SDLShadowVisibilityTests.cpp
   - tests/ShadowFoundation5GpuTests.cpp
 related_adrs: []
@@ -73,3 +76,29 @@ the bounded moving-light controls are adverse or neutral after query/order-union
 Shadow indexing remains opt-in. Raw per-run tails and resource identities in the
 qualification packet define the performance scope; no default promotion follows
 from structural discovery reductions alone.
+
+## Grid shadow reuse
+
+A complete BlockGrid draw list can introduce, hide, move or remove a
+caster without an ordinary object update or mesh retirement. Directional
+maps, cascades and spotlights compare the previous and incoming fine
+casters for a replacement list. A missing list preserves the current
+draws. An empty replacement removes all grid casters.
+
+[SDLGridShadowChanges](../../src/render/DirectionalShadowCache.cpp)
+skips a common prefix and suffix with identical depth coverage. Both
+spans that remain use the existing per-light relevance test, including
+for a previously empty map. Multiple disjoint edits can invalidate a
+layer conservatively if an unchanged caster between them overlaps it.
+A vertex edit referencing a fine caster invalidates cached depth even
+without a draw-list replacement. A newly prepared camera variant or
+an opaque tint change alone leaves the map reusable.
+
+[Directional cache tests](../../tests/DirectionalShadowCacheTests.cpp)
+exercise grid admission, deformation, movement, visibility, logical
+instances, caster material changes and cascade isolation. The
+[spotlight tests](../../tests/SpotShadowAtlasTests.cpp) cover grid
+admission for whole-mesh and ranged materials.
+The [tiled readback](../../tests/blockgrid/hardware/GridVisual.hpp)
+stages new owners, compares each image to an independent fine-only
+viewport and checks restoration after mining.

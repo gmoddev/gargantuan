@@ -10,6 +10,7 @@
 #include "RegionalGridFixture.hpp"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <iostream>
 #include <random>
@@ -354,6 +355,178 @@ namespace {
 		Check(F.GetOverrideCount()==0);
 		Reject([&]{(void)F.GetValue(A,0);});
 	}
+	Field Layer(Region Bounds, bool Heavy) {
+		Field Grid;
+		Check(Grid.DefineChannel({"wear", ChannelKind::UInt8, 11, true, true, true}));
+		Check(Grid.DefineChannel({"reserve", ChannelKind::Int32, 42, true, false, true}));
+		PackedStateWrite Input{Bounds};
+		for (std::size_t I = 0; I < Volume(Bounds); ++I) {
+			const bool Marked = Heavy && I % 2 == 0;
+			Input.Values.push_back({{Stone}, {Marked ? 71u : 11u, Marked ? 35u : 42u}});
+		}
+		const Operation Seed[]{std::move(Input)};
+		Check(Grid.ApplyOperations(Seed));
+		return Grid;
+	}
+
+	void TestChannelEdits() {
+		const Region R{{-10, -12, -1}, {9, 5, 2}};
+		// Overrides outside R share its boundary leaves on every axis.
+		const auto Source = Layer({{-13, -13, -3}, {12, 7, 4}}, true);
+		const auto Snapshot = Encode(Source);
+		std::mt19937 Random(0x6d696e65);
+		for (int Step = 0; Step < 24; ++Step) {
+			auto Grid = Source, Reference = Source;
+			PackedWrite Image{R};
+			for (std::size_t I = 0; I < Volume(R); ++I) {
+				const auto Key = static_cast<std::uint16_t>(Random() % 3);
+				Image.Values.push_back({Key, static_cast<std::uint8_t>(Key ? Random() % 24 : 0)});
+			}
+			Operation Command = std::move(Image);
+			if (Step % 3 == 0) Command = Write{R, {static_cast<std::uint16_t>((Step / 3) % 3), 0}};
+			const auto Commands = std::span(&Command, 1);
+			const auto Changes = Reference.PlanOperations(Commands);
+			int Calls{};
+			const auto Admit = [&](const Field::Candidate &Next, std::span<const Write> Delta) {
+				++Calls;
+				Check(Delta.size() == Changes.size());
+				for (std::size_t I = 0; I < Delta.size(); ++I) {
+					const auto &D = Changes[I];
+					Check(Delta[I].Bounds == SingleCell(D.Position) && Delta[I].Value == D.After.Value);
+					Check(Next.Get(D.Position) == D.After.Value);
+				}
+				return Calls > 1;
+			};
+			if (!Changes.empty()) Reject([&] { (void)Grid.ApplyOperations(Commands, Admit); });
+			Check(Encode(Grid) == Snapshot && Grid.GetRevision() == Source.GetRevision());
+			Check(Grid.ApplyOperations(Commands, Admit) == Reference.ApplyChanges(Changes));
+			Check(Calls == (Changes.empty() ? 0 : 2));
+			for (const auto Profile : {DataProfile::RelevantPeers, DataProfile::ClientPersistent, DataProfile::Clone})
+				Check(Encode(Grid, Profile) == Encode(Reference, Profile));
+			Check(Encode(Grid) == Encode(Reference) && Grid.GetPublicRevision() == Reference.GetPublicRevision());
+			Check(Grid.GetOverrideCount() == Reference.GetOverrideCount() && Encode(Source) == Snapshot);
+			Check(Grid.GetRevision() == Reference.GetRevision() && Grid.GetGeometryRevision() == Reference.GetGeometryRevision());
+			Check(!Grid.ApplyOperations(Commands, Admit));
+		}
+		auto Target = Source;
+		Operation Bad = PackedWrite{R, std::vector<Block>(Volume(R), {Brick})};
+		auto &Values = std::get<PackedWrite>(Bad).Values;
+		Values.back() = {Stone, 24};
+		Reject([&] { (void)Target.ApplyOperations(std::span(&Bad, 1)); });
+		Values.pop_back();
+		Reject([&] { (void)Target.ApplyOperations(std::span(&Bad, 1)); });
+		Check(Target.GetRevision() == Source.GetRevision() && Encode(Target) == Snapshot);
+
+		// Long strips address many signed leaves. An oversized request must
+		// fail without erasing an override at the supported coordinate edge.
+		const Cell First{-CoordinateLimit, -3, 7};
+		const Region Strip{First, {First.X + static_cast<int>(MaximumEditVisits), -2, 8}};
+		auto Edge = Layer(SingleCell(First), true);
+		Operation Clear = Write{Strip, {}};
+		++std::get<Write>(Clear).Bounds.MaxExclusive.X;
+		Reject([&] { (void)Edge.ApplyOperations(std::span(&Clear, 1)); });
+		Check(Edge.GetOverrideCount() == 2);
+		Clear = Write{Strip, {}};
+		Check(Edge.ApplyOperations(std::span(&Clear, 1)) && !Edge.GetOverrideCount());
+	}
+
+	// Restore the identical channel population outside every timed interval.
+	// Repainting the same field in a loop would erase the very state under test.
+	void ProfileChannels() {
+		using Clock = std::chrono::steady_clock;
+		for (int Size : {16, 128}) for (bool Heavy : {false, true}) {
+			const Region Bounds{{-8,-8,0}, {Size-8,Size-8,1}};
+			const auto Base = Layer(Bounds, Heavy);
+			const auto Measure = [&](const char *Name, Operation Command, bool Changed = true) {
+				std::vector<std::int64_t> Times;
+				for (int I = 0; I < 44; ++I) {
+					Field Grid = Base;
+					const auto Begin = Clock::now();
+					const bool Result = Grid.ApplyOperations(std::span(&Command, 1));
+					const auto End = Clock::now();
+					Check(Result == Changed);
+					if (I >= 4) Times.push_back(std::chrono::duration_cast<std::chrono::nanoseconds>(End - Begin).count());
+				}
+				std::ranges::sort(Times);
+				std::cout << "[BlockGrid:Channels] side=" << Size << " overrides=" << Base.GetOverrideCount()
+					<< " op=" << Name << " p50=" << Times[19] << " p95=" << Times[37] << '\n';
+			};
+			const auto Count = Volume(Bounds);
+			Measure("point", Write{SingleCell(Bounds.Min), {Brick}});
+			Measure("value", ValueWrite{Bounds.Min, 0, 90});
+			Measure("fill", Write{Bounds, {Brick}});
+			Measure("replace", PackedWrite{Bounds, std::vector<Block>(Count, {Brick})});
+			Measure("rotate", PackedWrite{Bounds, std::vector<Block>(Count, {Stone, 1})});
+			PackedWrite Sparse{Bounds, std::vector<Block>(Count, {Stone})};
+			Measure("same", Sparse, false);
+			for (std::size_t I = 0; I < Count; I += 67) Sparse.Values[I] = {Brick};
+			Measure("sparse", std::move(Sparse));
+		}
+	}
+
+	void TestPackedOperations() {
+		Field Grid, Reference;
+		Check(Grid.DefineChannel({"signal", ChannelKind::Bool, 1, true, true, true}));
+		Reference = Grid;
+		std::mt19937 Random(0x50495845);
+		for (int Step = 0; Step < 48; ++Step) {
+			const Cell Origin{int(Random() % 19) - 14, int(Random() % 11) - 8, int(Random() % 7) - 3};
+			const Region R{Origin, {Origin.X + 17, Origin.Y + 9, Origin.Z + 3}};
+			PackedWrite Packed{R};
+			for (std::size_t I = 0; I < Volume(R); ++I) {
+				const auto Id = static_cast<std::uint16_t>(Random() % 3);
+				Packed.Values.push_back({Id, static_cast<std::uint8_t>(Id ? Random() % 24 : 0)});
+			}
+			const Operation Ops[]{std::move(Packed)};
+			const auto Changes = Reference.PlanOperations(Ops);
+			const auto Snapshot = Grid;
+			const auto Prior = Encode(Grid);
+			int Admissions = 0;
+			const auto Admit = [&](const Field::Candidate &Next, std::span<const Write> Writes) {
+				++Admissions;
+				Check(Writes.size() == Changes.size());
+				for (std::size_t I = 0; I < Writes.size(); ++I) {
+					const auto &D = Changes[I];
+					Check(Writes[I].Bounds == SingleCell(D.Position) && Writes[I].Value == D.After.Value);
+					Check(Next.Get(D.Position) == D.After.Value);
+				}
+				return true;
+			};
+			Check(Grid.ApplyOperations(Ops, Admit) == Reference.ApplyChanges(Changes));
+			Check(Encode(Grid) == Encode(Reference) && Grid.GetRevision() == Reference.GetRevision());
+			Check(Grid.GetGeometryRevision() == Reference.GetGeometryRevision() && Grid.GetPublicRevision() == Reference.GetPublicRevision());
+			Check(Encode(Snapshot) == Prior);
+			Check(!Grid.ApplyOperations(Ops, Admit) && Admissions == 1);
+		}
+		const auto Before = Encode(Grid);
+		const auto Revision = Grid.GetRevision();
+		const Region R{{-7, 17, 0}, {249, 145, 1}};
+		Operation Max[]{PackedWrite{R, std::vector<Block>(MaximumEditVisits, {Brick, 7})}};
+		bool Denied = false;
+		Reject([&] {
+			(void)Grid.ApplyOperations(Max, [&](const Field::Candidate &, std::span<const Write> Writes) {
+				Denied = Writes.size() == MaximumEditVisits;
+				return false;
+			});
+		});
+		Check(Denied);
+		auto &Packed = std::get<PackedWrite>(Max[0]);
+		Packed.Values.back() = {Stone, 24};
+		Reject([&] { (void)Grid.ApplyOperations(Max); });
+		Packed.Values.pop_back();
+		Reject([&] { (void)Grid.ApplyOperations(Max); });
+		Packed.Destination.MaxExclusive.X++;
+		Reject([&] { (void)Grid.ApplyOperations(Max); });
+		Check(Encode(Grid) == Before && Grid.GetRevision() == Revision);
+
+		const Cell P{29, 6, 1};
+		const Operation Setup[]{Write{SingleCell(P), {Stone}}, ValueWrite{P, 0, 0}};
+		Check(Grid.ApplyOperations(Setup));
+		const Operation Rotate[]{PackedWrite{SingleCell(P), {{Stone, 5}}}};
+		Check(Grid.ApplyOperations(Rotate) && Grid.GetValue(P, 0) == 0);
+		const Operation Replace[]{PackedWrite{SingleCell(P), {{Brick}}}};
+		Check(Grid.ApplyOperations(Replace) && Grid.GetValue(P, 0) == 1);
+	}
 	void TestTraversal() {
 		Field F;
 		Check(F.Define({"project:wire",Shape::Cube,{1,1,1},true,true,3}));
@@ -394,12 +567,18 @@ namespace {
 		Reject([&]{Traversal Invalid(Pin,Seeds,Options);});
 	}
 }
-int main() try {
+int main(int Argc, char **Args) try {
+	if (Argc == 2 && std::string_view(Args[1]) == "--profile-channels") {
+		ProfileChannels();
+		return 0;
+	}
 	TestDefinitions();
 	TestAssetPins();
 	TestFaceMaterialCodec();
 	TestBilateralTransfer(); TestReplicaPages();
 	TestState();
+	TestPackedOperations();
+	TestChannelEdits();
 	TestTraversal();
 	Field Grid;
 	Check(!Grid.GetOccupiedCount() && !Grid.GetLeafCount() && Grid.Get({-1,-1,-1}) == Block{});

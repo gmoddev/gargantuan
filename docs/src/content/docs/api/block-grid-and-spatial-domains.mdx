@@ -17,7 +17,7 @@ A `BlockGrid` gives a construction an Instance identity. A cell is identified by
 | `Raycast(Origin, Direction)` | Cast a finite world-space segment. A hit carries Cell, Block, Position, Normal and Revision. A miss through known space returns nil. Reaching an unknown page before the first hit raises an availability error. |
 | `GetRevision()`, `BlockRevision` | Read the current opaque revision. Revisions are specific to this grid and world. |
 
-Choose `CellSize` of 0.5, 1 or 2 while empty. Set `CFrame` to place or rotate a construction. `Visible`, `CanQuery` and `CanCollide` control drawing, participation in world queries and physical collision. Set `RaycastParams.IncludeBlockGrids` to include grids in a world query. Use `Hit.GridHit.Cell` on a grid hit and `Hit.Instance` to identify its grid. Set `IncludeTerrain` to include smooth terrain. Query the intended WorldRoot when coordinates overlap.
+Choose `CellSize` of 0.5, 1, 2, 3 or 4 while empty. Set `CFrame` to place or rotate a construction. `Visible`, `CanQuery` and `CanCollide` control drawing, participation in world queries and physical collision. Set `RaycastParams.IncludeBlockGrids` to include grids in a world query. Use `Hit.GridHit.Cell` on a grid hit and `Hit.Instance` to identify its grid. Set `IncludeTerrain` to include smooth terrain. Query the intended WorldRoot when coordinates overlap.
 
 For a character controller, `Character:GetMotionWorld()` returns the live world used by movement admission. Use that world for speculative sweeps such as a stair step. It follows the character's effective root even when the camera displays another region. A retired or invalid root can yield nil. `Character:Move` performs the final collision and authority checks.
 
@@ -47,6 +47,94 @@ Paste:Commit()
 ```
 
 To reuse a complete oriented construction with copy-enabled state, clone the grid and set its CFrame. To detach a static selection, call `ExtractRegion(Min, MaxExclusive, Expected)`. The extracted cells become a new static sibling at the same physical positions with their state. `MergeFrom(Source, Expected, ExpectedSource)` moves cells from a compatible lattice-aligned sibling. Use each grid's own revision. Occupied-cell conflicts, incompatible definitions and admission failures reject the operation atomically.
+
+## Guarded manipulation
+
+For a grid ray or a world query's `GridHit`, `Normal` is the world surface normal. `FaceNormal` is a unit **grid-local** step. It follows the dominant component of the local surface normal. Components within 0.000001 of the largest magnitude prefer X, then Y, then Z. This defines placement on slopes and meshes. `AdjacentCell` is the cell plus that step, or nil at the coordinate limit. Adjacency says nothing about occupancy, availability or permission.
+
+On the authoritative server, take the expected revision from a fresh server hit or read. These calls use the same commit path as ordinary edits and return the committed revision. They accept built-in or already registered definitions. Stale tokens, wrong owner, invalid coordinates and unsatisfied occupancy checks reject the whole operation.
+
+| Grid operation | Pixel view equivalent | Condition |
+| --- | --- | --- |
+| `PlaceBlock(Cell, Key, Expected, Rotation?)` | `PlacePixel(P, Key, Expected, Rotation?)` | Cell must be air. |
+| `BreakBlock(Cell, Expected)` | `BreakPixel(P, Expected)` | Cell must be occupied. |
+| `ReplaceBlock(Cell, Key, Expected, Rotation?)` | `ReplacePixel(P, Key, Expected, Rotation?)` | Cell must be occupied. |
+| `ReplaceRegion(Min, MaxExclusive, Match, Replacement, Expected, Rotation?)` | Same call with pixel corners | Match by definition across orientations. Also returns the number of cells whose definition or orientation changed. |
+
+Use nil for either air to fill or erasure of a matched definition. Erasure has no rotation. A region visits at most 32,768 cells. Nonmatches keep their orientation and channels. A matching replacement uses the supplied rotation or the default orientation. A no-op preserves the revision. These methods operate directly on the grid or view. For a staged gameplay decision, check cells first, then guard the entire batch with `BeginEdit(Expected)`.
+
+## PixelGrid views
+
+`PixelGrid.new(Grid, Origin, Size, Plane?)` creates a live view of one cell layer on a BlockGrid in the current DataModel. `Origin` is an integer Vector3 cell. `Size` is a positive integer Vector2 with an area of at most 32,768 pixels. The whole view must fit the grid's coordinate range. See [Paint a pixel board](../developing/block-construction.mdx#paint-a-pixel-board) for a complete example.
+
+| Plane | Offset from Origin at pixel (U, V) |
+| --- | --- |
+| `"XY"` (default) | (U, V, 0) |
+| `"XZ"` | (U, 0, V) |
+| `"YZ"` | (0, U, V) |
+
+For a larger logical rectangle choose `PixelGrid.tiled(Grid, Origin, Size, TileSize, Plane?)`. Both sizes are positive integer Vector2 values. The two far corners must fit inside the signed BlockGrid coordinate range. Each nominal tile has at most 32,768 pixels. The owner allocates occupied cells as usual. Creating the layout allocates no tiles or cells.
+
+| Tiled view operation | Result |
+| --- | --- |
+| `GetSize()`, `GetTileSize()`, `GetTileCount()` | Logical dimensions, nominal tile dimensions and tile counts on each axis. |
+| `Locate(P)` | Two results, a zero-based Vector2 tile index and the Vector2 pixel inside that tile. |
+| `GetTile(Index)` | Ordinary live PixelGrid. The last column and row clip to the board edge. |
+| `GetWindow(Min, MaxExclusive)` | Ordinary live PixelGrid of at most 32,768 pixels. The half-open window can cross seams. Use its `BeginEdit` for one atomic operation across tiles. |
+| `IsPixelAvailable(P)` | True for an installed occupied or empty cell. Also available on ordinary views. |
+
+Tiled views support `GetRevision`, the four coordinate conversions, both picks, `GetPixel`, `SetPixel`, `RemovePixel`, `GetValue`, `SetValue`, `PlacePixel`, `BreakPixel` and `ReplacePixel` in board coordinates. Use a tile or window for bulk reads, drawing, cursors and batches. Its coordinates start at zero. Separate commits can interleave and share the owner's revision. Check it again before acting on a previous hit. Storage, physics, streaming and per-operation limits remain in force.
+
+Pixel coordinates are zero-based integer Vector2 values. Rectangles include the minimum and exclude the maximum on both axes. Empty rectangles, partial out-of-bounds shapes and transfers that would cross the view edge raise errors. Views follow the owner's current transform and become unusable when it is destroyed. Define materials, channels and collision policy on the BlockGrid.
+
+| View query | Result |
+| --- | --- |
+| `GetSize()`, `GetRevision()` | Size and opaque **whole-grid** revision respectively. An edit outside the view can invalidate a batch. |
+| `PixelToCell(P)`, `PixelToWorld(P)` | The underlying cell or its world-space center. |
+| `CellToPixel(Cell)`, `WorldToPixel(Position)` | The local pixel, or nil for an in-range cell outside this layer or rectangle. World conversion uses the containing cell. |
+| `Raycast(Origin, Direction)` | Cast against the owner. Return nil if the first hit falls outside this view. Otherwise return the grid hit plus `Pixel` and, when inside the view, `AdjacentPixel`. Test other owners with a world query. |
+| `PickPixel(Origin, Direction)` | Intersects the finite world segment with the layer's center plane, including empty cells. Returns nil for a miss or parallel segment. Length must be 0.0001 through 100,000. This geometric calculation ignores occupancy, query flags and occlusion. |
+| `GetPixel(P)`, `GetValue(P, Channel)` | Block definition and orientation, or nil for verified air, and the typed channel value respectively. |
+| `IsRegionAvailable(Min, MaxExclusive)` | True only when the requested cells are available. Unavailable content reads raise an error. |
+| `ReadRegion(Min, MaxExclusive, Filter?)` | The BlockGrid revision and filtered occupied `Cells`. Each row adds a Vector2 `Pixel` to the original Vector3 `Position` and `Block`. Up to 4,096 cells per rectangle. |
+| `ReadPacked(Min, MaxExclusive)` | A BlockGrid packed image. Its Vector3 `Size` has one cell on the fixed axis. U varies fastest, then V. Palette bindings and orientation are preserved. |
+| `FindConnected(Starts, Options?)` | A cursor over occupied pixels connected to one or more Vector2 seeds. Face adjacency follows four neighbors. Edge and Corner both include diagonals in a single layer. |
+| `FindActive(IndexedChannel, Bounds?)` | A cursor over pixels with a nondefault value in the indexed channel. |
+
+Omit both corners of `IsRegionAvailable`, `ReadRegion` or `ReadPacked` for the entire view. A large board can span multiple streaming windows. Use smaller rectangles as needed.
+
+Both searches use the [BlockGrid cursor](#connectivity-and-simulation) with Vector2 values in `Cells` and `Match`. Their bounds default to the whole view. Pass `{ Min = A, MaxExclusive = B }` as `Options.Bounds` or as the second argument of `FindActive` to narrow the search. The complete search rectangle must be available. A cursor keeps the original revision while edits proceed. A page can be empty with status `More`. Keep stepping until a terminal status. A `Limit` does not prove that a region ends there.
+
+All operations below are available on the view directly and on the handle returned by `BeginEdit(ExpectedRevision?)`. A direct call returns the committed revision. A handle stages commands in order until `Commit()` returns the revision or `Cancel()` discards them. A failed command closes its batch without publishing it. A no-op preserves the revision.
+
+| Operation | Behavior |
+| --- | --- |
+| `SetPixel(P, Key, Rotation?)`, `RemovePixel(P)`, `SetValue(P, Channel, Value)` | Place, remove or update a cell using the underlying definitions and channel policies. |
+| `Fill(Min, MaxExclusive, Key, Rotation?)`, `Clear(Min, MaxExclusive)` | Paint or erase the entire rectangle. |
+| `DrawLine(A, B, Ink, Rotation?)` | Includes both endpoints. Reversing them paints the same pixels. Exact half steps choose the higher coordinate. |
+| `DrawRect(Min, MaxExclusive, Ink, Rotation?)` | Paints a one-pixel border inside the rectangle. |
+| `DrawCircle(Center, Radius, Ink, Rotation?)`, `FillCircle(Center, Radius, Ink, Rotation?)` | Uses a nonnegative integer radius. A filled disk includes pixel centers at or within the radius. Its outline contains the disk pixels with a side adjacent to the exterior. Radius zero paints one pixel. |
+| `FloodFill(Seed, Ink, Rotation?, Diagonal?)` | Replaces the connected region matching the seed's exact definition and orientation, including air. Channel values do not affect connectivity. Set the last argument to true to include diagonals. |
+| `CopyRegion(Min, MaxExclusive, Destination)`, `MoveRegion(Min, MaxExclusive, Destination)` | Read from the staged source before writing the destination, including holes. Overlap is safe. Copy honors each channel's `OnCopy` policy. Move carries all values. |
+| `WritePacked(Min, MaxExclusive, Image)` | Requires matching 3D dimensions and definition digests. The image carries geometry only. Use copy or move when state must travel with the cells. |
+
+`Ink` accepts a definition key or explicit `nil` to erase. Rotation uses the BlockGrid's local Up and Front faces. Changing a definition resets channel values to defaults. Reorienting the same definition preserves them.
+
+Pixel edits share BlockGrid's per-edit limits of 1,024 commands and 32,768 cell visits. A straight run costs one command and a visit per pixel. Diagonal lines, outlines and circles can emit multiple runs. Synchronous `FloodFill` costs one command and visits the entire view. Copy and move each charge twice the source area. Views on the same grid share four edit slots and four cursor slots with the BlockGrid in each VM. The same expiry rules and storage and collision budgets apply. Keep edits short and retry a stale decision only after reading fresh state.
+
+### Incremental flood fill
+
+Use `View:BeginFloodFill(Seed, Ink, Rotation?, Diagonal?, ExpectedRevision?)` on an ordinary view, tile or window. It opens its own edit with the same matching rules as `FloodFill`. An explicit `nil` ink erases. Pass the revision observed when targeting the seed to reject an outdated start.
+
+| Method | Behavior |
+| --- | --- |
+| `Step(Budget)` | Accepts an integer from 1 through 1,024. Returns a read-only table with `Status` (`"More"` or `"Ready"`), the original `Revision`, this call's `Work` and the cumulative matched pixels that will change in `Changed`. A repeated ready step has zero work. |
+| `Commit()` | Requires `"Ready"`. Checks the owner and revision again, submits one atomic edit and returns its revision. A no-op preserves the revision. |
+| `Cancel()` | Releases the job without publishing. Safe to repeat. |
+
+A work unit tests one queued pixel and up to eight neighbors, or prepares one output position. At most twice the view area is needed across all steps. Yield between steps when appropriate. A fill charges the entire view against the ordinary edit visit budget. Commit still performs synchronous storage and collision admission. No intermediate geometry is visible.
+
+A stale step or commit, invalid budget, early commit, or admission failure closes the job. Owner configuration changes and expiry also invalidate it. Active edits expire after five seconds idle or thirty seconds total. Cancel abandoned jobs promptly.
 
 ## Connectivity and simulation
 

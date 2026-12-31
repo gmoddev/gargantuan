@@ -57,6 +57,25 @@ namespace gargantuan::telemetry {
 		Failed,
 	};
 
+	// One process owner. Opt in during host setup only. No V1 dependency.
+	class CalibrationSharing final {
+	  public:
+		CalibrationSharing();
+		~CalibrationSharing();
+		CalibrationSharing(const CalibrationSharing &) = delete;
+		CalibrationSharing &operator=(const CalibrationSharing &) = delete;
+
+		[[nodiscard]] bool Enable(const std::filesystem::path &LibraryPath) noexcept;
+		[[nodiscard]] bool CanOffer() const noexcept;
+		[[nodiscard]] bool Offer(std::uint32_t Upload, std::uint32_t Submit, std::uint32_t Sync) noexcept;
+		void Revoke() noexcept;
+
+	  private:
+		struct Implementation;
+		std::unique_ptr<Implementation> State;
+		bool Closed = false;
+	};
+
 	class OptionalTelemetry final {
 	  public:
 		OptionalTelemetry();

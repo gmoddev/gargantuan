@@ -1,4 +1,4 @@
-#include "telemetry/GargantuanTelemetryAbi.hpp"
+#include "FakeTelemetryState.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,21 +16,7 @@
 namespace {
 	using namespace gargantuan::telemetry;
 
-	struct TestState {
-		std::uint32_t InitializeCount = 0;
-		std::uint32_t SetConsentCount = 0;
-		std::uint32_t CrashCount = 0;
-		std::uint32_t PerformanceCount = 0;
-		std::uint32_t ScheduleCount = 0;
-		std::uint32_t ShutdownCount = 0;
-		std::uint32_t LastCrashConsent = 0;
-		std::uint32_t LastPerformanceConsent = 0;
-		std::uint32_t LastComponent = 0;
-		std::uint32_t LastPhase = 0;
-		abi::CrashReportV1 LastCrash{};
-		abi::PerformanceSnapshotV1 LastPerformance{};
-		std::string ForwardedText;
-	};
+	using testing::TestState;
 
 	TestState State;
 
@@ -98,6 +84,23 @@ namespace {
 		return abi::Ok;
 	}
 
+	abi::Status GARGANTUAN_TELEMETRY_CALL AllowCalibration(std::uint32_t On) {
+		if (On) {
+			++State.CalibrationConsent;
+			return Mode() == "refused" ? abi::Disabled : abi::Ok;
+		}
+		++State.CalibrationRevoked;
+		State.LastCalibration = {};
+		return abi::Ok;
+	}
+
+	abi::Status GARGANTUAN_TELEMETRY_CALL AcceptCalibration(const abi::CalibrationSampleV1 *Value) {
+		++State.CalibrationOffers;
+		if (Mode() == "full") return abi::NotDue;
+		State.LastCalibration = *Value;
+		return abi::Ok;
+	}
+
 	abi::Status GARGANTUAN_TELEMETRY_CALL Shutdown() {
 		++State.ShutdownCount;
 		return Mode() == "shutdown_failure" ? abi::InternalError : abi::Ok;
@@ -121,6 +124,20 @@ TEST_EXPORT gargantuan::telemetry::abi::Status GARGANTUAN_TELEMETRY_CALL Gargant
 		.SubmitPerformanceSnapshot = SubmitPerformance,
 		.FlushBestEffort = Flush,
 		.Shutdown = Shutdown,
+	};
+	return abi::Ok;
+}
+
+TEST_EXPORT gargantuan::telemetry::abi::Status GARGANTUAN_TELEMETRY_CALL GargantuanTelemetry_GetCalibrationApi(
+	std::uint32_t Requested, std::uint32_t Size, gargantuan::telemetry::abi::CalibrationApiV1 *Api
+) {
+	using namespace gargantuan::telemetry;
+	if (!Api || Requested != 1 || Size != sizeof(*Api) || Mode() == "unknown") return abi::UnsupportedAbi;
+	*Api = {
+		.StructSize = Mode() == "wrong_size" ? 8u : static_cast<std::uint32_t>(sizeof(*Api)),
+		.AbiVersion = Mode() == "wrong_abi" ? 2u : 1u,
+		.SetConsent = Mode() == "no_consent" ? nullptr : AllowCalibration,
+		.Submit = Mode() == "no_submit" ? nullptr : AcceptCalibration,
 	};
 	return abi::Ok;
 }

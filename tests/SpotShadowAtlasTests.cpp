@@ -120,6 +120,30 @@ namespace {
 				Ranges->at(0).IndexCount = 6; Update.Primitives = Ranges;
 				CheckUpdate(Update, false, "caster primitive range count invalidates spotlight depth");
 			}
+
+			// A page can enter the light without any ordinary object or mesh removal.
+			auto GridMesh = Scene.MeshCreates.front();
+			GridMesh.Mesh = {110, 1, RenderMeshDomain::BlockGrid};
+			auto Page = Object;
+			Page.Item.Object = {110, 1};
+			Page.Mesh = GridMesh.Mesh;
+			Atlas.Invalidate();
+			Atlas.Prepare(Scene.Frame, nullptr);
+			Require(Atlas.GetAssignments().size() == 1, "grid spotlight must be admitted");
+			const auto Layer = Atlas.GetAssignments().front().Layer;
+			Atlas.BeginRecording(Layer);
+			Atlas.FinishRecording(Layer, true, true);
+			Require(Atlas.OnFrameSubmitted() == 1, "grid spotlight is warm");
+			RenderPublication Grid{.Id = 2, .BaseId = 1, .Frame = Scene.Frame};
+			Grid.MeshCreates.push_back(GridMesh);
+			Grid.BlockGridDraws = std::make_shared<const std::vector<RenderObjectCreate>>(1, Page);
+			Atlas.ApplyPublication(Projection, Grid);
+			(void)Projection.Apply(Grid);
+			Atlas.Prepare(Grid.Frame, nullptr);
+			Require(
+				Atlas.GetAssignments().size() == 1 && Atlas.GetAssignments().front().Dirty,
+				"a new grid caster invalidates existing spotlight depth"
+			);
 		}
 	}
 }
