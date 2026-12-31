@@ -6272,6 +6272,19 @@
       ]
     },
     {
+      "Path": "devdocs/FutureArchitecture/ScriptCompilationAndAOT.md",
+      "Purpose": "Luau compiler and production AOT investigation",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "src/scripting/RuntimeScriptCode.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/FutureArchitecture/SolidGeometryCompilerResearch.md",
       "Purpose": "Solid geometry compiler research",
       "LastMeaningfulUpdate": null,
@@ -6312,6 +6325,25 @@
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
         "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain as non-current design input; accepted decisions constrain design, not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "devdocs/FutureArchitecture/WorldCoordinatePrecision.md",
+      "Purpose": "World coordinate precision across spatial regions",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/datatypes/CFrame.hpp",
+        "include/gargantuan/datatypes/Vector3.hpp",
+        "include/gargantuan/runtime/SpatialRegionIndex.hpp",
+        "include/gargantuan/runtime/SpatialTypes.hpp",
+        "src/content/docs/developing/block-construction.mdx",
+        "src/network/CharacterProtocol.cpp",
+        "src/network/ReplicationRelevance.cpp"
       ],
       "Status": "Unverified",
       "StatusLabel": "Unverified",
