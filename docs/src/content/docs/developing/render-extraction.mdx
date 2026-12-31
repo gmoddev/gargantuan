@@ -112,6 +112,8 @@ including losses between capture and acknowledgement. A reader behind the
 latest scoped loss must rebuild from authoritative state. Once a reader
 recovers, only readers with a usable base retain individual object records.
 The recovery requirement remains until every reader has caught up or left.
+Each world tracks both local and global recovery for each reader. Rebuilding
+one world cannot acknowledge a global loss on another world's behalf.
 An exhausted version counter requires full recovery on every capture.
 The general `ChangeJournal` remains independently bounded and is not the renderer's
 volume queue.

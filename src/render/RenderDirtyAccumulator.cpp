@@ -257,16 +257,16 @@ namespace gargantuan {
 			if (NextConsumer.compare_exchange_weak(Result, Result + 1, std::memory_order_relaxed)) break;
 		}
 		std::scoped_lock Lock(Mutex);
-		if (ConsumerGlobalVersions.size() >= Limits.MaximumConsumers)
+		if (Consumers.size() >= Limits.MaximumConsumers)
 			throw std::length_error("Render dirty consumer limit exceeded");
-		ConsumerGlobalVersions.emplace(Result, 0);
+		Consumers.insert(Result);
 		return Result;
 	}
 
 	void RenderDirtyAccumulator::ReleaseConsumer(RenderDirtyConsumerId Consumer, ObjectId Scope) {
 		if (Consumer == InvalidRenderDirtyConsumerId) return;
 		std::scoped_lock Lock(Mutex);
-		if (!Scope.IsValid()) ConsumerGlobalVersions.erase(Consumer);
+		if (!Scope.IsValid()) Consumers.erase(Consumer);
 		for (auto Position = Scopes.begin(); Position != Scopes.end();) {
 			if (Scope.IsValid() && Position->first != Scope) {
 				++Position;
@@ -288,8 +288,7 @@ namespace gargantuan {
 		if (Consumer == InvalidRenderDirtyConsumerId)
 			throw std::invalid_argument("Render dirty capture requires a valid consumer");
 		std::scoped_lock Lock(Mutex);
-		auto GlobalConsumer = ConsumerGlobalVersions.find(Consumer);
-		if (GlobalConsumer == ConsumerGlobalVersions.end())
+		if (!Consumers.contains(Consumer))
 			throw std::invalid_argument("Render dirty capture consumer is not registered");
 		auto Found = Scopes.find(Scope);
 		if (Found == Scopes.end()) {
@@ -307,18 +306,18 @@ namespace gargantuan {
 			Found = Scopes.emplace(Scope, ScopeState{}).first;
 		}
 		auto &State = Found->second;
-		State.ConsumerVersions.try_emplace(Consumer, 0);
+		const auto &Acknowledged = State.ConsumerVersions.try_emplace(Consumer).first->second;
 		RenderDirtyBatch Batch{
 			.Scope = Scope,
 			.Consumer = Consumer,
 			.GlobalCaptureVersion = GlobalFailureVersion,
-			.FullResyncRequired = GlobalFailureVersion > GlobalConsumer->second ||
+			.FullResyncRequired = GlobalFailureVersion > Acknowledged.Global ||
 				GlobalFailureVersion == std::numeric_limits<std::uint64_t>::max(),
 		};
 		// The saturated version can no longer identify distinct writes. Never
 		// acknowledge it as a usable incremental base.
 		Batch.CaptureVersion = State.NextVersion - 1;
-		const auto ConsumerVersion = State.ConsumerVersions.at(Consumer);
+		const auto ConsumerVersion = Acknowledged.Local;
 		Batch.FullResyncRequired = Batch.FullResyncRequired || State.FullResyncVersion > ConsumerVersion;
 		Batch.UiDirty = State.UiVersion > ConsumerVersion;
 		Batch.EstimatedDeformableBytes = State.EstimatedDeformableBytes;
@@ -336,23 +335,25 @@ namespace gargantuan {
 		if (!Batch.Scope.IsValid() || Batch.Consumer == InvalidRenderDirtyConsumerId)
 			throw std::invalid_argument("Render dirty acknowledgement requires a valid scope and consumer");
 		std::scoped_lock Lock(Mutex);
-		auto GlobalConsumer = ConsumerGlobalVersions.find(Batch.Consumer);
-		if (GlobalConsumer == ConsumerGlobalVersions.end()) return;
-		GlobalConsumer->second = std::max(GlobalConsumer->second, Batch.GlobalCaptureVersion);
 		auto Found = Scopes.find(Batch.Scope);
 		if (Found == Scopes.end()) return;
 		auto &State = Found->second;
 		auto Consumer = State.ConsumerVersions.find(Batch.Consumer);
 		if (Consumer == State.ConsumerVersions.end()) return;
-		Consumer->second = std::max(Consumer->second, Batch.CaptureVersion);
+		// A global failure affects every world. This publication only rebuilt
+		// the world identified by the batch, even for a shared consumer.
+		auto &Acknowledged = Consumer->second;
+		Acknowledged.Local = std::max(Acknowledged.Local, Batch.CaptureVersion);
+		Acknowledged.Global = std::max(Acknowledged.Global, Batch.GlobalCaptureVersion);
 		std::uint64_t MinimumAcknowledged = std::numeric_limits<std::uint64_t>::max();
 		auto DetailThrough = MinimumAcknowledged;
 		for (const auto &[ConsumerId, Version] : State.ConsumerVersions) {
 			(void)ConsumerId;
-			MinimumAcknowledged = std::min(MinimumAcknowledged, Version);
-			if (Version >= State.FullResyncVersion) DetailThrough = std::min(DetailThrough, Version);
+			MinimumAcknowledged = std::min(MinimumAcknowledged, Version.Local);
+			if (Version.Local >= State.FullResyncVersion && Version.Global >= GlobalFailureVersion)
+				DetailThrough = std::min(DetailThrough, Version.Local);
 		}
-		// Readers awaiting a scoped rebuild cannot use individual deltas. Keep
+		// Readers awaiting a rebuild cannot use individual deltas. Keep
 		// their recovery obligation, but let recovered readers reclaim detail.
 		// Until any reader catches up, retain the ordinary retry boundary.
 		if (DetailThrough == std::numeric_limits<std::uint64_t>::max()) DetailThrough = MinimumAcknowledged;
@@ -379,10 +380,6 @@ namespace gargantuan {
 		Scopes.clear();
 		GlobalFailureVersion = 0;
 		NextGlobalVersion = 1;
-		for (auto &[Consumer, Version] : ConsumerGlobalVersions) {
-			(void)Consumer;
-			Version = 0;
-		}
 	}
 
 	std::size_t RenderDirtyAccumulator::GetPendingObjectCount(ObjectId Scope) const {

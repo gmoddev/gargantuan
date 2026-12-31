@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -96,6 +97,10 @@ namespace gargantuan {
 			std::size_t EstimatedDeformableBytes = 0;
 			std::uint64_t Version = 0;
 		};
+		struct Acknowledgement {
+			std::uint64_t Local = 0;
+			std::uint64_t Global = 0;
+		};
 		struct ScopeState {
 			std::uint64_t NextVersion = 1;
 			std::uint64_t FullResyncVersion = 0;
@@ -103,7 +108,7 @@ namespace gargantuan {
 			std::size_t EstimatedDeformableBytes = 0;
 			std::size_t EstimatedUiBytes = 0;
 			std::unordered_map<ObjectId, Entry> Entries;
-			std::unordered_map<RenderDirtyConsumerId, std::uint64_t> ConsumerVersions;
+			std::unordered_map<RenderDirtyConsumerId, Acknowledgement> ConsumerVersions;
 			std::vector<std::string> Diagnostics;
 		};
 
@@ -115,7 +120,7 @@ namespace gargantuan {
 		RenderDirtyLimits Limits;
 		mutable std::mutex Mutex;
 		std::unordered_map<ObjectId, ScopeState> Scopes;
-		std::unordered_map<RenderDirtyConsumerId, std::uint64_t> ConsumerGlobalVersions;
+		std::unordered_set<RenderDirtyConsumerId> Consumers;
 		std::uint64_t GlobalFailureVersion = 0;
 		std::uint64_t NextGlobalVersion = 1;
 		std::atomic<RenderDirtyConsumerId> NextConsumer = 1;

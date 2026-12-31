@@ -1457,6 +1457,27 @@ namespace {
 		Dirty.ReleaseConsumer(Fast);
 	}
 
+	void TestGlobalRecoveryPerScope() {
+		using namespace gargantuan;
+		RenderDirtyLimits Limits;
+		Limits.MaximumScopes = 2;
+		RenderDirtyAccumulator Dirty(Limits);
+		const ObjectId First{100, 1}, Second{200, 1}, Third{300, 1};
+		const auto Reader = Dirty.CreateConsumer();
+		Dirty.Acknowledge(Dirty.Capture(First, Reader));
+		Dirty.Acknowledge(Dirty.Capture(Second, Reader));
+		Dirty.Mark(Third, {1, 1}, RenderUpdateDomain::Transform);
+		const auto Recovery = Dirty.Capture(First, Reader);
+		Check(Recovery.FullResyncRequired, "global failure did not reach the first scope");
+		Dirty.Acknowledge(Recovery);
+		const auto Pending = Dirty.Capture(Second, Reader);
+		Check(!Dirty.Capture(First, Reader).FullResyncRequired && Pending.FullResyncRequired,
+			"one world cleared a shared consumer's rebuild obligation in another world");
+		Dirty.Acknowledge(Pending);
+		Check(!Dirty.Capture(Second, Reader).FullResyncRequired, "second scope could not recover");
+		Dirty.ReleaseConsumer(Reader);
+	}
+
 	void TestSingleObjectBatchDirtyParity() {
 		using namespace gargantuan;
 		RenderDirtyAccumulator Ordinary;
@@ -2629,6 +2650,7 @@ int main(int Argc,char**Argv) {
 		TestHierarchicalTerrainPublicationBudget();
 		TestDirtyAccumulatorBoundsAndConsumers();
 		TestRepeatedDirtyLoss();
+		TestGlobalRecoveryPerScope();
 		TestSingleObjectBatchDirtyParity();
 		TestEnvironmentLightingFoundation();
 		TestRenderingEffectsPublication();
