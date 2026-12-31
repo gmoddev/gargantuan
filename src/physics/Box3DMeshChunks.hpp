@@ -19,6 +19,7 @@
 #include <span>
 #include <string>
 #include <stop_token>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -136,7 +137,13 @@ namespace gargantuan::physics_detail {
 			// disjoint range in the index stream so an older entry is always
 			// smaller than First. Zero denotes an unused slot. At most one word
 			// per input vertex and one set of chunk arrays for the entire build.
-			std::vector<std::uint32_t> LocalByGlobal(static_cast<std::size_t>(Global->vertexCount));
+			// Some meshes have many unreferenced vertices. Keep their scratch
+			// proportional to one chunk instead of clearing a full vertex table.
+			const auto VertexCount = static_cast<std::size_t>(Global->vertexCount);
+			const bool Dense = VertexCount <= Indices.size();
+			std::vector<std::uint32_t> LocalByGlobal(Dense ? VertexCount : 0);
+			std::unordered_map<std::int32_t, std::uint32_t> Sparse;
+			if (!Dense) Sparse.reserve(3 * MaximumBox3DMeshChunkTriangles);
 			std::vector<b3Vec3> LocalVertices;
 			std::vector<std::int32_t> LocalIndices;
 			std::vector<std::uint8_t> Ordinals;
@@ -148,6 +155,7 @@ namespace gargantuan::physics_detail {
 				const auto Count = std::min(MaximumBox3DMeshChunkTriangles, TriangleCount - Base);
 				const auto First = static_cast<std::uint32_t>(3 * Base + 1);
 				LocalVertices.clear();
+				if (!Dense) Sparse.clear();
 				LocalIndices.clear();
 				Ordinals.clear();
 				for (std::size_t Offset = 0; Offset < Count; ++Offset) {
@@ -155,7 +163,7 @@ namespace gargantuan::physics_detail {
 					for (const auto GlobalIndex : {Triangle.index1, Triangle.index2, Triangle.index3}) {
 						if (GlobalIndex < 0 || GlobalIndex >= Global->vertexCount)
 							return std::unexpected("Box3D global triangle index is invalid");
-						auto &Entry = LocalByGlobal[static_cast<std::size_t>(GlobalIndex)];
+						auto &Entry = Dense ? LocalByGlobal[static_cast<std::size_t>(GlobalIndex)] : Sparse[GlobalIndex];
 						if (Entry < First) {
 							Entry = First + static_cast<std::uint32_t>(LocalVertices.size());
 							LocalVertices.push_back(GlobalVertices[GlobalIndex]);
