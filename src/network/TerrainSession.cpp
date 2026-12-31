@@ -269,6 +269,7 @@ namespace gargantuan::network {
 	std::span<const std::byte> GetTerrainSessionFragment(const TerrainSessionWindow &Window, std::size_t Offset) {
 		for (const auto &Range : Window.Artifacts)
 			if (!Range.Reused && Range.Source && Offset >= Range.Offset && Offset - Range.Offset < Range.Size) {
+				if (Range.Source->size() != Range.Size) return {};
 				const auto Bytes = std::as_bytes(std::span(*Range.Source)).subspan(Offset - Range.Offset);
 				return Bytes.first(std::min(Bytes.size(), MaximumTerrainFragmentBytes));
 			}

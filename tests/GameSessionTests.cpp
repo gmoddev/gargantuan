@@ -1741,6 +1741,13 @@ namespace {
 			EncodeTerrainWindowFragment(Window, Offer, Window.Size, 32).empty() &&
 			EncodeTerrainWindowFragment(Window, Offer, Window.Size + 1, 32).empty(),
 			"no fragment is emitted past the transfer or without capacity");
+		for (const auto Actual : {2u, 36u}) {
+			Window.Artifacts[2].Source = std::make_shared<const std::vector<std::uint8_t>>(Actual, 20);
+			Check(GetTerrainSessionFragment(Window, 10).empty() &&
+				EncodeTerrainWindowFragment(Window, Offer, 0, 32).empty() &&
+				!EncodeTerrainWindowFragment(Window, Offer, 0, 3).empty(),
+				"a leaf must match its declared extent before exposing any slice");
+		}
 		Window.Artifacts[2].Source.reset();
 		Check(EncodeTerrainWindowFragment(Window, Offer, 0, 32).empty() &&
 			!EncodeTerrainWindowFragment(Window, Offer, 0, 3).empty(),
