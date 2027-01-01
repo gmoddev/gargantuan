@@ -243,6 +243,57 @@ namespace {
 		}
 	}
 
+	void BlockerOrder(WorldOrigin Origin, float Unit) {
+		Scene Map(Origin);
+		const auto Frame = *Map.Space->GetWorldFrame();
+		RaycastParams Both;
+		Both.IncludeBlockGrids = true;
+		const auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetCellSize(Unit);
+		Grid->SetCFrame(CFrame(0, -1024, 0));
+		Grid->SetParent(Map.Space);
+		auto Edit = std::make_shared<blockgrid::EditRequest>();
+		Edit->Writes.push_back({blockgrid::SingleCell({0, 0, 0}), {blockgrid::Stone, 0}});
+		Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{
+			Grid->GetObjectId(), Map.Game->GetObjectId(), Edit}, ScriptSecurityContext::CoreTrusted()).Succeeded(),
+			"blocker grid");
+		if (Unit == .5f) {
+			// Entry into the occupied cell is visit 4,096. Starting one
+			// millimetre farther back needs an additional empty cell.
+			const auto Cast = [&](double Height) {
+				return Map.Space->ResolveWorldRaycast(Frame, Origin.Position() + D(.25, Height, .25),
+					V(0, -2049, 0), Both);
+			};
+			const auto Last = Cast(1024.);
+			const auto Over = Cast(1024.001);
+			Require(Last.Succeeded() && Last.GridInstance == Grid && Last.Cell == glm::ivec3(0),
+				"last permitted grid cell skipped");
+			Require(Over.Status == PhysicsOperationStatus::ResourceLimit && !Over.HasHit(),
+				"over-budget cast returned a partial result");
+			return;
+		}
+		const auto Obstacle = Map.Add({.5f, -1023.5f, .5f}, V(1), true);
+		auto GridOnly = Both;
+		GridOnly.FilterDescendantsInstances.Values = {Obstacle};
+		// The same geometric face may be assigned a slightly greater
+		// distance by the native float ray. Check a real gap on both sides.
+		for (float Shift : {-.001f, 0.f, .001f}) {
+			Obstacle->SetCFrame(CFrame(.5f, -1023.5f + Shift, .5f));
+			for (double Travel : {.125, 1.901, 128.007, 1023.375, 3048.}) {
+				for (double Slope : {0., .125, .25}) {
+					const D Start = Origin.Position() + D(.5 - Slope * Travel, Travel - 1023., .5);
+					const V Direction(float((Travel + .75) * Slope), float(-Travel - .75), 0);
+					const auto Hit = Map.Space->ResolveWorldRaycast(Frame, Start, Direction, Both);
+					Require(Hit.Succeeded() && (Shift < 0 ? Hit.GridInstance == Grid && Hit.Cell == glm::ivec3(0)
+						: Hit.Instance == Obstacle && !Hit.GridInstance), "physical blocker and grid out of order");
+					const auto Open = Map.Space->ResolveWorldRaycast(Frame, Start, Direction, GridOnly);
+					Require(Open.Succeeded() && Open.GridInstance == Grid && Open.Cell == glm::ivec3(0),
+						"filtered physical body blocked mining");
+				}
+			}
+		}
+	}
+
 	void Mining(WorldOrigin Origin) {
 		Scene Map(Origin);
 		auto Other = std::make_shared<SpatialRegion>();
@@ -630,6 +681,8 @@ int main() try {
 			WorldOrigin{Base, 0, 0}, WorldOrigin{0, Base, 0}, WorldOrigin{0, 0, Base},
 			WorldOrigin{Base, Base, 0}, WorldOrigin{Base, 0, Base}, WorldOrigin{0, Base, Base},
 			WorldOrigin{Base, Base, Base}, Origin}) Mining(Reference);
+		BlockerOrder(Origin, 1.f);
+		BlockerOrder(Origin, .5f);
 		InputsAndContacts(Origin);
 		SaveAndRestore(Origin);
 	}

@@ -147,8 +147,16 @@ coverage. For cubes a stationary axis uses the half-open interval `[min,max)`.
 The positive cell owns the exact seam. A signed axis-aligned face can lose
 the side of a neighboring number even after a double subtraction. Compare the
 original coordinate to that face before accepting an exact integer on that
-axis. Other primitives retain their existing shape intersection rules. At an
-equal distance a physical blocker wins, then the first grid by ObjectId.
+axis. Other primitives retain their existing shape intersection rules.
+
+Resolve the physical hit under its existing filter. If that hit and a grid
+cell both exist, compare the distances at the resolution returned by the
+physics API. A physical blocker wins a tie. For an axis-aligned box face,
+compute its plane distance from the synchronized solver and the same double
+segment used for the grid. This avoids ordering a coincident face by a rounded
+ray start or by the native float fraction. Other surfaces use their reported
+distance. Compare two grid distances in double, then prefer the first grid by
+ObjectId.
 
 The coordinate path visits at most 4,096 grid owners. It retains 4,096 cell
 visits per grid and shares an aggregate 65,536 visits and 32,768 triangles
@@ -238,8 +246,9 @@ twice. The ungated route must be exact. In the other run, stop at each thin
 gate, verify the owner and remove that gate. Every free sweep must match its
 actual binary32 command. Check the completed route against the intended
 metres within the rounding of the remaining distance after a contact.
-Follow a live body in two views on an
-8,192 m round trip plus 1,000 one-millimetre steps in each direction.
+Follow a live body in two views on a 200 km round trip plus 1,000
+one-millimetre steps in each direction at the far end. Update friction during
+the fine steps. Check the view even when the legacy CFrame stays unchanged.
 Run `gargantuan_animation_foundation` to compare the actual semantic joint,
 socket and captured stereo output at nine placements. The optional
 [Ember Basin worker](../../samples/EmberBasin/README.md) checks offscreen
@@ -258,4 +267,6 @@ frames and rejected peers. Reopen a scene with separate Workspace and
 SpatialRegion terrain manifests and a segmented grid. Reject partial,
 corrupt or foreign dependencies without returning a graph or pending links.
 Ember Basin requires identical active sectors,
-per-tick edits and saved bytes to the compact control.
+per-tick edits and saved bytes to the compact control. Verify physical
+priority at coincident grid and box faces, a 1 mm gap in either order and
+the difference between an admitted last cell and a one-cell overrun.

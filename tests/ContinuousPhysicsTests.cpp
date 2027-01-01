@@ -325,12 +325,18 @@ namespace {
 		D Target = Start;
 		auto Last = Origin;
 		int Changes = 0;
+		int Withheld = 0;
+		constexpr int CruiseSteps = 50000;
 		PhysicsBodyId Owner;
 		const auto Advance = [&](double Distance, int Count) {
 			const V Velocity(float(Distance * 60.), 0, 0);
 			Body->SetLinearVelocity(Velocity);
 			for (int I = 0; I < Count; ++I) {
+				const bool FineStep = std::abs(Distance) < .01;
+				const auto Previous = Body->GetCFrame().Position.x;
+				if (FineStep) Body->SetFriction(I % 2 ? .25f : .2f);
 				Space->StepPhysics(1. / 60., {});
+				if (FineStep && Body->GetCFrame().Position.x == Previous) ++Withheld;
 				Target.x += Distance;
 				const D Expected = Origin.Position() + Target;
 				const auto View = WorldOrigin::Near(Expected).value();
@@ -366,7 +372,9 @@ namespace {
 					"view switch moved or replaced a body");
 			}
 		};
-		Advance(Sign * 2., 2048);
+		// Reach a displacement where one ordinary float step exceeds
+		// seven millimetres, without replacing the body or its solver.
+		Advance(Sign * 2., CruiseSteps);
 		Advance(Sign * .001, 1000);
 		const auto Receipt = Space->CapturePhysicsBody(Frame, Key).value();
 		const auto Held = Receipt.Project(Last);
@@ -375,10 +383,11 @@ namespace {
 			!Space->ProjectPhysicsBody(*Other->GetWorldFrame(), Key, Last) &&
 			!Other->ProjectPhysicsBody(Frame, Key, Last), "unscoped view admitted");
 		Advance(Sign * -.001, 1000);
-		Advance(Sign * -2., 2048);
+		Advance(Sign * -2., CruiseSteps);
 		const auto Final = Space->ReadPhysicsWorldPosition(Frame, Key);
-		Require(Changes >= 64 && Final && glm::length(*Final - Origin.Position() - Start) < .0005 &&
-			std::abs(Held->AbsolutePosition.x - X - Sign * 4097.) < .0005,
+		Require(Withheld > 1500, "route did not exercise sub-ULP steps");
+		Require(Changes >= 1500 && Final && glm::length(*Final - Origin.Position() - Start) < .0005 &&
+			std::abs(Held->AbsolutePosition.x - X - Sign * (2. * CruiseSteps + 1.)) < .0005,
 			"round trip or retained view changed");
 		Body->Destroy();
 		Require(!Space->CapturePhysicsBody(Frame, Key) && !Space->ProjectPhysicsBody(Frame, Key, Origin),

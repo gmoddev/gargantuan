@@ -1807,6 +1807,37 @@ namespace gargantuan {
 	}
 
 	namespace {
+		// The native ray reports float distance. For a confirmed box face,
+		// evaluate its plane on the same double segment as the grid. Merely
+		// widening the native hit can let a coincident cell win. Never infer
+		// a hit, change the physics filter or order two grid hits here.
+		float BlockerDistance(const WorldRoot &World, const WorldRaycastResult &Hit,
+			const IPhysicsTranslation *Translation, glm::dvec3 Start, glm::dvec3 Segment, double Length) {
+			if (!Hit.Instance || Hit.Distance == 0.f) return Hit.Distance;
+			const auto Face = glm::abs(Hit.Normal);
+			if (Face != glm::vec3(1, 0, 0) && Face != glm::vec3(0, 1, 0) && Face != glm::vec3(0, 0, 1))
+				return Hit.Distance;
+			const auto Part = World.PartBodies.find(Hit.Instance->GetObjectId());
+			if (Part == World.PartBodies.end()) return Hit.Distance;
+			const auto Body = World.Physics.GetBodyState(Part->second);
+			if (!Body || Body->Description.Shape.Kind != PhysicsShapeKind::Box) return Hit.Distance;
+			auto Center = glm::dvec3(Body->Transform.Position);
+			if (Translation) {
+				const auto Position = Translation->GetBodyPosition(Part->second);
+				if (!Position) return Hit.Distance;
+				Center = *Position;
+			}
+			for (int I = 0; I < 3; ++I) {
+				const auto Axis = Body->Transform.Rotation[I];
+				if (Hit.Normal != Axis && Hit.Normal != -Axis) continue;
+				const auto Normal = glm::dvec3(Hit.Normal);
+				const double Closing = -glm::dot(Segment, Normal);
+				const double Gap = glm::dot(Start - Center, Normal) - .5 * Body->Description.Shape.Size[I];
+				if (Closing > 0 && Gap >= 0 && Gap <= Closing) return static_cast<float>(Gap / Closing * Length);
+			}
+			return Hit.Distance;
+		}
+
 		// Even double subtraction can round a value just below a seam up to
 		// that seam, e.g. nextafter(0, -inf) relative to a grid at -64.
 		// For an axis-aligned face use the original ray to decide its side.
@@ -1865,7 +1896,8 @@ namespace gargantuan {
 
 		const glm::dvec3 Segment(Direction);
 		const double Length = glm::length(Segment);
-		double Nearest = Best.HasHit() ? Best.Distance : std::numeric_limits<double>::infinity();
+		double Nearest = std::numeric_limits<double>::infinity();
+		std::optional<float> Blocker;
 		blockgrid::WorldRayBudget Budget;
 		// Members are ordered by ObjectId. Equal distances preserve the
 		// earlier owner, with an ordinary physical blocker first.
@@ -1893,6 +1925,12 @@ namespace gargantuan {
 			if (!Hit) continue;
 			const double Distance = Hit->Fraction * Length;
 			if (Distance >= Nearest) continue;
+			if (Best.HasHit() && !Best.GridInstance) {
+				if (!Blocker) Blocker = BlockerDistance(*this, Best, Translation, *Local, Segment, Length);
+				// Physics wins ties in the reported distance. Keep the full
+				// double fraction for comparisons between grid candidates.
+				if (static_cast<float>(Distance) >= *Blocker) continue;
+			}
 			const auto &N = Hit->Normal;
 			const auto &Cell = Hit->Position;
 			Best = WorldRaycastResult{
