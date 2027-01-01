@@ -76,13 +76,13 @@ namespace basin {
 		Engine Host;
 		std::shared_ptr<Camera> Lens;
 		int TerrainPages{}, GridPages{};
-		Scene(int Width, int Height, Save Initial = {});
+		Scene(int Width, int Height, Save Initial = {}, std::optional<WorldOrigin> Reference = {});
 		RenderPublicationPtr Step(const Keyframe &Frame);
 		~Scene() {
 			Host.Destroy();
 		}
 	};
 
-	void Measure(const gridbench::Guard &Safety, int Width, bool Auto, bool Probe, bool Uncapped);
-	void Stills(const gridbench::Guard &Safety, int Width);
+	void Measure(const gridbench::Guard &Safety, int Width, bool Auto, bool Probe, bool Uncapped, std::optional<WorldOrigin> Reference = {});
+	void Stills(const gridbench::Guard &Safety, int Width, std::optional<WorldOrigin> Reference = {});
 }

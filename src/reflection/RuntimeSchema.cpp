@@ -518,7 +518,7 @@ namespace gargantuan {
 			std::size_t Depth = 1;
 			std::unordered_set<std::string> InheritedClasses;
 			std::unordered_map<std::string, const InstanceProperty *> Properties;
-			std::unordered_map<std::string, const UserdataMethod<Instance> *> Methods;
+			decltype(SchemaClassDefinition::AllMethods) Methods;
 		};
 		std::vector<SchemaClassDefinition *> ordered;
 		for (auto &[id, definition] : DefinitionsById)

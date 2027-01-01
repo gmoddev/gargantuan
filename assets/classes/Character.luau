@@ -40,6 +40,12 @@ return c({
 	},
 
 	methods = {
+		GetWorldPosition = {
+			description = "Returns the semantic position as three absolute metre coordinates in a precision-enabled world. Presentation offsets are excluded.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = "(self: Character) -> (number, number, number)",
+		},
 		GetMotionWorld = {
 			description = "Returns the live collision world of this Character's spatial root for read-only motion previews, or nil when unavailable.",
 			asLuau = true,

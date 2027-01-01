@@ -2,6 +2,7 @@
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
 #include "../runtime/PublicationLatencyDiagnostics.hpp"
 
+#include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/KinematicCharacter.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 
@@ -116,13 +117,20 @@ namespace gargantuan::network {
 			HashWord(Hash, std::bit_cast<std::uint32_t>(Value));
 		}
 
+		bool MatchesOrigin(const Instance &Value, const std::optional<WorldOrigin> &Origin) {
+			const auto Realm = Value.GetDataModel();
+			return Realm ? Realm->GetWorldOrigin() == Origin : !Origin;
+		}
+
 		std::uint64_t SemanticStateFingerprint(const CharacterAuthoritativeState &State) {
 			std::uint64_t Hash = 1469598103934665603ull;
 			HashWord(Hash, State.ControlEpoch.Value());
 			HashWord(Hash, State.AcknowledgedInput.Value());
 			HashWord(Hash, State.ResolvedAction.Value());
-			for (std::size_t Axis = 0; Axis < 3; ++Axis)
-				HashFloat(Hash, State.Transform.Position[Axis]);
+			for (std::size_t Axis = 0; Axis < 3; ++Axis) {
+				if (State.PrecisePosition) HashWord(Hash, std::bit_cast<std::uint64_t>((*State.PrecisePosition)[Axis]));
+				else HashFloat(Hash, State.Transform.Position[Axis]);
+			}
 			for (std::size_t Column = 0; Column < 3; ++Column)
 				for (std::size_t Row = 0; Row < 3; ++Row)
 					HashFloat(Hash, State.Transform.Rotation[Column][Row]);
@@ -146,7 +154,7 @@ namespace gargantuan::network {
 		}
 
 		std::uint64_t SemanticStateBytes(const CharacterAuthoritativeState &State) {
-			return State.ActiveAction ? 184 : 112;
+			return (State.ActiveAction ? 184 : 112) + (State.PrecisePosition ? PreciseCharacterExtraBytes : 0);
 		}
 
 		std::uint64_t PublicationPhase(ConnectionId Connection, ObjectId Character, std::uint64_t Interval) {
@@ -200,8 +208,7 @@ namespace gargantuan::network {
 			   ReducedRateDistance > FullRateDistance && ImportanceHysteresis > 0.0f &&
 			   ImportanceHysteresis < FullRateDistance &&
 			   FullRateDistance + ImportanceHysteresis < ReducedRateDistance - ImportanceHysteresis &&
-			   MaximumStateFrameBytes >=
-				   CharacterStateFrameHeaderBytes + CompactCharacterStateBytes + CompactCharacterActionStateBytes &&
+			   (!Origin || Origin->IsValid()) && MaximumStateFrameBytes >= MinimumCharacterFrameBudget(Origin.has_value()) &&
 			   MaximumStateFrameBytes <= MaximumCharacterStateFrameBytes && MaximumPublicationStatesPerPeerTick != 0 &&
 			   MaximumPublicationStatesPerPeerTick <= MaximumCharacterPublicationStatesPerPeerTick &&
 			   MaximumPublicationStatesPerTick != 0 &&
@@ -397,8 +404,7 @@ namespace gargantuan::network {
 		: Scheduler(SchedulerValue), Limits(LimitsValue), MovementPolicy(std::move(MovementPolicyValue)),
 		  ActionPolicy(std::move(ActionPolicyValue)), Configuration(ConfigurationValue) {
 		if (!Limits.IsValid() || !MovementPolicy || !Configuration.IsValid() ||
-			Limits.MaximumUnreliableMessageBytes <
-				CharacterStateFrameHeaderBytes + CompactCharacterStateBytes + CompactCharacterActionStateBytes)
+			Limits.MaximumUnreliableMessageBytes < MinimumCharacterFrameBudget(Configuration.Origin.has_value()))
 			throw std::invalid_argument("[Character:Network] authoritative manager configuration is invalid");
 	}
 
@@ -431,7 +437,7 @@ namespace gargantuan::network {
 
 	bool AuthoritativeCharacterNetwork::RegisterCharacter(const std::shared_ptr<KinematicCharacter> &CharacterValue) {
 		if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
-			Characters.size() >= MaximumNetworkCharacters)
+			Characters.size() >= MaximumNetworkCharacters || !MatchesOrigin(*CharacterValue, Configuration.Origin))
 			return false;
 		auto Epoch = TakeSequence(NextControlEpoch);
 		return Epoch && Characters
@@ -892,14 +898,14 @@ namespace gargantuan::network {
 
 	void AuthoritativeCharacterNetwork::Step(WorldRoot &World, std::uint64_t AuthoritativeTick) {
 		runtime_detail::WorkScope Work(runtime_detail::WorkPhase::CharacterSimulation);
-		if (AuthoritativeTick == 0) return;
+		if (AuthoritativeTick == 0 || !MatchesOrigin(World, Configuration.Origin)) return;
 		LastAuthoritativeTick = AuthoritativeTick;
 		for (auto Iterator = Characters.begin(); Iterator != Characters.end();) {
 			const auto Id = Iterator->first;
 			auto &State = Iterator->second;
 			auto CharacterValue = State.Character.lock();
 			if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
-				CharacterValue->GetObjectId() != Id) {
+				CharacterValue->GetObjectId() != Id || !MatchesOrigin(*CharacterValue, Configuration.Origin)) {
 				++Iterator;
 				(void)UnregisterCharacter(Id, AuthoritativeTick);
 				continue;
@@ -1089,6 +1095,7 @@ namespace gargantuan::network {
 						CharacterValue->GetGrounded() ? static_cast<std::uint8_t>(CharacterStateFlag::Grounded) : 0
 					),
 					.ActiveAction = State.ActiveAction,
+					.PrecisePosition = Configuration.Origin ? std::optional(CharacterValue->GetPreciseLocalPosition()) : std::nullopt,
 				};
 				State.CurrentFingerprint = SemanticStateFingerprint(FingerprintState);
 				State.CurrentFingerprintTick = AuthoritativeTick;
@@ -1114,7 +1121,8 @@ namespace gargantuan::network {
 		if (Found == Characters.end() || Found->second.SpatialTransferFenced || AuthoritativeTick == 0 || !Found->second.NextStateSequence.IsValid())
 			return std::nullopt;
 		auto CharacterValue = Found->second.Character.lock();
-		if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying()) return std::nullopt;
+		if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
+			!MatchesOrigin(*CharacterValue, Configuration.Origin)) return std::nullopt;
 		auto &Runtime = Found->second;
 		auto Result = CharacterAuthoritativeState{
 			.Character = Character,
@@ -1131,6 +1139,7 @@ namespace gargantuan::network {
 				(Teleport ? static_cast<std::uint8_t>(CharacterStateFlag::Teleport) : 0)
 			),
 			.ActiveAction = Runtime.ActiveAction,
+			.PrecisePosition = Configuration.Origin ? std::optional(CharacterValue->GetPreciseLocalPosition()) : std::nullopt,
 		};
 		// StateBuilt certifies an encodable snapshot, not an attempted candidate.
 		// Preserve the candidate return: callers still own rejection, counters,
@@ -1374,6 +1383,7 @@ namespace gargantuan::network {
 					.FrameSequence = Peer.NextFrameSequence,
 					.MaterializationEpoch = Peer.MaterializationEpoch,
 					.StateCount = 1,
+					.Origin = Configuration.Origin,
 				};
 				Frame.States[0] = *State;
 				std::uint64_t DirectDue = 0;
@@ -1491,6 +1501,7 @@ namespace gargantuan::network {
 		SaturatingIncrement(Metrics.PublicationDueDiscoveryCpuNanoseconds, DueElapsed);
 
 		const auto ByteLimit = std::min(Configuration.MaximumStateFrameBytes, Limits.MaximumUnreliableMessageBytes);
+		const auto HeaderBytes = CharacterFrameHeaderBytes(Configuration.Origin.has_value());
 		std::uint64_t ChangeDetectionNanoseconds = 0;
 		std::uint64_t SnapshotNanoseconds = 0;
 		std::uint64_t AssemblyNanoseconds = 0;
@@ -1544,8 +1555,9 @@ namespace gargantuan::network {
 			CharacterStateFrame Frame{
 				.ServerTick = AuthoritativeTick,
 				.MaterializationEpoch = Peer.MaterializationEpoch,
+				.Origin = Configuration.Origin,
 			};
-			std::size_t EncodedBytes = CharacterStateFrameHeaderBytes;
+			std::size_t EncodedBytes = HeaderBytes;
 			StateChannelId FrameChannel;
 			bool Stop = false;
 			auto Flush = [&] {
@@ -1671,8 +1683,9 @@ namespace gargantuan::network {
 				Frame = CharacterStateFrame{
 					.ServerTick = AuthoritativeTick,
 					.MaterializationEpoch = Peer.MaterializationEpoch,
+					.Origin = Configuration.Origin,
 				};
-				EncodedBytes = CharacterStateFrameHeaderBytes;
+				EncodedBytes = HeaderBytes;
 				FrameChannel = {};
 				return Queued;
 			};
@@ -1751,7 +1764,7 @@ namespace gargantuan::network {
 					continue;
 				}
 				const auto StateBytes = GetCompactCharacterStateEncodedBytes(*Runtime->second.PreparedState);
-				if (StateBytes == 0 || CharacterStateFrameHeaderBytes + StateBytes > ByteLimit) {
+				if (StateBytes == 0 || HeaderBytes + StateBytes > ByteLimit) {
 					SaturatingIncrement(Metrics.ProtocolRejects);
 					MakeRelationshipDue(
 						Peer, Connection, Id, AuthoritativeTick, Publication->second.PublishImmediately
@@ -2025,7 +2038,8 @@ namespace gargantuan::network {
 	)
 		: Scheduler(SchedulerValue), Limits(LimitsValue), MovementPolicy(std::move(MovementPolicyValue)),
 		  Configuration(ConfigurationValue) {
-		if (!Limits.IsValid() || !MovementPolicy || !Configuration.IsValid())
+		if (!Limits.IsValid() || !MovementPolicy || !Configuration.IsValid() ||
+			(Configuration.Origin && Limits.MaximumUnreliableMessageBytes < MinimumCharacterFrameBudget(true)))
 			throw std::invalid_argument("[Character:Network] predicted manager configuration is invalid");
 	}
 
@@ -2054,7 +2068,7 @@ namespace gargantuan::network {
 		ObjectId Character, const std::shared_ptr<KinematicCharacter> &Replica
 	) {
 		if (!Character.IsValid() || !Replica || Replica->GetDestroyed() || Replica->IsDestroying() ||
-			Replicas.size() >= MaximumNetworkCharacters || Replicas.contains(Character))
+			Replicas.size() >= MaximumNetworkCharacters || Replicas.contains(Character) || !MatchesOrigin(*Replica, Configuration.Origin))
 			return false;
 		for (const auto &[Connection, Peer] : Peers) {
 			(void)Connection;
@@ -2287,12 +2301,20 @@ namespace gargantuan::network {
 			return true;
 		}
 		if (auto *State = std::get_if<CharacterAuthoritativeState>(&Message)) {
+			if (Configuration.Origin) {
+				SaturatingIncrement(Metrics.ProtocolRejects);
+				return false;
+			}
 			const bool ReliableState = Event.Delivery == DeliveryMode::ReliableOrdered &&
 									   Event.Traffic == TrafficClass::Control &&
 									   std::holds_alternative<std::monostate>(Event.Order);
 			return HandleState(Peer, Event, *State, ReliableState);
 		}
 		if (auto *Frame = std::get_if<CharacterStateFrame>(&Message)) {
+			if (Frame->Origin != Configuration.Origin) {
+				SaturatingIncrement(Metrics.ProtocolRejects);
+				return false;
+			}
 			const bool ReliableFrame = ReliableControl(Event);
 			if (!ReliableFrame && !IsExpectedStateFrameOrder(Event, Frame->FrameSequence)) return false;
 			if (Frame->MaterializationEpoch != Peer.MaterializationEpoch) {
@@ -2434,7 +2456,8 @@ namespace gargantuan::network {
 		}
 		auto Replica = Replicas.find(Command.Character);
 		auto CharacterValue = Replica == Replicas.end() ? nullptr : Replica->second.Character.lock();
-		if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying()) return false;
+		if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
+			!MatchesOrigin(*CharacterValue, Configuration.Origin) || !MatchesOrigin(World, Configuration.Origin)) return false;
 		try {
 			auto Request = MovementPolicy(Command, *CharacterValue);
 			if (!ValidMotionRequest(Request)) return false;
@@ -2586,6 +2609,7 @@ namespace gargantuan::network {
 	}
 
 	void PredictedCharacterNetwork::Reconcile(WorldRoot &World) {
+		if (!MatchesOrigin(World, Configuration.Origin)) return;
 		const auto ReconcileStarted = std::chrono::steady_clock::now();
 		for (auto &[Id, Replica] : Replicas) {
 			if (!Replica.PendingState) continue;
@@ -2600,7 +2624,8 @@ namespace gargantuan::network {
 			};
 			Replica.PendingState.reset();
 			auto CharacterValue = Replica.Character.lock();
-			if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying()) continue;
+			if (!CharacterValue || CharacterValue->GetDestroyed() || CharacterValue->IsDestroying() ||
+				!MatchesOrigin(*CharacterValue, Configuration.Origin)) continue;
 			PeerState *LocalPeer = nullptr;
 			for (auto &[Connection, Peer] : Peers)
 				if (Peer.Control && Peer.Control->Character == Id) {
@@ -2613,7 +2638,7 @@ namespace gargantuan::network {
 					SaturatingIncrement(Metrics.StaleStatesDropped);
 					continue;
 				}
-				CharacterValue->ApplyRuntimeTransform(State.Transform);
+				CharacterValue->ApplyRuntimeTransform(State.Transform, State.PrecisePosition);
 				CharacterValue->ApplyRuntimeControllerFacts(State.Velocity, State.FloorNormal, State.Grounded());
 				if (Replica.PresentationResetRequired) {
 					CharacterValue->ApplyRuntimePresentationOffset(std::nullopt);
@@ -2634,8 +2659,10 @@ namespace gargantuan::network {
 				continue;
 			}
 			const auto PreviousPresentation = CharacterValue->GetPresentationCFrame();
-			const auto Correction = glm::length(CharacterValue->GetPosition() - State.Transform.Position);
-			CharacterValue->ApplyRuntimeTransform(State.Transform);
+			const auto Correction = State.PrecisePosition
+				? static_cast<float>(glm::length(CharacterValue->GetPreciseLocalPosition() - *State.PrecisePosition))
+				: glm::length(CharacterValue->GetPosition() - State.Transform.Position);
+			CharacterValue->ApplyRuntimeTransform(State.Transform, State.PrecisePosition);
 			CharacterValue->ApplyRuntimeControllerFacts(State.Velocity, State.FloorNormal, State.Grounded());
 			if (Correction > 1.0e-4f) SaturatingIncrement(Metrics.PredictionCorrections);
 			bool Reset = State.Teleport() || Correction >= MaximumHardCorrectionDistance;

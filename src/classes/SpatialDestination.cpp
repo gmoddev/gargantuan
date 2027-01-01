@@ -218,6 +218,11 @@ namespace gargantuan {
 			.Collidable=D.CanCollide,.Anchored=D.Anchored,.Kinematic=D.Kinematic};
 		if (Actor) {
 			Profile.Controller=Actor->GetObjectId(); Profile.ControllerVelocity=Actor->GetVelocity();
+			if (const auto Realm = Source->GetDataModel(); Realm && Realm->GetWorldOrigin()) {
+				Profile.ControllerPosition = Actor->GetPreciseLocalPosition();
+				if (!WorldOrigin::ContainsLocal(*Profile.ControllerPosition) ||
+					glm::vec3(*Profile.ControllerPosition) != Part->GetCFrame().Position) return {};
+			}
 			Profile.FloorNormal=Actor->GetFloorNormal(); Profile.Grounded=Actor->GetGrounded();
 			Profile.CapsuleRadius=Actor->GetCapsuleRadius(); Profile.CapsuleHeight=Actor->GetCapsuleHeight();
 			if (!std::isfinite(Profile.CapsuleRadius) || !std::isfinite(Profile.CapsuleHeight) || Profile.CapsuleRadius<=0 ||
@@ -242,9 +247,12 @@ namespace gargantuan {
 			return {InvalidId, "[Spatial:Transfer] The source domain or safe point changed"};
 
 		const auto Original = Member->GetCFrame();
-		if (Original.Position != Movement.SourcePose.Position || Original.Rotation != Movement.SourcePose.Rotation)
+		if (Original.Position != Movement.SourcePose.Position || Original.Rotation != Movement.SourcePose.Rotation ||
+			Profile->ControllerPosition != Movement.SourcePosition)
 			return {InvalidId, "[Spatial:Transfer] The source pose changed"};
 		const auto &Pose = Movement.DestinationPose;
+		if (SourceRealm->GetWorldOrigin() && !WorldOrigin::ContainsLocal(glm::dvec3(Pose.Position)))
+			return {InvalidDescription, "[Spatial:Transfer] Destination outside local frame"};
 		for (int I = 0; I != 3; ++I) {
 			if (!std::isfinite(Pose.Position[I])) return {InvalidDescription, "[Spatial:Transfer] Invalid destination position"};
 			for (int J = 0; J != 3; ++J) {
@@ -329,6 +337,8 @@ namespace gargantuan {
 		if (!Profile) return {InvalidDescription,"[Spatial:Transfer] Source profile changed"};
 		const auto Actor=Profile->Controller.IsValid()?std::dynamic_pointer_cast<KinematicCharacter>(ObjectRegistry::Get().Lookup(Profile->Controller)):nullptr;
 		const auto PreviousOffset=Actor?Actor->PresentationOffset:std::optional<CFrame>{};
+		const auto PreviousPosition = Actor ? Actor->PrecisePosition : std::nullopt;
+		const auto PreviousOrigin = Actor ? Actor->PositionOrigin : WorldOrigin{};
 		const auto PreviousNormal=Actor?Actor->GetFloorNormal():glm::vec3(0);
 		const bool PreviouslyGrounded=Actor && Actor->GetGrounded();
 		bool Staged=false;
@@ -336,6 +346,8 @@ namespace gargantuan {
 		const auto Restore=[&] {
 			if (!Staged) return;
 			Actor->Transform=Movement.SourcePose; Actor->PresentationOffset=PreviousOffset;
+			Actor->PrecisePosition = PreviousPosition;
+			Actor->PositionOrigin = PreviousOrigin;
 			Member->SetCharacterPresentationOffset(PreviousOffset);
 			Actor->ApplyRuntimeControllerFacts(Profile->ControllerVelocity,PreviousNormal,PreviouslyGrounded);
 		};
@@ -343,7 +355,7 @@ namespace gargantuan {
 			Member->AssertCanMutate(); Member->ValidateAdmittedSpatialProperty("CFrame",Pose);
 			SourceRealm->EnsureAuthoritativeRevisionAvailable();
 			if (Actor) {
-				Staged=true; Actor->Transform=Pose; Actor->PresentationOffset.reset(); Member->SetCharacterPresentationOffset(std::nullopt);
+				Staged=true; Actor->PrecisePosition.reset(); Actor->Transform=Pose; Actor->PresentationOffset.reset(); Member->SetCharacterPresentationOffset(std::nullopt);
 				Actor->ApplyRuntimeControllerFacts(Profile->ControllerVelocity,glm::vec3(0),false);
 			}
 			if (Source.get() == this) {

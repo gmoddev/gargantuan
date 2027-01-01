@@ -28,12 +28,13 @@ namespace basin {
 		}
 	}
 
-	void Measure(const gridbench::Guard &Safety, int Width, bool Auto, bool Probe, bool Uncapped) {
+	void Measure(const gridbench::Guard &Safety, int Width, bool Auto, bool Probe, bool Uncapped,
+		std::optional<WorldOrigin> Reference) {
 		const int Height = Width * 9 / 16;
 		const int Warm = Probe ? 32 : 192, Frames = Probe ? 24 : Duration;
 		const Clock::time_point Origin(1s);
 		auto Simulation = Origin;
-		Scene Game(Width, Height);
+		Scene Game(Width, Height, {}, Reference);
 		// The simulation takes one fixed input step even when throughput changes.
 		// Rendering, admission, asynchronous workers and profiling keep wall time.
 		Game.Host.SetDevelopmentClock([&] { return Simulation; });
@@ -169,9 +170,9 @@ namespace basin {
 				  << " terrainReceiptMs=" << (W.CommitMs.empty() ? 0 : W.CommitMs.back()) << std::endl;
 	}
 
-	void Stills(const gridbench::Guard &Safety, int Width) {
+	void Stills(const gridbench::Guard &Safety, int Width, std::optional<WorldOrigin> Reference) {
 		const int Height = Width * 9 / 16;
-		Scene Game(Width, Height);
+		Scene Game(Width, Height, {}, Reference);
 		auto &W = Game.Map;
 		EditorViewportRenderer View(Width, Height);
 		const auto Start = Route(0);

@@ -190,6 +190,7 @@ namespace {
 			auto Result = PackageBuilder::Build({
 				.Payload = Payload, .RuntimeDistributionRoot = Runtime,
 				.OutputDirectory = Output / Name, .Configuration = PackageConfiguration::Release,
+				.ReleaseMode = PackageReleaseMode::Source,
 			});
 			if (!Result.Ok || HasError(Result.Diagnostics)) {
 				const auto Count = std::min<std::size_t>(Result.Diagnostics.size(), 16);

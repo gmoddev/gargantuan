@@ -399,6 +399,47 @@ namespace {
 			MaximumBytes && MaximumBytes->size() == 1144 && MaximumBytes->size() <= MaximumCharacterStateFrameBytes,
 			"the fixed 15-state compact batch remains below the 1200-byte protocol ceiling"
 		);
+		auto Precise = MaximumFrame;
+		Precise.Origin = WorldOrigin{10000000, -100000, 0};
+		for (auto &State : Precise.States) {
+			State.PrecisePosition = glm::dvec3(1024.001, -512.00000000001, 0.000064);
+			State.Transform.Position = glm::vec3(*State.PrecisePosition);
+		}
+		Check(!EncodeCharacterMessage(Precise.States.front()), "precise single state cannot lose its reference");
+		Precise.StateCount = 14;
+		Check(!EncodeCharacterMessage(Precise), "precise state batches obey the byte limit");
+		Precise.StateCount = 13;
+		auto Encoded = EncodeCharacterMessage(Precise);
+		Check(Encoded && Encoded->size() == 46 + 13 * 86 && (*Encoded)[4] == std::byte{6}, "v6 frame size");
+		if (Encoded) {
+			const auto Decoded = DecodeCharacterMessage(*Encoded);
+			const auto *Read = Decoded ? std::get_if<CharacterStateFrame>(&*Decoded) : nullptr;
+			Check(Read && Read->Origin == Precise.Origin && Read->StateCount == 13 &&
+				Read->States[12].PrecisePosition == Precise.States[12].PrecisePosition, "bit-exact frame translation");
+			for (std::size_t Boundary = 0; Boundary < Encoded->size(); ++Boundary)
+				Check(!DecodeCharacterMessage(std::span<const std::byte>(*Encoded).first(Boundary)), "v6 truncation");
+			for (const auto Index : {34, 86}) {
+				auto Invalid = *Encoded;
+				std::fill_n(Invalid.begin() + Index, Index == 34 ? 4 : 8, std::byte{0xff});
+				if (Index == 34) Invalid[37] = std::byte{0x7f};
+				Check(!DecodeCharacterMessage(Invalid), "invalid reference and nonfinite translation");
+			}
+			auto Stripped = *Encoded;
+			Stripped[4] = std::byte{4};
+			Check(!DecodeCharacterMessage(Stripped), "mislabeled precision frame");
+		}
+		Precise.States.front().ActiveAction = std::get<CharacterAuthoritativeState>(Messages.back()).ActiveAction;
+		Precise.StateCount = 1;
+		Encoded = EncodeCharacterMessage(Precise);
+		Check(Encoded && Encoded->size() == MinimumCharacterFrameBudget(true) &&
+			DecodeCharacterMessage(*Encoded).has_value(), "precise action bytes");
+		Precise.StateCount = 2;
+		Precise.States[1].PrecisePosition.reset();
+		Check(!EncodeCharacterMessage(Precise), "mixed frames fail before encoding");
+		Precise.StateCount = 1;
+		Precise.States[0].PrecisePosition->x += .1;
+		Check(!EncodeCharacterMessage(Precise), "mismatched residual and float projection");
+
 		auto OutOfRange = Frame.States[0];
 		OutOfRange.Velocity.x = MaximumCompactCharacterVelocity + CompactCharacterVelocityResolution;
 		Check(
@@ -425,6 +466,7 @@ namespace {
 		std::unique_ptr<NetworkScheduler> ClientScheduler;
 		std::unique_ptr<AuthoritativeCharacterNetwork> Server;
 		std::unique_ptr<PredictedCharacterNetwork> Client;
+		std::shared_ptr<DataModel> ServerRealm, ClientRealm;
 		std::shared_ptr<WorldRoot> ServerWorld = std::make_shared<WorldRoot>();
 		std::shared_ptr<WorldRoot> ClientWorld = std::make_shared<WorldRoot>();
 		std::shared_ptr<KinematicCharacter> ServerCharacter = std::make_shared<KinematicCharacter>();
@@ -436,8 +478,17 @@ namespace {
 
 		explicit Fixture(
 			SimulatedTransportConfiguration Configuration = {}, CharacterMovementPolicy ClientMovement = Movement,
-			CharacterMovementPolicy ServerMovement = Movement
+			CharacterMovementPolicy ServerMovement = Movement, std::optional<WorldOrigin> Origin = {}
 		) {
+			const CharacterNetworkConfiguration CharacterConfig{.Origin = Origin};
+			if (Origin) {
+				ServerRealm = std::make_shared<DataModel>();
+				ClientRealm = std::make_shared<DataModel>();
+				ServerRealm->InitializeWorldOrigin(*Origin);
+				ClientRealm->InitializeWorldOrigin(*Origin);
+				ServerWorld = std::dynamic_pointer_cast<WorldRoot>(ServerRealm->GetService("Workspace"));
+				ClientWorld = std::dynamic_pointer_cast<WorldRoot>(ClientRealm->GetService("Workspace"));
+			}
 			Network = SimulatedNetwork::Create(Configuration);
 			ServerTransport = Network->CreateTransport();
 			ClientTransport = Network->CreateTransport();
@@ -469,9 +520,10 @@ namespace {
 					return Request.RequestedActionToken == 2
 							   ? std::nullopt
 							   : std::optional<std::uint32_t>(Request.RequestedActionToken);
-				}
+				},
+				CharacterConfig
 			);
-			Client = std::make_unique<PredictedCharacterNetwork>(*ClientScheduler, Limits, std::move(ClientMovement));
+			Client = std::make_unique<PredictedCharacterNetwork>(*ClientScheduler, Limits, std::move(ClientMovement), CharacterConfig);
 			Check(
 				Server->AddPeer(ServerConnection) && Client->AddPeer(ClientConnection),
 				"Character managers register their connection generations"
@@ -531,6 +583,105 @@ namespace {
 			ServerWorld->StepPhysics(0.0, std::nullopt);
 		}
 	};
+
+	void TestPreciseMotionAndReconciliation() {
+		for (const int Offset : {0, 100000, -100000, 10000000, -10000000}) {
+			const WorldOrigin Origin{Offset, 0, -Offset};
+			Fixture Pair({}, Movement, Movement, Origin);
+			const glm::vec3 Position(1024, 3, 0);
+			Pair.ServerCharacter->SetPosition(Position);
+			Pair.ClientCharacter->SetPosition(Position);
+			for (int I = 0; I < 36; ++I) Pair.Cycle(17ms);
+			const auto Start = Origin.Position() + glm::dvec3(Position);
+			const auto Before = Pair.Server->GetMetrics();
+			auto Previous = Start;
+			for (int Step = 1; Step <= 180; ++Step) {
+				const auto Sign = Step <= 60 ? 1 : Step > 78 && Step <= 138 ? -1 : 0;
+				const auto Distance = .001 * (std::min(Step, 60) - std::clamp(Step - 78, 0, 60));
+				Check(Pair.Client->SubmitInput(Pair.ClientConnection, *Pair.ClientWorld, Pair.Tick,
+					1.f / 60.f, {.01f * Sign, 0}, 0, false), "one millimetre input admitted");
+				Pair.Cycle(17ms);
+				const auto Current = Pair.ServerCharacter->ReadWorldPosition();
+				const auto Predicted = Pair.ClientCharacter->ReadWorldPosition();
+				if (!Current || !Predicted) throw std::runtime_error("coordinate frame lost");
+				Check(!Sign || (Current->x - Previous.x) * Sign > 0, "accepted movement advances in intended direction");
+				Check(std::abs(Current->x - Start.x - Distance) < .000001, "independent displacement oracle");
+				Check(glm::length(*Current - *Predicted) < .000001, "prediction retains exact correction");
+				Previous = *Current;
+			}
+			const auto After = Pair.Server->GetMetrics();
+			Check(After.CommandsAccepted - Before.CommandsAccepted == 180 &&
+				After.RateLimitedCommands == Before.RateLimitedCommands, "no missing commands");
+			const auto Remote = glm::dvec3(1024.000004, 3, -1.0000001);
+			Pair.ServerCharacter->ApplyRuntimeTransform(CFrame(glm::vec3(Remote)), Remote);
+			Check(Pair.Server->PublishState(Pair.SourceCharacter, Pair.Tick, true, true), "direct precise correction");
+			for (int I = 0; I < 6; ++I) Pair.Cycle(17ms);
+			Check(Pair.ClientCharacter->GetPreciseLocalPosition() == Remote, "reliable correction keeps low bits");
+			const auto Control = Pair.Client->GetControl(Pair.ClientConnection).value();
+			CharacterStateFrame Forged{
+				.ServerTick = Pair.Tick + 10, .FrameSequence = CharacterStateFrameSequence(901),
+				.MaterializationEpoch = CharacterMaterializationEpoch(2), .StateCount = 1,
+			};
+			Forged.States[0] = CharacterAuthoritativeState{
+				.Character = Pair.SourceCharacter, .ControlEpoch = Control.ControlEpoch,
+				.StateSequence = RealtimeStateSequence(9999), .AuthoritativeTick = Forged.ServerTick,
+				.Transform = CFrame(10, 3, 11),
+			};
+			const auto Accept = [&] {
+				return Pair.Client->HandleTransportEvent(TransportEvent(
+					StateFrameEvent(Pair.ClientConnection, Control.Channel, Forged)));
+			};
+			Check(!Accept(), "legacy state forbidden in precise session");
+			Forged.Origin = WorldOrigin{Offset + 1, 0, -Offset};
+			Forged.States[0].PrecisePosition = glm::dvec3(10, 3, 11);
+			Check(!Accept(), "different reference forbidden before state mutation");
+			Pair.Client->Reconcile(*Pair.ClientWorld);
+			Check(Pair.ClientCharacter->GetPreciseLocalPosition() == Remote, "denial leaves exact state unchanged");
+			Pair.ServerRealm->Destroy();
+			Pair.ClientRealm->Destroy();
+		}
+	}
+
+	void TestPreciseBatching() {
+		RecordingScheduler Scheduler;
+		const ConnectionId Peer{43, 1};
+		const WorldOrigin Origin{100000, -15, 128};
+		CharacterNetworkConfiguration Config{.Origin = Origin};
+		Config.MaximumStateFrameBytes = MinimumCharacterFrameBudget(true) - 1;
+		Check(!Config.IsValid(), "precision budgets cover active actions");
+		Config.MaximumStateFrameBytes = MaximumCharacterStateFrameBytes;
+		AuthoritativeCharacterNetwork Server(Scheduler, TestLimits(), Movement, {}, Config);
+		Check(Server.AddPeer(Peer), "precise peer");
+		auto Realm = std::make_shared<DataModel>();
+		Realm->InitializeWorldOrigin(Origin);
+		auto World = std::dynamic_pointer_cast<WorldRoot>(Realm->GetService("Workspace"));
+		Check(!Server.RegisterCharacter(std::make_shared<KinematicCharacter>()), "mixed actor rejected");
+		std::shared_ptr<KinematicCharacter> Target;
+		for (int Index = 1; Index <= 32; ++Index) {
+			Target = std::make_shared<KinematicCharacter>();
+			Target->SetPosition({1024, 6, float(Index)});
+			Target->SetParent(World);
+			Check(Server.RegisterCharacter(Target) &&
+				Server.MarkMaterialized(Peer, Target->GetObjectId(), StateChannelId(Index)), "precise actor registration");
+		}
+		Server.Step(*World, 1);
+		std::vector<int> Counts;
+		for (const auto &Message : Scheduler.Messages) {
+			const auto Decoded = DecodeCharacterMessage(Message.Payload());
+			const auto *Frame = Decoded ? std::get_if<CharacterStateFrame>(&*Decoded) : nullptr;
+			Check(Frame && Frame->Origin == Origin && Message.Payload().size() == 46 + Frame->StateCount * 86u,
+				"bounded precise batch");
+			if (Frame) Counts.push_back(Frame->StateCount);
+		}
+		Check(Counts == std::vector<int>{13, 13, 6}, "32 precise states split at 1200 bytes");
+		Scheduler.Messages.clear();
+		auto Residual = Target->GetPreciseLocalPosition();
+		Residual.x += .000001;
+		Target->ApplyRuntimeTransform(Target->GetCFrame(), Residual);
+		Server.Step(*World, 4);
+		Check(Scheduler.Messages.size() == 1, "sub-ULP update survives stationary suppression");
+		Realm->Destroy();
+	}
 
 	void TestExtendedMovementIntent() {
 		CharacterMovementPolicy Flight = [](const CharacterInputCommand &Command, const KinematicCharacter &) {
@@ -3335,6 +3486,8 @@ int main() {
 	try {
 		gargantuan::BootstrapNativeRuntimeSchema();
 		TestCodec();
+		TestPreciseMotionAndReconciliation();
+		TestPreciseBatching();
 		TestExtendedMovementIntent();
 		TestPredictionAuthorityAndActions();
 		TestServerAuthoritativePredictionMode();

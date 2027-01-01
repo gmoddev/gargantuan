@@ -17,6 +17,26 @@ try {
 	$RuntimeHost = Join-Path $RuntimeFixture 'GargantuanServer.exe'
 	if (-not (Test-Path -LiteralPath $RuntimeHost)) { throw 'Server runtime executable is missing' }
 	Copy-Item -LiteralPath $ManagedHostTests -Destination $RuntimeHost -Force
+	# This private test SDK owns its synthetic Server host. Declare its exact digest in both SDK receipts.
+	# The Windows PowerShell CTest child may not expose the Get-FileHash function.
+	$Hasher = [Security.Cryptography.SHA256]::Create()
+	try {
+		$Stream = [IO.File]::OpenRead((Get-Item -LiteralPath $ManagedHostTests).FullName)
+		try {
+			$HostDigest = [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+		} finally {
+			$Stream.Dispose()
+		}
+	} finally {
+		$Hasher.Dispose()
+	}
+	foreach ($Name in @('release-template.json', 'runtime-distribution-capability.json')) {
+		$File = Join-Path $RuntimeFixture $Name
+		$Receipt = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json
+		if ($Name -eq 'release-template.json') { $Receipt.Files.'GargantuanServer.exe'[1] = $HostDigest }
+		else { $Receipt.ExecutableSha256 = $HostDigest }
+		[IO.File]::WriteAllText($File, ($Receipt | ConvertTo-Json -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
+	}
 	& $Packager build --project $ProjectRoot --output $PackageRoot --runtime $RuntimeFixture --configuration Release
 	if ($LASTEXITCODE -ne 0) { throw 'Managed host fixture package build failed' }
 	$TestExecutable = Join-Path $PackageRoot 'GargantuanServer.exe'

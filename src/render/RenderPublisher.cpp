@@ -1618,6 +1618,9 @@ namespace gargantuan {
 		};
 
 		const auto Activation = World.GetSpatialActivation();
+		const auto Coordinates = Realm->GetWorldOrigin() ? World.GetWorldFrame() : std::nullopt;
+		if (Realm->GetWorldOrigin() && !Coordinates)
+			throw std::invalid_argument("[Render:Coordinates] World has no active coordinate frame");
 		if (PublishedWorld != &World || PublishedWorldActivation != Activation || PublishedWorldLifetime.expired() ||
 			PublishedRealm.owner_before(Realm) || Realm.owner_before(PublishedRealm)) {
 			const auto CurrentScope = Realm->GetObjectId();
@@ -1724,6 +1727,7 @@ namespace gargantuan {
 			Result->Diagnostics = Snapshot->Diagnostics;
 			const auto Environment = BuildEnvironmentState(World, Result->Diagnostics);
 			Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, Environment};
+			Result->Frame.Coordinates = Coordinates;
 			Result->Frame.Water = Snapshot->Water;
 			ConfigureVisualPreparation(Result->Frame, World);
 			Result->Frame.MeshLodEnabled=MeshLodEnabled;
@@ -2049,6 +2053,7 @@ namespace gargantuan {
 											  LocalLightOwners.contains(Record.Object));
 									  });
 		Result->Frame = {ViewportWidth, ViewportHeight, 1.0f, Camera, PublishedEnvironment};
+		Result->Frame.Coordinates = Coordinates;
 		Result->Frame.Water = ExtractWater(World, Result->Diagnostics);
 		ConfigureVisualPreparation(Result->Frame, World);
 		Result->Frame.MeshLodEnabled=MeshLodEnabled;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gargantuan/network/ReplicationProtocol.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 
 #include <functional>
 #include <memory>
@@ -52,6 +53,8 @@ namespace gargantuan::network {
 
 	class ReplicaApplier {
 	  public:
+		ReplicaApplier() = default;
+		explicit ReplicaApplier(std::optional<WorldOrigin> Reference) : Origin(Reference) {}
 		using BeforePublish = std::function<void(ObjectId, const std::shared_ptr<Instance> &)>;
 		[[nodiscard]] ReplicaApplyResult ApplyBytes(std::span<const std::byte> Bytes);
 		[[nodiscard]] ReplicaApplyResult ApplyFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare = {});
@@ -81,6 +84,8 @@ namespace gargantuan::network {
 		[[nodiscard]] ReplicaApplyResult ApplyValidatedFrame(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 		void CommitIncremental(const ReplicationFrame &Frame, const BeforePublish &Prepare);
 
+		// Negotiated before any structural bytes may reach this receiver.
+		std::optional<WorldOrigin> Origin;
 		Snapshot SemanticState;
 		// Generation of the last complete materialization of this semantic
 		// graph. Never infer validation from the mutable client receiver.

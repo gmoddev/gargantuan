@@ -51,7 +51,7 @@ namespace {
 	}
 	void CheckPackage(const Fs::path& Runtime,const Fs::path& Destination,const GamePayload& Payload,
 		const blockgrid::SegmentData& Expected,ObjectId Id) {
-		auto Built=PackageBuilder::Build({.Payload=Payload,.RuntimeDistributionRoot=Runtime,.OutputDirectory=Destination});
+		auto Built=PackageBuilder::Build({.Payload=Payload,.RuntimeDistributionRoot=Runtime,.OutputDirectory=Destination, .ReleaseMode = PackageReleaseMode::Source});
 		if (!Built.Ok) {
 			for (const auto& D:Built.Diagnostics) if (D.Severity==PackageDiagnosticSeverity::Error)
 				throw std::runtime_error(D.Code+" "+D.Message+" "+D.Item);

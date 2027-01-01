@@ -40,6 +40,7 @@ function(Fail MessageText)
 	message(FATAL_ERROR "${MessageText}")
 endfunction()
 
+include("${CMAKE_CURRENT_LIST_DIR}/ReleaseReceipt.cmake")
 function(RunPackager ExpectedExit)
 	execute_process(
 		COMMAND "${GARGANTUAN_PACKAGER}" ${ARGN}
@@ -56,6 +57,7 @@ function(RunPackager ExpectedExit)
 		Fail("Unexpected packager exit ${Result} (expected ${ExpectedExit}): ${Output}${Error}")
 	endif()
 	set(PackagerError "${Error}" PARENT_SCOPE)
+	set(PackagerOutput "${Output}" PARENT_SCOPE)
 endfunction()
 
 set(Origin "${Workspace}/Origin")
@@ -80,7 +82,8 @@ file(REMOVE "${Origin}/.gargantuan/project.instance.json")
 
 RunPackager(0 build --project "${Origin}" --gasp "${Input}" --output "${Client}"
 	--runtime "${GARGANTUAN_RUNTIME_DISTRIBUTION}")
-RunPackager(0 validate "${Client}")
+GargantuanReleasePin(ClientPin "${PackagerOutput}")
+RunPackager(0 validate "${Client}" --expected-manifest-sha256 "${ClientPin}")
 file(SHA256 "${Client}/game.package.json" InitialManifest)
 RunPackager(0 build --project "${Origin}" --gasp "${Input}" --output "${Client}"
 	--runtime "${GARGANTUAN_RUNTIME_DISTRIBUTION}")
@@ -91,7 +94,8 @@ endif()
 
 RunPackager(0 build --project "${Origin}" --gasp "${Input}" --output "${Server}"
 	--runtime "${GARGANTUAN_SERVER_RUNTIME_DISTRIBUTION}")
-RunPackager(0 validate "${Server}")
+GargantuanReleasePin(ServerPin "${PackagerOutput}")
+RunPackager(0 validate "${Server}" --expected-manifest-sha256 "${ServerPin}")
 foreach(RuntimePackage "${Client}" "${Server}")
 	file(READ "${RuntimePackage}/game.package.json" Manifest)
 	string(JSON PackagedProjectId GET "${Manifest}" ProjectId)

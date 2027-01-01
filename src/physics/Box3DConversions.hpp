@@ -8,6 +8,11 @@
 #include <glm/gtc/quaternion.hpp>
 
 namespace gargantuan::Box3DConversions {
+	template <typename Point> b3Pos ToPosition(Point P) {
+		using Scalar = decltype(b3Pos::x);
+		return {static_cast<Scalar>(P.x), static_cast<Scalar>(P.y), static_cast<Scalar>(P.z)};
+	}
+
 	inline b3Vec3 ToBox3(const glm::vec3 &Vector) {
 		return b3Vec3{Vector.x, Vector.y, Vector.z};
 	}
@@ -25,6 +30,6 @@ namespace gargantuan::Box3DConversions {
 	}
 
 	inline CFrame FromBox3(const b3WorldTransform &Transform) {
-		return CFrame(FromBox3(Transform.p), glm::mat3_cast(FromBox3(Transform.q)));
+		return CFrame(FromBox3(b3ToVec3(Transform.p)), glm::mat3_cast(FromBox3(Transform.q)));
 	}
 }

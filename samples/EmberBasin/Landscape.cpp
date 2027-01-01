@@ -109,9 +109,10 @@ namespace basin {
 		Space->RestoreTerrainField(std::move(Field));
 	}
 
-	World::World(Save Initial)
-		: State(std::move(Initial)), Game(std::make_shared<DataModel>()),
-		  Space(std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"))) {
+	World::World(Save Initial, std::optional<WorldOrigin> Origin)
+		: State(std::move(Initial)), Game(std::make_shared<DataModel>()) {
+		if (Origin) Game->InitializeWorldOrigin(*Origin);
+		Space = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
 		// Native tool, camera and motion code supply all input. We defer the default
 		// Luau startup and never install player or interaction scripts in this host.
 		auto People = std::dynamic_pointer_cast<gargantuan::Players>(Game->GetService("Players"));

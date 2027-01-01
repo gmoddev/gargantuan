@@ -1,7 +1,7 @@
 """Install successive packages and retain one world's actual durable record.
 
 Optional --previous-packager/--previous-runtime exercise a real older Engine
-distribution; without them the first package uses current legacy policy.
+distribution; without them a readable snapshot and Standard share a legacy world.
 """
 import argparse
 import hashlib
@@ -113,13 +113,13 @@ def Main():
         Observer = next(Item for Item in Scene["Children"] if Item["Name"] == "GameScripts")["Children"][0]
         Observer["Properties"]["RunContext"] = {"EnumItem": ["RunContext", "Server"]}
 
-        def Build(Name, Mode, Pitch, Arrival, Packager=None, Runtime=None):
+        def Build(Name, Mode, Pitch, Arrival, Packager=None, Runtime=None, *, Source=False):
             Application["Properties"]["Source"]["String"] = "local MODE = " + json.dumps(Mode) + "\n" + Menu
             Observer["Properties"]["Source"]["String"] = Gameplay.replace("CAMERA_PITCH", str(Pitch)).replace("ARRIVAL_STATUS", Arrival)
             WriteJson(File, Scene)
             Stage = Root / (Name + "-Staging")
             Run([Packager or Options.packager, "build", "--project", Project, "--runtime", Runtime or Options.runtime,
-                "--output", Stage, "--configuration", "Release"], Root)
+                "--output", Stage, "--configuration", "Release", *(["--release-mode", "Source"] if Source else [])], Root)
             Installed = Root / Name
             Stage.rename(Installed)
             return Installed
@@ -131,7 +131,8 @@ def Main():
                 raise RuntimeError(Output[-4000:])
             return Output
 
-        Legacy = Build("Legacy", "Create", 0.15, "Original arrival", Options.previous_packager, Options.previous_runtime)
+        Legacy = Build("Legacy", "Create", 0.15, "Original arrival", Options.previous_packager, Options.previous_runtime,
+                       Source=Options.previous_packager is None)
         First = Play(Legacy)
         assert "Record written" in First and "World reopened" in First, First[-3000:]
         Identity = re.search(r"Identity ([0-9a-f]{32}) ([0-9a-f]{32})", First).group(0)
@@ -140,11 +141,20 @@ def Main():
         def Digest(Name):
             return hashlib.sha256((Legacy / Startup[Name]).read_bytes() if Startup.get(Name) else b"").hexdigest()
         Previous = "/".join(Digest(Name) for Name in ("Project", "AssetCatalog", "ContentManifest", "PreRun"))
+        if not Options.previous_packager:
+            # Independent control. The raw gameplay digest came from a legacy snapshot.
+            # Switching delivery modes and editing only the application must preserve it.
+            SameWorld = Build("MenuOnly", "Accept", 0.15, "Original arrival")
+            Standard = json.loads((SameWorld / "game.package.json").read_bytes())
+            assert Standard["RuntimeDistribution"]["LegacyWorldProjectSha256"] == Digest("Project")
+            Output = Play(SameWorld)
+            assert Identity in Output and "Record retained" in Output and "World reopened" in Output, Output[-3000:]
         HarmlessLegacy = Build("StrictLegacyUpdate", "Reject", 0.25, "Ready to arrive")
         assert "Incompatible update safely rejected" in Play(HarmlessLegacy)
         Scene["Properties"].update(WorldDataVersion={"String": "world-1"}, WorldGeneratorVersion={"String": "generator-1"},
             WorldCompatibleBaselines={"String": json.dumps([Previous])})
         Adopted = Build("DeclaredCompatible", "Adopt", 0.25, "Ready to arrive")
+        assert "LegacyWorldProjectSha256" not in json.loads((Adopted / "game.package.json").read_bytes())["RuntimeDistribution"]
         Output = Play(Adopted)
         assert Identity in Output and "Record retained" in Output and "World reopened" in Output, Output[-3000:]
         Scene["Properties"]["WorldCompatibleBaselines"] = {"String": ""}

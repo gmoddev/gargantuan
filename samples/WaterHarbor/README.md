@@ -92,10 +92,20 @@ new output directories.
 
 ```powershell
 python.exe -B samples/WaterHarbor/BuildProject.py --engine build/gargantuan.exe --project output/WaterHarbor
-build/gargantuan-packager.exe build --project output/WaterHarbor --output output/HarborPlayer --configuration Release
-build/gargantuan-packager.exe validate output/HarborPlayer
+if ($LASTEXITCODE -ne 0) { throw 'Project creation failed' }
+$Log = & .\build/gargantuan-packager.exe build --project output/WaterHarbor --output output/HarborPlayer --configuration Release
+if ($LASTEXITCODE -ne 0) { throw 'Export failed' }
+$Log
+$Receipt = $Log | Where-Object { $_.StartsWith('{') } | ConvertFrom-Json
+if ($Receipt.Ok -ne $true -or $Receipt.ReleaseMode -cne 'Standard' -or $Receipt.Target -cne 'OfflinePlayer' -or
+    $Receipt.ManifestSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Expected the Standard Release build receipt' }
+& .\build/gargantuan-packager.exe validate output/HarborPlayer --expected-manifest-sha256 $Receipt.ManifestSha256
+if ($LASTEXITCODE -ne 0) { throw 'Package validation failed' }
 output/HarborPlayer/GargantuanPlayer.exe --headless --startup-smoke
 ```
+
+Keep the original build receipt outside the game for future verification.
+See [Standard Release](../../devdocs/Validation/StandardRelease.md) for sharing and notice requirements.
 
 The builder saves the sloping bed and islands as native terrain, reopens
 the project and tests one submerged floor and two dry high points.

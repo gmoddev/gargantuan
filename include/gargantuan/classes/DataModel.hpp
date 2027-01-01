@@ -5,6 +5,7 @@
 #include "gargantuan/filesystem/BaseFilesystem.hpp"
 #include "gargantuan/runtime/AuthoritativeTransactions.hpp"
 #include "gargantuan/runtime/TagIndex.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -28,12 +29,17 @@ namespace gargantuan {
 		std::filesystem::path Root;
 		BaseFilesystem *Filesystem = nullptr;
 		TagIndex Tags;
+		// Native construction policy. An absent origin retains compact behaviour,
+		// including when a different precision-enabled graph is open at the origin.
+		void InitializeWorldOrigin(WorldOrigin Origin);
+		[[nodiscard]] const std::optional<WorldOrigin> &GetWorldOrigin() const noexcept { return Coordinates; }
 		[[nodiscard]] std::vector<std::shared_ptr<SpatialRegion>> GetSpatialRegions() const;
 		[[nodiscard]] std::shared_ptr<network::SpatialTransferProtection> AcquireSpatialTransferProtection(std::function<bool(ObjectId)> IsControlled);
 		[[nodiscard]] std::shared_ptr<network::SpatialTransferProtection> GetSpatialTransferProtection() const { return MovementProtection.lock(); }
 
 	  private:
 		friend class SpatialRegion;
+		std::optional<WorldOrigin> Coordinates;
 		std::map<ObjectId, std::weak_ptr<SpatialRegion>> SpatialRegions;
 		std::weak_ptr<network::SpatialTransferProtection> MovementProtection;
 

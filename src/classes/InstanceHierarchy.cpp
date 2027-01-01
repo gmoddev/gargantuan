@@ -4,6 +4,7 @@
 #include "InstanceSignals.hpp"
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/blockgrid/Assembly.hpp"
+#include "gargantuan/classes/Character.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
@@ -80,6 +81,9 @@ namespace gargantuan {
 				throw std::invalid_argument("Cannot adopt a destroyed Instance subtree");
 			if (Node->GetDataModel())
 				throw std::invalid_argument("Cannot adopt a subtree containing a DataModel-owned Instance");
+			if (const auto *Actor = dynamic_cast<const Character *>(Node.get());
+				Actor && !Actor->CanAdoptCoordinates(NewDataModel->GetWorldOrigin()))
+				throw std::invalid_argument("[World:Adoption] Character does not belong to the destination coordinate frame");
 			auto *Definition = InstanceClassRegistry::GetDefinition(Node.get());
 			if (!Definition)
 				throw std::invalid_argument("Cannot adopt an Instance with missing schema metadata");

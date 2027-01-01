@@ -16,12 +16,30 @@ namespace gargantuan::blockgrid {
 			return A==B || (std::isfinite(A) && std::isfinite(B) &&
 				std::abs(A-B) <= 8*std::numeric_limits<double>::epsilon()*std::max(std::abs(A),std::abs(B)));
 		}
+		// Avoid spending a world ray's cell budget on unrelated, fully
+		// installed grids. Bound this test to eight leaf origins per owner.
+		// Keep touching faces and near-endpoint ties for the cell traversal.
+		bool MayReachOccupiedLeaf(const Field& Grid,const Vec& O,const Vec& D) {
+			if (Grid.GetLeafCount()>8) return true;
+			bool Possible=false;
+			Grid.ForEachLeaf([&](Cell Base,const Leaf&) {
+				if (Possible) return;
+				const Vec Lo{double(Base.X),double(Base.Y),double(Base.Z)};
+				for (unsigned A=0; A<3; ++A) {
+					const auto Min=Lo[A]-O[A], Max=(Lo[A]+LeafSide)-O[A];
+					if ((Min>0 && D[A]<Min && !Tied(D[A],Min)) ||
+						(Max<0 && D[A]>Max && !Tied(D[A],Max))) return;
+				}
+				Possible=true;
+			});
+			return Possible;
+		}
 		struct Interval { double Lo{-Inf}, Hi{Inf}; Vec Entry{}, Exit{}; };
-		std::optional<Interval> Clip(Vec O, Vec D, Vec Min, Vec Max) {
+		std::optional<Interval> Clip(Vec O, Vec D, Vec Min, Vec Max, bool HalfOpen = false) {
 			Interval Span;
 			for (unsigned Axis=0; Axis<3; ++Axis) {
 				if (D[Axis]==0) {
-					if (O[Axis]<=Min[Axis] || O[Axis]>=Max[Axis]) return {};
+					if (O[Axis]>=Max[Axis] || (HalfOpen ? O[Axis]<Min[Axis] : O[Axis]<=Min[Axis])) return {};
 					continue;
 				}
 				auto A=(Min[Axis]-O[Axis])/D[Axis], B=(Max[Axis]-O[Axis])/D[Axis];
@@ -65,12 +83,12 @@ namespace gargantuan::blockgrid {
 			return Best;
 		}
 		std::optional<CellHit> HitShape(Cell P,const Definition& Spec,Block B,Vec Origin,Vec Direction,
-			unsigned& Remaining,MeshEndpoints Endpoints) {
+			unsigned& Remaining,MeshEndpoints Endpoints,bool HalfOpen) {
 			if (!Spec.Queryable) return {};
 			if (Spec.Geometry==Shape::Cube) {
 				const Vec Min{static_cast<double>(P.X),static_cast<double>(P.Y),static_cast<double>(P.Z)};
 				const Vec Max{Min[0]+1,Min[1]+1,Min[2]+1};
-				const auto S=Clip(Origin,Direction,Min,Max);
+				const auto S=Clip(Origin,Direction,Min,Max,HalfOpen);
 				if (!S || S->Hi<=0) return {};
 				const bool Inside=S->Lo<0;
 				const auto T=Inside?S->Hi:S->Lo;
@@ -120,14 +138,17 @@ namespace gargantuan::blockgrid {
 		}
 	}
 	static std::optional<CellHit> CastSegment(const Field& Grid, Vec O, Vec D, unsigned Budget,
-		const ReplicaCoverage* Coverage, MeshEndpoints Endpoints) {
+		const ReplicaCoverage* Coverage, MeshEndpoints Endpoints, WorldRayBudget* Shared = nullptr) {
 		if (!Budget || Budget>MaximumRayVisits || D==Vec{})
 			throw std::invalid_argument("[BlockGrid:Raycast] Invalid ray budget or zero direction");
 		for (unsigned A=0; A<3; ++A)
 			if (!std::isfinite(O[A]) || !std::isfinite(D[A])) throw std::invalid_argument("[BlockGrid:Raycast] Nonfinite ray");
-		if ((!Coverage || Coverage->Whole) && !Grid.GetOccupiedCount()) return {};
+		if (!Coverage || Coverage->Whole) {
+			if (!Grid.GetOccupiedCount()) return {};
+			if (Shared && !MayReachOccupiedLeaf(Grid,O,D)) return {};
+		}
 		const Vec Min{-CoordinateLimit,-CoordinateLimit,-CoordinateLimit}, Max{CoordinateLimit,CoordinateLimit,CoordinateLimit};
-		const auto Domain=Clip(O,D,Min,Max);
+		const auto Domain=Clip(O,D,Min,Max,Shared!=nullptr);
 		if (!Domain || Domain->Hi<=0 || Domain->Lo>1) return {};
 		const auto Start=std::max(0.0,Domain->Lo);
 		std::array<int,3> P{}, Step{};
@@ -143,11 +164,16 @@ namespace gargantuan::blockgrid {
 			Next[A]=Boundary(A);
 		}
 		std::optional<CellHit> Best;
-		unsigned Remaining=MaximumRayTriangles;
+		unsigned LocalTriangles=MaximumRayTriangles;
+		unsigned& Remaining=Shared ? Shared->Triangles : LocalTriangles;
 		std::optional<Cell> LastPage;
 		for (unsigned Visit=0; Visit<Budget; ++Visit) {
 			const Cell Here{P[0],P[1],P[2]};
 			if (!ValidCell(Here)) return Best;
+			if (Shared) {
+				if (!Shared->Visits) throw std::length_error("[BlockGrid:Raycast] World visit budget exhausted");
+				--Shared->Visits;
+			}
 			if (Coverage && !Coverage->Whole) {
 				const auto Page=LeafOrigin(Here);
 				if (Page!=LastPage && !Coverage->Contains(SingleCell(Here)))
@@ -155,7 +181,7 @@ namespace gargantuan::blockgrid {
 				LastPage=Page;
 			}
 			if (const auto B=Grid.Get(Here);B.Definition!=Air) {
-				const auto Hit=HitShape(Here,Grid.GetDefinition(B.Definition),B,O,D,Remaining,Endpoints);
+				const auto Hit=HitShape(Here,Grid.GetDefinition(B.Definition),B,O,D,Remaining,Endpoints,Shared!=nullptr);
 				if (Hit && (!Best || (Hit->Fraction<Best->Fraction && !Tied(Hit->Fraction,Best->Fraction)) ||
 					(Tied(Hit->Fraction,Best->Fraction) && CellPrecedes(Here,Best->Position)))) Best=Hit;
 			}
@@ -168,6 +194,10 @@ namespace gargantuan::blockgrid {
 	}
 	std::optional<CellHit> Cast(const Field& Grid, Vec Origin, Vec Direction, unsigned Budget,const ReplicaCoverage* Coverage) {
 		return CastSegment(Grid,Origin,Direction,Budget,Coverage,MeshEndpoints::Open);
+	}
+	std::optional<CellHit> CastWorldSegment(const Field& Grid, Vec Origin, Vec Direction, WorldRayBudget& Budget,
+		const ReplicaCoverage* Coverage) {
+		return CastSegment(Grid,Origin,Direction,MaximumRayVisits,Coverage,MeshEndpoints::Open,&Budget);
 	}
 	std::optional<CellHit> CastVisibleSegment(const Field& Grid, Vec Origin, Vec Direction) {
 		return CastSegment(Grid,Origin,Direction,MaximumRayVisits,nullptr,MeshEndpoints::Closed);

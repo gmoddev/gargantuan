@@ -194,7 +194,7 @@ namespace gargantuan::network {
 		}
 		runtime_detail::CountWork(runtime_detail::WorkCounter::ClientPreflightIdentities, Candidate->Objects.size());
 		auto Loaded = runtime_detail::LoadReplicaSnapshot(
-			*Candidate, &Metrics.ValidationLoad, Transaction.ValueEdits()
+			*Candidate, &Metrics.ValidationLoad, Transaction.ValueEdits(), Origin
 		);
 		if (!Loaded.Succeeded())
 			throw std::invalid_argument(Loaded.Errors.empty() ? "Replica materialization failed" : Loaded.Errors.front());
@@ -460,7 +460,7 @@ namespace gargantuan::network {
 		} catch (const std::exception &Error) {
 			if (LiveCommitStarted && StillCurrent()) {
 				ScopedChangeJournalSuppression SuppressReplicaJournal;
-				auto Restored = runtime_detail::LoadReplicaSnapshot(SemanticState);
+				auto Restored = runtime_detail::LoadReplicaSnapshot(SemanticState, nullptr, {}, Origin);
 				if (Restored.Succeeded()) InstallReceiver(std::move(Restored));
 			}
 			const std::string Message = Error.what();

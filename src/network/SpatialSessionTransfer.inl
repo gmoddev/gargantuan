@@ -263,7 +263,7 @@ SpatialTransferStatus StartSpatialTransfer(ConnectionId Connection, ObjectId Des
 		Value.ControlledPossession == Subject->GetObjectId();
 	if (!Controls) return SpatialTransferStatus::Denied;
 	const SpatialMovementRequest Movement{Subject->GetObjectId(), Source->GetObjectId(), Source->GetSpatialActivation(),
-		Subject->GetCFrame(), Pose};
+		Subject->GetCFrame(), Pose, Profile->ControllerPosition};
 	const auto Native = Destination->PrepareSpatialDestination(Bounds);
 	if (!Native || !Destination->CheckSpatialLanding(Subject, Movement, *Native).Succeeded()) return SpatialTransferStatus::Denied;
 	if (!Value.SpatialTransfer) Value.SpatialTransfer = std::make_shared<SessionSpatialTransfer>();
@@ -277,7 +277,8 @@ SpatialTransferStatus StartSpatialTransfer(ConnectionId Connection, ObjectId Des
 		.Bounds = Bounds, .Serial = Serial, .PossessionRevision = PlayerValue->GetPossessionRevision(),
 		.FocusRevision = Value.TransferFocusRevision, .SourceActivation = Source->GetSpatialActivation(),
 		.DestinationActivation = Destination->GetSpatialActivation(),
-		.SourcePose = Movement.SourcePose, .DestinationPose = Pose, .Deadline = SpatialTransferClock::now() + std::chrono::seconds(15),
+		.SourcePose = Movement.SourcePose, .DestinationPose = Pose, .SourcePosition = Movement.SourcePosition,
+		.Deadline = SpatialTransferClock::now() + std::chrono::seconds(15),
 		.Issuer = Issuer, .Observation = std::move(Observation)});
 	const auto Scope = Lane.Pending->Scope;
 	if (!TransferScopeCurrent(Connection, Value, *Lane.Pending) || !StageTransferDomain(Connection, Scope.Destination, Bounds, Serial)) {
@@ -297,7 +298,7 @@ bool ApplyReplicaTransfer(const SpatialTransferFrame &Frame, const SpatialDestin
 	const auto Destination = std::dynamic_pointer_cast<WorldRoot>(ResolveTransferObject(Frame.Scope.Destination));
 	if (!Subject || !Source || !Destination) return false;
 	return Destination->CommitSpatialTransfer(Subject, {Subject->GetObjectId(), Source->GetObjectId(), Source->GetSpatialActivation(),
-		GetSpatialTransferPose(Frame.SourcePose), GetSpatialTransferPose(Frame.DestinationPose)}, Receipt, Lease).Succeeded();
+		GetSpatialTransferPose(Frame.SourcePose), GetSpatialTransferPose(Frame.DestinationPose), Frame.SourcePosition}, Receipt, Lease).Succeeded();
 }
 void ReceiveSpatialTransfer(const ReceivedMessageEvent &Message, Peer &Value) {
 	if (!Configuration.SpatialContent || Value.Phase != PeerPhase::Ready || Message.Delivery != DeliveryMode::ReliableOrdered ||
@@ -306,8 +307,8 @@ void ReceiveSpatialTransfer(const ReceivedMessageEvent &Message, Peer &Value) {
 		return;
 	}
 	const auto Frame = DecodeSpatialTransfer(Message.Payload);
-	if (!Frame) {
-		Reject(Message.Connection, DisconnectReason::ProtocolViolation, "Malformed spatial movement frame");
+	if (!Frame || Frame->Origin != Configuration.Origin) {
+		Reject(Message.Connection, DisconnectReason::ProtocolViolation, "Malformed or mismatched spatial movement frame");
 		return;
 	}
 	const auto Connection = Message.Connection;
@@ -334,6 +335,7 @@ void ReceiveSpatialTransfer(const ReceivedMessageEvent &Message, Peer &Value) {
 			.Scope = Scope, .Bounds = Frame->Bounds, .Serial = Frame->Serial, .PossessionRevision = PlayerValue->GetPossessionRevision(),
 			.FocusRevision = Value.TransferFocusRevision, .SourceActivation = Origin->GetSpatialActivation(),
 			.SourcePose = GetSpatialTransferPose(Frame->SourcePose), .DestinationPose = GetSpatialTransferPose(Frame->DestinationPose),
+			.SourcePosition = Frame->SourcePosition,
 			.Deadline = SpatialTransferClock::now() + std::chrono::seconds(3), .WaitingOffer = *Frame});
 		if (!TransferScopeCurrent(Connection, Value, *Lane.Pending)) { Lane.Pending.reset(); return; }
 		Lane.LastSerial = Frame->Serial;
@@ -449,7 +451,7 @@ void PumpSessionTransfer(ConnectionId Connection, Peer &Value) {
 		return;
 	}
 	const SpatialMovementRequest Movement{Subject->GetObjectId(), Source->GetObjectId(), Source->GetSpatialActivation(),
-		Request.SourcePose, Request.DestinationPose};
+		Request.SourcePose, Request.DestinationPose, Request.SourcePosition};
 	const auto Step = Lane.Server.Begin(Connection, Request.Scope, Subject, Destination, Movement, Request.Bounds, {}, Adapters, Now, Request.Serial);
 	if (Step.Status == SpatialTransferStatus::Denied) return;
 	Request.Started = Step.Status == SpatialTransferStatus::Progress;

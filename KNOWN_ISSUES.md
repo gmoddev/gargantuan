@@ -1,5 +1,21 @@
 # Known issues
 
+## Large worlds / positions near a distant reference
+
+**Partially mitigated in an opt-in native profile.** A compact character at
+100 km can accept a 1 mm move without changing position. An absolute float32
+mining ray can select an adjacent cell. At 10,000 km the translated Ember
+Basin control accepted every tool call and still saved the wrong edit set.
+
+Use the [coordinate profile](devdocs/CurrentArchitecture/WorldCoordinates.md)
+only for qualified local interactions. Its reference stays fixed for each
+live DataModel. A camera or solver query can select a different observation
+window without moving a body. The general renderer, controller, networking
+and scene writers do not follow rolling gameplay windows. An authored scene
+is not a checkpoint of the running physics solver. Old clients and ordinary
+project readers cannot load a precision session or scene. Keep the original
+compact project and executable together while testing.
+
 ## Ember Basin / coverage and admission during traversal
 
 **Open.** The sample admits one sector per measured step. A four-metre
@@ -1228,6 +1244,34 @@ access on the development candidate. Native Windows and Linux package
 qualification, measured gameplay overhead and the combined Foundation 10A
 public delivery gate remain open. Exact Studio pairing is also pending.
 [Native qualification record](devdocs/Validation/RuntimeDistributionFoundation1.md)
+
+### Standard Release requires matching tools and runtime templates
+
+**Migration required.** [Standard Release](devdocs/Validation/StandardRelease.md)
+now compiles eligible game scripts at O0 with minimal diagnostics even in
+older projects. Install the matching SDK and Studio. Projects that require
+readable PreRun, legacy snapshots or readable policy rules need an explicit
+Source export or a project update. Save and reopen legacy projects before
+exporting a network pair. Keep the entire installation together during updates
+and rollback. Unsigned Windows x64 templates are the current qualification
+target. Post-export executable signing and macOS Standard are pending.
+An internal SDK can build for local testing. Follow the [distribution requirements](devdocs/Validation/RuntimeReleaseLicensing.md)
+before sharing any package.
+
+**Existing saves.** An older managed package could base strict compatibility
+on a snapshot that omitted compiled gameplay code. New undeclared compiled
+worlds use the full gameplay digest captured before stripping. Recheck the
+original and updated package with the [world compatibility procedure](docs/adr/WorldSaveCompatibility.md).
+An old stripped fingerprint alone cannot prove a safe upgrade.
+
+### Packaging fixture on longer Windows temporary paths
+
+**Resolved locally in the test.** The prepared texture case in
+`gargantuan_packaging` could exceed the native 240-character staging limit
+before it reached the asset assertions. The same Windows Release binary
+failed under a 39-character temporary root and passed under a 26-character
+root. Compacting the test workspace name let the full test pass under the
+original root. Production path limits and collision checks remain intact.
 
 ## Foundation 11 persistence entries
 

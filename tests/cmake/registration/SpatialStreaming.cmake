@@ -1,3 +1,16 @@
+GargantuanAddCoreTest(world_coordinates "tests/WorldCoordinatesTests.cpp"
+	"spatial;physics;luau;render;persistence;headless" TIMEOUT 60 LIBRARIES nlohmann_json)
+
+# The headless regression uses the real streaming, editing and save code.
+# The interactive sample and hardware profiling stay opt-in.
+add_executable(gargantuan_ember_coordinates_tests "tests/EmberCoordinateTests.cpp"
+	"samples/EmberBasin/Landscape.cpp" "samples/EmberBasin/Settlement.cpp"
+	"samples/EmberBasin/Actions.cpp" "samples/EmberBasin/Journey.cpp" "samples/EmberBasin/Persistence.cpp")
+target_include_directories(gargantuan_ember_coordinates_tests PRIVATE "." "src")
+target_link_libraries(gargantuan_ember_coordinates_tests PRIVATE gargantuan_core)
+add_test(NAME gargantuan_ember_coordinates COMMAND gargantuan_ember_coordinates_tests)
+set_tests_properties(gargantuan_ember_coordinates PROPERTIES LABELS "spatial;blockgrid;terrain;persistence;headless" TIMEOUT 180)
+
 add_executable(gargantuan_spatial_domain_tests "tests/SpatialDomainTests.cpp")
 target_link_libraries(gargantuan_spatial_domain_tests PRIVATE gargantuan_core)
 add_executable(gargantuan_spatial_transfer_tests "tests/SpatialTransferTests.cpp")

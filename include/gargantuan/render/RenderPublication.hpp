@@ -9,6 +9,7 @@
 #include "gargantuan/render/RenderSnapshot.hpp"
 #include "gargantuan/render/RenderPreparedTexture.hpp"
 #include "gargantuan/runtime/TerrainMaterialField.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "gargantuan/water/Surface.hpp"
 
 #include <algorithm>
@@ -44,6 +45,9 @@ namespace gargantuan {
 		bool MeshLodEnabled = false;
 		// Published at the same completed simulation boundary as world transforms.
 		std::shared_ptr<const water::Frame> Water;
+		// All geometry, lights and cameras in this publication use this local frame.
+		// A retained view must never ask the live world to interpret a past point.
+		std::optional<WorldFrame> Coordinates;
 	};
 
 	enum class RenderUpdateDomain : std::uint32_t {

@@ -472,6 +472,7 @@ namespace {
 			.RuntimeDistributionRoot = std::filesystem::path(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT),
 			.OutputDirectory = Fixture.Root / "Rejected",
 			.Configuration = PackageConfiguration::Release,
+			.ReleaseMode = PackageReleaseMode::Source,
 		});
 		Require(!Denied.Ok && HasPackageError(Denied.Diagnostics), "invalid package dependency was accepted");
 
@@ -481,6 +482,7 @@ namespace {
 			.RuntimeDistributionRoot = std::filesystem::path(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT),
 			.OutputDirectory = Fixture.PackageRoot,
 			.Configuration = PackageConfiguration::Release,
+			.ReleaseMode = PackageReleaseMode::Source,
 		});
 		const auto PackageBuildUs = Microseconds(BuildStarted);
 		Require(Built.Ok && !HasPackageError(Built.Diagnostics), "real Release package build failed");

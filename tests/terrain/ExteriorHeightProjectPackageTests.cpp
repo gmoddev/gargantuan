@@ -241,7 +241,7 @@ namespace {
 		const auto Revision = World->GetAuthoritativeRevision();
 		const auto Payload = PackageBuilder::Capture(ProjectValue, World, Revision, Revision);
 		const auto Built = PackageBuilder::Build(
-			{.Payload = Payload, .RuntimeDistributionRoot = Runtime, .OutputDirectory = Output}
+			{.Payload = Payload, .RuntimeDistributionRoot = Runtime, .OutputDirectory = Output, .ReleaseMode = PackageReleaseMode::Source}
 		);
 		if (!Built.Ok)
 			for (const auto &D : Built.Diagnostics)

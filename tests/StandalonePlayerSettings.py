@@ -12,6 +12,7 @@ import subprocess
 import time
 from uuid import uuid4
 
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ConsoleCapture, ManagedEnvironment, Run, WriteJson
 from StandaloneLifecyclePlayer import PrepareProject
 
@@ -329,11 +330,11 @@ def Stage(Options):
         Seen.add(Node["NodeId"])
     WriteJson(File, Scene)
     Staged = Root / "Staging"
-    Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
+    BuildLog = Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
          "--output", Staged, "--configuration", "Release"], Root)
     Installed = Root / "Installed"
     Staged.rename(Installed)
-    Run([Options.packager, "validate", Installed], Root)
+    Run([Options.packager, "validate", Installed, *ManifestPin(BuildLog)], Root)
     Player = Installed / ("GargantuanPlayer.exe" if os.name == "nt" else "GargantuanPlayer")
     WriteJson(Root / "Fixture.json", {"Version": 1, "Player": Player.name, "ManifestSHA256": Digest(Installed / "game.package.json"),
                                     "PlayerSHA256": Digest(Player), "FixtureSHA256": Digest(Path(__file__)),

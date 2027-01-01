@@ -610,6 +610,18 @@ certify physical/provider deployment behavior.
 4. Publisher verification roots and decryption provider selection come from
    trusted deployment state. Signing seeds and private diagnostic content
    remain outside the distributed package.
+5. A Strict Commercial receipt records a candidate only. Its release check
+   requires a separately controlled review for the exact game, target,
+   channel and installed files. Approval records and rights evidence stay
+   outside the game and confer no runtime authority.
+6. Release defaults to Standard in both authoring producers. Eligible Luau
+   compiles at O0 with minimal diagnostics. Readable authored scripts or
+   PreRun require explicit Source mode. No policy or compilation error may
+   trigger a source fallback or a downgrade from Strict Commercial.
+7. Standard binds its build to the trusted native export template in private
+   staging. Only the running host reads this value as compiler-origin trust.
+   Independently requested pins and publisher checks remain mandatory.
+   A generic validator must never grant trust from installed package data.
 
 ## Changes requiring architecture review
 

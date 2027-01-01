@@ -59,7 +59,7 @@ namespace {
 
 	struct Realm {
 		std::shared_ptr<DataModel> Game = std::make_shared<DataModel>();
-		std::shared_ptr<Workspace> Source = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		std::shared_ptr<Workspace> Source;
 		std::shared_ptr<SpatialRegion> Destination = std::make_shared<SpatialRegion>();
 		std::shared_ptr<Part> Actor = std::make_shared<Part>(), Floor = std::make_shared<Part>();
 		std::shared_ptr<KinematicCharacter> Avatar;
@@ -70,7 +70,9 @@ namespace {
 		bool Installed{true}, Permission{true}, MissingFloor{};
 		std::uint8_t FloorContent{19};
 		int Applications{};
-		Realm() {
+		explicit Realm(std::optional<WorldOrigin> Origin = {}) {
+			if (Origin) Game->InitializeWorldOrigin(*Origin);
+			Source = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
 			Destination->SetParent(Source);
 			Actor->SetSize({1, 1, 1});
 			Actor->SetCFrame(CFrame(10, 3, 0));
@@ -147,7 +149,8 @@ namespace {
 				Source->GetObjectId(),
 				Source->GetSpatialActivation(),
 				Actor->GetCFrame(),
-				CFrame(0, 3, 0)
+				CFrame(0, 3, 0),
+				Avatar && Game->GetWorldOrigin() ? std::optional(Avatar->GetPreciseLocalPosition()) : std::nullopt
 			};
 		}
 		bool Apply(
@@ -163,6 +166,7 @@ namespace {
 
 	struct Pair {
 		Realm Authority, Replica;
+		explicit Pair(std::optional<WorldOrigin> Origin = {}) : Authority(Origin), Replica(Origin) {}
 		SpatialTransferServer Server;
 		SpatialTransferReplica Client;
 		SpatialTransferScope Scope{6, 7, 8, 9, SubjectKey, SourceKey, DestinationKey};
@@ -212,6 +216,60 @@ namespace {
 			Parsed && Parsed->Phase == Phase && Parsed->Collision == Step.Reply->Collision, "bounded wire round-trip"
 		);
 		return *Parsed;
+	}
+
+	void PreciseCheckpoint() {
+		using enum SpatialTransferPhase;
+		for (int X : {0, 100000, -10000000}) {
+			const WorldOrigin Origin{X, -X, 0};
+			Pair P(Origin);
+			P.Authority.AddController();
+			P.Replica.AddController();
+			P.Scope.Controller = ControllerKey;
+			// Exercise both the live hold and the stale-source check for an
+			// adapter without simulation protection.
+			if (X != 0) P.Authority.Protect();
+			else {
+				P.Authority.Actor->SetAnchored(true);
+				P.Authority.Actor->SetLinearVelocity({0, 0, 0});
+			}
+			P.Replica.Protect();
+			const auto Pose = P.Authority.Actor->GetCFrame();
+			const auto Low = glm::dvec3(Pose.Position) - glm::dvec3(.0000001, 0, 0);
+			const auto High = glm::dvec3(Pose.Position) + glm::dvec3(.0000001, 0, 0);
+			P.Authority.Avatar->ApplyRuntimeTransform(Pose, High);
+			P.Replica.Avatar->ApplyRuntimeTransform(Pose, Low);
+			const auto OfferPacket = Packet(P.Begin(), Offer);
+			Check(OfferPacket.Origin == Origin && OfferPacket.SourcePosition == High, "checkpoint discarded low bits");
+			auto Invalid = OfferPacket;
+			Invalid.SourcePosition.reset();
+			Check(EncodeSpatialTransfer(Invalid).empty(), "checkpoint omitted exact source");
+			Invalid.SourcePosition = High + glm::dvec3(.001, 0, 0);
+			Check(EncodeSpatialTransfer(Invalid).empty(), "mismatched projection");
+			auto Bytes = EncodeSpatialTransfer(OfferPacket);
+			Check(Bytes[4] == std::byte{4}, "missing coordinate transfer tag");
+			Bytes[4] = std::byte{3};
+			Check(!DecodeSpatialTransfer(Bytes), "implicit checkpoint downgrade");
+			P.Replica.Adapters.AuthorizeControllerCheckpoint = [](const auto &) { return true; };
+			Invalid = OfferPacket;
+			++Invalid.Origin->X;
+			Check(InstallSpatialControllerCheckpoint(Invalid, *P.Replica.Destination, P.Replica.Adapters) &&
+				P.Replica.Avatar->GetPreciseLocalPosition() == Low, "wrong reference changed replica");
+			Check(!InstallSpatialControllerCheckpoint(OfferPacket, *P.Replica.Destination, P.Replica.Adapters) &&
+				P.Replica.Avatar->GetPreciseLocalPosition() == High, "checkpoint precision not installed");
+
+			auto ReadyPacket = Packet(P.ClientReceive(OfferPacket), Ready);
+			P.Authority.Avatar->ApplyRuntimeTransform(Pose, Low);
+			Check(P.Authority.Actor->GetCFrame().Position == Pose.Position, "source test projection changed");
+			if (X != 0) {
+				Check(P.Authority.Avatar->GetPreciseLocalPosition() == High, "held controller changed under reservation");
+				(void)Packet(P.ServerReceive(ReadyPacket), Reserve);
+			} else {
+				Check(P.Authority.Avatar->GetPreciseLocalPosition() == Low, "stale-source fixture did not advance");
+				(void)Packet(P.ServerReceive(ReadyPacket), Cancel);
+			}
+			Check(!P.Authority.AtDestination(), "controller moved without bilateral commit");
+		}
 	}
 
 	void CheckedHandoff() {
@@ -698,6 +756,7 @@ namespace {
 int main() try {
 	BootstrapNativeRuntimeSchema();
 	CheckAudienceFrames();
+	PreciseCheckpoint();
 	CheckedHandoff();
 	PreventBypasses();
 	TestHeldCommandSurvivesOrdinaryReadback();

@@ -1,5 +1,7 @@
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/assets/GasInstanceSerialization.hpp"
+#include "CoordinateSceneCodec.hpp"
+#include "gargantuan/classes/Character.hpp"
 #include "assets/PreparedInstanceSerialization.hpp"
 #include "gargantuan/classes/Instance.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
@@ -286,6 +288,7 @@ namespace gargantuan::InstanceSerialization {
 
 		struct SerializationState {
 			bool Cloning{};
+			bool Coordinates{};
 			bool HasGridSegments{};
 			blockgrid::SegmentCapture* GridSegments{};
 			std::unordered_map<std::shared_ptr<Instance>, json> InstanceMap;
@@ -402,6 +405,16 @@ namespace gargantuan::InstanceSerialization {
 			serialized["ClassDefinitionVersion"] = definition->DefinitionVersion;
 			serialized["NodeId"] = state.NodeIds.at(instance.get());
 			serialized["Properties"] = properties;
+			if (const auto *Actor = dynamic_cast<const Character *>(instance.get())) {
+				const auto Point = Actor->GetPreciseLocalPosition();
+				if (state.Coordinates) {
+					if (!properties.contains("CFrame") || glm::vec3(Point) != Actor->GetPosition())
+						throw std::invalid_argument("[World:Save] Inconsistent actor translation");
+					serialized[CoordinateCodec::Translation] = CoordinateCodec::Encode(Point);
+				} else if (Point != glm::dvec3(Actor->GetPosition())) {
+					throw std::invalid_argument("[World:Save] A precise actor cannot be written in a compact format");
+				}
+			}
 			if (auto Grid = dynamic_cast<const BlockGrid *>(instance.get())) {
 				auto Bytes=blockgrid::Encode(Grid->GetField(),state.Cloning?blockgrid::DataProfile::Clone:blockgrid::DataProfile::Authored);
 				if (state.GridSegments && Bytes.size()>blockgrid::SegmentBytes) {
@@ -464,13 +477,22 @@ namespace gargantuan::InstanceSerialization {
 
 	static std::string SerializeTree(InstanceFormat format, std::shared_ptr<Instance> &instance,
 		std::optional<AssetContentId> TerrainManifest, const terrain::DomainTerrainBindings &Domains, bool Cloning,
-		blockgrid::SegmentCapture* GridSegments) {
+		blockgrid::SegmentCapture* GridSegments, bool Coordinates = false) {
+		const auto World = instance ? instance->GetDataModel() : nullptr;
+		const auto Origin = World ? World->GetWorldOrigin() : std::nullopt;
+		if (Coordinates && (!Origin || instance.get() != World.get() || Cloning))
+			throw std::invalid_argument("[World:Save] Coordinate scenes require a complete precision DataModel");
+		// A detached local template may be cloned only when every projected
+		// position is exact. A clone must never strip the world's reference.
+		if (!Coordinates && Origin && (!Cloning || instance.get() == World.get()))
+			throw std::invalid_argument("[World:Save] Use the coordinate scene writer");
 		switch (format) {
 		case InstanceFormat::Json: {
 			if (TerrainManifest && (!TerrainManifest->IsValid() || !dynamic_cast<DataModel *>(instance.get())))
 				throw std::invalid_argument("[Terrain:Persistence] The manifest requires a DataModel scene root");
 			Json::SerializationState state;
 			state.Cloning = Cloning;
+			state.Coordinates = Coordinates;
 			state.GridSegments=GridSegments;
 			CollectDocumentNodes(std::span(&instance, 1), state.NodeIds, [](Instance &, std::uint32_t) {},
 				TerrainManifest.has_value(), &Domains, Cloning);
@@ -488,8 +510,14 @@ namespace gargantuan::InstanceSerialization {
 			if (state.HasGridSegments) {
 				serialized["GridBaseVersion"]=serialized["Version"];serialized["Version"]=SegmentedGridSceneVersion;
 			}
+			if (Coordinates) {
+				CoordinateCodec::Wrap(serialized, *Origin);
+				JsonCodec::ValidateTree(serialized);
+			}
 			auto Encoded = JsonCodec::Encode(serialized, "Instance persistence");
 			if (!Encoded) throw std::runtime_error(Encoded.error().Format());
+			if (Coordinates && Encoded->size() > MaximumProtocolDocumentBytes)
+				throw std::length_error("[World:Save] Coordinate scene exceeds the document limit");
 			return std::move(*Encoded);
 		}
 		default: {
@@ -501,6 +529,14 @@ namespace gargantuan::InstanceSerialization {
 	std::string Serialize(InstanceFormat Format, std::shared_ptr<Instance> &Root, std::optional<AssetContentId> Manifest,
 		const terrain::DomainTerrainBindings &Domains,blockgrid::SegmentCapture* GridSegments) {
 		return SerializeTree(Format, Root, Manifest, Domains, false,GridSegments);
+	}
+
+	std::string SerializeCoordinateScene(const std::shared_ptr<DataModel> &World,
+		std::optional<AssetContentId> TerrainManifest, const terrain::DomainTerrainBindings &Domains,
+		blockgrid::SegmentCapture *GridSegments) {
+		AssertAuthoritativeMutation("SerializeCoordinateScene");
+		std::shared_ptr<Instance> Root = World;
+		return SerializeTree(InstanceFormat::Json, Root, TerrainManifest, Domains, false, GridSegments, true);
 	}
 
 	std::string SerializeClone(std::shared_ptr<Instance> Root,blockgrid::SegmentCapture* GridSegments) {
@@ -638,6 +674,11 @@ namespace gargantuan::InstanceSerialization {
 		try {
 			AssertAuthoritativeMutation("CaptureGasDocument");
 			RequireFrozenRuntimeSchema("CaptureGasDocument");
+			for (const auto &Root : Roots) {
+				const auto Owner = Root ? Root->GetDataModel() : nullptr;
+				if (Owner && Owner->GetWorldOrigin())
+					throw std::invalid_argument("[World:Save] GAS does not carry a world reference");
+			}
 			Gas::Document Result{.Kind = Kind, .Dependencies = std::move(Dependencies), .Place = std::move(Place)};
 			DocumentNodeIds Ids;
 			std::vector<std::pair<Instance *, std::uint32_t>> Ordered;
@@ -649,6 +690,9 @@ namespace gargantuan::InstanceSerialization {
 			GasCaptureBudget Budget;
 			std::unordered_set<std::string> SourceIds;
 			for (const auto &[Object, Parent] : Ordered) {
+				if (const auto *Actor = dynamic_cast<const Character *>(Object);
+					Actor && Actor->GetPreciseLocalPosition() != glm::dvec3(Actor->GetPosition()))
+					throw std::invalid_argument("[World:Save] GAS cannot preserve actor translation");
 				CollectSourceId(*Object, SourceIds);
 				Result.Nodes.push_back(CaptureGasNode(*Object, Parent, Ids, Budget));
 			}
@@ -914,7 +958,8 @@ namespace gargantuan::InstanceSerialization {
 		bool requireTags,
 		bool requireExtensions,
 		bool requireClassIdentity,
-		bool requireCustomProperties
+		bool requireCustomProperties,
+		const WorldOrigin *Origin = nullptr
 	) {
 		if (state.CurrentPath.size() > MaximumProtocolJsonDepth)
 			return state.ReturnError("Instance hierarchy exceeds its depth limit at {}", state.FormatCurrentPath());
@@ -1037,6 +1082,23 @@ namespace gargantuan::InstanceSerialization {
 
 		auto instance = InstanceClassRegistry::Construct(*definition);
 		if (DocumentId) state.DocumentNodes.emplace(*DocumentId, instance);
+		if (Origin && state.ObjectsDecoded == 1) {
+			auto *Realm = dynamic_cast<DataModel *>(instance.get());
+			if (!Realm) return state.ReturnError("Coordinate scene must be rooted at a DataModel");
+			Realm->InitializeWorldOrigin(*Origin);
+		} else if (contents.contains(CoordinateCodec::Header)) {
+			return state.ReturnError("Misplaced coordinate scene header");
+		}
+		auto *Actor = Origin ? dynamic_cast<Character *>(instance.get()) : nullptr;
+		std::optional<glm::dvec3> Translation;
+		if (Actor) {
+			if (!contents.contains(CoordinateCodec::Translation) || !properties.contains("CFrame"))
+				return state.ReturnError("Missing actor translation");
+			Translation = CoordinateCodec::Decode(contents.at(CoordinateCodec::Translation));
+			if (!Translation) return state.ReturnError("Invalid actor translation");
+		} else if (contents.contains(CoordinateCodec::Translation)) {
+			return state.ReturnError("Unexpected actor translation");
+		}
 		if (instance->ApplyPropertyMutation("Name", name.get<std::string>(), Enums::Permission::Engine) !=
 			MutationStatus::Success) {
 			instance->Destroy();
@@ -1157,6 +1219,14 @@ namespace gargantuan::InstanceSerialization {
 				const auto status = instance->ApplyPropertyMutation(key, deserialized, Enums::Permission::Engine,
 					ScriptSecurityContext::CoreTrusted());
 				if (status != MutationStatus::Success) throw std::runtime_error("Serialized property mutation rejected");
+				if (Actor && key == "CFrame") {
+					// Use the admitted value. The legacy authoring setter may have
+					// suppressed a small movement near its default transform.
+					const auto &Pose = std::any_cast<const CFrame &>(deserialized);
+					if (glm::vec3(*Translation) != Pose.Position)
+						throw std::invalid_argument("Actor translation does not match its projection");
+					Actor->ApplyRuntimeTransform(Pose, Translation, *Origin);
+				}
 			} catch (const std::bad_any_cast &e) {
 				instance->Destroy();
 				return state.ReturnError(
@@ -1324,7 +1394,7 @@ namespace gargantuan::InstanceSerialization {
 
 		for (auto &child : children) {
 			auto maybeChild = TryDeserializeInstance(
-				child, state, requireAttributes, requireTags, requireExtensions, requireClassIdentity, requireCustomProperties
+				child, state, requireAttributes, requireTags, requireExtensions, requireClassIdentity, requireCustomProperties, Origin
 			);
 			if (maybeChild.has_value()) {
 				try {
@@ -1391,11 +1461,19 @@ namespace gargantuan::InstanceSerialization {
 			return Result;
 		}
 
-		std::expected<json, std::string> PrepareJson(std::string_view Encoded,blockgrid::SegmentRequirements* Grids=nullptr) {
+		std::expected<json, std::string> PrepareJson(std::string_view Encoded,
+			blockgrid::SegmentRequirements *Grids = nullptr, std::optional<WorldOrigin> *Coordinates = nullptr) {
 			if (Encoded.empty()) return std::unexpected("Instance document byte length is invalid");
-			auto Parsed = JsonCodec::Parse(Encoded, MaximumProtocolDocumentBytes, "Instance persistence");
+			auto Parsed = JsonCodec::Parse(Encoded, MaximumProtocolDocumentBytes, "Instance persistence",
+				Coordinates ? JsonCodec::ObjectKeys::Unique : JsonCodec::ObjectKeys::Default);
 			if (!Parsed) return std::unexpected("Failed to parse JSON: " + Parsed.error().Format());
 			if (!Parsed->is_object()) return std::unexpected("Expected a JSON object");
+			if (Coordinates) {
+				*Coordinates = CoordinateCodec::Unwrap(*Parsed);
+				if (!*Coordinates) return std::unexpected("Invalid coordinate scene header");
+			} else if (Parsed->contains(CoordinateCodec::Header)) {
+				return std::unexpected("Coordinate scene requires an explicit coordinate reader");
+			}
 			if (Parsed->contains("Version") && (*Parsed)["Version"]==SegmentedGridSceneVersion) {
 				if (!Parsed->contains("GridBaseVersion") || !(*Parsed)["GridBaseVersion"].is_number_integer() ||
 					(*Parsed)["GridBaseVersion"]<5 || (*Parsed)["GridBaseVersion"]>DomainTerrainSceneVersion)
@@ -1430,7 +1508,7 @@ namespace gargantuan::InstanceSerialization {
 		DeserializationState MaterializeJsonRoots(std::span<const json> Documents, int Version,
 			bool ApplyPendingTags, bool PreserveSourceIds, std::vector<std::shared_ptr<Instance>> &Roots,
 			const terrain::DomainTerrainBindings &Domains = {}, const DomainTerrainAdmission &AdmitDomains = {},
-			const blockgrid::SegmentMap* GridSegments=nullptr) {
+			const blockgrid::SegmentMap* GridSegments=nullptr, const WorldOrigin *Origin = nullptr) {
 			DeserializationState state;
 			state.PreserveSourceIds = PreserveSourceIds;
 			state.GridSegments=GridSegments;
@@ -1450,7 +1528,7 @@ namespace gargantuan::InstanceSerialization {
 				Roots.reserve(Documents.size());
 				for (const auto &Contents : Documents) {
 					auto Root = TryDeserializeInstance(
-						Contents, state, Version >= 1, Version >= 2, Version >= 3, Version >= 4, Version >= 4);
+						Contents, state, Version >= 1, Version >= 2, Version >= 3, Version >= 4, Version >= 4, Origin);
 					if (!Root) {
 						Rollback();
 						return state;
@@ -1516,17 +1594,18 @@ namespace gargantuan::InstanceSerialization {
 		}
 
 		DeserializationState MaterializeJson(const json &Contents, bool ApplyPendingTags, bool PreserveSourceIds = true,
-			const DomainTerrainAdmission &AdmitDomains = {},const blockgrid::SegmentMap* GridSegments=nullptr) {
+			const DomainTerrainAdmission &AdmitDomains = {}, const blockgrid::SegmentMap *GridSegments = nullptr,
+			const WorldOrigin *Origin = nullptr) {
 			std::vector<std::shared_ptr<Instance>> Roots;
 			auto State = MaterializeJsonRoots(std::span(&Contents, 1), Contents["Version"].get<int>(),
-				ApplyPendingTags, PreserveSourceIds, Roots, DecodeDomainBindings(Contents).value(), AdmitDomains,GridSegments);
+				ApplyPendingTags, PreserveSourceIds, Roots, DecodeDomainBindings(Contents).value(), AdmitDomains, GridSegments, Origin);
 			if (State.Ok) State.Instance = std::move(Roots.front());
 			return State;
 		}
 
 		DeserializationState DeserializeImpl(InstanceFormat format, std::istream &input, bool ApplyPendingTags,
 			bool PreserveSourceIds = true, const TerrainSceneAdmission &AdmitTerrain = {}, const DomainTerrainAdmission &AdmitDomains = {},
-			const blockgrid::SegmentMap* GridSegments=nullptr) {
+			const blockgrid::SegmentMap* GridSegments=nullptr, bool Coordinates = false) {
 			DeserializationState state;
 			if (!input.good()) {
 				state.PushError("Bad stream from instance contents");
@@ -1542,7 +1621,8 @@ namespace gargantuan::InstanceSerialization {
 				return state;
 			}
 			blockgrid::SegmentRequirements RequiredGrids;
-			auto Prepared = PrepareJson(*Encoded,&RequiredGrids);
+			std::optional<WorldOrigin> Origin;
+			auto Prepared = PrepareJson(*Encoded, &RequiredGrids, Coordinates ? &Origin : nullptr);
 			if (!Prepared) {
 				state.Errors.push_back(std::move(Prepared.error()));
 				return state;
@@ -1562,7 +1642,14 @@ namespace gargantuan::InstanceSerialization {
 					blockgrid::VerifySegments(RequiredGrids,*GridSegments);
 				}
 			} catch (const std::exception& E) { state.PushError("Invalid native grid closure: {}",E.what());return state; }
-			auto Result = MaterializeJson(*Prepared, ApplyPendingTags, PreserveSourceIds, AdmitDomains,GridSegments);
+			auto Result = MaterializeJson(*Prepared, ApplyPendingTags, PreserveSourceIds, AdmitDomains, GridSegments,
+				Origin ? &*Origin : nullptr);
+			if (Origin) {
+				Result.FormatVersion = CoordinateSceneVersion;
+				// This reader always applies tags during materialization. Do not
+				// keep node references after admission or a late terrain failure.
+				Result.PendingTags.clear();
+			}
 			Result.GridSegments=nullptr;
 			if (Result.Ok && Manifest) {
 				try {
@@ -1893,6 +1980,24 @@ namespace gargantuan::InstanceSerialization {
 		const TerrainSceneAdmission &AdmitTerrain, const DomainTerrainAdmission &AdmitDomains,const blockgrid::SegmentMap* GridSegments) {
 		return DeserializeImpl(format, input, true, true, AdmitTerrain, AdmitDomains,GridSegments);
 	}
+	std::expected<CoordinateSceneRequirements, std::string> InspectCoordinateScene(std::string_view Text) {
+		CoordinateSceneRequirements Required;
+		std::optional<WorldOrigin> Origin;
+		auto Parsed = PrepareJson(Text, &Required.Grids, &Origin);
+		if (!Parsed) return std::unexpected(std::move(Parsed.error()));
+		// PrepareJson checks the precise header and both terrain tables.
+		Required.Origin = Origin.value();
+		Required.Terrain = GetTerrainManifest(*Parsed).value();
+		Required.Domains = DecodeDomainBindings(*Parsed).value();
+		return Required;
+	}
+
+	DeserializationState DeserializeCoordinateScene(std::istream &Input, const TerrainSceneAdmission &AdmitTerrain,
+		const DomainTerrainAdmission &AdmitDomains, const blockgrid::SegmentMap *GridSegments) {
+		AssertAuthoritativeMutation("DeserializeCoordinateScene");
+		return DeserializeImpl(InstanceFormat::Json, Input, true, true, AdmitTerrain, AdmitDomains, GridSegments, true);
+	}
+
 	blockgrid::SegmentRequirements InspectGridSegments(std::string_view Text) {
 		blockgrid::SegmentRequirements Result;
 		const auto Parsed=PrepareJson(Text,&Result);

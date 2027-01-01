@@ -16,6 +16,7 @@ import tempfile
 import wave
 
 from StandaloneLifecyclePlayer import PrepareProject
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ConsoleCapture, ManagedEnvironment, Run, WriteJson
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "samples" / "TerrainQuarry"))
@@ -212,20 +213,22 @@ def Exercise(Options, Root):
         Game["Children"][0]["Properties"]["Source"] = {"String": "script.Parent.Tone:Play()"}
         WriteJson(File, Scene)
         Stage = Root / "Stage"
-        Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
+        BuildLog = Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
              "--output", Stage, "--configuration", "Release"], Root)
         Installed = Root / "Installed"
         Stage.rename(Installed)
-        Run([Options.packager, "validate", Installed], Root)
+        Run([Options.packager, "validate", Installed, *ManifestPin(BuildLog)], Root)
         Player = Installed / ("GargantuanPlayer.exe" if os.name == "nt" else "GargantuanPlayer")
         Evidence.update(PlayerSha256=hashlib.sha256(Player.read_bytes()).hexdigest(),
                         ManifestSha256=hashlib.sha256((Installed / "game.package.json").read_bytes()).hexdigest())
         Pcm = Root / "output.pcm"
         Env = ManagedEnvironment()
-        Env.update(SDL_AUDIODRIVER="disk", SDL_AUDIO_DISK_OUTPUT_FILE=str(Pcm),
+        Env.update(SDL_AUDIO_DRIVER="disk", SDL_AUDIODRIVER="disk", SDL_AUDIO_DISK_OUTPUT_FILE=str(Pcm),
                    SDL_AUDIO_FORMAT="F32LE", SDL_AUDIO_CHANNELS="2", SDL_AUDIO_FREQUENCY="48000")
+        # Eight 0.65 s stages must finish even on an uncapped display. Keep the wall-clock
+        # timeout and PCM requirements independent of how fast the renderer runs.
         with (Root / "Player.log").open("xb") as Log:
-            Process = subprocess.run([str(Value) for Value in (Player, "--profile-root", Root / "Profile", "--max-frames", "1800")],
+            Process = subprocess.run([str(Value) for Value in (Player, "--profile-root", Root / "Profile", "--max-frames", "30000")],
                                      cwd=Root, env=Env, stdout=Log, stderr=subprocess.STDOUT, timeout=45, **ConsoleCapture())
         Output = (Root / "Player.log").read_text(errors="replace")
         if Process.returncode:

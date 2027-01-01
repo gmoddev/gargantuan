@@ -81,6 +81,13 @@ namespace gargantuan {
 		auto operator<=>(const SchemaClassProperty &) const = default;
 	};
 
+	// Own names in the frozen registry. Borrowed strings from Luau can
+	// probe the same index without a heap allocation for a long name.
+	struct SchemaNameHash {
+		using is_transparent = void;
+		std::size_t operator()(std::string_view Name) const noexcept { return std::hash<std::string_view>{}(Name); }
+	};
+
 	struct SchemaClassDefinition {
 		SchemaId Id{};
 		std::string Namespace = "Engine";
@@ -110,7 +117,7 @@ namespace gargantuan {
 		std::unordered_set<std::string> InheritedClasses{};
 		std::unordered_set<SchemaId, SchemaIdHash> InheritedClassIds{};
 		std::unordered_map<std::string, const InstanceProperty *> AllProperties{};
-		std::unordered_map<std::string, const UserdataMethod<Instance> *> AllMethods{};
+		std::unordered_map<std::string, const UserdataMethod<Instance> *, SchemaNameHash, std::equal_to<>> AllMethods{};
 	};
 
 	struct SchemaEnumItem {
@@ -229,11 +236,7 @@ namespace gargantuan {
 		[[nodiscard]] bool IsFrozen() const { return State == RuntimeSchemaRegistryState::Frozen; }
 
 	  private:
-		struct ClassNameHash {
-			using is_transparent = void;
-			std::size_t operator()(std::string_view Name) const noexcept { return std::hash<std::string_view>{}(Name); }
-		};
-		using ShortClassIndex = std::unordered_map<std::string, SchemaId, ClassNameHash, std::equal_to<>>;
+		using ShortClassIndex = std::unordered_map<std::string, SchemaId, SchemaNameHash, std::equal_to<>>;
 		std::unordered_map<SchemaId, SchemaDefinition, SchemaIdHash> DefinitionsById;
 		std::unordered_map<std::type_index, SchemaId> ClassIdsByType;
 		std::unordered_map<std::string, SchemaId> IdsByCanonicalName;

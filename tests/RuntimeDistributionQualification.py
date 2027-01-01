@@ -265,6 +265,9 @@ def Build(Options, Name, Target, Preset, Project, Output, PolicyFile, Reports, E
     Distribution = Options.ServerDistribution if Target == "DedicatedServer" else Options.PlayerDistribution
     Command = [Options.Packager, "build", "--project", Project, "--output", Output, "--runtime", Distribution,
                "--configuration", Configuration]
+    if Configuration == "Release":
+        # These tests select an explicit policy and external admission, including intentionally readable controls.
+        Command.extend(("--release-mode", "Source" if Legacy or Preset in ("Open", "Hybrid") else "Advanced"))
     if not Legacy:
         Policy = {"Version": 1, "Target": Target, "Preset": Preset, "PublisherTrust": "DigestOnly", "ModLoading": "Disabled"}
         if Signed:
@@ -354,7 +357,8 @@ def Startup(Package, Name, Reports, Env, Trust, Server=False):
     return Timing
 
 
-def Loopback(Server, Player, Reports, HostEnv, PlayerEnv):
+def Loopback(Server, Player, Reports, HostEnv, PlayerEnv, *,
+             ServerTrust=("--require-package-publisher",), PlayerTrust=("--require-package-publisher",)):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as Socket:
         Socket.bind(("127.0.0.1", 0))
         Endpoint = f"127.0.0.1:{Socket.getsockname()[1]}"
@@ -362,7 +366,7 @@ def Loopback(Server, Player, Reports, HostEnv, PlayerEnv):
     Started = time.perf_counter_ns()
     with ServerLog.open("wb") as Log:
         Process = subprocess.Popen([str(PackageExecutable(Server)), "--bind", Endpoint, "--max-ticks", "720",
-                                    "--require-package-publisher"], cwd=Server, env=HostEnv, stdout=Log,
+                                    *ServerTrust], cwd=Server, env=HostEnv, stdout=Log,
                                    stderr=subprocess.STDOUT, creationflags=CreateFlags)
         try:
             Deadline = time.monotonic() + 20
@@ -372,7 +376,7 @@ def Loopback(Server, Player, Reports, HostEnv, PlayerEnv):
             ClientRuns = []
             for Attempt in ("join", "reconnect"):
                 Elapsed, ClientLog = Run([PackageExecutable(Player), "--connect", Endpoint, "--headless", "--max-frames", "180",
-                                          "--require-package-publisher"], f"hybrid-loopback-player-{Attempt}", Player, Reports,
+                                          *PlayerTrust], f"hybrid-loopback-player-{Attempt}", Player, Reports,
                                          PlayerEnv, Timeout=25)
                 Require(ClientProof.encode() in ClientLog and GuiProof.encode() in ClientLog,
                         f"Distributed Player did not execute package-backed Controller and GUI scripts on {Attempt}")
@@ -422,6 +426,28 @@ def ProtectedHost(Client, Server, Pin, Profile, Reports, LocalEnv, HostRuntime, 
                 Owner.kill()
                 Owner.wait(timeout=6)
     return {"Guest": GuestTime, "WorldId": WorldId.decode("ascii"), "Withdrawal": True, "CompiledGui": True}
+
+
+def AddApplication(World):
+    Entry = CodeNode("TitleController", "Script", """
+-- application-source-only-marker
+local Title = Instance.new("ScreenGui")
+Title.Parent = script.Parent
+assert(require('./TitleText') == "Ready")
+assert(game:SetMainMenu(Title).Ok)
+task.defer(function()
+    print("[Lifecycle:SignedPackage] Title ready")
+    assert(game:GetService("ApplicationService"):Quit().Ok)
+end)
+""", "Client")
+    Entry["Properties"]["Enabled"] = {"Bool": True}
+    Entry["Properties"]["RunContext"]["EnumItem"][0] = next(
+        Item["Properties"]["RunContext"]["EnumItem"][0] for Item, _ in WalkNodes(World)
+        if "RunContext" in Item["Properties"])
+    Module = CodeNode("TitleText", "ModuleScript", "-- application-module-only-marker\nreturn 'Ready'")
+    World["Children"].append(Node("StandaloneTitle", "Folder", Children=[Entry, Module]))
+    World["Properties"]["ApplicationEntry"] = Entry["Properties"]["SourceId"]
+    return Entry
 
 
 def Main():
@@ -505,24 +531,7 @@ def Main():
     # projection uses the same policy/enrollment and an optional authored menu.
     DirectDocument = Document.read_bytes()
     World = ReadJson(Document)
-    Entry = CodeNode("TitleController", "Script", """
--- application-source-only-marker
-local Title = Instance.new("ScreenGui")
-Title.Parent = script.Parent
-assert(require('./TitleText') == "Ready")
-assert(game:SetMainMenu(Title).Ok)
-task.defer(function()
-    print("[Lifecycle:SignedPackage] Title ready")
-    assert(game:GetService("ApplicationService"):Quit().Ok)
-end)
-""", "Client")
-    Entry["Properties"]["Enabled"] = {"Bool": True}
-    Entry["Properties"]["RunContext"]["EnumItem"][0] = next(
-        Item["Properties"]["RunContext"]["EnumItem"][0] for Item, _ in WalkNodes(World)
-        if "RunContext" in Item["Properties"])
-    Module = CodeNode("TitleText", "ModuleScript", "-- application-module-only-marker\nreturn 'Ready'")
-    World["Children"].append(Node("StandaloneTitle", "Folder", Children=[Entry, Module]))
-    World["Properties"]["ApplicationEntry"] = Entry["Properties"]["SourceId"]
+    Entry = AddApplication(World)
     WriteJson(Document, World)
     WritePolicy(AuthoringPolicy, SessionIdentity, False)
     Evidence["Application"] = {}

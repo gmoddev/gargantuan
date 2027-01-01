@@ -147,6 +147,7 @@ namespace {
 			.Payload = Payload,
 			.RuntimeDistributionRoot = Filesystem::absolute(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT),
 			.OutputDirectory = Output,
+			.ReleaseMode = PackageReleaseMode::Source,
 		});
 		Require(Result.Ok, "real package build rejected the independently captured bounds fixture");
 		const auto Diagnostics = PackageBuilder::Validate(Output);

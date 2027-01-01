@@ -4,6 +4,7 @@
 #include "gargantuan/network/Connection.hpp"
 #include "gargantuan/runtime/SpatialDestination.hpp"
 #include "gargantuan/runtime/WireValue.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 
 #include <chrono>
 #include <functional>
@@ -44,6 +45,8 @@ namespace gargantuan::network {
 		AssetContentId Collision, SubjectGeometry;
 		glm::vec3 ControllerVelocity{}, FloorNormal{};
 		bool Grounded{};
+		std::optional<WorldOrigin> Origin;
+		std::optional<glm::dvec3> SourcePosition;
 		bool operator==(const SpatialTransferFrame &) const = default;
 	};
 

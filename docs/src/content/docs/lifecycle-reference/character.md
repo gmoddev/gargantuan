@@ -77,6 +77,20 @@ Returns the live collision world of this Character's spatial root for read-only 
 }
 ```
 
+## Character.GetWorldPosition
+
+Returns the semantic position as three absolute metre coordinates in a precision-enabled world. Presentation offsets are excluded.
+
+```json
+{
+  "Name": "GetWorldPosition",
+  "Description": "Returns the semantic position as three absolute metre coordinates in a precision-enabled world. Presentation offsets are excluded.",
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel",
+  "LuauSignature": "(self: Character) -> (number, number, number)"
+}
+```
+
 ## Character.Move
 
 Requests bounded collision-authoritative world movement and returns the accepted result.

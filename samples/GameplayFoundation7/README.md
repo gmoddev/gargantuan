@@ -42,14 +42,20 @@ the place with the same project asset origin.
 
 ## Run with two clients
 
-Use a GNS-enabled Release build of Engine Foundation 10B. Run these from the
-repository root using the matching build output for the packager and both
-runtime distributions.
+Use a GNS-enabled [Standard Release](../../devdocs/Validation/StandardRelease.md)
+build with both runtime distributions. The sample's
+[client asset list](.gargantuan/package-audience.json) shares the badge, tone,
+mesh and two animations. New imports stay private until explicitly added.
+The default offline Player contains authority logic and cannot join a server.
+Run these commands from the repository root.
 
 ```powershell
 $Build = "build-release"
-& "$Build/gargantuan-packager.exe" build --project samples/GameplayFoundation7 --output packages/RelayPlayer --configuration Release
-& "$Build/gargantuan-packager.exe" build --project samples/GameplayFoundation7 --output packages/RelayServer --configuration Release --runtime "$Build/ServerRuntimeDistribution"
+New-Item -ItemType Directory -Force packages | Out-Null
+& "$Build/gargantuan-packager.exe" build --project samples/GameplayFoundation7 --output packages/RelayPlayer --target DistributedPlayer
+if ($LASTEXITCODE -ne 0) { throw 'Client export failed' }
+& "$Build/gargantuan-packager.exe" build --project samples/GameplayFoundation7 --output packages/RelayServer --target DedicatedServer
+if ($LASTEXITCODE -ne 0) { throw 'Server export failed' }
 ```
 
 Start the server in one terminal, then run the player command in two terminals.

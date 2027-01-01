@@ -4,9 +4,25 @@
 
 #include <exception>
 #include <stdexcept>
+#include <unordered_set>
+#include <vector>
 
 namespace gargantuan::JsonCodec {
 	namespace {
+		Json ParseUnique(std::string_view Encoded) {
+			// Compare decoded keys and retain only open objects. A repeated
+			// field could otherwise replace a valid reference or translation.
+			using Event = Json::parse_event_t;
+			std::vector<std::unordered_set<std::string>> Names;
+			return Json::parse(Encoded, [&](int, Event Kind, Json &Value) {
+				if (Kind == Event::object_start) Names.emplace_back();
+				else if (Kind == Event::object_end) Names.pop_back();
+				else if (Kind == Event::key && !Names.back().emplace(Value.get_ref<const std::string &>()).second)
+					throw std::invalid_argument("Duplicate JSON object key");
+				return true;
+			});
+		}
+
 		SerializationErrorCode ClassifyValidationError(std::string_view Message) {
 			if (Message.find("limit") != std::string_view::npos ||
 				Message.find("length") != std::string_view::npos)
@@ -18,7 +34,8 @@ namespace gargantuan::JsonCodec {
 	SerializationResult<Json> Parse(
 		std::string_view Encoded,
 		std::size_t MaximumBytes,
-		std::string_view DocumentName
+		std::string_view DocumentName,
+		ObjectKeys Keys
 	) {
 		try {
 			ValidateProtocolJsonDocument(Encoded, MaximumBytes);
@@ -32,7 +49,7 @@ namespace gargantuan::JsonCodec {
 		}
 
 		try {
-			auto Document = Json::parse(Encoded);
+			auto Document = Keys == ObjectKeys::Unique ? ParseUnique(Encoded) : Json::parse(Encoded);
 			ValidateTree(Document);
 			return Document;
 		} catch (const nlohmann::json::parse_error &Error) {

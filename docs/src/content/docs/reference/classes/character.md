@@ -90,6 +90,23 @@ Returns the live collision world of this Character's spatial root for read-only 
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### Character.GetWorldPosition
+
+Returns the semantic position as three absolute metre coordinates in a precision-enabled world. Presentation offsets are excluded.
+
+```text
+(self: Character) -> (number, number, number)
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### Character.Move
 
 Requests bounded collision-authoritative world movement and returns the accepted result.

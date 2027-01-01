@@ -14,9 +14,10 @@ captures a separate client code and shared-asset projection. The full project
 flow on this page applies to trusted offline and Server packages.
 
 The [Runtime Distribution candidate](../../docs/adr/Runtime-Distribution-1.md)
-extends this builder with an opt-in [format 4](../../docs/protocols/Runtime-Distribution-Package-v4.md)
-script catalog, publisher trust, and content key admission. Legacy callers
-remain on the formats described here. See the separate
+extends this builder with a managed [format 4](../../docs/protocols/Runtime-Distribution-Package-v4.md)
+script catalog, publisher trust, and content key admission. [Standard Release](../Validation/StandardRelease.md)
+uses compiled managed delivery by default. Legacy formats below describe the
+explicit Source and unmanaged Development paths. See the separate
 [native qualification record](../Validation/RuntimeDistributionFoundation1.md).
 
 The validated Foundation 1 platform is Windows x64. The manifest/parser/builder
@@ -98,30 +99,22 @@ next to `gargantuan-packager` and `GargantuanPlayer`. Its strict
 files. PackageBuilder copies only listed files; an unrelated file beside the
 distribution is ignored.
 
-The current Windows distribution contains:
+The Windows distribution includes the selected role executable, SDL3, the
+default font, 17 Engine Luau modules, the complete SPIR-V shader set and
+dependency notices. The Microsoft C++ runtime is a separately installed system
+prerequisite. See [release licensing](../Validation/RuntimeReleaseLicensing.md)
+for the required notice and matching Engine source. The staged closure can
+include GNS and Protocol Buffers, depending on the build. Tools, EditorHost
+and private build receipts stay outside the game.
 
-- `GargantuanPlayer.exe`, `SDL3.dll`, and CMake's explicit MSVC redistributable
-  set (the player's direct compiler-runtime imports are `msvcp140.dll`,
-  `vcruntime140.dll`, and `vcruntime140_1.dll`; CMake also selects their bounded
-  companion runtime family for the validated toolchain);
-- the five default player/controller/camera/ActionMap/interaction Luau modules;
-- the engine default font;
-- the complete 30-file SPIR-V renderer shader set, including GUI, opaque,
-  instancing/portable variants, shadows, sky, IBL, terrain blending,
-  atmosphere LUT generation, occlusion depth/screen passes, post processing,
-  and the separate base/effect scene resolves;
-- deterministic Gargantuan and redistributed dependency notices.
-
-SDL_image, SDL_ttf, Luau, Box3D, GLM, JSON, magic-enum, argparse, and Tracy are
-linked into the player rather than shipped as separate DLLs in this configuration,
-but their notices remain in the package. CMake, compilers, Studio, EditorHost,
-tests, importers, Node, and source files are never runtime distribution entries.
-Optional telemetry is absent and the player remains fail-open without it. The
-Foundation 1 player does not opt into the optional GNS transport.
+Explicit Source can retain authored source. The [commercial candidate
+profile](../../docs/protocols/Runtime-Distribution-Package-v4.md#private-commercial-candidates)
+is an opt-in, saved format-4 projection with a separate private review. The
+packager's validated output alone confers no distribution approval.
 
 ### Composed renderer shader closure
 
-Rendering Foundation 6 staging copies all 30 compiled shader artifacts from the
+The composed renderer stages all 33 compiled shader artifacts from the
 same native build as the selected Player. In addition to the earlier 18 shaders,
 this includes `atmosphere-lut.frag.spv`, `occlusion-depth.frag.spv`,
 `occlusion-depth-terrain.frag.spv`, `post-process.frag.spv`,
@@ -131,7 +124,8 @@ adds the four specialized optional surface color variants:
 `surface-opaque.frag.spv`, `surface-opaque-portable.frag.spv`,
 `surface-terrain-blend.frag.spv`, and `surface-terrain-blend-portable.frag.spv`.
 Their pipelines are created lazily only for eligible opted-in draws. Base and
-depth variants avoid the optional mapping work.
+depth variants avoid the optional mapping work. Current staging also includes
+`temporal-resolve.frag.spv`, `water.frag.spv` and `water.vert.spv`.
 
 Both runtime-distribution admission and package admission require every shader
 under its `Shader` category, even when the authored scene disables an optional
@@ -157,10 +151,6 @@ single-file archive:
 MyGame/
     GargantuanPlayer.exe
     SDL3.dll
-    msvcp140.dll
-    vcruntime140.dll
-    vcruntime140_1.dll
-    ...bounded MSVC companion runtime files...
     game.package.json
     runtime/
         DefaultActionMap.luau
@@ -169,6 +159,7 @@ MyGame/
         DefaultCharacterRuntime.luau
         DefaultLocomotion.luau
         DefaultPlayerRuntime.luau
+        ...other required Engine modules...
         GargantuanSans.ttf
     content/
         game.instance.json
@@ -184,7 +175,9 @@ MyGame/
         opaque.{vert,frag}.spv
         shadow.{vert,frag}.spv
     notices/
-        ...bounded license texts...
+        Gargantuan.txt
+        MSVC-Runtime.txt
+        ...other required license texts...
 ```
 
 The stable executable name is `GargantuanPlayer` in Foundation 1. It is not
@@ -202,7 +195,7 @@ bootstrap snapshot with no independent content units.
 `game.package.json` is the package marker. Its common fields are:
 
 - `Format: GargantuanGamePackage`;
-- `PackageFormatVersion: 2` for current builds (`1` remains readable);
+- `PackageFormatVersion: 2` for this legacy trusted path (`1` remains readable);
 - `RuntimeCompatibility: 1`;
 - ProjectId, bounded display name, Development/Release configuration;
 - captured nonzero revision and unsaved-change disclosure;
@@ -246,14 +239,12 @@ source-tree lookup.
 
 ## Scripts and schema
 
-The project snapshot retains authoritative Luau source because that is the
-current persistence/runtime authority. Optional PreRun source is staged
-separately and bootstraps the packaged schema without a project filesystem. No
-script executes during packaging or `validate`.
-
-Bytecode production, source stripping, protected scripts, obfuscation, and DRM
-are deferred. The package startup fields leave a versioned seam for later script
-representations without changing authoring authority.
+Authoring keeps source. Standard compiles eligible scripts with the existing
+O0 compiler, removes source from the captured world and application and blanks
+compiled client source fields. The builder checks the finished projections.
+PreRun remains readable and requires explicit Source in Release.
+Gameplay scripts do not run during export. Authoring can bootstrap a saved
+schema before deciding eligibility. See the [mode and trust decision](../../docs/adr/Standard-Release-1.md).
 
 ## GargantuanPlayer
 
@@ -298,12 +289,14 @@ executable names match. The package itself remains read-only runtime input.
 
 ## Development and Release
 
-Both configurations intentionally use the same format, runtime closure, strict
-integrity validation, source-free asset catalog, and validated publication.
-Foundation 1 records `Development` or `Release` in the manifest; it does not yet
-stage symbols or obfuscate content. This keeps configuration behavior explicit
-without creating divergent package authority. Symbols, richer development-only
-artifacts, and release size policy are future bounded additions.
+Development keeps its existing representation and authoring workflows.
+Standard Release defaults to Compiled and Minimal without a project policy.
+The SDK-only inventory and capability records identify the original host.
+The producer binds the private staged copy to its manifest and reports the
+actual exported host hash. Static SDK files, notices and prepared assets
+remain subject to closure checks. Stale canonical assets block Release.
+See the [operator guide](../Validation/StandardRelease.md) for role selection,
+legacy projects, explicit source distribution, Advanced and Strict Commercial.
 
 ## Atomicity, replacement, and cancellation
 
@@ -380,7 +373,7 @@ working directory and `.git` discovery are irrelevant:
 
 ```powershell
 gargantuan-packager.exe build --project C:\Projects\MyGame --output C:\Builds\MyGame --configuration Release
-gargantuan-packager.exe validate C:\Builds\MyGame
+gargantuan-packager.exe validate C:\Builds\MyGame --expected-manifest-sha256 <original-build-receipt-digest>
 gargantuan-packager.exe inspect C:\Builds\MyGame
 ```
 
@@ -402,8 +395,8 @@ The FirstCompleteGame subprocess smoke builds with the CLI, validates its
 canonical Audio catalog/artifact alongside its other generic assets, and
 inspects, copies the package to another system-temp directory, launches headless
 from an arbitrary working directory and a minimal system-only `PATH`, and launches
-with the real Windows renderer. The player verifies SDL and the MSVC runtime were
-loaded from the package root. The smoke then proves incompatible, shader-missing,
+with the real Windows renderer. The player checks the package path for SDL and the system
+directory for the required Microsoft runtime. The smoke then proves incompatible, shader-missing,
 and asset-corrupt packages are rejected. Studio has a separate real EditorHost build
 smoke. Packaging benchmarks report capture, asset enumeration, each builder
 phase, and size for FirstCompleteGame plus approximately 1K- and 5K-instance

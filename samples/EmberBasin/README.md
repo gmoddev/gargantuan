@@ -70,6 +70,8 @@ python -B samples/EmberBasin/Report.py "$Results\Stats.json" "$Results\Fixed" "$
 
 Run one at a time and inspect each result before increasing the benchmark width to 2560 or 3840. Height is always 9/16 of width. For RX only, `--attended` permits ordinary input and `--background` additionally permits ambient utilization with explicit permission. Separate these results from idle runs. A game, competing application on the GPU, unsuitable temperatures, memory pressure, or a timeout stops the test. Stopped tests preserve partial records. Neither the script nor CTest schedules any further runs.
 
+For the [native precision profile](../../devdocs/CurrentArchitecture/WorldCoordinates.md), append `--reference 0`, `--reference 10000000` or `--reference -10000000` to a probe, capture or benchmark. Omitting the option keeps the original compact profile. The reference applies the same signed metre offset to all three axes. The runner records it in `Result.json` and checks the executable's acknowledgment. Compare the compact route, zero reference and both signs at the same resolution and timing policy. This covers the original 2 km map in each location. The reference does not move during a run. Network, interactive and ordinary save verification modes keep their existing contracts.
+
 These native modes defer Luau startup. The sample supplies its own game rules, input and camera. Automatic mode is opt-in. The kit omits the optional telemetry library.
 
 ## What is measured

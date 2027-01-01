@@ -13,6 +13,7 @@
 #include "gargantuan/classes/ScreenGui.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/runtime/ExecutionDomain.hpp"
 #include "gargantuan/render/RenderDirtyAccumulator.hpp"
 #include "gargantuan/services/ActionMap.hpp"
 #include "gargantuan/services/AssetService.hpp"
@@ -98,6 +99,16 @@ namespace gargantuan {
 		lua_pushboolean(L, App && App->IsMainMenuVisible());
 		return 1;
 	}
+	void DataModel::InitializeWorldOrigin(WorldOrigin Origin) {
+		AssertAuthoritativeMutation("DataModel::InitializeWorldOrigin");
+		if (!Origin.IsValid()) throw std::invalid_argument("[World:Coordinates] Origin is out of range");
+		// Before publishing an identity, adopting content, or negotiating a session.
+		if (Coordinates || Id.IsValid() || GetDestroyed() || IsDestroying() || OwnedInstanceCount != 1 ||
+			HasDefaultNetworkSpatialProfile() || !GetChildren().empty())
+			throw std::logic_error("[World:Coordinates] Origin requires a fresh DataModel");
+		Coordinates = Origin;
+	}
+
 	std::vector<std::shared_ptr<SpatialRegion>> DataModel::GetSpatialRegions() const {
 		std::vector<std::shared_ptr<SpatialRegion>> Result;
 		Result.reserve(SpatialRegions.size());

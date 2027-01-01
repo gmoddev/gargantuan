@@ -164,7 +164,7 @@ namespace gargantuan {
 		const auto Document = runtime_distribution::ParseStrictJson(Bytes, 8192);
 		const auto *Value = &Document;
 		OnlyFields(*Value, {"Version", "Target", "Preset", "Diagnostics", "PublisherTrust", "SigningKeyId", "KeyAccess",
-			"ContentKeyId", "PolicyTarget", "ModLoading"});
+			"ContentKeyId", "PolicyTarget", "ModLoading", "CommercialCandidate"});
 		CheckVersion(*Value);
 		if (!Value->contains("Target") || !Value->contains("Preset")) Invalid("Runtime distribution target and preset are required.");
 		RuntimeDistributionRequest Result;
@@ -187,6 +187,17 @@ namespace gargantuan {
 			Invalid("Selected key access requires a content key ID.");
 		if (Value->contains("ModLoading") && (*Value)["ModLoading"] != "Disabled")
 			Invalid("External mod loading is reserved for a separately qualified extension policy.");
+		if (Value->contains("CommercialCandidate")) {
+			const auto &Candidate = (*Value)["CommercialCandidate"];
+			OnlyFields(Candidate, {"Version", "Channel"});
+			CheckVersion(Candidate);
+			Result.CommercialChannel = ReadId(Candidate, "Channel");
+			if (Result.CommercialChannel.empty() || !Result.PolicyTarget.empty() ||
+				Result.Preset != RuntimeDistributionPreset::Compiled ||
+				Result.Diagnostics != RuntimeDistributionDiagnostics::Minimal ||
+				Result.RequirePublisher || Result.KeyAccess != RuntimeDistributionKeyAccess::None)
+				Invalid("Commercial candidate v1 requires a channel, Compiled, Minimal and digest-only role defaults.");
+		}
 		if (Result.Target == RuntimeDistributionTarget::DedicatedServer &&
 			Result.KeyAccess == RuntimeDistributionKeyAccess::LocalProvisioned)
 			Invalid("Dedicated Server requires host-provisioned content keys.");
@@ -212,7 +223,8 @@ namespace gargantuan {
 		Plan.PolicySha256 = AssetContentId::Hash(std::span(
 			reinterpret_cast<const std::uint8_t *>(CanonicalPolicy.data()), CanonicalPolicy.size())).ToString();
 		if (Plan.Request.Target != RuntimeDistributionTarget::OfflinePlayer) {
-			Plan.SessionIdentity = ReadId(Policy, "SessionIdentity");
+			if (!Plan.Request.StandardRelease || Policy.contains("SessionIdentity"))
+				Plan.SessionIdentity = ReadId(Policy, "SessionIdentity");
 			if (!ProjectId::Parse(Plan.SessionIdentity))
 				Invalid("Network distribution requires a shared project SessionIdentity.");
 		}
@@ -244,6 +256,15 @@ namespace gargantuan {
 		}
 		if (!Plan.Request.PolicyTarget.empty() && (!Policy.contains("Targets") || !Policy["Targets"].contains(Target)))
 			Invalid("Selected package target is missing.");
+		if (!Plan.Request.CommercialChannel.empty()) {
+			// Require an affirmative per-role choice even with zero scripts or matching preset defaults.
+			if (!Policy.contains("Targets") || !Policy["Targets"].contains(Target))
+				Invalid("Commercial candidate requires a project policy entry for the requested role.");
+			const auto Explicit = ParseFields(Policy["Targets"][Target]);
+			if (Explicit.Representation != RuntimeDistributionRepresentation::Compiled ||
+				Explicit.Diagnostic != RuntimeDistributionDiagnostics::Minimal || Base.Encrypt.value_or(false))
+				Invalid("Commercial role policy must explicitly select Compiled and Minimal without encryption.");
+		}
 		if (Plan.Request.Diagnostics) Base.Diagnostic = Plan.Request.Diagnostics;
 
 		std::set<std::string, std::less<>> Known;

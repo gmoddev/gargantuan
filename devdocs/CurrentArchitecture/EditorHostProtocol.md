@@ -1,9 +1,35 @@
 # EditorHost v0 protocol and Studio boundary
 
+## Release exports
+
+`StandardReleaseV1` changes the Release default. In `StartPackageBuild`,
+`Configuration: "Release"` with no `ReleaseMode` or `RuntimeDistribution`
+selects Standard, Compiled O0 and Minimal. No policy file or preview is needed.
+`InspectPackagePolicy` accepts the same selection and defaults to Release.
+`Target` defaults to `OfflinePlayer` unless an explicit request or audience
+selects another role. Conflicting role, audience or mode selections fail.
+An explicit v1 `CommercialCandidate` remains a Strict Commercial request.
+
+A paired Studio must check the capability before sending a Release request.
+Never retry without fields after a failure. `Source` is the explicit way to send
+readable code. `Advanced` and `StrictCommercial` require distribution requests.
+A Strict receipt is a review candidate and grants no launch or publication.
+Development must omit `ReleaseMode`. The policy preview, when requested,
+and a successful Release result report `ReleaseMode` and `Target`. Verify
+the terminal result against the original request. See [Standard Release](../Validation/StandardRelease.md)
+for roles, limitations, launch and recovery.
+
 The [Runtime Distribution 1 candidate](../../docs/protocols/Runtime-Distribution-Package-v4.md)
 adds the optional `RuntimeDistributionPolicy` packaging capability, stateless
 revision-bound policy inspection, and a completion receipt for the exact
 published package. Signing and content keys are native provider inputs.
+
+Two additive capabilities cover [private commercial candidates](../../docs/protocols/Runtime-Distribution-Package-v4.md#private-commercial-candidates).
+`PackagePolicyPaging` enables opt-in bounded continuation of the policy preview.
+`CommercialCandidateV1` selects the shared saved Release checks and a review-only
+receipt on success. A client must still check the terminal job result. A successful
+start, a preview or a missing capability cannot authorize a release. Unsaved
+development captures and package cancellation retain their contracts.
 
 ## Spatial domain inspection and editor views
 
@@ -208,7 +234,7 @@ transport or arbitrary filesystem capability is introduced.
 
 The optional `DistributedPlayerPackages` capability lets `StartPackageBuild`
 accept `Audience` as `Trusted` or `DistributedPlayer`. The default is
-`Trusted`. Distributed capture reads its bounded sharing policy on Main and
+`Trusted` unless the selected target requires `DistributedPlayer`. Distributed capture reads its bounded sharing policy on Main and
 passes the immutable projection to the existing package job. Authoritative
 revision, progress, cancellation and output replacement retain their existing
 contracts. [Distributed package format](../../docs/protocols/Distributed-Player-Package-v3.md)

@@ -416,6 +416,7 @@ void PrepareStructuralBootstrap(StructuralPass &Pass, ConnectionId Connection, P
 				.SpatialContent = Configuration.SpatialContent,
 				.AuthorizedSpatialRegion = PeerValue.AuthorizedSpatialRegion,
 				.Version = PeerValue.ProtocolVersion,
+				.Origin = Configuration.Origin,
 			},
 			PeerValue.Limits
 		)) {

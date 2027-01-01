@@ -9,6 +9,8 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
+#include "packaging/CommercialCandidate.hpp"
+#include "packaging/ReleasePolicy.hpp"
 
 #include <filesystem>
 #include <utility>
@@ -30,6 +32,20 @@ namespace gargantuan::editor_detail {
 			return Result;
 		}
 
+		release::Selection SelectExport(const Json &Params, PackageConfiguration Configuration,
+			std::optional<PackageAudience> Audience = {}) {
+			const auto Field = [&](const char *Name) -> std::optional<std::string> {
+				if (!Params.contains(Name)) return std::nullopt;
+				if (!Params[Name].is_string())
+					throw RuntimeDistributionError("MalformedRequest", "ReleaseMode and Target must be strings.");
+				return Params[Name].get<std::string>();
+			};
+			std::optional<RuntimeDistributionRequest> Request;
+			if (Params.contains("RuntimeDistribution"))
+				Request = ParseRuntimeDistributionRequest(Params["RuntimeDistribution"].dump());
+			return release::Select(Configuration, Audience, std::move(Request), Field("ReleaseMode"), Field("Target"));
+		}
+
 		void AppendResult(Json &Result, const PackageBuildResult &BuildResult) {
 			Json Timings = Json::array();
 			for (const auto &Timing : BuildResult.Timings) Timings.push_back({
@@ -40,6 +56,7 @@ namespace gargantuan::editor_detail {
 			Result["OutputDirectory"] = Paths::ToGenericUtf8(BuildResult.OutputDirectory);
 			Result["PlayerExecutable"] = BuildResult.PlayerExecutable.empty()
 				? Json(nullptr) : Json(Paths::ToGenericUtf8(BuildResult.PlayerExecutable));
+			if (BuildResult.ReleaseMode) Result["ReleaseMode"] = GetPackageReleaseModeName(*BuildResult.ReleaseMode);
 			if (BuildResult.Target) {
 				Result["Target"] = GetRuntimeDistributionName(*BuildResult.Target);
 				Result["ManifestSha256"] = BuildResult.ManifestSha256;
@@ -49,6 +66,8 @@ namespace gargantuan::editor_detail {
 					Result["PlayerExecutable"] = nullptr;
 					Result["ServerExecutable"] = std::move(Executable);
 				}
+				if (BuildResult.Ok && BuildResult.CommercialCandidate)
+					Result["CommercialCandidate"] = commercial::EncodeReceipt(BuildResult, "EditorHost");
 				if (!BuildResult.PrivateDiagnosticsPath.empty())
 					Result["PrivateDiagnosticsPath"] = Paths::ToGenericUtf8(BuildResult.PrivateDiagnosticsPath);
 			}
@@ -68,20 +87,41 @@ namespace gargantuan::editor_detail {
 		if (!Command.Security.HasCapability(ScriptCapability::EditorCommands) ||
 			!Command.Security.HasCapability(ScriptCapability::ReadDataModel))
 			return Command.Fail("Unauthorized", "Package policy preview requires project access.");
-		if (!HasOnlyFields(Params, {"ExpectedRevision", "Configuration", "RuntimeDistribution"}) ||
+		if (!HasOnlyFields(Params, {"ExpectedRevision", "Configuration", "RuntimeDistribution", "ScriptOffset", "ReleaseMode", "Target", "Audience"}) ||
 			!Params.contains("ExpectedRevision") ||
-			!Params.contains("RuntimeDistribution") || !Params["RuntimeDistribution"].is_object())
-			return Command.Fail("MalformedRequest", "Package policy preview requires a distribution request.");
+			(Params.contains("Configuration") && !Params["Configuration"].is_string()) ||
+			(Params.contains("RuntimeDistribution") && !Params["RuntimeDistribution"].is_object()))
+			return Command.Fail("MalformedRequest", "Check the package revision and policy preview fields.");
 		if (!World || !CurrentProject)
 			return Command.Fail("ProjectRequired", "OpenProject must succeed first.");
 		if (World->Transactions.GetOpenCount() != 0 || Command.ConflictsWith(*World))
 			return Command.Fail("Conflict", "Package policy requires the current committed authoring revision.");
 		try {
-			const auto Request = ParseRuntimeDistributionRequest(Params["RuntimeDistribution"].dump());
+			const bool Paged = Params.contains("ScriptOffset");
+			const auto Offset = Paged ? JsonCodec::DecodeUnsigned32(Params["ScriptOffset"]) : std::optional(0u);
+			if (!Offset || *Offset > 4096)
+				return Command.Fail("MalformedRequest", "ScriptOffset must be an unsigned script index.");
+			const auto Configuration = ParsePackageConfiguration(Params.value("Configuration", std::string("Release")));
+			if (!Configuration) return Command.Fail("InvalidConfiguration", "Choose Development or Release.");
+			std::optional<PackageAudience> Audience;
+			if (Params.contains("Audience")) {
+				if (!Params["Audience"].is_string())
+					return Command.Fail("MalformedRequest", "Package audience must be a string.");
+				Audience = ParsePackageAudience(Params["Audience"].get_ref<const std::string &>());
+				if (!Audience)
+					return Command.Fail("InvalidAudience", "Package audience must be Trusted or DistributedPlayer");
+			}
+			const auto Export = SelectExport(Params, *Configuration, Audience);
+			if (!Export.Distribution)
+				return Command.Fail("InvalidPolicy", "There is no script policy for this source snapshot.");
+			const auto &Request = *Export.Distribution;
 			const auto Policy = PackageBuilder::CaptureRuntimeDistribution(*CurrentProject, World, Request, false);
+			if (*Offset > Policy.Scripts.size())
+				return Command.Fail("MalformedRequest", "ScriptOffset exceeds the captured script count.");
 			Json Rows = Json::array();
 			std::size_t ReportBytes = 0;
-			for (const auto &Script : Policy.Scripts) {
+			for (std::size_t Index = *Offset; Index < Policy.Scripts.size(); ++Index) {
+				const auto &Script = Policy.Scripts[Index];
 				std::string DisplayPath;
 				for (const auto &Segment : Script.Path) {
 					if (!DisplayPath.empty()) DisplayPath += '/';
@@ -92,7 +132,7 @@ namespace gargantuan::editor_detail {
 					DisplayPath += Segment;
 				}
 				if (DisplayPath.size() > 1024) DisplayPath = "<long script path>";
-				ReportBytes += DisplayPath.size() + 192;
+				ReportBytes += DisplayPath.size() + (Paged ? 224 : 192);
 				if (Rows.size() == 128 || ReportBytes > 48 * 1024) break;
 				Rows.push_back({
 					{"SourceId", Script.SourceId}, {"Path", DisplayPath},
@@ -100,14 +140,22 @@ namespace gargantuan::editor_detail {
 					{"Representation", GetRuntimeDistributionName(Script.Representation)},
 					{"Diagnostics", GetRuntimeDistributionName(Script.Diagnostics)}, {"Origin", Script.Origin},
 				});
+				if (Paged) Rows.back()["Class"] = Script.Class;
 			}
-			return Command.Reply({
+			const auto Next = *Offset + Rows.size();
+			Json Response{
 				{"CapturedRevision", World->GetAuthoritativeRevision()},
 				{"CapturedUnsavedChanges", World->GetAuthoritativeRevision() != PersistedRevision},
 				{"PolicySha256", Policy.PolicySha256}, {"TotalScripts", Policy.Scripts.size()},
-				{"Truncated", Rows.size() != Policy.Scripts.size()}, {"Rows", std::move(Rows)},
+				{"Truncated", Next != Policy.Scripts.size()}, {"Rows", std::move(Rows)},
 				{"Diagnostics", Json::array()},
-			});
+			};
+			if (*Configuration == PackageConfiguration::Release) {
+				Response["ReleaseMode"] = GetPackageReleaseModeName(Export.Mode);
+				Response["Target"] = GetRuntimeDistributionName(Export.Target);
+			}
+			if (Paged) Response["NextScriptOffset"] = Next < Policy.Scripts.size() ? Json(Next) : Json(nullptr);
+			return Command.Reply(std::move(Response));
 		} catch (const RuntimeDistributionError &Error) {
 			return Command.Fail(Error.Code, Error.what());
 		} catch (const std::exception &) {
@@ -152,7 +200,7 @@ namespace gargantuan::editor_detail {
 			!Command.Security.HasCapability(ScriptCapability::ReadDataModel))
 			return Command.Fail("Unauthorized", "Packaging requires EditorCommands and ReadDataModel");
 		if (!HasOnlyFields(Params, {"OutputDirectory", "Configuration", "ExpectedRevision", "Audience",
-			"RuntimeDistribution", "ExpectedPolicySha256"}) ||
+			"RuntimeDistribution", "ExpectedPolicySha256", "ReleaseMode", "Target"}) ||
 			!Params.contains("OutputDirectory") || !Params["OutputDirectory"].is_string() ||
 			Params["OutputDirectory"].get_ref<const std::string &>().empty() ||
 			Params["OutputDirectory"].get_ref<const std::string &>().size() > 32768 ||
@@ -161,7 +209,7 @@ namespace gargantuan::editor_detail {
 			(Params.contains("RuntimeDistribution") && (!Params.contains("ExpectedRevision") ||
 				!Params["RuntimeDistribution"].is_object())) ||
 			(Params.contains("ExpectedPolicySha256") &&
-				(!Params.contains("RuntimeDistribution") || !Params["ExpectedPolicySha256"].is_string() ||
+				(!Params.contains("ExpectedRevision") || !Params["ExpectedPolicySha256"].is_string() ||
 				!AssetContentId::Parse(Params["ExpectedPolicySha256"].get_ref<const std::string &>()))))
 			return Command.Fail("MalformedRequest", "StartPackageBuild requires a bounded output directory and configuration");
 		if (!World || !CurrentProject)
@@ -185,21 +233,15 @@ namespace gargantuan::editor_detail {
 			return Command.Fail("PackageJobExhausted", "Package job identity is exhausted");
 
 		GamePayload Payload;
-		std::optional<RuntimeDistributionRequest> DistributionRequest;
+		release::Selection Export{};
 		try {
-			if (Params.contains("RuntimeDistribution")) {
-				DistributionRequest = ParseRuntimeDistributionRequest(Params["RuntimeDistribution"].dump());
-				const auto Requested = DistributionRequest->Target == RuntimeDistributionTarget::DistributedPlayer ?
-					PackageAudience::DistributedPlayer : PackageAudience::Trusted;
-				if (Params.contains("Audience") && *Audience != Requested)
-					throw RuntimeDistributionError("AudienceViolation", "Package target and audience disagree.");
-				Audience = Requested;
-			}
+			Export = SelectExport(Params, *Configuration, Params.contains("Audience") ? Audience : std::nullopt);
+			Audience = Export.Audience;
 			Payload = PackageBuilder::Capture(
-				*CurrentProject, World, World->GetAuthoritativeRevision(), PersistedRevision, *Audience, DistributionRequest
+				*CurrentProject, World, World->GetAuthoritativeRevision(), PersistedRevision, *Audience, Export.Distribution
 			);
 			if (Params.contains("ExpectedPolicySha256") &&
-				Payload.DistributionPlan->PolicySha256 != Params["ExpectedPolicySha256"])
+				(!Payload.DistributionPlan || Payload.DistributionPlan->PolicySha256 != Params["ExpectedPolicySha256"]))
 				return Command.Fail("PolicyChanged", "The project package policy changed after preview.");
 			if (Payload.PreRunSource != ActivePreRunSource)
 				return Command.Fail("PreRunReloadRequired", "PreRun source changed during package capture; reopen the project");
@@ -218,13 +260,15 @@ namespace gargantuan::editor_detail {
 		Job->CapturedUnsavedChanges = Payload.UnsavedChanges;
 		auto OutputDirectory = std::filesystem::u8path(Params["OutputDirectory"].get<std::string>());
 		auto RuntimeDistribution = Paths::GetExecutableDirectory() /
-			(DistributionRequest && DistributionRequest->Target == RuntimeDistributionTarget::DedicatedServer ?
+			(Export.Target == RuntimeDistributionTarget::DedicatedServer ?
 				"ServerRuntimeDistribution" : "RuntimeDistribution");
 		Job->Launch({
 			.Payload = std::move(Payload),
 			.RuntimeDistributionRoot = std::move(RuntimeDistribution),
 			.OutputDirectory = std::move(OutputDirectory),
 			.Configuration = *Configuration,
+			.ReleaseMode = Export.Mode,
+			.ExpectedTarget = *Configuration == PackageConfiguration::Release ? std::optional(Export.Target) : std::nullopt,
 			.Cancellation = Job->Cancellation,
 		});
 		Active = std::move(Job);

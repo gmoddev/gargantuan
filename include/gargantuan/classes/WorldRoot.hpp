@@ -14,6 +14,7 @@
 #include "gargantuan/runtime/SpatialDestination.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
 #include "gargantuan/runtime/WorldVisualPolicy.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "gargantuan/water/Surface.hpp"
 #include <span>
 
@@ -61,6 +62,38 @@ namespace gargantuan {
         struct SourceVisualInfo;
 	}
 
+	// Synchronous snapshot of one synchronized rigid body. AbsolutePosition
+	// comes from the solver. Transform is relative to View for this capture.
+	struct PhysicsPoseView {
+		WorldFrame Frame;
+		ObjectId Part;
+		WorldOrigin View;
+		glm::dvec3 AbsolutePosition;
+		CFrame Transform;
+		glm::vec3 LinearVelocity;
+		glm::vec3 AngularVelocity;
+		bool Awake;
+	};
+
+	// Copy one synchronized pose on the owning thread. Project on demand
+	// without a second world lookup. A copy never authorizes later writes.
+	class PhysicsPoseSample final {
+		friend class WorldRoot;
+		WorldFrame Frame;
+		ObjectId Part;
+		glm::dvec3 Position;
+		glm::mat3 Rotation;
+		glm::vec3 LinearVelocity, AngularVelocity;
+		bool Awake;
+
+		PhysicsPoseSample(const WorldFrame &Source, ObjectId Owner, glm::dvec3 Point, const PhysicsBodyState &State)
+			: Frame(Source), Part(Owner), Position(Point), Rotation(State.Transform.Rotation),
+			  LinearVelocity(State.LinearVelocity), AngularVelocity(State.AngularVelocity), Awake(State.Awake) {}
+
+	  public:
+		[[nodiscard]] std::optional<PhysicsPoseView> Project(WorldOrigin View) const;
+	};
+
 	struct WorldRaycastResult {
 		PhysicsOperationStatus Status = PhysicsOperationStatus::Success;
 		std::string Message;
@@ -103,6 +136,14 @@ namespace gargantuan {
 		[[nodiscard]] PhysicsOperationResult CheckSpatialLanding(const std::shared_ptr<BasePart> &Member,
 			const SpatialMovementRequest &Movement,const SpatialDestinationReceipt &Receipt);
 		[[nodiscard]] std::uint64_t GetSpatialActivation() const noexcept { return SpatialActivation; }
+		[[nodiscard]] std::optional<WorldFrame> GetWorldFrame() const;
+		// A read-only projection. A view can follow a rigid body beyond the
+		// original gameplay window without rebinding any live coordinates.
+		[[nodiscard]] std::optional<PhysicsPoseSample> CapturePhysicsBody(const WorldFrame &Frame, ObjectId Part) const;
+		[[nodiscard]] std::optional<PhysicsPoseView> ProjectPhysicsBody(
+			const WorldFrame &Frame, ObjectId Part, WorldOrigin View) const;
+		// Synchronized mixed-solver position within the gameplay window.
+		[[nodiscard]] std::optional<glm::dvec3> ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const;
 		[[nodiscard]] std::expected<std::shared_ptr<SpatialCollisionLease>,SpatialRequestFailure> RequestSpatialCollision(
 			SpatialResidencyAudience Audience,const SpatialDestinationBounds &Bounds,std::span<const ObjectId> RequiredOwners,
 			SpatialDemandPriority Priority,std::chrono::milliseconds Duration,SpatialResidencyClock::time_point Now);
@@ -204,6 +245,9 @@ namespace gargantuan {
 		[[nodiscard]] PhysicsKinematicMotionResult ResolveKinematicMotion(const PhysicsKinematicMotionRequest &Request);
 		[[nodiscard]] WorldRaycastResult
 		ResolveRaycast(glm::vec3 Origin, glm::vec3 Direction, const RaycastParams &Params = {});
+		// Absolute input, local hit result. The caller retains Frame for interpreting the hit.
+		[[nodiscard]] WorldRaycastResult ResolveWorldRaycast(const WorldFrame &Frame,
+			glm::dvec3 AbsoluteOrigin, glm::vec3 Direction, const RaycastParams &Params = {});
 		[[nodiscard]] WorldRaycastResult ResolveShapeCast(const PhysicsQueryShape &Shape, glm::vec3 Direction, const RaycastParams &Params = {});
 		struct OverlapResult {
 			struct GridCell { std::shared_ptr<BlockGrid> Grid; glm::ivec3 Cell; std::string Revision; };
@@ -240,6 +284,7 @@ namespace gargantuan {
 		[[nodiscard]] std::uint64_t GetVisualPolicyRevision() const noexcept { return VisualPolicyRevision; }
 
 	  private:
+		static int PushRaycastResult(lua_State *L, const WorldRaycastResult &Result);
 		std::unique_ptr<const WorldVisualPolicy> VisualPolicy;
         [[nodiscard]] std::string ApplyVisualPolicy(const WorldVisualPolicy &Policy);
 		std::uint64_t VisualPolicyRevision = 0;

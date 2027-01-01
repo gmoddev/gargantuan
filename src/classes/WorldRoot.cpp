@@ -1,6 +1,7 @@
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "BlockGridWorldState.hpp"
+#include "gargantuan/blockgrid/Picking.hpp"
 #include "gargantuan/classes/ViewportFrame.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
@@ -928,6 +929,9 @@ namespace gargantuan {
 	void WorldRoot::ApplyPendingPhysicsChanges() {
 		if (ShuttingDownPhysics || !Physics.IsValid()) return;
 		ObserveCollisionAssetChanges();
+		// Observing a mesh replacement can dirty a previously idle world.
+		if (!FullPartScanNeeded && !GravityDirty && DirtyBodies.empty() &&
+			DirtyConstraints.empty() && DirtyDeformables.empty()) return;
 		if (GravityDirty) {
 			auto Result = Physics.SetGravity({0.0f, -GetGravity(), 0.0f});
 			if (Result.Succeeded()) GravityDirty = false;
@@ -1628,7 +1632,20 @@ namespace gargantuan {
 		if (!IsSpatiallyAvailable()) return {.Status = PhysicsOperationStatus::InvalidDescription,
 			.Message = "[Spatial:Motion] The destination domain is detached"};
 		const glm::vec3 Extents(Request.Radius, Request.Height * .5f, Request.Radius);
-		if (!HasTerrainQueryCoverage(Request.Position, Request.Position + Request.Translation, Extents))
+		auto End = Request.Position + Request.Translation;
+		if (Request.PrecisePosition) {
+			const auto Start = *Request.PrecisePosition;
+			const auto Destination = Start + glm::dvec3(Request.Translation);
+			const auto Realm = GetDataModel();
+			if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+				GetDestroyed() || IsDestroying() || !SpatialActivation ||
+				!WorldOrigin::ContainsLocal(Start) || glm::vec3(Start) != Request.Position ||
+				!WorldOrigin::ContainsLocal(Destination))
+				return {.Status = PhysicsOperationStatus::InvalidDescription,
+					.Message = "[World:Motion] Invalid local translation or projection"};
+			End = glm::vec3(Destination);
+		}
+		if (!HasTerrainQueryCoverage(Request.Position, End, Extents))
 			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Source] Required source collision is unavailable"};
 		const auto *TerrainPhysics = GetTerrainPhysics();
 		if (TerrainPhysics && (TerrainPhysics->IsStaging() || !TerrainPhysics->IsHealthy()))
@@ -1671,9 +1688,12 @@ namespace gargantuan {
 		if (Params.FilterDescendantsInstances.Values.size() > RaycastParams::MaximumFilterRoots)
 			return {PhysicsOperationStatus::InvalidDescription, "RaycastParams exceeds the 128-root limit"};
 
-		const auto CandidateTerrain = Params.IncludeTerrain ? GetTerrainQueryOwner() : nullptr;
 		Filter.IncludeTerrain = Params.IncludeTerrain;
+		// An empty include list still means include nothing. Only skip
+		// hierarchy traversal when there is no exact support exclusion either.
+		if (Params.FilterDescendantsInstances.Values.empty() && Params.ExactExcludedPart.expired()) return {};
 
+		const auto CandidateTerrain = Params.IncludeTerrain ? GetTerrainQueryOwner() : nullptr;
 		std::vector<std::shared_ptr<Instance>> Pending;
 		Pending.reserve(Params.FilterDescendantsInstances.Values.size());
 		std::unordered_set<ObjectId> Seen;
@@ -1744,6 +1764,191 @@ namespace gargantuan {
 		std::ranges::sort(Filter.Providers);
 		Filter.Bodies.erase(std::unique(Filter.Bodies.begin(), Filter.Bodies.end()), Filter.Bodies.end());
 		return {};
+	}
+
+	std::optional<PhysicsPoseSample> WorldRoot::CapturePhysicsBody(const WorldFrame &Frame, ObjectId Part) const {
+		const auto *Translation = Physics.GetWorldTranslation();
+		if (!Translation || GetWorldFrame() != Frame || SteppingPhysics || ShuttingDownPhysics ||
+			FullPartScanNeeded || DirtyBodies.contains(Part)) return {};
+		const auto Body = PartBodies.find(Part);
+		if (Body == PartBodies.end()) return {};
+		const auto Member = ResolvePart(Body->second);
+		if (!Member || Member->GetObjectId() != Part || Member->IsDestroying() || Member->GetDestroyed() ||
+			GetEffectiveWorld(*Member).get() != this) return {};
+		const auto Position = Translation->GetBodyPosition(Body->second);
+		if (!Position) return {};
+		const auto State = Physics.GetBodyState(Body->second);
+		if (!State) return {};
+		return PhysicsPoseSample(Frame, Part, *Position, *State);
+	}
+
+	std::optional<PhysicsPoseView> PhysicsPoseSample::Project(WorldOrigin View) const {
+		if (!View.IsValid()) return {};
+		// Subtract the two exact references first. Even a small relative
+		// displacement at a large world offset survives this conversion.
+		const auto Local = Position + (Frame.Origin.Position() - View.Position());
+		if (!WorldOrigin::ContainsLocal(Local)) return {};
+		return PhysicsPoseView{Frame, Part, View, Frame.Origin.Position() + Position,
+			CFrame(glm::vec3(Local), Rotation), LinearVelocity, AngularVelocity, Awake};
+	}
+
+	std::optional<PhysicsPoseView> WorldRoot::ProjectPhysicsBody(
+		const WorldFrame &Frame, ObjectId Part, WorldOrigin View
+	) const {
+		if (!View.IsValid()) return {};
+		const auto Sample = CapturePhysicsBody(Frame, Part);
+		return Sample ? Sample->Project(View) : std::nullopt;
+	}
+
+	std::optional<glm::dvec3> WorldRoot::ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const {
+		const auto Pose = ProjectPhysicsBody(Frame, Part, Frame.Origin);
+		return Pose ? std::optional(Pose->AbsolutePosition) : std::nullopt;
+	}
+
+	std::optional<WorldFrame> WorldRoot::GetWorldFrame() const {
+		const auto Realm = GetDataModel();
+		if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+			GetDestroyed() || IsDestroying() || !SpatialActivation || !IsSpatiallyAvailable()) return {};
+		return WorldFrame{*Realm->GetWorldOrigin(), Realm->GetObjectId(), GetObjectId(), SpatialActivation};
+	}
+
+	namespace {
+		// The native ray reports float distance. For a confirmed box face,
+		// evaluate its plane on the same double segment as the grid. Merely
+		// widening the native hit can let a coincident cell win. Never infer
+		// a hit, change the physics filter or order two grid hits here.
+		float BlockerDistance(const WorldRoot &World, const WorldRaycastResult &Hit,
+			const IPhysicsTranslation *Translation, glm::dvec3 Start, glm::dvec3 Segment, double Length) {
+			if (!Hit.Instance || Hit.Distance == 0.f) return Hit.Distance;
+			const auto Face = glm::abs(Hit.Normal);
+			if (Face != glm::vec3(1, 0, 0) && Face != glm::vec3(0, 1, 0) && Face != glm::vec3(0, 0, 1))
+				return Hit.Distance;
+			const auto Part = World.PartBodies.find(Hit.Instance->GetObjectId());
+			if (Part == World.PartBodies.end()) return Hit.Distance;
+			const auto Body = World.Physics.GetBodyState(Part->second);
+			if (!Body || Body->Description.Shape.Kind != PhysicsShapeKind::Box) return Hit.Distance;
+			auto Center = glm::dvec3(Body->Transform.Position);
+			if (Translation) {
+				const auto Position = Translation->GetBodyPosition(Part->second);
+				if (!Position) return Hit.Distance;
+				Center = *Position;
+			}
+			for (int I = 0; I < 3; ++I) {
+				const auto Axis = Body->Transform.Rotation[I];
+				if (Hit.Normal != Axis && Hit.Normal != -Axis) continue;
+				const auto Normal = glm::dvec3(Hit.Normal);
+				const double Closing = -glm::dot(Segment, Normal);
+				const double Gap = glm::dot(Start - Center, Normal) - .5 * Body->Description.Shape.Size[I];
+				if (Closing > 0 && Gap >= 0 && Gap <= Closing) return static_cast<float>(Gap / Closing * Length);
+			}
+			return Hit.Distance;
+		}
+
+		// Even double subtraction can round a value just below a seam up to
+		// that seam, e.g. nextafter(0, -inf) relative to a grid at -64.
+		// For an axis-aligned face use the original ray to decide its side.
+		void PreserveGridSide(glm::dvec3 Absolute, glm::dvec3 Reference, const CFrame &Pose, double Unit,
+			glm::dvec3 &Local, glm::dvec3 Delta) {
+			for (unsigned Axis = 0; Axis < 3; ++Axis) {
+				if (Delta[Axis] != 0 || std::floor(Local[Axis]) != Local[Axis]) continue;
+				const auto Basis = Pose.Rotation[Axis];
+				for (unsigned World = 0; World < 3; ++World) {
+					if (std::abs(Basis[World]) != 1 || Basis[(World + 1) % 3] != 0 ||
+						Basis[(World + 2) % 3] != 0) continue;
+					const double Boundary = Reference[World] +
+						(double(Pose.Position[World]) + double(Basis[World]) * Local[Axis] * Unit);
+					if ((Absolute[World] - Boundary) * Basis[World] < 0)
+						Local[Axis] = std::nextafter(Local[Axis], -std::numeric_limits<double>::infinity());
+					break;
+				}
+			}
+		}
+	}
+
+	WorldRaycastResult WorldRoot::ResolveWorldRaycast(const WorldFrame &Frame,
+		glm::dvec3 AbsoluteOrigin, glm::vec3 Direction, const RaycastParams &Params) {
+		if (GetWorldFrame() != Frame)
+			return {.Status = PhysicsOperationStatus::InvalidDescription,
+				.Message = "[World:Raycast] Stale or mismatched world frame"};
+		const auto Local = Frame.Origin.ToLocal(AbsoluteOrigin);
+		if (!Local || !WorldOrigin::ContainsLocal(*Local + glm::dvec3(Direction)))
+			return {.Status = PhysicsOperationStatus::InvalidDescription,
+				.Message = "[World:Raycast] Segment outside the local frame"};
+		const glm::vec3 Origin(*Local);
+		const auto *Translation = Physics.GetWorldTranslation();
+		if (!Params.IncludeBlockGrids && !Translation) return ResolveRaycast(Origin, Direction, Params);
+		if (Params.IncludeTerrain && !HasTerrainQueryCoverage(Origin, Origin + Direction, glm::vec3(0)))
+			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Query] Collision coverage is unavailable"};
+		PhysicsQueryFilter Filter;
+		if (auto Prepared = BuildRaycastFilter(Params, Filter); !Prepared.Succeeded())
+			return {.Status = Prepared.Status, .Message = std::move(Prepared.Message)};
+		if (GetWorldFrame() != Frame)
+			return {.Status = PhysicsOperationStatus::InvalidDescription, .Message = "[World:Raycast] Frame changed during preparation"};
+
+		// Parts and terrain still participate in the same query. A narrowed
+		// collider contact cannot identify the grid or cell at a shared face.
+		Filter.IncludeBlockGrids = false;
+		auto Providers = std::move(Filter.Providers);
+		const bool Include = Filter.Type == PhysicsQueryFilterType::Include;
+		const bool GridGroup = PhysicsCanCollide(Filter.CollisionGroup, Filter.CollisionMask, 0, MaximumPhysicsCollisionMask);
+		const PhysicsRaycastRequest Request{.Origin = Origin, .Direction = Direction, .Filter = std::move(Filter)};
+		// The solver already uses the DataModel's fixed local coordinates.
+		// Avoid adding the global reference a second time.
+		auto Best = ResolveQueryHit(Translation ? Translation->RaycastIn({}, *Local, Request) :
+			Physics.Raycast(Request), Params.IncludeTerrain);
+		if (!Params.IncludeBlockGrids || !Best.Succeeded() || !GridGroup || !BlockGridState) return Best;
+		if (BlockGridState->Members.size() > MaximumRaycastCandidates)
+			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[BlockGrid:Raycast] Too many grid owners"};
+
+		const glm::dvec3 Segment(Direction);
+		const double Length = glm::length(Segment);
+		double Nearest = std::numeric_limits<double>::infinity();
+		std::optional<float> Blocker;
+		blockgrid::WorldRayBudget Budget;
+		// Members are ordered by ObjectId. Equal distances preserve the
+		// earlier owner, with an ordinary physical blocker first.
+		for (const auto &[Id, Member] : BlockGridState->Members) {
+			const auto Provider = (std::uint64_t{Id.Generation} << 32) | Id.Slot;
+			if (!Member.Queryable || std::binary_search(Providers.begin(), Providers.end(), Provider) != Include) continue;
+			const auto &Grid = Member.Grid;
+			if (!Member.Ready || !Grid || Grid->GetDestroyed() || Grid->IsDestroying())
+				return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[BlockGrid:Raycast] Grid unavailable"};
+			const auto Basis = glm::dmat3(Member.Pose.Rotation);
+			const auto Inverse = glm::transpose(Basis);
+			const double Unit = Member.CellSize;
+			auto Start = Inverse * (*Local - glm::dvec3(Member.Pose.Position)) / Unit;
+			const auto Delta = Inverse * Segment / Unit;
+			PreserveGridSide(AbsoluteOrigin, Frame.Origin.Position(), Member.Pose, Unit, Start, Delta);
+			std::optional<blockgrid::CellHit> Hit;
+			try {
+				Hit = blockgrid::CastWorldSegment(Grid->GetField(), {Start.x, Start.y, Start.z},
+					{Delta.x, Delta.y, Delta.z}, Budget, Grid->InstalledCoverage.get());
+			} catch (const std::length_error &Error) {
+				return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = Error.what()};
+			} catch (const std::runtime_error &Error) {
+				return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = Error.what()};
+			}
+			if (!Hit) continue;
+			const double Distance = Hit->Fraction * Length;
+			if (Distance >= Nearest) continue;
+			if (Best.HasHit() && !Best.GridInstance) {
+				if (!Blocker) Blocker = BlockerDistance(*this, Best, Translation, *Local, Segment, Length);
+				// Physics wins ties in the reported distance. Keep the full
+				// double fraction for comparisons between grid candidates.
+				if (static_cast<float>(Distance) >= *Blocker) continue;
+			}
+			const auto &N = Hit->Normal;
+			const auto &Cell = Hit->Position;
+			Best = WorldRaycastResult{
+				.Position = glm::vec3(*Local + Hit->Fraction * Segment),
+				.Normal = glm::vec3(glm::normalize(Basis * glm::dvec3(N[0], N[1], N[2]))),
+				.Distance = static_cast<float>(Distance),
+				.GridInstance = Grid,
+				.Cell = glm::ivec3(Cell.X, Cell.Y, Cell.Z),
+			};
+			Nearest = Distance;
+		}
+		return Best;
 	}
 
 	WorldRaycastResult WorldRoot::ResolveRaycast(glm::vec3 Origin, glm::vec3 Direction, const RaycastParams &Params) {
@@ -1844,6 +2049,49 @@ namespace gargantuan {
 		};
 	}
 
+	namespace {
+		WorldFrame RequireWorldFrame(Instance *Object) {
+			if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::ReadDataModel))
+				throw std::runtime_error("[World:Coordinates] Coordinate queries require ReadDataModel");
+			const auto *World = dynamic_cast<const WorldRoot *>(Object);
+			const auto Frame = World ? World->GetWorldFrame() : std::nullopt;
+			if (!Frame) throw std::runtime_error("[World:Coordinates] No active coordinate frame");
+			return *Frame;
+		}
+
+		glm::dvec3 ReadAbsolutePosition(lua_State *L) {
+			for (int Index = 2; Index <= 4; ++Index)
+				if (lua_type(L, Index) != LUA_TNUMBER)
+					throw std::invalid_argument("[World:Coordinates] Expected three numeric coordinates");
+			return {lua_tonumber(L, 2), lua_tonumber(L, 3), lua_tonumber(L, 4)};
+		}
+	}
+
+	int WorldRoot::ToLocalPosition(lua_State *L, Instance *Object) {
+		const auto Frame = RequireWorldFrame(Object);
+		const auto Local = Frame.Origin.ToLocal(ReadAbsolutePosition(L));
+		if (!Local) throw std::invalid_argument("[World:Coordinates] Point outside local frame");
+		return StackValue<glm::vec3>::Push(L, glm::vec3(*Local));
+	}
+
+	int WorldRoot::ToWorldPosition(lua_State *L, Instance *Object) {
+		const auto Frame = RequireWorldFrame(Object);
+		const auto Point = Frame.Origin.ToWorld(glm::dvec3(CheckStackValue<glm::vec3>(L, 2)));
+		if (!Point) throw std::invalid_argument("[World:Coordinates] Point outside local frame");
+		lua_pushnumber(L, Point->x);
+		lua_pushnumber(L, Point->y);
+		lua_pushnumber(L, Point->z);
+		return 3;
+	}
+
+	int WorldRoot::RaycastWorld(lua_State *L, Instance *Object) {
+		const auto Frame = RequireWorldFrame(Object);
+		RaycastParams Params;
+		if (!lua_isnoneornil(L, 6)) Params = CheckStackValue<RaycastParams>(L, 6);
+		return PushRaycastResult(L, static_cast<WorldRoot *>(Object)->ResolveWorldRaycast(
+			Frame, ReadAbsolutePosition(L), CheckStackValue<glm::vec3>(L, 5), Params));
+	}
+
 	int WorldRoot::Raycast(lua_State *L, Instance *InstanceValue) {
 		if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::ReadDataModel))
 			throw std::runtime_error("Physics world queries require ReadDataModel");
@@ -1852,7 +2100,10 @@ namespace gargantuan {
 			throw std::runtime_error("Raycast requires a live WorldRoot");
 		RaycastParams Params;
 		if (!lua_isnoneornil(L, 4)) Params = CheckStackValue<RaycastParams>(L, 4);
-		auto Result = World->ResolveRaycast(CheckStackValue<glm::vec3>(L, 2), CheckStackValue<glm::vec3>(L, 3), Params);
+		return PushRaycastResult(L, World->ResolveRaycast(CheckStackValue<glm::vec3>(L, 2), CheckStackValue<glm::vec3>(L, 3), Params));
+	}
+
+	int WorldRoot::PushRaycastResult(lua_State *L, const WorldRaycastResult &Result) {
 		if (!Result.Succeeded())
 			throw std::runtime_error(Result.Message.empty() ? "Physics raycast failed" : Result.Message);
 		if (!Result.HasHit()) {
@@ -2033,6 +2284,7 @@ namespace gargantuan {
 			static_cast<double>(StepAccumulator) + DeltaTime, MaximumAccumulatedTime));
 		const auto SessionRealm=GetDataModel();
 		const auto Protection=SessionRealm?SessionRealm->GetSpatialTransferProtection():nullptr;
+		auto *Translations = SessionRealm && SessionRealm->GetWorldOrigin() ? Physics.GetWorldTranslation() : nullptr;
 		int Steps = 0;
 		while (StepAccumulator >= STEP_INTERVAL && Steps < MAX_STEPS_PER_FRAME) {
 			ApplyPendingImpulses();
@@ -2077,7 +2329,15 @@ namespace gargantuan {
 			if (BreakObserverFailure) std::rethrow_exception(BreakObserverFailure);
 			for (const auto &Motion : Result.Motions) {
 				auto Part = ResolvePart(Motion.Body);
-				if (!Part || Part->GetCFrame().FuzzyEq(Motion.Transform)) continue;
+				if (!Part) continue;
+				const auto Pose = Part->GetCFrame();
+				if (Pose.FuzzyEq(Motion.Transform)) {
+					// Keep the normal event threshold. An unrelated property
+					// update will carry the retained graph pose, not a teleport.
+					if (Translations && Pose.Position != Motion.Transform.Position)
+						Translations->RetainBodyProjection(Motion.Body, Pose.Position);
+					continue;
+				}
 				const auto Object = Part->GetObjectId();
 				const auto PreviousPublishingPart = PublishingPhysicsPart;
 				PublishingPhysicsPart = Object;

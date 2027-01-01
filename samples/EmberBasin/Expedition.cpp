@@ -7,8 +7,8 @@
 #include <SDL3/SDL.h>
 
 namespace basin {
-	Scene::Scene(int Width, int Height, Save Initial)
-		: Map(std::move(Initial)), Screen(Width, Height),
+	Scene::Scene(int Width, int Height, Save Initial, std::optional<WorldOrigin> Reference)
+		: Map(std::move(Initial), Reference), Screen(Width, Height),
 		  Host(Map.Game, &Screen, nullptr, {.AudioEnabled = false, .DeferStartup = true}),
 		  Lens(Map.Space->GetCurrentCamera()) {
 		Host.ProcessService->Alive = true;
@@ -18,12 +18,24 @@ namespace basin {
 	}
 
 	RenderPublicationPtr Scene::Step(const Keyframe &Frame) {
-		Lens->SetCFrame(CFrame::lookAt(Frame.Eye, Frame.Target, {0, 1, 0}));
+		const auto Project = [this](Vec Point) {
+			const auto &Reference = Map.Game->GetWorldOrigin();
+			if (!Reference) return Point;
+			const auto Absolute = Reference->ToWorld(glm::dvec3(Point));
+			Require(Absolute.has_value(), "camera outside qualified reference");
+			const Vec Local(Reference->ToLocal(*Absolute).value());
+			Require(glm::length(Local - Point) <= .000001f, "camera conversion drift");
+			return Local;
+		};
+		Lens->SetCFrame(CFrame::lookAt(Project(Frame.Eye), Project(Frame.Target), {0, 1, 0}));
 		Map.Light(Frame.Eye, Frame.Hour);
 		Host.Step();
 		Map.FinishCarve();
 		auto Packet = std::move(Screen.Packet);
 		Require(bool(Packet), "no publication");
+		if (Map.Game->GetWorldOrigin())
+			Require(Packet->Frame.Coordinates && Packet->Frame.Coordinates == Map.Space->GetWorldFrame(),
+				"publication lost coordinate reference");
 		for (const auto &D : Packet->Diagnostics)
 			std::cerr << "[Basin:Publication] " << int(D.Issue) << " " << D.Message << '\n';
 		Require(Packet->Diagnostics.empty(), "incomplete publication");
@@ -106,6 +118,17 @@ int main(int Count, char **Args) try {
 		return 0;
 	}
 	const bool Playing = Mode == "--play" || Mode == "--continue";
+	std::optional<WorldOrigin> Reference;
+	if (Count >= 7 && std::string_view(Args[Count - 2]) == "--reference") {
+		Require(Mode == "--benchmark" || Mode == "--uncapped" || Mode == "--probe" || Mode == "--capture",
+			"references are for solo validation only");
+		const std::string_view Value(Args[Count - 1]);
+		Require(Value == "0" || Value == "10000000" || Value == "-10000000", "unknown reference");
+		const int Offset = Value == "0" ? 0 : Value == "10000000" ? 10000000 : -10000000;
+		Reference = WorldOrigin{Offset, Offset, Offset};
+		Count -= 2;
+		std::cout << "[Basin:Coordinates] reference=" << Offset << std::endl;
+	}
 	const bool Attended = Count == 6 && std::string_view(Args[5]) == "--attended";
 	Require(
 		Playing ? (Count == 2 || (Count == 3 && std::string_view(Args[2]) == "auto"))
@@ -140,9 +163,9 @@ int main(int Count, char **Args) try {
 		PeerView Observer(Safety, Width);
 		FourPlayers(&Observer);
 	} else if (Mode == "--capture")
-		Stills(Safety, Width);
+		Stills(Safety, Width, Reference);
 	else
-		Measure(Safety, Width, Auto, Mode == "--probe", Mode == "--uncapped");
+		Measure(Safety, Width, Auto, Mode == "--probe", Mode == "--uncapped", Reference);
 	return 0;
 } catch (const gridbench::Stop &) {
 	std::cerr << "[Basin:Stop] Resource or activity guard\n";

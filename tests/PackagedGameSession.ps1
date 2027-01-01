@@ -47,6 +47,7 @@ try {
 	}
 	$ServerScript = $ScriptTemplate | ConvertTo-Json -Depth 100 -Compress | ConvertFrom-Json
 	$ServerScript.Name = 'NetworkSessionServerProof'
+	$ServerScript.Properties | Add-Member -Force -NotePropertyName SourceId -NotePropertyValue @{String='6fe96230b6c0418286f938794ac2b850'}
 	$ServerScript.Properties.RunContext.EnumItem[1] = 'Server'
 	$ServerScript.Properties.Source.String = @'
 local CharacterControl = game:GetService("CharacterControlService")
@@ -135,6 +136,7 @@ end)
 '@
 	$ClientScript = $ScriptTemplate | ConvertTo-Json -Depth 100 -Compress | ConvertFrom-Json
 	$ClientScript.Name = 'NetworkSessionClientProof'
+	$ClientScript.Properties | Add-Member -Force -NotePropertyName SourceId -NotePropertyValue @{String='6fe96230b6c0418286f938794ac2b851'}
 	$ClientScript.Properties.RunContext.EnumItem[1] = 'Client'
 	$ClientScript.Properties.Source.String = @'
 local CharacterControl = game:GetService("CharacterControlService")
@@ -236,11 +238,15 @@ end)
 	$PolicyJson = @{Version = 1; SharedAssets = @($AssetCatalog.Assets.AssetId)} | ConvertTo-Json -Compress
 	[System.IO.File]::WriteAllText((Join-Path $FixtureRoot '.gargantuan\package-audience.json'),
 		$PolicyJson, [System.Text.UTF8Encoding]::new($false))
-	& $Packager build --project $FixtureRoot --output $PlayerPackageRoot --runtime $PlayerRuntimeDistribution --configuration Release --audience DistributedPlayer
+	$BuildLog = & $Packager build --project $FixtureRoot --output $PlayerPackageRoot --runtime $PlayerRuntimeDistribution --configuration Release --audience DistributedPlayer
 	if ($LASTEXITCODE -ne 0) {
 		throw "Player packager exited with $LASTEXITCODE"
 	}
-	& $Packager validate $PlayerPackageRoot --audience DistributedPlayer
+	$BuildLog | Write-Output
+	$Receipt = $BuildLog | Where-Object { $_.StartsWith('{') } | ConvertFrom-Json
+	if ($Receipt.ReleaseMode -cne 'Standard' -or $Receipt.Target -cne 'DistributedPlayer' -or
+		$Receipt.ManifestSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Missing Standard Distributed Player build receipt' }
+	& $Packager validate $PlayerPackageRoot --audience DistributedPlayer --expected-manifest-sha256 $Receipt.ManifestSha256
 	if ($LASTEXITCODE -ne 0) {
 		throw "Distributed Player package validation exited with $LASTEXITCODE"
 	}

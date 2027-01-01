@@ -39,10 +39,26 @@ namespace gargantuan {
 		ValidatePropertyMutation("CFrame", Value);
 		if (!IsFinite(Value)) throw std::invalid_argument("[Character:Authority] CFrame must be finite");
 		if (Transform.FuzzyEq(Value)) return;
+		if (Transform.Position != Value.Position) {
+			const auto Realm = GetDataModel();
+			if (Realm && Realm->GetWorldOrigin() && !WorldOrigin::ContainsLocal(glm::dvec3(Value.Position)))
+				throw std::invalid_argument("[Character:Coordinates] Position outside local frame");
+			PrecisePosition.reset();
+		}
 		Transform = Value;
 		NotifyPropertyCommitted("CFrame");
 		NotifyPropertyCommitted("Position");
 		SynchronizeRootPart();
+	}
+
+	std::optional<glm::dvec3> Character::ReadWorldPosition() const {
+		const auto Realm = GetDataModel();
+		std::shared_ptr<WorldRoot> World;
+		if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+			GetDestroyed() || IsDestroying() || !ResolveMotionWorld(World) ||
+			(World && (World->GetDataModel() != Realm || World->GetDestroyed() || World->IsDestroying() ||
+				!World->GetSpatialActivation() || !World->IsSpatiallyAvailable()))) return {};
+		return CanAdoptCoordinates(Realm->GetWorldOrigin()) ? Realm->GetWorldOrigin()->ToWorld(GetPreciseLocalPosition()) : std::nullopt;
 	}
 
 	glm::vec3 Character::GetPosition() const {
@@ -89,7 +105,9 @@ namespace gargantuan {
 
 	void Character::SynchronizeRootPart(bool Simulation) {
 		if (!RootPartValue || RootPartValue->GetDestroyed() || RootPartValue->IsDestroying()) return;
-		if (!RootPartValue->GetCFrame().FuzzyEq(Transform)) {
+		if (Simulation && PrecisePosition) {
+			RootPartValue->SetSimulationCFrame(Transform, true);
+		} else if (!RootPartValue->GetCFrame().FuzzyEq(Transform)) {
 			if (Simulation)
 				RootPartValue->SetSimulationCFrame(Transform);
 			else
@@ -98,10 +116,21 @@ namespace gargantuan {
 		RootPartValue->SetCharacterPresentationOffset(PresentationOffset);
 	}
 
-	void Character::CommitSimulationTransform(const CFrame &Value) {
-		if (Transform.FuzzyEq(Value)) return;
-		if (RootPartValue && !RootPartValue->GetCFrame().FuzzyEq(Value)) if (const auto Realm=GetDataModel())
-			if (const auto Guard=Realm->GetSpatialTransferProtection(); Guard && !Guard->AllowsSimulationPose(*RootPartValue,Value)) return;
+	void Character::CommitSimulationTransform(const CFrame &Value, std::optional<glm::dvec3> Position, WorldOrigin Reference) {
+		const bool Changed = Position ? Transform.Position != Value.Position || Transform.Rotation != Value.Rotation
+									  : !Transform.FuzzyEq(Value);
+		if (!Changed && !Position) return;
+		if (RootPartValue && (Position || !RootPartValue->GetCFrame().FuzzyEq(Value))) {
+			if (const auto Realm = GetDataModel()) {
+				const auto Guard = Realm->GetSpatialTransferProtection();
+				if (Guard && !Guard->AllowsSimulationPose(*RootPartValue, Value)) return;
+			}
+		}
+		// A sub-ULP step changes the precise pose, but there is no new CFrame
+		// or Position value to signal until its projection actually changes.
+		PrecisePosition = Position;
+		if (Position) PositionOrigin = Reference;
+		if (!Changed) return;
 		Transform = Value;
 		NotifyNativePropertyCommitted("CFrame");
 		NotifyNativePropertyCommitted("Position");
@@ -114,19 +143,37 @@ namespace gargantuan {
 		SynchronizeRootPart(true);
 	}
 
-	void Character::ApplyRuntimeTransform(const CFrame &Value) {
-		if (GetDestroyed() || IsDestroying() || !IsFinite(Value))
-			throw std::invalid_argument("[Character:Authority] runtime transform must be finite and target a live Character");
-		CommitSimulationTransform(Value);
+	bool Character::CanAdoptCoordinates(const std::optional<WorldOrigin> &Origin) const noexcept {
+		if (PrecisePosition && (Origin != PositionOrigin || glm::vec3(*PrecisePosition) != Transform.Position)) return false;
+		return !Origin || (Origin->IsValid() && WorldOrigin::ContainsLocal(GetPreciseLocalPosition()));
 	}
 
-	bool Character::ApplyRuntimeSourceCheckpoint(const CFrame &Value, glm::vec3 Velocity, glm::vec3 FloorNormal, bool Grounded) {
+	void Character::ApplyRuntimeTransform(const CFrame &Value, std::optional<glm::dvec3> Position,
+		std::optional<WorldOrigin> Source) {
+		if (GetDestroyed() || IsDestroying() || !IsFinite(Value))
+			throw std::invalid_argument("[Character:Authority] runtime transform must be finite and target a live Character");
+		const auto Realm = GetDataModel();
+		if (Realm) {
+			if (Source && Source != Realm->GetWorldOrigin())
+				throw std::invalid_argument("[Character:Coordinates] Mismatched source reference");
+			Source = Realm->GetWorldOrigin();
+		}
+		if ((Position && (!Source || !WorldOrigin::ContainsLocal(*Position) || glm::vec3(*Position) != Value.Position)) ||
+			(Source && (!Source->IsValid() || !WorldOrigin::ContainsLocal(glm::dvec3(Value.Position)))))
+			throw std::invalid_argument("[Character:Coordinates] Mismatched runtime translation");
+		CommitSimulationTransform(Value, Position, Source.value_or(WorldOrigin{}));
+	}
+
+	bool Character::ApplyRuntimeSourceCheckpoint(const CFrame &Value, glm::vec3 Velocity, glm::vec3 FloorNormal,
+		bool Grounded, std::optional<glm::dvec3> Position) {
 		const auto Root = RootPartValue;
 		auto *Controller = dynamic_cast<KinematicCharacter *>(this);
 		if (!Controller || !Root || GetDestroyed() || IsDestroying() || Root->GetDestroyed() || Root->IsDestroying() ||
 			!IsFinite(Value) || !IsFinite(Velocity) || !IsFinite(FloorNormal)) return false;
 		const auto Realm = GetDataModel();
-		const auto Guard = Realm ? Realm->GetSpatialTransferProtection() : nullptr;
+		if (!Realm || Realm->GetWorldOrigin().has_value() != Position.has_value() ||
+			(Position && (!WorldOrigin::ContainsLocal(*Position) || glm::vec3(*Position) != Value.Position))) return false;
+		const auto Guard = Realm->GetSpatialTransferProtection();
 		const auto Source = WorldRoot::GetEffectiveWorld(*Root);
 		if (!Source || !Guard || !Guard->Controls(*Root) || !Guard->AllowsSimulationPose(*Root, Value) ||
 			!Source->CanHoldSpatialSubject(Root->GetObjectId())) return false;
@@ -145,11 +192,13 @@ namespace gargantuan {
 		const bool Changed = Transform.Position != Value.Position || Transform.Rotation != Value.Rotation;
 		// A source-world raycast from the first callback must already see the corrected native body.
 		Controller->ApplyRuntimeControllerFacts(Velocity, FloorNormal, Grounded);
+		PrecisePosition = Position;
+		if (Position) PositionOrigin = *Realm->GetWorldOrigin();
 		Transform = Value;
 		Root->SetSimulationCFrame(Value, true);
 		const auto Current = [&] {
 			return !GetDestroyed() && !IsDestroying() && GetRootPart().value_or(nullptr) == Root &&
-				WorldRoot::GetEffectiveWorld(*Root) == Source && Transform.Position == Value.Position &&
+				WorldRoot::GetEffectiveWorld(*Root) == Source && PrecisePosition == Position && Transform.Position == Value.Position &&
 				Transform.Rotation == Value.Rotation && Root->GetCFrame().Position == Value.Position &&
 				Root->GetCFrame().Rotation == Value.Rotation && Controller->GetVelocity() == Velocity &&
 				Controller->GetFloorNormal() == FloorNormal && Controller->GetGrounded() == Grounded;
@@ -238,24 +287,38 @@ namespace gargantuan {
 			return Result;
 		}
 		const auto WorldTranslation = Request.LocalSpace ? Transform.Rotation * Request.Translation : Request.Translation;
+		const auto Realm = World.GetDataModel();
+		const bool Precise = Realm && Realm->GetWorldOrigin();
+		if (PrecisePosition && (!Precise || Realm->GetWorldOrigin() != PositionOrigin))
+			return {.Status = PhysicsOperationStatus::InvalidDescription};
+		if (Precise && (Realm != GetDataModel() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+			World.GetDestroyed() || World.IsDestroying() || !World.GetSpatialActivation())) {
+			Result.Status = PhysicsOperationStatus::InvalidDescription;
+			return Result;
+		}
+		const auto Start = Precise ? std::optional(GetPreciseLocalPosition()) : std::nullopt;
+		if (Start && (!WorldOrigin::ContainsLocal(*Start) || !WorldOrigin::ContainsLocal(*Start + glm::dvec3(WorldTranslation)))) {
+			Result.Status = PhysicsOperationStatus::ResourceLimit;
+			return Result;
+		}
+		const auto End = Start ? glm::vec3(*Start + glm::dvec3(WorldTranslation)) : Transform.Position + WorldTranslation;
 		const auto Admission = World.TerrainMotionAdmission.lock();
 		const glm::vec3 Extents(Kinematic->GetCapsuleRadius(), Kinematic->GetCapsuleHeight() * 0.5f,
 			Kinematic->GetCapsuleRadius());
 		if (World.RequiresSpatialMotionProof) {
 			const auto Proof = World.SpatialMotionAdmission.lock();
-			if (!Proof || !(*Proof)(World,GetObjectId(),Transform.Position,Transform.Position + WorldTranslation,Extents)) {
+			if (!Proof || !(*Proof)(World,GetObjectId(),Transform.Position,End,Extents)) {
 				Result.Status = PhysicsOperationStatus::ResourceLimit;
 				return Result;
 			}
 		}
 		if ((!Admission && World.TerrainReplicaCoverageRequired) ||
 			(Admission && (!(*Admission)(GetObjectId(), Transform.Position, Extents) ||
-				!(*Admission)(GetObjectId(), Transform.Position + WorldTranslation, Extents)))) {
+				!(*Admission)(GetObjectId(), End, Extents)))) {
 			Result.Status = PhysicsOperationStatus::ResourceLimit;
 			return Result;
 		}
-		if (const auto Realm=World.GetDataModel()) if (const auto Guard=Realm->GetSpatialTransferProtection()) {
-			const auto End=Transform.Position+WorldTranslation;
+		if (Realm) if (const auto Guard=Realm->GetSpatialTransferProtection()) {
 			const SpatialDestinationBounds Swept{glm::min(Transform.Position,End)-Extents,glm::max(Transform.Position,End)+Extents};
 			if (!Guard->AllowsMotion(RootPartValue?static_cast<const Instance&>(*RootPartValue):*this,World,Swept)) {
 				Result.Status=PhysicsOperationStatus::ResourceLimit; return Result;
@@ -271,6 +334,7 @@ namespace gargantuan {
 			.IsCenterCovered = Admission ? std::function<bool(glm::vec3)>([&](glm::vec3 Position) {
 				return (*Admission)(GetObjectId(), Position, Extents);
 			}) : std::function<bool(glm::vec3)>{},
+			.PrecisePosition = Start,
 		});
 		Result.PhysicsCpuNanoseconds = static_cast<std::uint64_t>(
 			std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -292,10 +356,28 @@ namespace gargantuan {
 		Result.PlanesTruncated = PhysicsResult.PlanesTruncated;
 		if (!PhysicsResult.Succeeded()) return Result;
 
-		const auto Yaw = glm::mat3_cast(glm::angleAxis(Request.YawRadians, glm::vec3(0.0f, 1.0f, 0.0f)));
-		CommitSimulationTransform(CFrame(PhysicsResult.Position, Yaw * Transform.Rotation));
+		const auto Rotation = Request.YawRadians == 0.f ? Transform.Rotation :
+			glm::mat3_cast(glm::angleAxis(Request.YawRadians, glm::vec3(0.0f, 1.0f, 0.0f))) * Transform.Rotation;
+		if (Precise != PhysicsResult.PrecisePosition.has_value()) {
+			Result.Status = PhysicsOperationStatus::BackendFailure;
+			return Result;
+		}
+		CommitSimulationTransform(CFrame(PhysicsResult.Position, Rotation), PhysicsResult.PrecisePosition,
+			Precise ? *Realm->GetWorldOrigin() : WorldOrigin{});
 		Result.AppliedYawRadians = Request.YawRadians;
 		return Result;
+	}
+
+	int Character::GetWorldPosition(lua_State *L, Instance *InstanceValue) {
+		if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::ReadDataModel))
+			throw std::runtime_error("[Character:Coordinates] Reading a position requires ReadDataModel");
+		const auto *Actor = dynamic_cast<const Character *>(InstanceValue);
+		const auto Position = Actor ? Actor->ReadWorldPosition() : std::nullopt;
+		if (!Position) throw std::runtime_error("[Character:Coordinates] No active coordinate frame");
+		lua_pushnumber(L, Position->x);
+		lua_pushnumber(L, Position->y);
+		lua_pushnumber(L, Position->z);
+		return 3;
 	}
 
 	int Character::GetMotionWorld(lua_State *L, Instance *InstanceValue) {

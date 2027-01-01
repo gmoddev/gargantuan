@@ -59,6 +59,9 @@ each file; unverified legacy prose is not promoted by this directory name.
 - [Runtime Host Foundation 1](RuntimeHostFoundation1.md) separates the official
   packaged Player and dedicated Server composition roots while retaining one
   Engine, package model, GameSession, and ContentAvailability implementation.
+- [Native coordinate precision profile](WorldCoordinates.md) documents explicit
+  local and absolute position boundaries, native save and loopback versions,
+  compatible defaults and qualification limits.
 - [Spatial Runtime Projection Foundation 3K](SpatialRuntimeProjectionFoundation3K.md)
   defines the semantic Instance/projection/acceleration boundary, strong
   generation-safe spaces, explicit DefaultSpace compatibility, transactional

@@ -37,6 +37,8 @@ namespace gargantuan {
 	inline constexpr std::uint32_t RuntimeCompatibilityVersion = 1;
 
 	enum class PackageConfiguration : std::uint8_t { Development, Release };
+	enum class PackageReleaseMode : std::uint8_t { Standard, Source, Advanced, StrictCommercial };
+	[[nodiscard]] std::string_view GetPackageReleaseModeName(PackageReleaseMode Mode);
 	enum class PackageRuntimeLoadMode : std::uint8_t { Complete, LoopbackDevelopmentClient };
 	enum class PackageAudience : std::uint8_t { Trusted, DistributedPlayer };
 	enum class PackagePhase : std::uint8_t {
@@ -136,10 +138,21 @@ namespace gargantuan {
 		std::filesystem::path RuntimeDistributionRoot;
 		std::filesystem::path OutputDirectory;
 		PackageConfiguration Configuration = PackageConfiguration::Release;
+		// A Release needs a matching native plan. Legacy source snapshots require explicit Source intent.
+		PackageReleaseMode ReleaseMode = PackageReleaseMode::Standard;
+		std::optional<RuntimeDistributionTarget> ExpectedTarget;
 		PackageCancellationToken Cancellation;
 		std::function<void(PackagePhase)> Progress;
 		PackageFailurePoint FailurePoint = PackageFailurePoint::None;
 		std::optional<RuntimePackageProvisionedSecurity> DistributionSecurity;
+	};
+
+	struct CommercialCandidateSummary {
+		std::string Channel;
+		std::string PolicySha256;
+		std::string PlanSha256;
+		std::size_t TotalScripts{};
+		std::size_t IncludedScripts{};
 	};
 
 	struct PackageBuildResult {
@@ -157,6 +170,8 @@ namespace gargantuan {
 		std::string ManifestSha256;
 		std::string PlayerExecutableSha256;
 		std::filesystem::path PrivateDiagnosticsPath;
+		std::optional<CommercialCandidateSummary> CommercialCandidate;
+		std::optional<PackageReleaseMode> ReleaseMode;
 	};
 
 	struct RuntimeDistributionAdmission final {
@@ -164,6 +179,8 @@ namespace gargantuan {
 		std::optional<RuntimePackageProvisionedSecurity> Security;
 		bool RequirePublisher = false;
 		bool VerifyExecutableArtifacts = true;
+		// Supplied by the running native host from its own image. Never read a pin from package data.
+		std::optional<std::string> NativeReleaseBinding;
 	};
 
 	struct PackageInspection {
@@ -200,6 +217,8 @@ namespace gargantuan {
 		std::shared_ptr<const RuntimeDistributionCodeCatalog> RuntimeCode;
 		std::shared_ptr<const RuntimeDistributionCodeCatalog> ApplicationCode;
 		std::string ClientCodeIdentity;
+		// Trusted gameplay before compiled script bodies were moved out of the world snapshot.
+		std::optional<std::string> LegacyWorldProjectSha256;
 	};
 
 	class PackageBuilder final {
