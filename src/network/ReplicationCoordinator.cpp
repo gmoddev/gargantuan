@@ -6,6 +6,7 @@
 #include "FrozenReplicationSchema.hpp"
 #include "BoundedReplicationEncoding.hpp"
 #include "../runtime/RuntimeWorkDiagnostics.hpp"
+#include "../runtime/SnapshotValidation.hpp"
 
 #include "gargantuan/InstanceProperty.hpp"
 #include "gargantuan/network/ReliableServiceProfile.hpp"
@@ -283,7 +284,7 @@ namespace gargantuan::network {
 	#include "ReplicationPlanning.hpp"
 
 	bool StructuralReplicationConfiguration::IsValid() const {
-		return MaximumTransitionsPerPeerTick != 0 &&
+		return (!SessionOrigin || SessionOrigin->IsValid()) && MaximumTransitionsPerPeerTick != 0 &&
 			   MaximumTransitionsPerPeerTick <= MaximumRelevanceTransitionsPerFrame && MaximumTransitionsPerTick != 0 &&
 			   MaximumTransitionsPerTick <= MaximumStructuralTransitionsPerTick &&
 			   MaximumTransitionsPerPeerTick <= MaximumTransitionsPerTick && PeerQuantum != 0 &&
@@ -311,7 +312,7 @@ namespace gargantuan::network {
 		PlanningRemaining = Configuration.PlanningWorkPerTick; // Tick zero also owns one finite allowance.
 		if (!this->SourceRoot) return;
 		SourceRootId = this->SourceRoot->GetObjectId();
-		auto SnapshotValue = CaptureSnapshot(this->SourceRoot);
+		auto SnapshotValue = runtime_detail::CaptureSessionSnapshot(this->SourceRoot, Configuration.SessionOrigin);
 		CatalogCursor = SnapshotValue.Cursor;
 		NameCoalescingBegin = CatalogCursor.NextSequence;
 		DependencyCursor = CatalogCursor;
@@ -644,7 +645,7 @@ namespace gargantuan::network {
 			auto Read = ChangeJournal::Get().ReadPinned(CatalogCursor, MaximumWireJournalRecords);
 			if (Read.Status == ChangeReadStatus::ResnapshotRequired) {
 				try {
-					auto SnapshotValue = CaptureSnapshot(SourceRoot);
+					auto SnapshotValue = runtime_detail::CaptureSessionSnapshot(SourceRoot, Configuration.SessionOrigin);
 					std::map<ObjectId, CatalogEntry> Replacement;
 					std::uint64_t ReplacementBytes = 0;
 					std::uint64_t ReplacementIndexBytes = 0;
@@ -748,7 +749,8 @@ namespace gargantuan::network {
 							? MakeTemplateFromPublication(WorldGeneration, Revision.Sequence, std::move(Publication))
 							: MakeTemplateFromValidatedPublication(WorldGeneration, Revision.Sequence, std::move(Publication));
 					} else
-						Template = MakeTemplate(WorldGeneration, Revision.Sequence, CaptureSnapshotObject(Live));
+						Template = MakeTemplate(WorldGeneration, Revision.Sequence,
+							runtime_detail::CaptureSessionObject(Live, Configuration.SessionOrigin));
 					Replacements.emplace(Object, CatalogEntry(
 						std::move(Template),
 						Previous != Catalog.end() ? Previous->second.Retention : nullptr));

@@ -42,6 +42,11 @@ namespace gargantuan {
 			const Snapshot &Committed, const ReplicaValueEdits &Edits, SnapshotLoadProfile &Profile
 		);
 
+		// Structural packets carry local properties. Only an origin-negotiated
+		// session may use them as a projection of a precision-enabled scene.
+		Snapshot CaptureSessionSnapshot(const std::shared_ptr<Instance> &Root, std::optional<WorldOrigin> Origin);
+		SnapshotObject CaptureSessionObject(const std::shared_ptr<Instance> &Object, std::optional<WorldOrigin> Origin);
+
 		SnapshotLoadResult LoadReplicaSnapshot(
 			const Snapshot &Value,
 			SnapshotLoadProfile *Profile = nullptr,

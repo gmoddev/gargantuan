@@ -1632,7 +1632,10 @@ namespace gargantuan {
 		if (Request.PrecisePosition) {
 			const auto Start = *Request.PrecisePosition;
 			const auto Destination = Start + glm::dvec3(Request.Translation);
-			if (!GetWorldFrame() || !WorldOrigin::ContainsLocal(Start) || glm::vec3(Start) != Request.Position ||
+			const auto Realm = GetDataModel();
+			if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+				GetDestroyed() || IsDestroying() || !SpatialActivation ||
+				!WorldOrigin::ContainsLocal(Start) || glm::vec3(Start) != Request.Position ||
 				!WorldOrigin::ContainsLocal(Destination))
 				return {.Status = PhysicsOperationStatus::InvalidDescription,
 					.Message = "[World:Motion] Invalid local translation or projection"};

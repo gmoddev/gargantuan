@@ -86,8 +86,10 @@ the existing document-local NodeIds. Reopening allocates fresh ObjectIds.
 
 The ordinary project reader rejects this version. The ordinary JSON and GAS
 writers reject an opted-in root. Local template cloning cannot silently drop a
-precise actor translation. This path does not convert packages, EditorHost
-history, general-purpose player data or a game's own storage scheme.
+precise actor translation. Standalone snapshot v6 and individual object capture
+reject an opted-in DataModel. The internal structural session path requires a
+matching session reference. The precision path does not convert packages,
+EditorHost history, general-purpose player data or a game's own storage scheme.
 
 ## Development loopback protocol
 
@@ -120,7 +122,8 @@ Run CTest cases `gargantuan_world_coordinates`, `gargantuan_ember_coordinates`,
 `gargantuan_character_networking`, `gargantuan_coordinate_session`,
 `gargantuan_authenticated_spatial_protocol` and `GameSessionTests`.
 Check signed ±10, ±100, ±1,000 and ±10,000 km, the zero reference, 1,000
-steps in each direction, blocked motion, independent grid owners, activation
+steps in each direction, blocked motion, signed power boundaries and 64 signed
+1 mm probes per nonzero magnitude across both signs and independent grid owners. Exercise activation
 changes, stale publications, precise pose loading, invalid documents, malformed
 frames and rejected peers. Ember Basin requires identical active sectors,
 per-tick edits and saved bytes to the compact control.

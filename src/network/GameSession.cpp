@@ -477,6 +477,7 @@ namespace gargantuan::network {
 			if (!Transport || !Configuration.IsValid())
 				throw std::invalid_argument("[Network:Session] Game session configuration is invalid");
 			Configuration.StructuralReplication.ScopeSpatialDomains = Configuration.SpatialContent;
+			Configuration.StructuralReplication.SessionOrigin = Configuration.Origin;
 			Configuration.Relevance.ScopeSpatialDomains = Configuration.SpatialContent;
 			if (Configuration.Role == GameSessionRole::Server && !Runtime)
 				throw std::invalid_argument("[Network:Session] Server game session requires an Engine runtime");

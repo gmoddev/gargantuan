@@ -56,7 +56,8 @@ namespace gargantuan {
 		std::shared_ptr<WorldRoot> World;
 		if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
 			GetDestroyed() || IsDestroying() || !ResolveMotionWorld(World) ||
-			(World && (World->GetDataModel() != Realm || !World->GetWorldFrame()))) return {};
+			(World && (World->GetDataModel() != Realm || World->GetDestroyed() || World->IsDestroying() ||
+				!World->GetSpatialActivation() || !World->IsSpatiallyAvailable()))) return {};
 		return Realm->GetWorldOrigin()->ToWorld(GetPreciseLocalPosition());
 	}
 
@@ -270,7 +271,8 @@ namespace gargantuan {
 		const auto WorldTranslation = Request.LocalSpace ? Transform.Rotation * Request.Translation : Request.Translation;
 		const auto Realm = World.GetDataModel();
 		const bool Precise = Realm && Realm->GetWorldOrigin();
-		if (Precise && (Realm != GetDataModel() || !World.GetWorldFrame())) {
+		if (Precise && (Realm != GetDataModel() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+			World.GetDestroyed() || World.IsDestroying() || !World.GetSpatialActivation())) {
 			Result.Status = PhysicsOperationStatus::InvalidDescription;
 			return Result;
 		}

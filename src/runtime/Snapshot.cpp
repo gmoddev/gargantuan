@@ -283,12 +283,19 @@ namespace gargantuan {
 	}
 
 	SnapshotObject CaptureSnapshotObject(const std::shared_ptr<Instance> &Object) {
+		return runtime_detail::CaptureSessionObject(Object, std::nullopt);
+	}
+
+	SnapshotObject runtime_detail::CaptureSessionObject(
+		const std::shared_ptr<Instance> &Object, std::optional<WorldOrigin> Origin) {
 		AssertAuthoritativeMutation("CaptureSnapshotObject");
 		if (!Object || Object->GetDestroyed() || Object->IsDestroying())
 			throw std::runtime_error("Snapshot object must be live");
 		auto DataModelValue = Object->GetDataModel();
 		if (!DataModelValue || Object->GetReplicationScopeId() != DataModelValue->GetObjectId())
 			throw std::runtime_error("Snapshot object must belong to one DataModel scope");
+		if (DataModelValue->GetWorldOrigin() != Origin)
+			throw std::invalid_argument("[World:Snapshot] Object requires a matching session reference");
 		auto *Definition = InstanceClassRegistry::GetDefinition(Object.get());
 		if (!Definition) throw std::runtime_error("Snapshot object has no class definition");
 		SnapshotObject Result{
@@ -360,8 +367,13 @@ namespace gargantuan {
 		return Result;
 	}
 
-	Snapshot CaptureSnapshot(const std::shared_ptr<Instance> &root, SnapshotAudience Audience) {
+	static Snapshot CaptureSnapshotWithPolicy(const std::shared_ptr<Instance> &root,
+		SnapshotAudience Audience, std::optional<WorldOrigin> Origin) {
 		AssertAuthoritativeMutation("CaptureSnapshot");
+		const auto dataModel = std::dynamic_pointer_cast<DataModel>(root);
+		if (!dataModel) throw std::runtime_error("Snapshot root must be a DataModel");
+		if (dataModel->GetWorldOrigin() != Origin)
+			throw std::invalid_argument("[World:Snapshot] A precision scene requires a matching session reference");
 		std::vector<std::shared_ptr<Instance>> instances;
 		std::unordered_set<Instance *> visited;
 		CollectObjects(root, instances, visited, Audience);
@@ -370,8 +382,6 @@ namespace gargantuan {
 		for (const auto &instance : instances)
 			ids.emplace(instance.get(), WireObjectId::FromObjectId(instance->GetObjectId()));
 
-		auto dataModel = std::dynamic_pointer_cast<DataModel>(root);
-		if (!dataModel) throw std::runtime_error("Snapshot root must be a DataModel");
 		Snapshot snapshot;
 		for (const auto &instance : instances) {
 			auto *definition = InstanceClassRegistry::GetDefinition(instance.get());
@@ -442,6 +452,15 @@ namespace gargantuan {
 			throw std::runtime_error("Snapshot root must be the DataModel that owns the replication scope");
 		snapshot.Cursor = ChangeJournal::Get().CreateCursor(scope);
 		return snapshot;
+	}
+
+	Snapshot CaptureSnapshot(const std::shared_ptr<Instance> &Root, SnapshotAudience Audience) {
+		return CaptureSnapshotWithPolicy(Root, Audience, std::nullopt);
+	}
+
+	Snapshot runtime_detail::CaptureSessionSnapshot(
+		const std::shared_ptr<Instance> &Root, std::optional<WorldOrigin> Origin) {
+		return CaptureSnapshotWithPolicy(Root, SnapshotAudience::Structural, Origin);
 	}
 
 	std::string SerializeSnapshot(const Snapshot &snapshot) {

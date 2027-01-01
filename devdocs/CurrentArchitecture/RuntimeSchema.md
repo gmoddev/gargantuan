@@ -35,6 +35,12 @@ domain is Boolean, signed 32-bit Integer, finite Number, and bounded UTF-8
 String. Defaults are validated during registration and frozen as immutable
 metadata. Enum-valued and object-reference extension properties are deferred.
 
+The frozen method index owns its names. `Instance::FindMethod` accepts a
+borrowed `std::string_view` for one lookup, including slices without a
+terminating null. The view is never stored. Hashing and equality use its exact
+length. Long Luau method names such as `GetWorldPosition` need no temporary
+owning key. Rebuild native callers that used the previous by-value signature.
+
 Native property, signal, and method names on the target's flattened surface are
 protected. Extensions expose no callbacks, functions, lifecycle hooks, native
 pointers, getters/setters, constructors, or inheritance changes.

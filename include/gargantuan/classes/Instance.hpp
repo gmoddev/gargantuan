@@ -88,7 +88,7 @@ namespace gargantuan {
 	  public:
 		const InstanceProperty *FindProperty(std::string name);
 		[[nodiscard]] std::optional<WireValue> ReadPropertyWireValue(std::string_view PropertyName) const;
-		const Self::Method *FindMethod(std::string name);
+		const Self::Method *FindMethod(std::string_view Name);
 		static int LIndex(lua_State *L, Instance *instance);
 		static int LNewIndex(lua_State *L, Instance *instance);
 		static int LNamecall(lua_State *L, Instance *instance);

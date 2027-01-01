@@ -15,6 +15,7 @@
 #include "gargantuan/render/RenderProjection.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/runtime/Snapshot.hpp"
 #include "gargantuan/scripting/ScriptEngine.hpp"
 #include "gargantuan/scripting/ScriptSecurity.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -230,6 +231,9 @@ namespace {
 		Require(!Ray(2049).Succeeded() && !Ray(std::numeric_limits<double>::quiet_NaN()).Succeeded(),
 			"invalid ray");
 		const auto Actor = Map.CharacterAt({768, 4, 0});
+		constexpr std::string_view FullName = "GetWorldPositionIgnoredSuffix";
+		Require(Actor->FindMethod(FullName.substr(0, 16)) && !Actor->FindMethod(FullName),
+			"borrowed method name must respect the explicit length");
 		std::string Error;
 		ScriptEngine Vm(Map.Game, [&](std::string Level, std::string Text) {
 			if (Level == "Error") Error += Text;
@@ -302,6 +306,9 @@ namespace {
 		std::shared_ptr<Instance> RootNode = Map.Game;
 		Denied([&] { (void)Serialize(InstanceFormat::Json, RootNode); }, "lossy format write");
 		Denied([&] { (void)SerializeClone(Actor); }, "lossy actor clone");
+		Denied([&] { (void)CaptureSnapshot(RootNode); }, "snapshot lost reference");
+		Denied([&] { (void)CaptureSnapshot(RootNode, SnapshotAudience::Editor); }, "unsupported editor snapshot");
+		Denied([&] { (void)CaptureSnapshotObject(Actor); }, "object snapshot lost translation");
 		std::istringstream Downgrade(Bytes);
 		Require(!Deserialize(InstanceFormat::Json, Downgrade).Ok, "implicit coordinate opt-in");
 		auto Reject = [](const std::string &Payload) {
@@ -416,9 +423,17 @@ int main() try {
 	for (const int Base : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
 		const WorldOrigin Origin{Base, -Base, Base};
 		Motion(Origin);
-		Mining(Origin);
+		// Match the signed axis, plane and diagonal routes in the mining study.
+		for (const WorldOrigin Reference : std::array{
+			WorldOrigin{Base, 0, 0}, WorldOrigin{0, Base, 0}, WorldOrigin{0, 0, Base},
+			WorldOrigin{Base, Base, 0}, WorldOrigin{Base, 0, Base}, WorldOrigin{0, Base, Base},
+			WorldOrigin{Base, Base, Base}, Origin}) Mining(Reference);
 		InputsAndContacts(Origin);
 		SaveAndRestore(Origin);
+	}
+	for (int Shift = 0; Shift <= 24; ++Shift) {
+		Mining(WorldOrigin{1 << Shift, 0, 0});
+		Mining(WorldOrigin{-(1 << Shift), 0, 0});
 	}
 	ReadersAndTransfer();
 	std::cout << "[World:Coordinates] 9 reference positions, movement, mining, Luau, contacts and reader isolation passed\n";

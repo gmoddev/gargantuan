@@ -45,7 +45,7 @@ namespace gargantuan {
 		return Found != Definition->AllProperties.end() ? Found->second : nullptr;
 	}
 
-	const Instance::Self::Method *Instance::FindMethod(std::string Key) {
+	const Instance::Self::Method *Instance::FindMethod(std::string_view Key) {
 		const InstanceClassDefinition *Definition = InstanceClassRegistry::GetDefinition(this);
 		if (!Definition) return nullptr;
 

@@ -4,6 +4,7 @@
 #include "gargantuan/network/ReplicationRelevance.hpp"
 #include "gargantuan/runtime/ProtocolInput.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 
 #include <deque>
 #include <array>
@@ -54,6 +55,7 @@ namespace gargantuan::network {
 		std::size_t PlanningPeerQuantum = 2'048;
 		// Enable separate spatial audiences on a domain-capable session.
 		bool ScopeSpatialDomains = false;
+		std::optional<WorldOrigin> SessionOrigin;
 
 		[[nodiscard]] bool IsValid() const;
 	};
