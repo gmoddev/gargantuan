@@ -20,6 +20,14 @@ Windows x64 games use the separately acquired Microsoft Visual C++ v14 runtime. 
 
 Neither a Microsoft redistributable installer nor individual Microsoft runtime DLLs belong in these game exports. An incremental native stage removes obsolete runtime entries owned by its preceding generated manifest. A conflicting unowned file is preserved and requires a different staging directory. Microsoft documents supported architectures, version compatibility and central installation. [Supported VC++ runtimes](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) and [Visual C++ distribution guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
 
+## Closed commercial candidates
+
+Use the [commercial release review](CommercialRelease.md) for an opted-in,
+role-specific managed game. It requires the embedded-source route, paired CLI
+and EditorHost exports, independently approved file and content identities,
+and private rights evidence. The general inventory below remains available
+for other workflows. Its success alone does not satisfy commercial review.
+
 ## Check the distributable
 
 1. Build both roles. Check the actual compiler, binary imports, link inputs, backend selections and nested library options. Compare the notice paths with the enabled features, including HIDAPI, image codecs, the fonts and shaping libraries, crypto and any server-specific providers. Keep the effective licenses, attributable credits and warranty language intact.

@@ -610,6 +610,10 @@ certify physical/provider deployment behavior.
 4. Publisher verification roots and decryption provider selection come from
    trusted deployment state. Signing seeds and private diagnostic content
    remain outside the distributed package.
+5. A commercial candidate receipt records an export only. A release check
+   requires a separately controlled review for the exact game, target,
+   channel and installed files. Approval records and rights evidence stay
+   outside the game and confer no runtime authority.
 
 ## Changes requiring architecture review
 
