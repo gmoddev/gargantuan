@@ -160,10 +160,14 @@ ObjectId.
 
 The coordinate path visits at most 4,096 grid owners. It retains 4,096 cell
 visits per grid and shares an aggregate 65,536 visits and 32,768 triangles
-across the request. An unavailable grid or exhausted budget fails the query.
-Ordinary local ray and single-grid APIs keep their previous behavior. Local
-physical queries and the returned hit point still have float precision. Use
-the returned owner and integer cell for edits.
+across the request. A fully installed grid with up to eight occupied leaves
+can rule out a segment by checking the closed bounds of those leaves first.
+This uses at most 32,768 leaf checks across all owners. Touching and
+uncertain cases keep the ordinary traversal. A partial replica always
+checks traversed pages, including air. An unavailable grid or exhausted
+budget fails the query. Ordinary local ray and single-grid APIs keep their
+previous behavior. Local physical queries and the returned hit point still
+have float precision. Use the returned owner and integer cell for edits.
 
 Each immutable render publication carries its frame. Reject a mismatched
 incremental publication before mutating projection state. A complete publication
@@ -270,3 +274,5 @@ Ember Basin requires identical active sectors,
 per-tick edits and saved bytes to the compact control. Verify physical
 priority at coincident grid and box faces, a 1 mm gap in either order and
 the difference between an admitted last cell and a one-cell overrun.
+Exercise a 512 m pick across 128 independent owners, a hit at a negative
+leaf boundary and an absent replica page on a ray that misses known solids.

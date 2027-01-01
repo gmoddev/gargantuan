@@ -3,6 +3,7 @@
 #include "../src/terrain/ScenePersistence.hpp"
 #include "gargantuan/assets/CoordinateScene.hpp"
 #include "gargantuan/blockgrid/Persistence.hpp"
+#include "gargantuan/blockgrid/Picking.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/blockgrid/Edit.hpp"
 #include "gargantuan/blockgrid/Field.hpp"
@@ -241,6 +242,55 @@ namespace {
 			Params.CollisionMask = 0;
 			Require(!Pick(Seam).HasHit(), "collision mask ignored");
 		}
+	}
+
+	void SparseOwners() {
+		using namespace blockgrid;
+		Field Grid;
+		std::array<blockgrid::Write, 8> Writes;
+		for (int I = 0; I < 8; ++I) Writes[I] = {SingleCell({-8 - I * 8, 0, -8}), {Stone, 0}};
+		Require(Grid.Apply(Writes), "sparse field setup");
+		WorldRayBudget Budget;
+		const unsigned Initial = Budget.Visits;
+		ReplicaCoverage Whole;
+		Whole.Whole = true;
+		Require(!CastWorldSegment(Grid, {1, 3, -7.5}, {-.5, -6, .5}, Budget, &Whole) &&
+			Budget.Visits == Initial, "proved miss consumed visits");
+		ReplicaCoverage Partial;
+		Partial.Origins.push_back({0, 0, -8});
+		bool Missing = false;
+		try {
+			(void)CastWorldSegment(Grid, {1, 3, -7.5}, {-.5, -6, .5}, Budget, &Partial);
+		} catch (const std::runtime_error &Error) {
+			Missing = std::string(Error.what()).find("outside installed replica coverage") != std::string::npos;
+		}
+		Require(Missing && Budget.Visits < Initial, "missing replica page treated as air");
+		const auto Last = CastWorldSegment(Grid, {-10, .5, -7.5}, {2, 0, 0}, Budget, nullptr);
+		Require(Last && Last->Position == Cell{-8, 0, -8} && Last->Fraction == 1, "closed leaf endpoint");
+		Budget.Visits = 1;
+		Denied([&] { (void)CastWorldSegment(Grid, {-10, .5, -7.5}, {2, 0, 0}, Budget, &Whole); },
+			"overlapping sparse grid bypassed visit budget");
+
+		const WorldOrigin Origin{10000000, -10000000, 10000000};
+		Scene Map(Origin);
+		std::shared_ptr<BlockGrid> Target;
+		for (int I = -64; I < 64; ++I) {
+			auto Owner = std::make_shared<BlockGrid>();
+			Owner->SetCFrame(CFrame(float(I * 8), 0, 0));
+			Owner->SetParent(Map.Space);
+			auto Edit = std::make_shared<EditRequest>();
+			Edit->Writes.push_back({SingleCell({0, 0, 0}), {Stone, 0}});
+			Require(MutationGateway{}.Apply(SubmitBlockGridEditCommand{
+				Owner->GetObjectId(), Map.Game->GetObjectId(), Edit}, ScriptSecurityContext::CoreTrusted()).Succeeded(),
+				"sparse owner setup");
+			if (I == 0) Target = Owner;
+		}
+		RaycastParams Params;
+		Params.IncludeBlockGrids = true;
+		const auto Hit = Map.Space->ResolveWorldRaycast(*Map.Space->GetWorldFrame(),
+			Origin.Position() + D(.5, 513, .5), V(0, -513, 0), Params);
+		Require(Hit.Succeeded() && Hit.GridInstance == Target && Hit.Cell == glm::ivec3(0),
+			"unrelated owners exhausted the world ray");
 	}
 
 	void BlockerOrder(WorldOrigin Origin, float Unit) {
@@ -672,6 +722,7 @@ int main() try {
 	BootstrapNativeRuntimeSchema();
 	Bounds();
 	FirstAdoption();
+	SparseOwners();
 	for (const int Base : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
 		const WorldOrigin Origin{Base, -Base, Base};
 		Motion(Origin);

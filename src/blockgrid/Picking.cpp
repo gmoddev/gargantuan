@@ -16,6 +16,24 @@ namespace gargantuan::blockgrid {
 			return A==B || (std::isfinite(A) && std::isfinite(B) &&
 				std::abs(A-B) <= 8*std::numeric_limits<double>::epsilon()*std::max(std::abs(A),std::abs(B)));
 		}
+		// Avoid spending a world ray's cell budget on unrelated, fully
+		// installed grids. Bound this test to eight leaf origins per owner.
+		// Keep touching faces and near-endpoint ties for the cell traversal.
+		bool MayReachOccupiedLeaf(const Field& Grid,const Vec& O,const Vec& D) {
+			if (Grid.GetLeafCount()>8) return true;
+			bool Possible=false;
+			Grid.ForEachLeaf([&](Cell Base,const Leaf&) {
+				if (Possible) return;
+				const Vec Lo{double(Base.X),double(Base.Y),double(Base.Z)};
+				for (unsigned A=0; A<3; ++A) {
+					const auto Min=Lo[A]-O[A], Max=(Lo[A]+LeafSide)-O[A];
+					if ((Min>0 && D[A]<Min && !Tied(D[A],Min)) ||
+						(Max<0 && D[A]>Max && !Tied(D[A],Max))) return;
+				}
+				Possible=true;
+			});
+			return Possible;
+		}
 		struct Interval { double Lo{-Inf}, Hi{Inf}; Vec Entry{}, Exit{}; };
 		std::optional<Interval> Clip(Vec O, Vec D, Vec Min, Vec Max, bool HalfOpen = false) {
 			Interval Span;
@@ -125,7 +143,10 @@ namespace gargantuan::blockgrid {
 			throw std::invalid_argument("[BlockGrid:Raycast] Invalid ray budget or zero direction");
 		for (unsigned A=0; A<3; ++A)
 			if (!std::isfinite(O[A]) || !std::isfinite(D[A])) throw std::invalid_argument("[BlockGrid:Raycast] Nonfinite ray");
-		if ((!Coverage || Coverage->Whole) && !Grid.GetOccupiedCount()) return {};
+		if (!Coverage || Coverage->Whole) {
+			if (!Grid.GetOccupiedCount()) return {};
+			if (Shared && !MayReachOccupiedLeaf(Grid,O,D)) return {};
+		}
 		const Vec Min{-CoordinateLimit,-CoordinateLimit,-CoordinateLimit}, Max{CoordinateLimit,CoordinateLimit,CoordinateLimit};
 		const auto Domain=Clip(O,D,Min,Max,Shared!=nullptr);
 		if (!Domain || Domain->Hi<=0 || Domain->Lo>1) return {};
