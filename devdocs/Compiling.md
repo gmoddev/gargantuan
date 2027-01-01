@@ -85,11 +85,19 @@ and does not prove pixels. Runtime scripts can enter an indefinite game loop;
 use a parser to check syntax.
 
 The [FirstCompleteGame sample](../samples/FirstCompleteGame/README.md) can
-also be opened through a compatible Studio build. The package CLI is:
+also be opened through a compatible Studio build. For a [Standard Release](Validation/StandardRelease.md),
+build the game in a fresh directory under an existing parent.
 
 ```sh
 build/gargantuan-packager build --project samples/FirstCompleteGame --output packages/FirstCompleteGame --configuration Release
-build/gargantuan-packager validate packages/FirstCompleteGame
+```
+
+The packaged Player starts directly. For an independent check, set
+`BuildDigest` to the `ManifestSha256` in the original successful build output.
+Keep that receipt outside the installation.
+
+```sh
+build/gargantuan-packager validate packages/FirstCompleteGame --expected-manifest-sha256 "$BuildDigest"
 ```
 
 Executables use `.exe` on Windows. Packages include runtime modules, shaders,
