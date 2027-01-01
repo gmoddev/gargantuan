@@ -354,7 +354,8 @@ def Startup(Package, Name, Reports, Env, Trust, Server=False):
     return Timing
 
 
-def Loopback(Server, Player, Reports, HostEnv, PlayerEnv):
+def Loopback(Server, Player, Reports, HostEnv, PlayerEnv, *,
+             ServerTrust=("--require-package-publisher",), PlayerTrust=("--require-package-publisher",)):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as Socket:
         Socket.bind(("127.0.0.1", 0))
         Endpoint = f"127.0.0.1:{Socket.getsockname()[1]}"
@@ -362,7 +363,7 @@ def Loopback(Server, Player, Reports, HostEnv, PlayerEnv):
     Started = time.perf_counter_ns()
     with ServerLog.open("wb") as Log:
         Process = subprocess.Popen([str(PackageExecutable(Server)), "--bind", Endpoint, "--max-ticks", "720",
-                                    "--require-package-publisher"], cwd=Server, env=HostEnv, stdout=Log,
+                                    *ServerTrust], cwd=Server, env=HostEnv, stdout=Log,
                                    stderr=subprocess.STDOUT, creationflags=CreateFlags)
         try:
             Deadline = time.monotonic() + 20
@@ -372,7 +373,7 @@ def Loopback(Server, Player, Reports, HostEnv, PlayerEnv):
             ClientRuns = []
             for Attempt in ("join", "reconnect"):
                 Elapsed, ClientLog = Run([PackageExecutable(Player), "--connect", Endpoint, "--headless", "--max-frames", "180",
-                                          "--require-package-publisher"], f"hybrid-loopback-player-{Attempt}", Player, Reports,
+                                          *PlayerTrust], f"hybrid-loopback-player-{Attempt}", Player, Reports,
                                          PlayerEnv, Timeout=25)
                 Require(ClientProof.encode() in ClientLog and GuiProof.encode() in ClientLog,
                         f"Distributed Player did not execute package-backed Controller and GUI scripts on {Attempt}")

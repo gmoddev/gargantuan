@@ -14,6 +14,20 @@ if(WIN32 AND GARGANTUAN_SPATIAL_TEST_PYTHON)
 			--packager "$<TARGET_FILE:gargantuan_packager>" --runtime "$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
 			--sample "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
 	set_tests_properties(gargantuan_windows_package_replacement PROPERTIES LABELS "packaging;windows" TIMEOUT 120)
+
+	set(CommercialReleaseOptions)
+	if(GARGANTUAN_WITH_GNS)
+		list(APPEND CommercialReleaseOptions --network)
+	endif()
+	if(GARGANTUAN_COVERED_SOURCE_ARCHIVE)
+		list(APPEND CommercialReleaseOptions --require-covered-source)
+	endif()
+	add_test(NAME gargantuan_commercial_release
+		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/CommercialRelease.py"
+			--tools "$<TARGET_FILE_DIR:gargantuan_packager>" ${CommercialReleaseOptions})
+	set_tests_properties(gargantuan_commercial_release PROPERTIES
+		LABELS "packaging;windows;editorhost;headless" TIMEOUT 300)
+	unset(CommercialReleaseOptions)
 endif()
 add_test(NAME gargantuan_packaging_editor_host COMMAND gargantuan_packaging_editor_host_tests)
 set_tests_properties(gargantuan_packaging_editor_host PROPERTIES
