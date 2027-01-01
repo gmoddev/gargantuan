@@ -1760,6 +1760,19 @@ namespace gargantuan {
 		return {};
 	}
 
+	std::optional<glm::dvec3> WorldRoot::ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const {
+		const auto *Translation = Physics.GetWorldTranslation();
+		if (!Translation || GetWorldFrame() != Frame || SteppingPhysics || ShuttingDownPhysics ||
+			FullPartScanNeeded || DirtyBodies.contains(Part)) return {};
+		const auto Body = PartBodies.find(Part);
+		if (Body == PartBodies.end()) return {};
+		const auto Member = ResolvePart(Body->second);
+		if (!Member || Member->GetObjectId() != Part || Member->IsDestroying() || Member->GetDestroyed() ||
+			GetEffectiveWorld(*Member).get() != this) return {};
+		const auto Local = Translation->GetBodyPosition(Body->second);
+		return Local ? Frame.Origin.ToWorld(*Local) : std::nullopt;
+	}
+
 	std::optional<WorldFrame> WorldRoot::GetWorldFrame() const {
 		const auto Realm = GetDataModel();
 		if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
@@ -1799,7 +1812,8 @@ namespace gargantuan {
 			return {.Status = PhysicsOperationStatus::InvalidDescription,
 				.Message = "[World:Raycast] Segment outside the local frame"};
 		const glm::vec3 Origin(*Local);
-		if (!Params.IncludeBlockGrids) return ResolveRaycast(Origin, Direction, Params);
+		const auto *Translation = Physics.GetWorldTranslation();
+		if (!Params.IncludeBlockGrids && !Translation) return ResolveRaycast(Origin, Direction, Params);
 		if (Params.IncludeTerrain && !HasTerrainQueryCoverage(Origin, Origin + Direction, glm::vec3(0)))
 			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Query] Collision coverage is unavailable"};
 		PhysicsQueryFilter Filter;
@@ -1814,10 +1828,12 @@ namespace gargantuan {
 		auto Providers = std::move(Filter.Providers);
 		const bool Include = Filter.Type == PhysicsQueryFilterType::Include;
 		const bool GridGroup = PhysicsCanCollide(Filter.CollisionGroup, Filter.CollisionMask, 0, MaximumPhysicsCollisionMask);
-		auto Best = ResolveQueryHit(Physics.Raycast({
-			.Origin = Origin, .Direction = Direction, .Filter = std::move(Filter),
-		}), Params.IncludeTerrain);
-		if (!Best.Succeeded() || !GridGroup || !BlockGridState) return Best;
+		const PhysicsRaycastRequest Request{.Origin = Origin, .Direction = Direction, .Filter = std::move(Filter)};
+		// The solver already uses the DataModel's fixed local coordinates.
+		// Avoid adding the global reference a second time.
+		auto Best = ResolveQueryHit(Translation ? Translation->RaycastIn({}, *Local, Request) :
+			Physics.Raycast(Request), Params.IncludeTerrain);
+		if (!Params.IncludeBlockGrids || !Best.Succeeded() || !GridGroup || !BlockGridState) return Best;
 		if (BlockGridState->Members.size() > MaximumRaycastCandidates)
 			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[BlockGrid:Raycast] Too many grid owners"};
 

@@ -9,9 +9,32 @@
 #include <span>
 
 namespace gargantuan {
+	struct WorldOrigin;
+
+	// Optional synchronous native operations in a single solver. Reference is
+	// relative to the fixed solver frame. All descriptor and query projections
+	// are local to Reference. Local values are authoritative before projection.
+	// A different reference is a change of coordinates, never a physics write.
+	class IPhysicsTranslation {
+	  public:
+		virtual ~IPhysicsTranslation() = default;
+		[[nodiscard]] virtual PhysicsBodyId CreateBodyIn(const WorldOrigin &Reference, glm::dvec3 Local,
+			const PhysicsBodyDesc &Description) = 0;
+		virtual PhysicsOperationResult UpdateBodyIn(PhysicsBodyId Body, const WorldOrigin &Reference,
+			glm::dvec3 Local, const PhysicsBodyDesc &Description) = 0;
+		[[nodiscard]] virtual std::optional<glm::dvec3> GetBodyPosition(PhysicsBodyId Body) const = 0;
+		virtual PhysicsOperationResult ApplyImpulseIn(PhysicsBodyId Body, glm::vec3 Impulse,
+			const WorldOrigin &Reference, glm::dvec3 Local) = 0;
+		[[nodiscard]] virtual PhysicsRaycastResult RaycastIn(const WorldOrigin &Reference, glm::dvec3 Local,
+			const PhysicsRaycastRequest &Request) const = 0;
+		[[nodiscard]] virtual PhysicsKinematicMotionResult MoveKinematicCapsuleIn(const WorldOrigin &Reference,
+			const PhysicsKinematicMotionRequest &Request) const = 0;
+	};
+
 	class IPhysicsBackend {
 	  public:
 		virtual ~IPhysicsBackend() = default;
+		[[nodiscard]] virtual IPhysicsTranslation *GetWorldTranslation() noexcept { return nullptr; }
 
 		[[nodiscard]] virtual bool IsValid() const = 0;
 		[[nodiscard]] virtual bool IsBodyValid(PhysicsBodyId Body) const = 0;
@@ -77,6 +100,13 @@ namespace gargantuan {
 		PhysicsWorld(PhysicsWorld &&) noexcept;
 		PhysicsWorld &operator=(PhysicsWorld &&) noexcept;
 
+		// Borrowed for the lifetime of this backend. Null means unsupported.
+		[[nodiscard]] IPhysicsTranslation *GetWorldTranslation() noexcept {
+			return Backend ? Backend->GetWorldTranslation() : nullptr;
+		}
+		[[nodiscard]] const IPhysicsTranslation *GetWorldTranslation() const noexcept {
+			return Backend ? Backend->GetWorldTranslation() : nullptr;
+		}
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] bool IsBodyValid(PhysicsBodyId Body) const;
 		[[nodiscard]] bool IsConstraintValid(PhysicsConstraintId Constraint) const;

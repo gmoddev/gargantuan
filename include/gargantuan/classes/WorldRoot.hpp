@@ -105,6 +105,8 @@ namespace gargantuan {
 			const SpatialMovementRequest &Movement,const SpatialDestinationReceipt &Receipt);
 		[[nodiscard]] std::uint64_t GetSpatialActivation() const noexcept { return SpatialActivation; }
 		[[nodiscard]] std::optional<WorldFrame> GetWorldFrame() const;
+		// Synchronized mixed-solver position of an ordinary rigid part.
+		[[nodiscard]] std::optional<glm::dvec3> ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const;
 		[[nodiscard]] std::expected<std::shared_ptr<SpatialCollisionLease>,SpatialRequestFailure> RequestSpatialCollision(
 			SpatialResidencyAudience Audience,const SpatialDestinationBounds &Bounds,std::span<const ObjectId> RequiredOwners,
 			SpatialDemandPriority Priority,std::chrono::milliseconds Duration,SpatialResidencyClock::time_point Now);

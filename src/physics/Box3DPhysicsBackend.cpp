@@ -176,7 +176,11 @@ namespace gargantuan {
 			return true;
 		}
 
-		class Box3DPhysicsBackend final : public IPhysicsBackend {
+		class Box3DPhysicsBackend final : public IPhysicsBackend
+#if defined(BOX3D_DOUBLE_PRECISION)
+			, public IPhysicsTranslation
+#endif
+		{
 			struct NativeMesh;
 			struct MeshAdoption;
 		  public:
@@ -326,7 +330,60 @@ namespace gargantuan {
 				return FindConstraint(Constraint) != nullptr;
 			}
 
+#if defined(BOX3D_DOUBLE_PRECISION)
+			static_assert(sizeof(b3Pos::x) == sizeof(double) && sizeof(b3Vec3::x) == sizeof(float));
+			IPhysicsTranslation *GetWorldTranslation() noexcept override { return this; }
+
+			// A mixed solver owns the unprojected point. Its stored description and
+			// motion events are compatibility projections, never authoring input.
+			[[nodiscard]] std::optional<glm::dvec3> GetBodyPosition(PhysicsBodyId Body) const override {
+				const auto *Record = FindBody(Body);
+				if (!Record) return {};
+				const auto P = b3Body_GetPosition(Record->Body);
+				const glm::dvec3 Position(P.x, P.y, P.z);
+				if (!WorldOrigin::Near(Position)) return {};
+				return Position;
+			}
+
+			static std::optional<glm::dvec3> BodyPosition(const WorldOrigin &Reference, glm::dvec3 Local,
+				const PhysicsBodyDesc &Description) {
+				const auto P = Reference.ToWorld(Local);
+				// Mesh and assembly admission still use the existing fixed local frame.
+				if (!P || !WorldOrigin::Near(*P) || glm::vec3(Local) != Description.Transform.Position ||
+					!IsRigidRotation(Description.Transform) || Description.Shape.Kind > PhysicsShapeKind::CornerWedge ||
+					Description.Shape.Mesh || Description.Shape.Hulls ||
+					glm::any(glm::greaterThan(Description.Shape.Size, glm::vec3(256.f))) ||
+					glm::any(glm::lessThan(Description.Shape.Size, glm::vec3(.01f)))) return {};
+				return P;
+			}
+
+			PhysicsBodyId CreateBodyIn(const WorldOrigin &Reference, glm::dvec3 Local,
+				const PhysicsBodyDesc &Description) override {
+				const auto P = BodyPosition(Reference, Local, Description);
+				if (!P) return {};
+				const auto Id = CreateBodyAt(Description, Box3DConversions::ToPosition(*P));
+				if (auto *Record = FindBody(Id)) {
+					Record->RequiresReference = true;
+					Record->Description.Transform.Position = glm::vec3(*P);
+				}
+				return Id;
+			}
+
+			PhysicsOperationResult UpdateBodyIn(PhysicsBodyId Body, const WorldOrigin &Reference,
+				glm::dvec3 Local, const PhysicsBodyDesc &Description) override {
+				const auto P = BodyPosition(Reference, Local, Description);
+				if (!P) return {PhysicsOperationStatus::InvalidDescription, "[Physics:Body] Invalid referenced body"};
+				auto Projection = Description;
+				Projection.Transform.Position = glm::vec3(*P);
+				return UpdateBodyAt(Body, Projection, Box3DConversions::ToPosition(*P), true);
+			}
+#endif
+
 			[[nodiscard]] PhysicsBodyId CreateBody(const PhysicsBodyDesc &Description) override {
+				return CreateBodyAt(Description, Box3DConversions::ToPosition(Description.Transform.Position));
+			}
+
+			PhysicsBodyId CreateBodyAt(const PhysicsBodyDesc &Description, b3Pos Position) {
 				terrain::trace::Scope Trace("PhysicsLiveBodyCreate");
 				runtime_detail::WorkScope Work(runtime_detail::WorkPhase::PhysicsBodyCreate);
 				if (!b3World_IsValid(World) || !IsValidBodyDescription(Description)) {
@@ -343,7 +400,7 @@ namespace gargantuan {
 				Entry.Record->Description = Description;
 
 				b3BodyDef BodyDefinition = b3DefaultBodyDef();
-				BodyDefinition.position = Box3DConversions::ToPosition(Description.Transform.Position);
+				BodyDefinition.position = Position;
 				BodyDefinition.rotation = Box3DConversions::ToBox3(Description.Transform.ToQuaternion());
 				BodyDefinition.type = Description.Anchored ? b3_staticBody :
 					Description.Kinematic ? b3_kinematicBody : b3_dynamicBody;
@@ -377,8 +434,21 @@ namespace gargantuan {
 				PhysicsBodyId Body,
 				const PhysicsBodyDesc &Description
 			) override {
+				return UpdateBodyAt(Body, Description, Box3DConversions::ToPosition(Description.Transform.Position), false);
+			}
+
+			PhysicsOperationResult UpdateBodyAt(PhysicsBodyId Body, const PhysicsBodyDesc &Description,
+				b3Pos Position, [[maybe_unused]] bool Referenced) {
 				auto *Record = FindBody(Body);
 				if (!Record) return InvalidBody();
+#if defined(BOX3D_DOUBLE_PRECISION)
+				if (Record->RequiresReference != Referenced)
+					return {PhysicsOperationStatus::InvalidDescription, "[Physics:Body] Mismatched translation profile"};
+				// A friction, shape or rotation update must not write the last rounded
+				// motion event back to the solver as a new position.
+				if (!Referenced && Record->Description.Transform.Position == Description.Transform.Position)
+					Position = b3Body_GetPosition(Record->Body);
+#endif
 				if (!IsValidBodyDescription(Description)) {
 					if (Description.Shape.Kind == PhysicsShapeKind::StaticTriangleMesh) {
 						++FailedMeshAdmissions;
@@ -455,7 +525,7 @@ namespace gargantuan {
 					b3Body_EnableSleep(Record->Body, Description.SleepEnabled);
 				b3Body_SetTransform(
 					Record->Body,
-					Box3DConversions::ToPosition(Description.Transform.Position),
+					Position,
 					Box3DConversions::ToBox3(Description.Transform.ToQuaternion())
 				);
 				Record->Description = Description;
@@ -777,14 +847,34 @@ namespace gargantuan {
 				return {};
 			}
 
+#if defined(BOX3D_DOUBLE_PRECISION)
+			PhysicsOperationResult ApplyImpulseIn(PhysicsBodyId Body, glm::vec3 Impulse,
+				const WorldOrigin &Reference, glm::dvec3 Local) override {
+				const auto P = Reference.ToWorld(Local);
+				const auto Center = GetBodyPosition(Body);
+				if (!Center) return InvalidBody();
+				if (!P || !WorldOrigin::Near(*P) || !Reference.ToLocal(*Center))
+					return {PhysicsOperationStatus::InvalidDescription, "[Physics:Impulse] Body or point outside reference"};
+				return ApplyPointImpulse(Body, Impulse, Box3DConversions::ToPosition(*P));
+			}
+#endif
 			PhysicsOperationResult ApplyImpulseAtPosition(PhysicsBodyId Body, glm::vec3 Impulse, glm::vec3 Position) override {
+#if defined(BOX3D_DOUBLE_PRECISION)
+				if (const auto *Record = FindBody(Body); Record && Record->RequiresReference)
+					return {PhysicsOperationStatus::InvalidDescription, "[Physics:Impulse] Body requires a reference"};
+#endif
+				if (!IsFinite(Position)) return {PhysicsOperationStatus::InvalidDescription, "Point impulse requires a finite position"};
+				return ApplyPointImpulse(Body, Impulse, Box3DConversions::ToPosition(Position));
+			}
+
+			PhysicsOperationResult ApplyPointImpulse(PhysicsBodyId Body, glm::vec3 Impulse, b3Pos Position) {
 				auto *Record = FindBody(Body);
 				if (!Record) return InvalidBody();
-				if (!IsFinite(Impulse) || !IsFinite(Position) || Record->Description.Anchored || Record->Description.Kinematic)
+				if (!IsFinite(Impulse) || Record->Description.Anchored || Record->Description.Kinematic)
 					return {PhysicsOperationStatus::InvalidDescription, "Point impulse requires finite values and dynamic body"};
 				StaticWorldDirty = true;
 				b3Body_ApplyLinearImpulse(Record->Body, Box3DConversions::ToBox3(Impulse),
-					b3Pos{Position.x, Position.y, Position.z}, true);
+					Position, true);
 				return {};
 			}
 
@@ -917,10 +1007,31 @@ namespace gargantuan {
 				return SolveCapsule(Request, Start);
 			}
 
+#if defined(BOX3D_DOUBLE_PRECISION)
+			PhysicsKinematicMotionResult MoveKinematicCapsuleIn(const WorldOrigin &Reference,
+				const PhysicsKinematicMotionRequest &Request) const override {
+				if (Reference.IsValid() && Request.PrecisePosition) {
+					const auto Start = *Request.PrecisePosition;
+					const auto End = Start + glm::dvec3(Request.Translation);
+					if (WorldOrigin::ContainsLocal(Start) && WorldOrigin::ContainsLocal(End) &&
+						glm::vec3(Start) == Request.Position && Request.Height <= 256.f &&
+						WorldOrigin::Near(Reference.Position() + Start) && WorldOrigin::Near(Reference.Position() + End))
+						return SolveCapsule<glm::dvec3, true>(Request, Start, Reference.Position());
+				}
+				return {.Status = PhysicsOperationStatus::InvalidDescription,
+					.Message = "[Physics:Motion] Invalid referenced capsule or displacement"};
+			}
+#endif
+
 			// Accumulate the displacement actually accepted by each sweep and
 			// depenetration, before rounding the next query for the local solver.
-			template <typename Point>
-			PhysicsKinematicMotionResult SolveCapsule(const PhysicsKinematicMotionRequest &Request, Point Start) const {
+			template <typename Point, bool Referenced = false>
+			PhysicsKinematicMotionResult SolveCapsule(const PhysicsKinematicMotionRequest &Request, Point Start,
+				[[maybe_unused]] Point Offset = Point(0)) const {
+				const auto SolverPoint = [&](Point Local) {
+					if constexpr (Referenced) return Box3DConversions::ToPosition(Offset + Local);
+					else return Box3DConversions::ToPosition(Local);
+				};
 				PhysicsKinematicMotionResult Result{
 					.Position = Request.Position,
 					.Velocity = Request.Velocity,
@@ -1015,7 +1126,7 @@ namespace gargantuan {
 					Context.ContactScore = 1.0f;
 					Context.FloorScore = 0.0f;
 					Context.Truncated = false;
-					const auto Origin = Box3DConversions::ToPosition(Position);
+					const auto Origin = SolverPoint(Position);
 					b3World_CollideMover(World, Origin, &Mover, b3DefaultQueryFilter(), CollectPlanes, &Context);
 				};
 
@@ -1050,7 +1161,7 @@ namespace gargantuan {
 					if (Request.IsCenterCovered && !Request.IsCenterCovered(glm::vec3(CurrentPosition + Point(SolvedDelta))))
 						return CoverageDenied();
 
-					const auto Origin = Box3DConversions::ToPosition(CurrentPosition);
+					const auto Origin = SolverPoint(CurrentPosition);
 					const auto Box3Delta = Box3DConversions::ToBox3(SolvedDelta);
 					const float Fraction = std::clamp(
 						b3World_CastMover(
@@ -1090,7 +1201,8 @@ namespace gargantuan {
 					));
 				}
 				if constexpr (std::is_same_v<Point, glm::dvec3>) {
-					if (!WorldOrigin::ContainsLocal(CurrentPosition))
+					if (!WorldOrigin::ContainsLocal(CurrentPosition) ||
+						(Referenced && !WorldOrigin::Near(Offset + CurrentPosition)))
 						return {.Status = PhysicsOperationStatus::ResourceLimit,
 							.Message = "[Physics:Motion] Solver left the local frame"};
 					Result.PrecisePosition = CurrentPosition;
@@ -1105,7 +1217,26 @@ namespace gargantuan {
 				return Result;
 			}
 
+#if defined(BOX3D_DOUBLE_PRECISION)
+			PhysicsRaycastResult RaycastIn(const WorldOrigin &Reference, glm::dvec3 Local,
+				const PhysicsRaycastRequest &Request) const override {
+				const auto P = Reference.ToWorld(Local);
+				const auto End = Local + glm::dvec3(Request.Direction);
+				if (!P || glm::vec3(Local) != Request.Origin || !WorldOrigin::ContainsLocal(End) ||
+					!WorldOrigin::Near(*P) || !WorldOrigin::Near(Reference.Position() + End))
+					return {.Status = PhysicsOperationStatus::InvalidDescription,
+						.Message = "[Physics:Raycast] Invalid referenced ray"};
+				return RaycastAt<true>(Request, Box3DConversions::ToPosition(*P), Reference.Position());
+			}
+#endif
+
 			[[nodiscard]] PhysicsRaycastResult Raycast(const PhysicsRaycastRequest &Request) const override {
+				return RaycastAt<false>(Request, Box3DConversions::ToPosition(Request.Origin), {});
+			}
+
+			template <bool Referenced>
+			PhysicsRaycastResult RaycastAt(const PhysicsRaycastRequest &Request, b3Pos Origin,
+				glm::dvec3 Offset) const {
 				PhysicsRaycastResult Result;
 				if (!b3World_IsValid(World)) {
 					Result.Status = PhysicsOperationStatus::BackendFailure;
@@ -1133,10 +1264,11 @@ namespace gargantuan {
 				struct RayContext {
 					const Box3DPhysicsBackend *Self = nullptr;
 					const PhysicsQueryFilter *Filter = nullptr;
+					glm::dvec3 Offset;
 					std::uint64_t Epoch = 0;
 					std::vector<RayHit> Hits;
 					bool Truncated = false;
-				} Context{.Self = this, .Filter = &Request.Filter};
+				} Context{.Self = this, .Filter = &Request.Filter, .Offset = Offset};
 				if (++RaycastEpoch == 0) {
 					for (const auto &Entry : BodySlots)
 						if (Entry.Record) Entry.Record->RaycastEpoch = 0;
@@ -1169,9 +1301,11 @@ namespace gargantuan {
 					);
 					const bool Accepted = Context->Filter->Type == PhysicsQueryFilterType::Include ? Listed : !Listed;
 					if (!Accepted) return 1.0f;
+					glm::dvec3 Position(Point.x, Point.y, Point.z);
+					if constexpr (Referenced) Position -= Context->Offset;
 					const RayHit Candidate{
 						.Body = *Owner,
-						.Position = {static_cast<float>(Point.x), static_cast<float>(Point.y), static_cast<float>(Point.z)},
+						.Position = glm::vec3(Position),
 						.Normal = Box3DConversions::FromBox3(Normal),
 						.Fraction = Fraction,
 					};
@@ -1199,7 +1333,7 @@ namespace gargantuan {
 				NativeFilter.maskBits = Request.Filter.CollisionMask;
 				(void)b3World_CastRay(
 					World,
-					b3Pos{Request.Origin.x, Request.Origin.y, Request.Origin.z},
+					Origin,
 					Box3DConversions::ToBox3(Request.Direction),
 					NativeFilter,
 					CollectHit,
@@ -1401,6 +1535,9 @@ namespace gargantuan {
 			};
 
 			struct BodyRecord {
+#if defined(BOX3D_DOUBLE_PRECISION)
+				bool RequiresReference = false;
+#endif
 				PhysicsBodyId Id{};
 				PhysicsBodyDesc Description{};
 				b3BodyId Body{};

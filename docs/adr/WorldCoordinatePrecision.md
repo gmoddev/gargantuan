@@ -58,6 +58,12 @@ signed reference. This avoids repeated accumulation at the global magnitude.
   admission requirements. Bind a spatial transfer to the precise source
   even when its float projection is unchanged. Keep destination selection
   within the existing admitted landing and local CFrame contract.
+- Use the existing optional Box3D mixed mode for continuous solver trials.
+  Keep one solver and one body identity for interacting shapes. Subtract the
+  caller's reference before narrowing a query result. Changing the reference
+  never requires a property write or a second collision world. A binary-wide
+  option affects compact projects in that binary too. Qualify it separately
+  and retain the default build until a release decision.
 - Public native structure sizes can change. Rebuild the engine, native
   consumers and tests together. This branch makes no plugin ABI guarantee.
 

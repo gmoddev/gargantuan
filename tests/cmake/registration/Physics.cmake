@@ -1,6 +1,12 @@
 add_executable(gargantuan_physics_backend_tests "tests/PhysicsBackendTests.cpp")
 target_link_libraries(gargantuan_physics_backend_tests PRIVATE gargantuan_core)
 
+GargantuanAddCoreTest(continuous_physics "tests/ContinuousPhysicsTests.cpp"
+	"physics;spatial;runtime;headless" TIMEOUT 120)
+if(BOX3D_DOUBLE_PRECISION)
+	target_compile_definitions(gargantuan_continuous_physics_tests PRIVATE GARGANTUAN_EXPECT_WORLD_TRANSLATION=1)
+endif()
+
 GargantuanAddCoreTest(fluid_forces "tests/FluidForcesTests.cpp"
 	"physics;fluid;runtime;headless" TIMEOUT 120)
 

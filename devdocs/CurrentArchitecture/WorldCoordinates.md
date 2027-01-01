@@ -7,6 +7,9 @@ related_code:
   - include/gargantuan/assets/CoordinateScene.hpp
   - src/classes/Character.cpp
   - src/classes/WorldRoot.cpp
+  - include/gargantuan/physics/PhysicsBackend.hpp
+  - src/physics/Box3DPhysicsBackend.cpp
+  - tests/ContinuousPhysicsTests.cpp
   - src/network/CharacterProtocol.cpp
   - src/network/GameSession.cpp
   - src/assets/InstanceSerialization.cpp
@@ -47,6 +50,49 @@ An intentional local placement that changes position replaces the previous
 translation. Presentation corrections never become authoritative coordinates.
 The unmodified physics profile still integrates ordinary dynamic rigid bodies
 locally. Do not infer arbitrary-range rigid-body precision from Character tests.
+
+## Continuous physics qualification
+
+Configure a **separate build directory** with `BOX3D_DOUBLE_PRECISION=ON`.
+The pinned library then keeps solver positions as binary64 and vectors as
+binary32. This is a binary-wide library choice. Do not mix its headers,
+objects or static libraries with the ordinary build. The default remains off.
+
+`PhysicsWorld::GetWorldTranslation` borrows the optional synchronous
+`IPhysicsTranslation` capability. The ordinary solver returns null.
+A reference supplied to this interface is in **solver coordinates**. A solver
+in a WorldRoot already uses coordinates relative to the DataModel reference.
+An independent solver can operate directly in absolute metres.
+
+- `CreateBodyIn` and `UpdateBodyIn` take one reference, an exact local point
+  and a matching float projection. The supported primitive sizes are 0.01 to
+  256 m per component. Mesh and compound creation keep their earlier path.
+  A referenced body rejects an ordinary descriptor update and an ordinary
+  point impulse. `ApplyImpulseIn` requires the body and application point in
+  the same local window. Existing force, velocity, CCD, sleep and joint rules
+  continue to apply to one native body.
+- `GetBodyPosition` reads that body's current point directly in solver
+  coordinates. Motion notifications and `GetBodyState` remain projected.
+  Never reconstruct a precise position from a motion notification.
+- `RaycastIn` and `MoveKinematicCapsuleIn` validate both ends and the input
+  projection. The caller can choose a fresh reference for the next call and
+  project the result into another view. A reference choice makes no pose
+  writes, replacements, joint changes or hierarchy edits. Coverage tests use
+  local coordinates. Keep ordinary physics, terrain and ownership validation
+  when moving a gameplay actor.
+- The solver entry points use the same ±2,048 m local envelope and cap the
+  requested solver point at ±2²⁴ m per axis. The integrator does not install a
+  boundary wall. A body outside this range has no qualified position read.
+  Callers must bound motion and reject missing data. This interface does not
+  extend terrain, water, mesh cooking, streaming or gameplay acceptance bounds.
+
+For an ordinary synchronized rigid part, `WorldRoot::ReadPhysicsWorldPosition`
+checks scope, domain, activation, body ownership and synchronization before it
+returns a global point. A pending edit requires the ordinary synchronization
+pass. Precision world rays use the exact start on the mixed backend.
+These operations do not extend the fixed gameplay window. The coordinate
+scene describes the authored rigid pose. It does not checkpoint the mixed
+solver, its velocities, residuals, contacts or constraint state.
 
 ## Scripting, rendering and discrete edits
 
@@ -150,6 +196,11 @@ profile and its existing limits. Do not substitute a development session for
 hosted admission.
 
 ## Repeatable checks
+
+Run `gargantuan_continuous_physics` on both builds. The default must report
+the capability unavailable. The other build exercises moving references,
+impulses, projections, signed rays, thin-wall CCD, constraints, sleeping stacks
+and readback after material edits.
 
 Run CTest cases `gargantuan_world_coordinates`, `gargantuan_ember_coordinates`,
 `gargantuan_character_networking`, `gargantuan_coordinate_session`,
