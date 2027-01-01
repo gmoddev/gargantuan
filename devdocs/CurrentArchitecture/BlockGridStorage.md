@@ -253,6 +253,12 @@ The nullable saved `SpatialRegion` reference uses the existing generation-aware 
 
 After adoption, an authoritative offline or server creator can call `SetBlock`, `RemoveBlock`, `Fill` and `Clear`. The typed synchronous mutation command checks the current Main domain, actor capability, generation and DataModel identity. A changed edit advances the world revision and publishes one committed BlockRevision notification. A duplicate write preserves its revision. `GetBlock` returns a fresh definition/orientation table for an occupied cell and nil for known air. `ReadRegion` checks up to 4,096 positions and returns the captured revision and occupied cells in X-fastest order. On a network client, both calls require installed coverage for the cells they read. `IsRegionAvailable` checks that coverage before a read. `CellToWorld` returns a center. `WorldToCell` floors the inverse rigid transform in double precision.
 
+The native [coordinate profile](WorldCoordinates.md) has a separate world
+query for mining. It carries the original double segment through grid
+selection. On a stationary axis a cube includes its lower face and excludes
+its upper face. A cell edit still goes through the ordinary admission and
+revision checks.
+
 `Grid:Raycast(Origin, Direction)` tests current queryable primitives independently of collision publication. World segment length must be 0.0001 through 100,000. A crossing advances all tied DDA axes and resolves equal hits by owner coordinate X, Y, Z then face. A ray starting strictly inside a primitive returns its first exit. A surface entry returns zero distance. Tangent-only contact has no interior. Segment traversal that exhausts 4,096 visits before determining the nearest hit raises a limit error. A hit contains a read-only cell, definition/orientation, world normal, world position and scoped revision.
 
 ## Guarded gameplay actions

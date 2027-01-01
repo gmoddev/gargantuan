@@ -129,6 +129,9 @@ namespace basin {
 		void Walk(Input Keys, float Dt);
 		bool Use(Tool Action, Vec Eye, Vec Direction);
 		bool UseWorld(Tool Action, const WorldFrame &Frame, glm::dvec3 Eye, Vec Direction);
+	  private:
+		bool UseTool(Tool Action, Vec Eye, Vec Direction, const WorldFrame *Frame, glm::dvec3 Absolute);
+	  public:
 		bool Edit(int Id, std::vector<blockgrid::Write> Writes);
 		bool Carve(Vec Center, float Radius);
 		bool Replay(int Tick);

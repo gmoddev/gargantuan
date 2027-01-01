@@ -65,8 +65,26 @@ types and units.
 These methods add no property write or gameplay authority. Terrain coverage,
 ray filtering, current cell admission and revision checks still apply. The
 Ember Basin replay carries absolute tool positions to the active frame,
-then uses the same hit and edit path. Its recipe already saves discrete cells
-relative to the authored map. The recipe format stays unchanged.
+then checks reach, occupancy and the live hit before the same edit gateway.
+Its recipe already saves discrete cells relative to the authored map. The
+recipe format stays unchanged.
+
+For a coordinate ray including grids, synchronize collision and build the
+ordinary filter. Query physical blockers separately. Traverse each admitted
+grid with the original double ray in cell space, checking the installed page
+coverage. For cubes a stationary axis uses the half-open interval `[min,max)`.
+The positive cell owns the exact seam. A signed axis-aligned face can lose
+the side of a neighboring number even after a double subtraction. Compare the
+original coordinate to that face before accepting an exact integer on that
+axis. Other primitives retain their existing shape intersection rules. At an
+equal distance a physical blocker wins, then the first grid by ObjectId.
+
+The coordinate path visits at most 4,096 grid owners. It retains 4,096 cell
+visits per grid and shares an aggregate 65,536 visits and 32,768 triangles
+across the request. An unavailable grid or exhausted budget fails the query.
+Ordinary local ray and single-grid APIs keep their previous behavior. Local
+physical queries and the returned hit point still have float precision. Use
+the returned owner and integer cell for edits.
 
 Each immutable render publication carries its frame. Reject a mismatched
 incremental publication before mutating projection state. A complete publication
@@ -84,6 +102,7 @@ the IEEE 754 binary64 bit pattern, high digit first, in X, Y, Z order.
 The local projection must agree with the admitted CFrame. References use
 the existing document-local NodeIds. Reopening allocates fresh ObjectIds.
 
+The explicit reader rejects repeated JSON keys after escape decoding.
 The ordinary project reader rejects this version. The ordinary JSON and GAS
 writers reject an opted-in root. Local template cloning cannot silently drop a
 precise actor translation. Standalone snapshot v6 and individual object capture

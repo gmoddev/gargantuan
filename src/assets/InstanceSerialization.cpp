@@ -1464,7 +1464,8 @@ namespace gargantuan::InstanceSerialization {
 		std::expected<json, std::string> PrepareJson(std::string_view Encoded,
 			blockgrid::SegmentRequirements *Grids = nullptr, std::optional<WorldOrigin> *Coordinates = nullptr) {
 			if (Encoded.empty()) return std::unexpected("Instance document byte length is invalid");
-			auto Parsed = JsonCodec::Parse(Encoded, MaximumProtocolDocumentBytes, "Instance persistence");
+			auto Parsed = JsonCodec::Parse(Encoded, MaximumProtocolDocumentBytes, "Instance persistence",
+				Coordinates ? JsonCodec::ObjectKeys::Unique : JsonCodec::ObjectKeys::Default);
 			if (!Parsed) return std::unexpected("Failed to parse JSON: " + Parsed.error().Format());
 			if (!Parsed->is_object()) return std::unexpected("Expected a JSON object");
 			if (Coordinates) {

@@ -1,6 +1,7 @@
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
 #include "BlockGridWorldState.hpp"
+#include "gargantuan/blockgrid/Picking.hpp"
 #include "gargantuan/classes/ViewportFrame.hpp"
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/network/SpatialTransferProtection.hpp"
@@ -1766,6 +1767,28 @@ namespace gargantuan {
 		return WorldFrame{*Realm->GetWorldOrigin(), Realm->GetObjectId(), GetObjectId(), SpatialActivation};
 	}
 
+	namespace {
+		// Even double subtraction can round a value just below a seam up to
+		// that seam, e.g. nextafter(0, -inf) relative to a grid at -64.
+		// For an axis-aligned face use the original ray to decide its side.
+		void PreserveGridSide(glm::dvec3 Absolute, glm::dvec3 Reference, const CFrame &Pose, double Unit,
+			glm::dvec3 &Local, glm::dvec3 Delta) {
+			for (unsigned Axis = 0; Axis < 3; ++Axis) {
+				if (Delta[Axis] != 0 || std::floor(Local[Axis]) != Local[Axis]) continue;
+				const auto Basis = Pose.Rotation[Axis];
+				for (unsigned World = 0; World < 3; ++World) {
+					if (std::abs(Basis[World]) != 1 || Basis[(World + 1) % 3] != 0 ||
+						Basis[(World + 2) % 3] != 0) continue;
+					const double Boundary = Reference[World] +
+						(double(Pose.Position[World]) + double(Basis[World]) * Local[Axis] * Unit);
+					if ((Absolute[World] - Boundary) * Basis[World] < 0)
+						Local[Axis] = std::nextafter(Local[Axis], -std::numeric_limits<double>::infinity());
+					break;
+				}
+			}
+		}
+	}
+
 	WorldRaycastResult WorldRoot::ResolveWorldRaycast(const WorldFrame &Frame,
 		glm::dvec3 AbsoluteOrigin, glm::vec3 Direction, const RaycastParams &Params) {
 		if (GetWorldFrame() != Frame)
@@ -1775,7 +1798,71 @@ namespace gargantuan {
 		if (!Local || !WorldOrigin::ContainsLocal(*Local + glm::dvec3(Direction)))
 			return {.Status = PhysicsOperationStatus::InvalidDescription,
 				.Message = "[World:Raycast] Segment outside the local frame"};
-		return ResolveRaycast(glm::vec3(*Local), Direction, Params);
+		const glm::vec3 Origin(*Local);
+		if (!Params.IncludeBlockGrids) return ResolveRaycast(Origin, Direction, Params);
+		if (Params.IncludeTerrain && !HasTerrainQueryCoverage(Origin, Origin + Direction, glm::vec3(0)))
+			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Query] Collision coverage is unavailable"};
+		PhysicsQueryFilter Filter;
+		if (auto Prepared = BuildRaycastFilter(Params, Filter); !Prepared.Succeeded())
+			return {.Status = Prepared.Status, .Message = std::move(Prepared.Message)};
+		if (GetWorldFrame() != Frame)
+			return {.Status = PhysicsOperationStatus::InvalidDescription, .Message = "[World:Raycast] Frame changed during preparation"};
+
+		// Parts and terrain still participate in the same query. A narrowed
+		// collider contact cannot identify the grid or cell at a shared face.
+		Filter.IncludeBlockGrids = false;
+		auto Providers = std::move(Filter.Providers);
+		const bool Include = Filter.Type == PhysicsQueryFilterType::Include;
+		const bool GridGroup = PhysicsCanCollide(Filter.CollisionGroup, Filter.CollisionMask, 0, MaximumPhysicsCollisionMask);
+		auto Best = ResolveQueryHit(Physics.Raycast({
+			.Origin = Origin, .Direction = Direction, .Filter = std::move(Filter),
+		}), Params.IncludeTerrain);
+		if (!Best.Succeeded() || !GridGroup || !BlockGridState) return Best;
+		if (BlockGridState->Members.size() > MaximumRaycastCandidates)
+			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[BlockGrid:Raycast] Too many grid owners"};
+
+		const glm::dvec3 Segment(Direction);
+		const double Length = glm::length(Segment);
+		double Nearest = Best.HasHit() ? Best.Distance : std::numeric_limits<double>::infinity();
+		blockgrid::WorldRayBudget Budget;
+		// Members are ordered by ObjectId. Equal distances preserve the
+		// earlier owner, with an ordinary physical blocker first.
+		for (const auto &[Id, Member] : BlockGridState->Members) {
+			const auto Provider = (std::uint64_t{Id.Generation} << 32) | Id.Slot;
+			if (!Member.Queryable || std::binary_search(Providers.begin(), Providers.end(), Provider) != Include) continue;
+			const auto &Grid = Member.Grid;
+			if (!Member.Ready || !Grid || Grid->GetDestroyed() || Grid->IsDestroying())
+				return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[BlockGrid:Raycast] Grid unavailable"};
+			const auto Basis = glm::dmat3(Member.Pose.Rotation);
+			const auto Inverse = glm::transpose(Basis);
+			const double Unit = Member.CellSize;
+			auto Start = Inverse * (*Local - glm::dvec3(Member.Pose.Position)) / Unit;
+			const auto Delta = Inverse * Segment / Unit;
+			PreserveGridSide(AbsoluteOrigin, Frame.Origin.Position(), Member.Pose, Unit, Start, Delta);
+			std::optional<blockgrid::CellHit> Hit;
+			try {
+				Hit = blockgrid::CastWorldSegment(Grid->GetField(), {Start.x, Start.y, Start.z},
+					{Delta.x, Delta.y, Delta.z}, Budget, Grid->InstalledCoverage.get());
+			} catch (const std::length_error &Error) {
+				return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = Error.what()};
+			} catch (const std::runtime_error &Error) {
+				return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = Error.what()};
+			}
+			if (!Hit) continue;
+			const double Distance = Hit->Fraction * Length;
+			if (Distance >= Nearest) continue;
+			const auto &N = Hit->Normal;
+			const auto &Cell = Hit->Position;
+			Best = WorldRaycastResult{
+				.Position = glm::vec3(*Local + Hit->Fraction * Segment),
+				.Normal = glm::vec3(glm::normalize(Basis * glm::dvec3(N[0], N[1], N[2]))),
+				.Distance = static_cast<float>(Distance),
+				.GridInstance = Grid,
+				.Cell = glm::ivec3(Cell.X, Cell.Y, Cell.Z),
+			};
+			Nearest = Distance;
+		}
+		return Best;
 	}
 
 	WorldRaycastResult WorldRoot::ResolveRaycast(glm::vec3 Origin, glm::vec3 Direction, const RaycastParams &Params) {

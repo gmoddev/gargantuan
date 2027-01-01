@@ -139,10 +139,14 @@ namespace basin {
 		if (!Local || !WorldOrigin::ContainsLocal(*Local + glm::dvec3(Direction) * 7.0)) return false;
 		// Use rechecks readiness, reach, the live target and edit admission.
 		// Neither the sector key nor a caller-supplied cell selects the target.
-		return Use(Action, Vec(*Local), Direction);
+		return UseTool(Action, Vec(*Local), Direction, &Frame, Eye);
 	}
 
 	bool World::Use(Tool Action, Vec Eye, Vec Direction) {
+		return UseTool(Action, Eye, Direction, nullptr, {});
+	}
+
+	bool World::UseTool(Tool Action, Vec Eye, Vec Direction, const WorldFrame *Frame, glm::dvec3 Absolute) {
 		auto &P = State.Actor;
 		const auto Refuse = [&](const char *Why) {
 			Say(Why);
@@ -161,7 +165,8 @@ namespace basin {
 			Say("BEACON LIT  +2 CHARGES");
 			return true;
 		}
-		const auto Aim = Hit(Eye, Direction * 7.f);
+		const auto Aim = Frame ? Space->ResolveWorldRaycast(*Frame, Absolute, Direction * 7.f, TerrainAndBlocks())
+							   : Hit(Eye, Direction * 7.f);
 		if (!Aim.Succeeded() || !Aim.HasHit()) return Refuse("OUT OF REACH");
 		const bool Blast = Action == Tool::Blast;
 		if (Blast && !P.Blasts) return Refuse("NO CHARGES");

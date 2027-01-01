@@ -161,6 +161,52 @@ namespace {
 		Require(*Actor->ReadWorldPosition() == Origin.Position() + Here, "presentation escaped into authority");
 	}
 
+	void GridSeams(WorldOrigin Origin) {
+		for (const int Base : {-1024, 0, 1024}) for (const bool Merged : {false, true}) {
+			Scene Map(Origin);
+			const auto Frame = *Map.Space->GetWorldFrame();
+			const double Seam = Origin.X + Base;
+			std::array<std::shared_ptr<BlockGrid>, 2> Grids;
+			const auto Cell = [&](int I) { return Merged ? 7 + I : (I ? 0 : 63); };
+			for (int I = 0; I < 2; ++I) {
+				auto Grid = Grids[I] = Merged && I ? Grids[0] : std::make_shared<BlockGrid>();
+				if (!Merged || !I) {
+					Grid->SetCFrame(CFrame(static_cast<float>(Base - (Merged ? 8 : (I ? 0 : 64))), 0, 0));
+					Grid->SetParent(Map.Space);
+				}
+				auto Edit = std::make_shared<blockgrid::EditRequest>();
+				Edit->Writes.push_back({blockgrid::SingleCell({Cell(I), 0, 0}), {blockgrid::Stone, 0}});
+				Require(MutationGateway{}.Apply(
+					SubmitBlockGridEditCommand{Grid->GetObjectId(), Map.Game->GetObjectId(), Edit},
+					ScriptSecurityContext::CoreTrusted()).Succeeded(), "seam setup");
+			}
+			RaycastParams Params;
+			Params.IncludeBlockGrids = true;
+			const auto Pick = [&](double X) {
+				return Map.Space->ResolveWorldRaycast(Frame, {X, Origin.Y + 3.5, Origin.Z + .5}, {0, -6, 0}, Params);
+			};
+			for (const double X : {Seam - .001, Seam + .001, Seam - .00001, Seam + .00001, Seam,
+				std::nextafter(Seam, Seam - 1), std::nextafter(Seam, Seam + 1)}) {
+				const int I = X >= Seam;
+				const auto Hit = Pick(X);
+				Require(Hit.Succeeded() && Hit.GridInstance == Grids[I] && Hit.Cell &&
+					*Hit.Cell == glm::ivec3(Cell(I), 0, 0) && Hit.Normal == V(0, 1, 0),
+					"cell lookup rounded across a half-open boundary");
+			}
+			const auto Blocker = Map.Add({static_cast<float>(Base), 2, .5f}, {2, .25f, 1}, true);
+			Require(Pick(Seam).Instance == Blocker, "grid bypassed closer blocker");
+			Params.FilterDescendantsInstances.Values.emplace_back(Grids[1]);
+			Params.FilterType = Enums::RaycastFilterType::Include;
+			Require(Pick(Seam).GridInstance == Grids[1], "include ignored");
+			Params.FilterType = Enums::RaycastFilterType::Exclude;
+			Params.FilterDescendantsInstances.Values.emplace_back(Blocker);
+			Require(!Pick(Seam).HasHit(), "excluded provider leaked");
+			Params.FilterDescendantsInstances.Values.clear();
+			Params.CollisionMask = 0;
+			Require(!Pick(Seam).HasHit(), "collision mask ignored");
+		}
+	}
+
 	void Mining(WorldOrigin Origin) {
 		Scene Map(Origin);
 		auto Other = std::make_shared<SpatialRegion>();
@@ -319,6 +365,15 @@ namespace {
 		};
 		const auto Document = nlohmann::ordered_json::parse(Bytes);
 		Reject(Bytes.substr(0, Bytes.size() - 1));
+		const auto Duplicate = [&](const char *Name, const char *Field) {
+			auto Payload = Document.dump();
+			const auto At = Payload.find(Name);
+			Require(At != std::string::npos, "duplicate field test setup");
+			Reject(Payload.insert(At, Field));
+		};
+		Duplicate(R"("WorldCoordinates":)", R"("WorldCoordinates":{},)");
+		Duplicate(R"("Origin":)", R"("Orig\u0069n":[0,0,0],)");
+		Duplicate(R"("LocalPosition64":)", R"("LocalPosition64":false,)");
 		for (int Case = 0; Case < 11; ++Case) {
 			auto Invalid = Document;
 			auto &Info = Invalid.at("WorldCoordinates");
@@ -423,6 +478,7 @@ int main() try {
 	for (const int Base : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
 		const WorldOrigin Origin{Base, -Base, Base};
 		Motion(Origin);
+		GridSeams(Origin);
 		// Match the signed axis, plane and diagonal routes in the mining study.
 		for (const WorldOrigin Reference : std::array{
 			WorldOrigin{Base, 0, 0}, WorldOrigin{0, Base, 0}, WorldOrigin{0, 0, Base},

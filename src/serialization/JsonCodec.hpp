@@ -13,10 +13,12 @@
 namespace gargantuan::JsonCodec {
 	using Json = nlohmann::ordered_json;
 
+	enum class ObjectKeys { Default, Unique };
 	SerializationResult<Json> Parse(
 		std::string_view Encoded,
 		std::size_t MaximumBytes,
-		std::string_view DocumentName
+		std::string_view DocumentName,
+		ObjectKeys Keys = ObjectKeys::Default
 	);
 	SerializationResult<std::string> Encode(const Json &Value, std::string_view DocumentName);
 	void ValidateTree(const Json &Value);
