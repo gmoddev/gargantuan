@@ -1229,6 +1229,15 @@ qualification, measured gameplay overhead and the combined Foundation 10A
 public delivery gate remain open. Exact Studio pairing is also pending.
 [Native qualification record](devdocs/Validation/RuntimeDistributionFoundation1.md)
 
+### Packaging fixture on longer Windows temporary paths
+
+**Resolved locally in the test.** The prepared texture case in
+`gargantuan_packaging` could exceed the native 240-character staging limit
+before it reached the asset assertions. The same Windows Release binary
+failed under a 39-character temporary root and passed under a 26-character
+root. Compacting the test workspace name let the full test pass under the
+original root. Production path limits and collision checks remain intact.
+
 ## Foundation 11 persistence entries
 
 | Issue | Disposition |

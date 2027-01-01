@@ -31,6 +31,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <ranges>
@@ -84,7 +85,9 @@ namespace {
 		TestWorkspace() {
 			const auto Suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
 								std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-			Root = std::filesystem::temp_directory_path() / ("gpk-" + Suffix);
+			// Keep the nested prepared-asset candidate inside the production Windows staging limit.
+			const auto Name = "gpk-" + std::to_string(std::hash<std::string>{}(Suffix));
+			Root = std::filesystem::temp_directory_path() / Name;
 			if (!std::filesystem::create_directory(Root))
 				throw std::runtime_error("Packaging test workspace already exists");
 			ProjectRoot = Root / "FirstCompleteGame";
