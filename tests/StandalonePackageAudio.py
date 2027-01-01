@@ -223,10 +223,12 @@ def Exercise(Options, Root):
                         ManifestSha256=hashlib.sha256((Installed / "game.package.json").read_bytes()).hexdigest())
         Pcm = Root / "output.pcm"
         Env = ManagedEnvironment()
-        Env.update(SDL_AUDIODRIVER="disk", SDL_AUDIO_DISK_OUTPUT_FILE=str(Pcm),
+        Env.update(SDL_AUDIO_DRIVER="disk", SDL_AUDIODRIVER="disk", SDL_AUDIO_DISK_OUTPUT_FILE=str(Pcm),
                    SDL_AUDIO_FORMAT="F32LE", SDL_AUDIO_CHANNELS="2", SDL_AUDIO_FREQUENCY="48000")
+        # Eight 0.65 s stages must finish even on an uncapped display. Keep the wall-clock
+        # timeout and PCM requirements independent of how fast the renderer runs.
         with (Root / "Player.log").open("xb") as Log:
-            Process = subprocess.run([str(Value) for Value in (Player, "--profile-root", Root / "Profile", "--max-frames", "1800")],
+            Process = subprocess.run([str(Value) for Value in (Player, "--profile-root", Root / "Profile", "--max-frames", "30000")],
                                      cwd=Root, env=Env, stdout=Log, stderr=subprocess.STDOUT, timeout=45, **ConsoleCapture())
         Output = (Root / "Player.log").read_text(errors="replace")
         if Process.returncode:
