@@ -217,6 +217,8 @@ namespace gargantuan {
 		std::shared_ptr<const RuntimeDistributionCodeCatalog> RuntimeCode;
 		std::shared_ptr<const RuntimeDistributionCodeCatalog> ApplicationCode;
 		std::string ClientCodeIdentity;
+		// Trusted gameplay before compiled script bodies were moved out of the world snapshot.
+		std::optional<std::string> LegacyWorldProjectSha256;
 	};
 
 	class PackageBuilder final {

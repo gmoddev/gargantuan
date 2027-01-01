@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 
 namespace gargantuan {
 	class DataModel;
@@ -38,6 +39,7 @@ namespace gargantuan {
 			std::string ContentKeyId;
 			std::string Compiler;
 			std::string ClientCodeIdentity;
+			std::optional<std::string> LegacyWorldProjectSha256;
 			bool SpatialContent{};
 			blockgrid::SharedAssetPins SharedGridAssets;
 			std::string WorkspaceTerrainManifest;

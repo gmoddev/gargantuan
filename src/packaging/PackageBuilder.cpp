@@ -846,6 +846,8 @@ namespace gargantuan {
 				if (Managed) {
 					Result.RuntimeDistribution = runtime_distribution::DecodeMetadata((*Parsed)["RuntimeDistribution"]);
 					const auto &Metadata = *Result.RuntimeDistribution;
+					if (Metadata.LegacyWorldProjectSha256 && *Configuration != PackageConfiguration::Release)
+						throw RuntimeDistributionError("InvalidPolicy", "Legacy world digest requires a managed Release.");
 					Result.Inspection.Target = Metadata.Target;
 					if ((Metadata.Target == RuntimeDistributionTarget::DistributedPlayer) != Distributed ||
 						(Metadata.Target == RuntimeDistributionTarget::DedicatedServer ? !IsServerExecutable(Player) :
@@ -2058,6 +2060,7 @@ namespace gargantuan {
 		std::filesystem::path PrivateDiagnosticsTempDirectory;
 		std::filesystem::path NewPrivateDiagnosticsPath;
 		std::optional<runtime_distribution::Metadata> DistributionMetadata;
+		bool DeclaredWorld = false;
 		RuntimePackageProvisionedSecurity DistributionSecurity;
 		auto CurrentPhase = PackagePhase::Snapshot;
 		try {
@@ -2093,8 +2096,8 @@ namespace gargantuan {
 					application_template::Validate(*Request.Payload.ApplicationTemplate);
 				}
 				if (!Request.Payload.ProjectJson.empty()) {
-					(void)application_template::DeclaredWorldBaseline(Request.Payload.Identity, Request.Payload.ProjectJson,
-						Request.Payload.PreRunSource.value_or(""));
+					DeclaredWorld = application_template::DeclaredWorldBaseline(Request.Payload.Identity, Request.Payload.ProjectJson,
+						Request.Payload.PreRunSource.value_or("")).has_value();
 					(void)application_template::CompatibleWorldBaselines(Request.Payload.ProjectJson);
 				}
 				if (!Request.Payload.SchemaSnapshot || !Request.Payload.Identity.IsValid() ||
@@ -2280,10 +2283,11 @@ namespace gargantuan {
 						throw RuntimeDistributionError("UnsupportedRuntime", "The runtime capability does not match the staged executable.");
 					const auto &Policy = Plan->Request;
 					const auto Project = Request.Payload.Identity.ToString();
+					const auto ProjectDigest = HashText(Distributed ? Client->Code : Request.Payload.ProjectJson);
 					Json Identity{
 						{"ProjectId", Project}, {"Revision", Request.Payload.AuthoritativeRevision},
 						{"Target", GetRuntimeDistributionName(Policy.Target)}, {"Executable", Executable->Sha256},
-						{"Project", HashText(Distributed ? Client->Code : Request.Payload.ProjectJson)},
+						{"Project", ProjectDigest},
 						{"AssetCatalog", HashText(PackageAssets.CatalogJson)}, {"SigningKey", Policy.SigningKeyId},
 						{"KeyAccess", GetRuntimeDistributionName(Policy.KeyAccess)}, {"ContentKey", Policy.ContentKeyId},
 						{"Compiler", GetRuntimeScriptCompilerIdentity()},
@@ -2316,6 +2320,13 @@ namespace gargantuan {
 						.WorkspaceTerrainManifest = Plan->WorkspaceTerrainManifest,
 						.WorkspaceTerrainSpacingShift = Plan->WorkspaceTerrainSpacingShift,
 					};
+					// Legacy world compatibility covers the original gameplay graph after
+					// menu extraction and before replacing script source with artifacts.
+					if (Result.ReleaseMode && !Distributed && !DeclaredWorld &&
+						std::ranges::any_of(Plan->Scripts, [](const auto &Script) {
+							return Script.Eligible && Script.Representation != RuntimeDistributionRepresentation::Source;
+						}))
+						DistributionMetadata->LegacyWorldProjectSha256 = ProjectDigest;
 					Result.PlayerExecutableSha256 = Executable->Sha256;
 				}
 			});
@@ -2779,6 +2790,11 @@ namespace gargantuan {
 		if (Manifest->RuntimeDistribution) {
 			try {
 				auto Catalog = ReadDistributionCatalog(PackageRoot, *Manifest);
+				if (Manifest->RuntimeDistribution->LegacyWorldProjectSha256 &&
+					std::ranges::none_of(Catalog.Scripts, [](const auto &Entry) {
+						return Entry.second.Representation != RuntimeDistributionRepresentation::Source;
+					}))
+					throw RuntimeDistributionError("InvalidPolicy", "Legacy world digest requires a compiled script catalog.");
 				if (!VerifiedManifest && Admission.VerifyExecutableArtifacts)
 					runtime_distribution::AdmitCatalog(Catalog, *Manifest->RuntimeDistribution,
 						Manifest->Inspection.Identity.ToString(), Manifest->DistributionSecurity, Manifest->TrustedCompiler,
@@ -3022,7 +3038,9 @@ namespace gargantuan {
 			if (!Entry) throw std::invalid_argument("Paired world metadata is missing");
 			return Entry->Sha256;
 		};
-		return Digest(Manifest.ProjectPath) + "/" + Digest(Manifest.AssetCatalogPath) + "/" +
+		const auto Gameplay = Manifest.RuntimeDistribution && Manifest.RuntimeDistribution->LegacyWorldProjectSha256 ?
+			*Manifest.RuntimeDistribution->LegacyWorldProjectSha256 : Digest(Manifest.ProjectPath);
+		return Gameplay + "/" + Digest(Manifest.AssetCatalogPath) + "/" +
 			Manifest.ContentManifestDigest.ToString() + "/" + (Manifest.PreRunPath ? Digest(*Manifest.PreRunPath) : HashText(""));
 	}
 
@@ -3105,6 +3123,7 @@ namespace gargantuan {
 			Result.GridSegments=std::move(GridSegments);
 			if (Manifest->RuntimeDistribution) {
 				Result.ClientCodeIdentity = Manifest->RuntimeDistribution->ClientCodeIdentity;
+				Result.LegacyWorldProjectSha256 = Manifest->RuntimeDistribution->LegacyWorldProjectSha256;
 				Result.SpatialContent = Manifest->RuntimeDistribution->SpatialContent;
 				Result.SharedGridAssets = Manifest->RuntimeDistribution->SharedGridAssets;
 				Result.WorkspaceTerrainManifest = Manifest->RuntimeDistribution->WorkspaceTerrainManifest;

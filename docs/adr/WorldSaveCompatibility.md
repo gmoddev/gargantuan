@@ -44,6 +44,33 @@ script. Engine continues to validate serialized records, asset references,
 schema and spatial data at their native boundaries. The declaration cannot
 admit corrupt records, a different provider profile, or an invalid package.
 
+## Compiled releases and undeclared worlds
+
+Legacy comparison covers the complete serialized gameplay graph, including its
+authored script bodies. The application graph has already been extracted.
+The [Standard Release](Standard-Release-1.md) exporter uses the existing project
+digest from this point in capture. A trusted Release with compiled or protected
+scripts and no explicit contract carries that digest as
+`RuntimeDistribution.LegacyWorldProjectSha256`. Admission checks the pinned
+installation as usual. This value is the first of the four legacy fingerprint
+components for the local owner, the paired private server reader and the server
+itself. The other three components are unchanged.
+
+Hashing just the stripped gameplay file would miss a gameplay script update.
+Hashing the release ID would invalidate saves on menu, template, diagnostic or
+signing changes. The pre-strip digest keeps script-only changes visible and
+keeps the same gameplay fingerprint when switching from a legacy snapshot
+with identical captured bytes. This is one digest of the complete gameplay
+graph. No per-script hashes or source files are needed for save comparison.
+Distributed clients never receive this field.
+
+Older managed packages without this field retain their original fingerprint.
+A stored fingerprint from a stripped snapshot cannot establish which gameplay
+code ran. Do not infer compatibility from it or silently accept both forms.
+Use the exact prior fingerprint and the explicit adoption or migration procedure
+after checking the original build and world data. New declared worlds still use
+`world-v2/` without a legacy override.
+
 ## Predecessor adoption
 
 `WorldCompatibleBaselines` is an authored JSON array containing at most sixteen

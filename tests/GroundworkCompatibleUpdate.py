@@ -196,8 +196,9 @@ def Main():
         Root.joinpath("Profile").mkdir()
         OriginalIdentity = Play("OldCreate", Old, ("GH1 region retained revision", "Returned to title"))
         Manifest = json.loads((Old / "game.package.json").read_bytes())
-        Previous = "/".join(Digest(Old / Manifest["Startup"][Name]) if Manifest["Startup"].get(Name)
-            else hashlib.sha256(b"").hexdigest() for Name in ("Project", "AssetCatalog", "ContentManifest", "PreRun"))
+        Gameplay = Manifest.get("RuntimeDistribution", {}).get("LegacyWorldProjectSha256") or Digest(Old / Manifest["Startup"]["Project"])
+        Previous = Gameplay + "/" + "/".join(Digest(Old / Manifest["Startup"][Name]) if Manifest["Startup"].get(Name)
+            else hashlib.sha256(b"").hexdigest() for Name in ("AssetCatalog", "ContentManifest", "PreRun"))
         Strict = Build("CurrentStrictUpdate", "Reject", True, Options.packager, Options.runtime)
         assert Play("StrictRejected", Strict, ("Incompatible rejected",)) == OriginalIdentity
         Scene["Properties"].update(WorldDataVersion={"String": "GroundworkWorldV1"},

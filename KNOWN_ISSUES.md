@@ -1242,6 +1242,12 @@ target. Post-export executable signing and macOS Standard are pending.
 An internal SDK can build for local testing. Follow the [distribution requirements](devdocs/Validation/RuntimeReleaseLicensing.md)
 before sharing any package.
 
+**Existing saves.** An older managed package could base strict compatibility
+on a snapshot that omitted compiled gameplay code. New undeclared compiled
+worlds use the full gameplay digest captured before stripping. Recheck the
+original and updated package with the [world compatibility procedure](docs/adr/WorldSaveCompatibility.md).
+An old stripped fingerprint alone cannot prove a safe upgrade.
+
 ### Packaging fixture on longer Windows temporary paths
 
 **Resolved locally in the test.** The prepared texture case in

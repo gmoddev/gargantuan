@@ -62,6 +62,12 @@ The older `--audience DistributedPlayer` and explicit Server `--runtime` select 
 
 The v1 `CommercialCandidate` request itself is an explicit Strict selection for existing callers. Conflicting modes and incomplete Strict requests fail. Never retry a failed Strict request by omitting it. A Studio draft by itself confers no release or launch authority.
 
+## Keep existing worlds compatible
+
+Before replacing a game, back up saves and retain the complete installed version. For an offline application, record the original world's fingerprint with `GargantuanPlayer.exe --headless --inspect-world-contract` from its original package. Supply its usual trust settings if required. Repeat with the new build and verify a copy of a real save.
+
+An undeclared world compares the gameplay snapshot **before** script source is removed. Changing only the menu or switching to compiled delivery with the same captured gameplay bytes should keep the fingerprint. Changing a gameplay script, including a comment, can require adoption. Unstable script IDs and other changes to serialized data can also change the fingerprint. Earlier managed builds could compare only the stripped file. A different legacy fingerprint requires review. Preserve the original save and follow the [world compatibility rules](../../docs/adr/WorldSaveCompatibility.md) before declaring a predecessor or migrating data. Never copy an old digest into a new manifest.
+
 ## Fix a refused export
 
 - **ReadableSource or InvalidReleaseScript**. Review project defaults, target, groups and per-script overrides, including scripts beyond the first preview page. Use Compiled and Minimal for Standard. Choose Share source only when readable delivery is intended.

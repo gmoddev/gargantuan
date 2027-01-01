@@ -128,6 +128,8 @@ def CheckStandard(Folder, Role, Codes, Covered):
     Runtime = Manifest["RuntimeDistribution"]
     Check(Runtime["Target"] == Role and Runtime["Compiler"] == Compiler,
           "Unexpected role or Luau optimization profile")
+    Check(("LegacyWorldProjectSha256" in Runtime) == (Role != "DistributedPlayer"),
+          "An undeclared compiled world needs its own gameplay hash, private to the world owner")
     Fixture.CheckPackage(Folder, "Compiled", False, Distributed=Role == "DistributedPlayer")
     Catalog = Fixture.ReadJson(Folder / "content/runtime-scripts.json")["Scripts"]
     Check(Catalog and all(Entry["Representation"] == "Compiled" and Entry["Diagnostics"] == "Minimal"
@@ -423,6 +425,21 @@ def Controls(Test, Document, Previous):
     Run([Test.Cli, "validate", Advanced], False, "UntrustedBytecode")
     Check(Digest(Fixture.PackageExecutable(Advanced)) == Digest(Test.Tools / "RuntimeDistribution" /
           Fixture.PackageExecutable(Advanced).name), "Advanced modified the generic host")
+    # A readable catalog has no removed code to account for. A Development
+    # manifest cannot opt into Release-only world metadata either.
+    for Folder in (Managed, Advanced):
+        File = Folder / ManifestName
+        Original = File.read_bytes()
+        Manifest = json.loads(Original)
+        if Folder == Managed:
+            Check("LegacyWorldProjectSha256" not in Manifest["RuntimeDistribution"], "Readable world hash override")
+            Manifest["RuntimeDistribution"]["LegacyWorldProjectSha256"] = "a" * 64
+        else:
+            Check("LegacyWorldProjectSha256" in Manifest["RuntimeDistribution"], "Missing compiled legacy world hash")
+            Manifest["Configuration"] = "Development"
+        Fixture.WriteJson(File, Manifest)
+        Run([Test.Cli, "validate", Folder, "--expected-manifest-sha256", Digest(File)], False, "InvalidPolicy")
+        File.write_bytes(Original)
     Passed("Development, explicit legacy and managed Source, Advanced preserved independent admission")
     Policy = Document.parent / "runtime-distribution.json"
     Fixture.WriteJson(Policy, {"Version": 1, "Unrecognized": True})

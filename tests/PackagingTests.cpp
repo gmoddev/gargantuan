@@ -21,6 +21,7 @@
 #include "gargantuan/services/Workspace.hpp"
 #include "PackageSourcePaths.hpp"
 #include "../src/packaging/ApplicationTemplate.hpp"
+#include "../src/packaging/PrivateServerSnapshot.hpp"
 #include "../src/assets/AssetImporter.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 
@@ -863,6 +864,28 @@ namespace {
 			ReadText(CompiledOutput / CompiledPath).contains("RDP_COMPILED_CONSTANT") &&
 			!ReadText(CompiledOutput / CompiledPath).contains("RDP_COMPILED_SOURCE_MARKER"),
 			"compiled representation has executable bytes without original source");
+		const auto CompiledManifest = ReadText(CompiledOutput / ManifestPath);
+		const auto GameplayHash = PackageTextHash(Capture({.Preset = RuntimeDistributionPreset::Compiled}).ProjectJson);
+		Require(CompiledLoaded->LegacyWorldProjectSha256 == GameplayHash &&
+			application_template::WorldBaseline(*CompiledLoaded).starts_with(GameplayHash + "/") &&
+			GameplayHash != PackageTextHash(CompiledLoaded->ProjectJson),
+			"legacy world baseline must cover gameplay before stripping compiled scripts");
+		const auto LoadEdited = [&](Json Edited) {
+			const auto Data = Edited.dump();
+			WriteText(CompiledOutput / ManifestPath, Data);
+			auto Loaded = PackageBuilder::Load(CompiledOutput, Diagnostics, {.ExpectedManifestSha256 = PackageTextHash(Data)});
+			WriteText(CompiledOutput / ManifestPath, CompiledManifest);
+			return Loaded;
+		};
+		auto Edited = Json::parse(CompiledManifest);
+		for (const auto &Invalid : {std::string(64, 'A'), std::string(63, 'b'), std::string(64, '0')}) {
+			Edited["RuntimeDistribution"]["LegacyWorldProjectSha256"] = Invalid;
+			Require(!LoadEdited(Edited) && HasDiagnostic(Diagnostics, "InvalidPolicy"), "invalid legacy gameplay hash admitted");
+		}
+		Edited["RuntimeDistribution"].erase("LegacyWorldProjectSha256");
+		const auto PriorFormat = LoadEdited(Edited);
+		Require(PriorFormat && application_template::WorldBaseline(*PriorFormat).starts_with(
+			PackageTextHash(CompiledLoaded->ProjectJson) + "/"), "previously installed managed packages retain their exact baseline");
 		const auto Rebuilt = BuildManaged(Capture({.Preset = RuntimeDistributionPreset::Compiled}), Paths.Root / "ManagedCompiledAgain");
 		Require(Rebuilt.Ok && Rebuilt.ManifestSha256 == Compiled.ManifestSha256, "unsigned compiled builds are deterministic");
 		Require(!Rebuilt.CommercialCandidate, "ordinary Release is not a commercial review");
@@ -900,6 +923,30 @@ namespace {
 
 
 		const auto SessionIdentity = ProjectId::New().ToString();
+		if (std::filesystem::exists(Runtime / "distributed-player-capability.json")) {
+			WriteText(PolicyFile, Json({{"Version", 1}, {"SessionIdentity", SessionIdentity}}).dump());
+			WriteText(Paths.ProjectRoot / ".gargantuan/package-audience.json", R"({"Version":1,"SharedAssets":[]})");
+			const auto Server = Paths.Root / "ManagedWorldServer";
+			const auto ServerBuild = PackageBuilder::Build({
+				.Payload = Capture({.Target = RuntimeDistributionTarget::DedicatedServer, .Preset = RuntimeDistributionPreset::Compiled}),
+				.RuntimeDistributionRoot = GARGANTUAN_SERVER_RUNTIME_DISTRIBUTION_ROOT,
+				.OutputDirectory = Server, .ReleaseMode = PackageReleaseMode::Advanced});
+			const auto Client = Paths.Root / "ManagedWorldClient";
+			const auto ClientBuild = BuildManaged(Capture({.Target = RuntimeDistributionTarget::DistributedPlayer,
+				.Preset = RuntimeDistributionPreset::Compiled}), Client);
+			Require(ServerBuild.Ok && ClientBuild.Ok, "compiled private-world pair");
+			const auto Host = PackageBuilder::Load(Server, Diagnostics, {.ExpectedManifestSha256 = ServerBuild.ManifestSha256});
+			const auto Guest = PackageBuilder::Load(Client, Diagnostics, {.ExpectedManifestSha256 = ClientBuild.ManifestSha256});
+			Require(Host && Guest && Host->LegacyWorldProjectSha256 == GameplayHash && !Guest->LegacyWorldProjectSha256 &&
+				PrivateServerSnapshot::ReadWorldBaseline(Server, ServerBuild.ManifestSha256, Guest->Inspection) ==
+					application_template::WorldBaseline(*Host), "private server and slot owner must agree without disclosing the gameplay hash");
+			auto Public = Json::parse(ReadText(Client / ManifestPath));
+			Public["RuntimeDistribution"]["LegacyWorldProjectSha256"] = GameplayHash;
+			const auto Changed = Public.dump();
+			WriteText(Client / ManifestPath, Changed);
+			Require(!PackageBuilder::Load(Client, Diagnostics, {.ExpectedManifestSha256 = PackageTextHash(Changed)}) &&
+				HasDiagnostic(Diagnostics, "InvalidPolicy"), "distributed package accepted a private world hash");
+		}
 		const auto WriteHybridPolicy = [&] {
 			WriteText(PolicyFile, Json({{"Version", 1}, {"SessionIdentity", SessionIdentity}, {"Overrides", {
 				{OpenId, {{"Representation", "Source"}}},
