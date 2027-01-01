@@ -1,5 +1,18 @@
 # Known issues
 
+## Packaging / Release requires matching tools and runtime templates
+
+**Migration required.** [Standard Release](devdocs/Validation/StandardRelease.md)
+now compiles eligible game scripts at O0 with minimal diagnostics even in
+older projects. Install the matching SDK and Studio. Projects that require
+readable PreRun, legacy snapshots or readable policy rules need an explicit
+Source export or a project update. Save and reopen legacy projects before
+exporting a network pair. Keep the entire installation together during updates
+and rollback. Unsigned Windows x64 templates are the current qualification
+target. Post-export executable signing and macOS Standard are pending.
+An internal SDK can build for local testing. Follow the [distribution requirements](devdocs/Validation/RuntimeReleaseLicensing.md)
+before sharing any package.
+
 ## Ember Basin / coverage and admission during traversal
 
 **Open.** The sample admits one sector per measured step. A four-metre

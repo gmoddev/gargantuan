@@ -14,9 +14,10 @@ captures a separate client code and shared-asset projection. The full project
 flow on this page applies to trusted offline and Server packages.
 
 The [Runtime Distribution candidate](../../docs/adr/Runtime-Distribution-1.md)
-extends this builder with an opt-in [format 4](../../docs/protocols/Runtime-Distribution-Package-v4.md)
-script catalog, publisher trust, and content key admission. Legacy callers
-remain on the formats described here. See the separate
+extends this builder with a managed [format 4](../../docs/protocols/Runtime-Distribution-Package-v4.md)
+script catalog, publisher trust, and content key admission. [Standard Release](../Validation/StandardRelease.md)
+uses compiled managed delivery by default. Legacy formats below describe the
+explicit Source and unmanaged Development paths. See the separate
 [native qualification record](../Validation/RuntimeDistributionFoundation1.md).
 
 The validated Foundation 1 platform is Windows x64. The manifest/parser/builder
@@ -106,7 +107,7 @@ for the required notice and matching Engine source. The staged closure can
 include GNS and Protocol Buffers, depending on the build. Tools, EditorHost
 and private build receipts stay outside the game.
 
-Legacy Release can retain authored source. The [commercial candidate
+Explicit Source can retain authored source. The [commercial candidate
 profile](../../docs/protocols/Runtime-Distribution-Package-v4.md#private-commercial-candidates)
 is an opt-in, saved format-4 projection with a separate private review. The
 packager's validated output alone confers no distribution approval.
@@ -238,14 +239,12 @@ source-tree lookup.
 
 ## Scripts and schema
 
-The project snapshot retains authoritative Luau source because that is the
-current persistence/runtime authority. Optional PreRun source is staged
-separately and bootstraps the packaged schema without a project filesystem. No
-script executes during packaging or `validate`.
-
-Bytecode production, source stripping, protected scripts, obfuscation, and DRM
-are deferred. The package startup fields leave a versioned seam for later script
-representations without changing authoring authority.
+Authoring keeps source. Standard compiles eligible scripts with the existing
+O0 compiler, removes source from the captured world and application and blanks
+compiled client source fields. The builder checks the finished projections.
+PreRun remains readable and requires explicit Source in Release.
+Gameplay scripts do not run during export. Authoring can bootstrap a saved
+schema before deciding eligibility. See the [mode and trust decision](../../docs/adr/Standard-Release-1.md).
 
 ## GargantuanPlayer
 
@@ -290,12 +289,14 @@ executable names match. The package itself remains read-only runtime input.
 
 ## Development and Release
 
-Both configurations intentionally use the same format, runtime closure, strict
-integrity validation, source-free asset catalog, and validated publication.
-Foundation 1 records `Development` or `Release` in the manifest; it does not yet
-stage symbols or obfuscate content. This keeps configuration behavior explicit
-without creating divergent package authority. Symbols, richer development-only
-artifacts, and release size policy are future bounded additions.
+Development keeps its existing representation and authoring workflows.
+Standard Release defaults to Compiled and Minimal without a project policy.
+The SDK-only inventory and capability records identify the original host.
+The producer binds the private staged copy to its manifest and reports the
+actual exported host hash. Static SDK files, notices and prepared assets
+remain subject to closure checks. Stale canonical assets block Release.
+See the [operator guide](../Validation/StandardRelease.md) for role selection,
+legacy projects, explicit source distribution, Advanced and Strict Commercial.
 
 ## Atomicity, replacement, and cancellation
 
@@ -372,7 +373,7 @@ working directory and `.git` discovery are irrelevant:
 
 ```powershell
 gargantuan-packager.exe build --project C:\Projects\MyGame --output C:\Builds\MyGame --configuration Release
-gargantuan-packager.exe validate C:\Builds\MyGame
+gargantuan-packager.exe validate C:\Builds\MyGame --expected-manifest-sha256 <original-build-receipt-digest>
 gargantuan-packager.exe inspect C:\Builds\MyGame
 ```
 

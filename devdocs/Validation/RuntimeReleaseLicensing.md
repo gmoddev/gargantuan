@@ -20,6 +20,14 @@ Windows x64 games use the separately acquired Microsoft Visual C++ v14 runtime. 
 
 Neither a Microsoft redistributable installer nor individual Microsoft runtime DLLs belong in these game exports. An incremental native stage removes obsolete runtime entries owned by its preceding generated manifest. A conflicting unowned file is preserved and requires a different staging directory. Microsoft documents supported architectures, version compatibility and central installation. [Supported VC++ runtimes](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/) and [Visual C++ distribution guidance](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files).
 
+## Standard Release
+
+[Ordinary releases](StandardRelease.md) use the staged role SDK inventory automatically.
+The exporter warns when a runtime is internal only. Before external distribution, verify
+the matching Engine source route, retain the Engine modules, notices and platform
+prerequisites, and check rights and required credits for authored work. The tool-only
+`release-template.json` stays in each SDK. A build does not certify redistribution rights.
+
 ## Closed commercial candidates
 
 Use the [commercial release review](CommercialRelease.md) for an opted-in,

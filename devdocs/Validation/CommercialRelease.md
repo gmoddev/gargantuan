@@ -1,4 +1,4 @@
-# Commercial candidate review v1
+# Strict Commercial candidate review v1
 
 Use this **private, offline** procedure for a closed game on an immutable Windows x64 release worker. A successful check establishes which reviewed bytes reached one installed game directory. Publication, platform signing, rights decisions and permission to run the game remain separate.
 
@@ -12,7 +12,7 @@ Use this **private, offline** procedure for a closed game on an immutable Window
 
 Bind each approval to one ProjectId, target, channel and exact build. Use distinct channels for a preview, a store release, a hosted server and a self-hosted copy. A valid Server review cannot qualify a Player. The same client code identity can coexist with different assets. Keep an independently qualified Player and Server manifest pair for each multiplayer generation and follow [runtime distribution qualification](RuntimeDistributionFoundation1.md).
 
-The opt-in profile accepts saved JSON projects, native schema, no PreRun, managed format 4, Compiled and Minimal, digest-only provenance, and the pinned Luau O0 compiler. Use the existing separate qualification paths for readable titles, protected or signed packages, GAS inputs and application templates. Unsupported profiles remain on hold. Normal Studio Play, unsaved development exports and existing Release defaults are unchanged. A plain Release can include authored source.
+The opt-in profile accepts saved JSON projects, native schema, no PreRun, managed format 4, Compiled and Minimal, digest-only provenance, and the pinned Luau O0 compiler. Use the existing separate qualification paths for readable titles, protected or signed packages, GAS inputs and application templates. Unsupported profiles remain on hold. Choose **Strict Commercial** explicitly. [Standard Release](StandardRelease.md) compiles ordinary releases without private approval. Studio Play and Development retain their authoring behavior. Readable delivery requires a separate explicit Source release.
 
 ## Prepare the inputs
 
