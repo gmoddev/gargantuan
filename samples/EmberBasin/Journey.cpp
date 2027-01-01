@@ -60,20 +60,26 @@ namespace basin {
 	bool World::Replay(int Tick) {
 		// Scripted server poses are independent of the spectator path.
 		// All tool operations go through the same range and hit checks as Play.
+		const auto Perform = [&](Tool Action, Vec Local, Vec Direction) {
+			if (!Game->GetWorldOrigin()) return Use(Action, Local, Direction);
+			const auto Frame = Space->GetWorldFrame();
+			const auto Eye = Game->GetWorldOrigin()->ToWorld(glm::dvec3(Local));
+			return Frame && Eye && UseWorld(Action, *Frame, *Eye, Direction);
+		};
 		bool Applied = true;
 		if (Tick >= 720 && Tick < 1200 && Tick % 4 == 0) {
 			const int I = (Tick - 720) / 8;
-			Applied = Use(Tick % 8 == 0 ? Tool::Mine : Tool::Place, {.25f + .5f * (I % 4), 1.68f, 9.5f}, {0, 0, -1});
+			Applied = Perform(Tick % 8 == 0 ? Tool::Mine : Tool::Place, {.25f + .5f * (I % 4), 1.68f, 9.5f}, {0, 0, -1});
 			if (Tick % 16 == 0) UpdateSign(1 + (I / 2) % 10);
 		} else if (Tick == 1200) {
-			Applied = Use(Tool::Ignite, {.5f, 1.7f, 9.5f}, {0, 0, -1});
+			Applied = Perform(Tool::Ignite, {.5f, 1.7f, 9.5f}, {0, 0, -1});
 		} else if (Tick == 1224) {
-			Applied = Use(Tool::Mine, {-5.25f, 1.7f, 9.5f}, {0, 0, -1});
+			Applied = Perform(Tool::Mine, {-5.25f, 1.7f, 9.5f}, {0, 0, -1});
 		} else if (Tick == 1296 || Tick == 1328 || Tick == 1360) {
 			const float X = Tick == 1296 ? -11.5f : Tick == 1328 ? -14.5f : -7.5f;
-			Applied = Use(Tool::Blast, {X, 4.4f, -5.5f}, {0, 0, -1});
+			Applied = Perform(Tool::Blast, {X, 4.4f, -5.5f}, {0, 0, -1});
 		} else if (Tick == 1416) {
-			Applied = Use(Tool::Blast, {6.35f, 4.5f, -4.15f}, {0, -1, 0});
+			Applied = Perform(Tool::Blast, {6.35f, 4.5f, -4.15f}, {0, -1, 0});
 		}
 		return Applied;
 	}

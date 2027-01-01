@@ -1,0 +1,429 @@
+// Copyright (c) 2027 Team Fireworks
+// SPDX-License-Identifier: MPL-2.0
+#include "gargantuan/assets/CoordinateScene.hpp"
+#include "gargantuan/blockgrid/Edit.hpp"
+#include "gargantuan/blockgrid/Field.hpp"
+#include "gargantuan/classes/BlockGrid.hpp"
+#include "gargantuan/classes/DataModel.hpp"
+#include "gargantuan/classes/KinematicCharacter.hpp"
+#include "gargantuan/classes/Part.hpp"
+#include "gargantuan/classes/Script.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "gargantuan/render/RenderDirtyAccumulator.hpp"
+#include "gargantuan/render/RenderExtractor.hpp"
+#include "gargantuan/render/RenderProjection.hpp"
+#include "gargantuan/runtime/ChangeJournal.hpp"
+#include "gargantuan/runtime/MutationGateway.hpp"
+#include "gargantuan/scripting/ScriptEngine.hpp"
+#include "gargantuan/scripting/ScriptSecurity.hpp"
+#include "gargantuan/services/Workspace.hpp"
+
+#include <nlohmann/json.hpp>
+
+#include <algorithm>
+#include <array>
+#include <sstream>
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+
+namespace {
+	using namespace gargantuan;
+	using D = glm::dvec3;
+	using V = glm::vec3;
+
+	void Require(bool Satisfied, const std::string &Message) {
+		if (!Satisfied) throw std::runtime_error(Message);
+	}
+
+	void Denied(auto Action, const std::string &Message) {
+		try {
+			Action();
+		} catch (const std::logic_error &) {
+			return;
+		}
+		throw std::runtime_error(Message);
+	}
+
+	struct Scene {
+		std::shared_ptr<DataModel> Game = std::make_shared<DataModel>();
+		std::shared_ptr<Workspace> Space;
+		explicit Scene(std::optional<WorldOrigin> Origin) {
+			if (Origin) Game->InitializeWorldOrigin(*Origin);
+			Space = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+			Require(Space->GetWorldFrame().has_value() == Origin.has_value(), "coordinate policy");
+		}
+
+		~Scene() { Game->Destroy(); }
+
+		auto Add(V Place, V Size, bool Anchored) {
+			auto Body = std::make_shared<Part>();
+			Body->SetAnchored(Anchored);
+			Body->SetSize(Size);
+			Body->SetCFrame(CFrame(Place));
+			Body->SetParent(Space);
+			return Body;
+		}
+
+		auto CharacterAt(V Place) {
+			auto Actor = std::make_shared<KinematicCharacter>();
+			Actor->SetName("Visitor");
+			Actor->SetPosition(Place);
+			Actor->SetParent(Space);
+			return Actor;
+		}
+	};
+
+	void Bounds() {
+		Scene Legacy(std::nullopt);
+		Denied([&] { Legacy.Game->InitializeWorldOrigin({}); }, "bound after service creation");
+		auto Game = std::make_shared<DataModel>();
+		for (const auto X : {std::numeric_limits<int>::min(), -16777217, 16777217, std::numeric_limits<int>::max()})
+			Denied([&] { Game->InitializeWorldOrigin({X, 0, 0}); }, "invalid origin");
+		Require(!Game->GetWorldOrigin(), "denied origin committed");
+		Game->InitializeWorldOrigin({});
+		Denied([&] { Game->InitializeWorldOrigin({1, 0, 0}); }, "rebound frame");
+		Game->Destroy();
+
+		const auto Inf = std::numeric_limits<double>::infinity();
+		for (const auto Bad : {Inf, -Inf, std::numeric_limits<double>::quiet_NaN()}) {
+			Require(!WorldOrigin::Near(D(Bad)) && !WorldOrigin{}.ToLocal(D(0, Bad, 0)) &&
+				!WorldOrigin{}.ToWorld(D(0, 0, Bad)), "nonfinite position");
+		}
+		for (int Index : {-78125, -2, -1, 0, 1, 78125}) {
+			const auto Tie = Index * 128.0 + 64;
+			const auto Lower = WorldOrigin::Near(D(std::nextafter(Tie, -Inf)));
+			const auto Upper = WorldOrigin::Near(D(std::nextafter(Tie, Inf)));
+			Require(Lower && Upper && Lower->X == Index * 128 && Upper->X == Index * 128 + 128 &&
+				WorldOrigin::Near(D(Tie)) == Upper, "reference boundary");
+			Require(Lower->ToLocal(D(Tie)) == D(64) && Upper->ToLocal(D(Tie)) == D(-64), "same absolute position");
+		}
+		const WorldOrigin Edge{-10000000, 10000000, 10000000};
+		Require(Edge.ToWorld(D(2048)) && !Edge.ToWorld(D(std::nextafter(2048., Inf))), "local limit");
+		Require(!WorldOrigin::Near(D(16777217)), "unrepresentable reference");
+
+		// A continuous trajectory of absolute inputs. This exercises reference
+		// selection for new captures, never live solver relocation.
+		for (int Sign : {-1, 1}) {
+			for (int I = 0; I <= 156250; ++I) {
+				const auto Point = D(Sign * (128.0 * I - 10000000.0)) + D(-.001, .001, 63.999);
+				const auto Frame = WorldOrigin::Near(Point);
+				Require(Frame.has_value(), "reference missing");
+				const auto Local = Frame->ToLocal(Point);
+				Require(Local && glm::length(*Frame->ToWorld(D(V(*Local))) - Point) < .00001, "relative error");
+			}
+		}
+	}
+
+	void Motion(WorldOrigin Origin) {
+		Scene Map(Origin);
+		auto Actor = Map.CharacterAt({1023.75f, 3, -128.25f});
+		// Establish the project (including AssetService used by physics)
+		// before attributing subsequent revisions and records to movement.
+		Map.Game->InitializeLoadedProjectRevision();
+		const auto Initial = *Actor->ReadWorldPosition();
+		const auto Revision = Map.Game->GetAuthoritativeRevision();
+		const auto Scope = Map.Game->GetObjectId();
+		const auto Start = ChangeJournal::Get().CreateCursor(Scope);
+		for (int Sign : {1, -1}) {
+			for (int I = 0; I < 1000; ++I) {
+				const V Step = V(.001f, 0.f, .001f) * float(Sign);
+				const auto Before = *Actor->ReadWorldPosition();
+				const auto Result = Actor->AdmitMotion(*Map.Space, {.Translation = Step});
+				const auto Now = *Actor->ReadWorldPosition();
+				Require(Result.Succeeded() && (Now.x - Before.x) * Sign > 0 &&
+					glm::length(Now - Before - D(Step)) < .00000001, "lost or reversed movement");
+				Require(Actor->GetPosition() == V(*Origin.ToLocal(Now)), "projection drift");
+			}
+			const auto Offset = Sign == 1 ? D(1, 0, 1) : D(0);
+			Require(glm::length(*Actor->ReadWorldPosition() - Initial - Offset) < .000001, "motion drift");
+		}
+		Require(Start.NextSequence == ChangeJournal::Get().CreateCursor(Scope).NextSequence, "motion appended structural records");
+		Require(Revision != 0 && Revision == Map.Game->GetAuthoritativeRevision(), "motion dirtied document");
+
+		Actor->SetPosition({2048, 3, 0});
+		const auto Limit = Actor->ReadWorldPosition();
+		Require(!Actor->AdmitMotion(*Map.Space, {.Translation = {.001f, 0, 0}}).Succeeded() &&
+			Limit == Actor->ReadWorldPosition(), "motion escaped frame");
+		Denied([&] { Actor->SetPosition({100000, 0, 0}); }, "absolute float used as local");
+		Require(Actor->ReadWorldPosition() == Limit, "rejected pose applied");
+		Actor->SetPosition({0, 3, 0});
+		Map.Add({3, 3, 0}, {1, 12, 12}, true);
+		const auto Blocked = Actor->AdmitMotion(*Map.Space, {.Translation = {5, 0, 0}});
+		const auto Here = *Actor->ReadWorldPosition() - Origin.Position();
+		Require(Blocked.Succeeded() && Blocked.Collided && Here.x >= 0.0 && Here.x < 2.5 &&
+			std::abs(Here.x - Blocked.AppliedTranslation.x) < .00001, "controller crossed wall");
+		Actor->ApplyRuntimePresentationOffset(CFrame(1, 2, 3));
+		Require(*Actor->ReadWorldPosition() == Origin.Position() + Here, "presentation escaped into authority");
+	}
+
+	void Mining(WorldOrigin Origin) {
+		Scene Map(Origin);
+		auto Other = std::make_shared<SpatialRegion>();
+		Other->SetParent(Map.Space);
+		std::array<std::shared_ptr<BlockGrid>, 4> Grids;
+		const auto Cell = [](int I) { return blockgrid::Cell{I % 2 ? 0 : 63, 0, 0}; };
+		const auto Initial = [](int I) { return I < 2 ? blockgrid::Stone : blockgrid::Brick; };
+		const auto Write = [&](int I, std::uint16_t Value) {
+			auto Edit = std::make_shared<blockgrid::EditRequest>();
+			Edit->Writes.push_back({blockgrid::SingleCell(Cell(I)), {Value, 0}});
+			const auto Result = MutationGateway{}.Apply(
+				SubmitBlockGridEditCommand{Grids[I]->GetObjectId(), Map.Game->GetObjectId(), Edit},
+				ScriptSecurityContext::CoreTrusted());
+			Require(Result.Succeeded(), "mine/restore");
+		};
+		for (int I = 0; I < 4; ++I) {
+			auto Grid = Grids[I] = std::make_shared<BlockGrid>();
+			Grid->SetCFrame(CFrame(I % 2 ? 0.f : -64.f, 0, 0));
+			if (I < 2) Grid->SetParent(Map.Space);
+			else Grid->SetParent(Other);
+			Write(I, Initial(I));
+		}
+		for (int Region : {0, 1}) {
+			WorldRoot &World = Region ? static_cast<WorldRoot &>(*Other) : *Map.Space;
+			const auto Receipt = *World.GetWorldFrame();
+			RaycastParams Params;
+			Params.IncludeBlockGrids = true;
+			for (double X : {-.5, .5, -.05, .05, -.001, .001, -.0001, .0001}) {
+				const int Expected = 2 * Region + (X > 0);
+				const auto Eye = Origin.Position() + D(X, 3.5, .5);
+				const auto Pick = [&] { return World.ResolveWorldRaycast(Receipt, Eye, {0, -6, 0}, Params); };
+				const auto Hit = Pick();
+				Require(Hit.Succeeded() && Hit.GridInstance == Grids[Expected] && Hit.Cell &&
+					*Hit.Cell == glm::ivec3(Cell(Expected).X, 0, 0), "wrong mining owner");
+				Write(Expected, blockgrid::Air);
+				Require(!Pick().HasHit(), "edited cell remained occupied");
+				for (int J = 0; J < 4; ++J)
+					Require(Grids[J]->GetField().Get(Cell(J)).Definition ==
+						(J == Expected ? blockgrid::Air : Initial(J)), "mutation leaked");
+				Write(Expected, Initial(Expected));
+			}
+		}
+		const auto Stale = *Other->GetWorldFrame();
+		const auto Ray = [&](WorldRoot &World, WorldFrame Frame) {
+			return World.ResolveWorldRaycast(Frame, Origin.Position(), {0, -4, 0});
+		};
+		Require(!Ray(*Map.Space, Stale).Succeeded(), "cross-domain receipt");
+		Other->SetParent(std::nullopt);
+		Require(!Other->GetWorldFrame() && !Ray(*Other, Stale).Succeeded(), "detached world");
+		Other->SetParent(Map.Space);
+		Require(!Ray(*Other, Stale).Succeeded() && Other->GetWorldFrame() != Stale, "stale activation");
+	}
+
+	void InputsAndContacts(WorldOrigin Origin) {
+		Scene Map(Origin);
+		Map.Space->SetGravity(9.8125f);
+		const auto Ground = Map.Add({0, -.375f, 0}, {16, 1, 16}, true);
+		auto Body = Map.Add({.1875f, 2.4375f, .1875f}, {.75f, .625f, .75f}, false);
+		auto Pillar = Map.Add({4.015625f, 2, 0}, {1, 2, 1}, true);
+		const auto Frame = *Map.Space->GetWorldFrame();
+		for (int I = 0; I < 360; ++I) Map.Space->StepPhysics(1. / 60., std::nullopt);
+		Require(std::abs(Body->GetPosition().y - .4375f) <= .002f && glm::length(Body->GetLinearVelocity()) < .001f,
+			"lost resting contact");
+		const auto Ray = [&](double Z) {
+			return Map.Space->ResolveWorldRaycast(Frame, Origin.Position() + D(0, 2, Z), {8, 0, 0});
+		};
+		Require(Ray(.499).Instance == Pillar && !Ray(.501).HasHit(), "grazing ray");
+		Require(!Ray(2049).Succeeded() && !Ray(std::numeric_limits<double>::quiet_NaN()).Succeeded(),
+			"invalid ray");
+		const auto Actor = Map.CharacterAt({768, 4, 0});
+		std::string Error;
+		ScriptEngine Vm(Map.Game, [&](std::string Level, std::string Text) {
+			if (Level == "Error") Error += Text;
+		});
+		auto Source = std::make_shared<Script>();
+		Source->SetName("Coordinates");
+		Source->SetSource(R"luau(
+			local Scene = game.Workspace
+			local Actor = assert(Scene:FindFirstChild("Visitor"))
+			local X, Y, Z = Scene:ToWorldPosition(Vector3.new(0, 0, 0))
+			local Q = Scene:ToLocalPosition(X + .001, Y - .001, Z + .001)
+			assert(math.abs(Q.X - .001) < .000001 and math.abs(Q.Y + .001) < .000001)
+			assert(not pcall(function() Scene:ToLocalPosition(X + 2049, Y, Z) end))
+			assert(not pcall(function() Scene:ToLocalPosition(X, 0/0, Z) end))
+			assert(not pcall(function() Scene:ToLocalPosition("1", Y, Z) end))
+			local R = Scene:RaycastWorld(X, Y + 2, Z + .499, Vector3.new(8, 0, 0))
+			assert(R and math.abs(R.Position.X - 3.515625) < .001)
+			assert(not Scene:RaycastWorld(X, Y + 2, Z + .501, Vector3.new(8, 0, 0)))
+			local Events = 0
+			local C = Actor:GetPropertyChangedSignal("Position"):Connect(function() Events += 1 end)
+			local Step = Vector3.new(.001, 0, 0)
+			for I = 1, 1000 do
+				Actor:Move(Step)
+				local Current = Actor:GetWorldPosition()
+				assert(math.abs(Current - (X + 768 + I * .001)) < .000001)
+			end
+			assert(Events == 1000 and C.Connected)
+			C:Disconnect()
+		)luau");
+		Source->SetParent(Map.Space);
+		Vm.RunBootstrapScript(Source);
+		Require(Error.empty() && Source->Status == ScriptStatus::Finished, "Luau: " + Error);
+		Require(std::abs(Actor->ReadWorldPosition()->x - Origin.X - 769.) < .000001, "script travel");
+	}
+
+	void SaveAndRestore(WorldOrigin Origin) {
+		using namespace InstanceSerialization;
+		Scene Map(Origin);
+		const auto District = std::make_shared<SpatialRegion>();
+		District->SetName("Far region");
+		District->SetParent(Map.Space);
+		auto Actor = Map.CharacterAt({1024, 3, -512});
+		const auto Root = std::make_shared<Part>();
+		Root->SetName("Visitor root");
+		Root->SetAnchored(true);
+		Root->SetParent(Actor);
+		Root->SetSpatialRegion(District);
+		Actor->SetRootPart(Root);
+		const D Local{1024.00100000002, 3.00000001, -511.999999999997};
+		Actor->ApplyRuntimeTransform(CFrame(V(Local)), Local);
+		Actor->ApplyRuntimePresentationOffset(CFrame(1.f, 2.f, -3.f));
+		Map.Game->MarkPersistenceSubtreeArchivable();
+		const auto Bytes = SerializeCoordinateScene(Map.Game);
+		std::istringstream Input(Bytes);
+		auto Loaded = DeserializeCoordinateScene(Input);
+		Require(Loaded.Ok && Loaded.FormatVersion == CoordinateSceneVersion,
+			Loaded.Errors.empty() ? "load failed" : Loaded.Errors.front());
+		auto Game = std::dynamic_pointer_cast<DataModel>(Loaded.Instance);
+		Require(Game && Game->GetWorldOrigin() == Origin, "reference lost in save");
+		const auto Other = std::dynamic_pointer_cast<SpatialRegion>(Game->FindFirstDescendant("Far region"));
+		const auto Replica = std::dynamic_pointer_cast<KinematicCharacter>(Game->FindFirstDescendant("Visitor"));
+		Require(Other && Other != District && Replica && Replica != Actor && Replica->GetRootPart() &&
+			WorldRoot::GetEffectiveWorld(**Replica->GetRootPart()) == Other, "domain identity or local references lost");
+		Require(Replica->GetPreciseLocalPosition() == Local && Replica->ReadWorldPosition() == Actor->ReadWorldPosition(),
+			"low bits or presentation offset entered save");
+		Game->MarkPersistenceSubtreeArchivable();
+		Require(Bytes == SerializeCoordinateScene(Game), "noncanonical second write");
+		Game->Destroy();
+
+		std::shared_ptr<Instance> RootNode = Map.Game;
+		Denied([&] { (void)Serialize(InstanceFormat::Json, RootNode); }, "lossy format write");
+		Denied([&] { (void)SerializeClone(Actor); }, "lossy actor clone");
+		std::istringstream Downgrade(Bytes);
+		Require(!Deserialize(InstanceFormat::Json, Downgrade).Ok, "implicit coordinate opt-in");
+		auto Reject = [](const std::string &Payload) {
+			std::istringstream Source(Payload);
+			const auto Result = DeserializeCoordinateScene(Source);
+			Require(!Result.Ok && !Result.Instance && Result.DocumentNodes.empty() && !Result.Errors.empty(),
+				"invalid document exposed a partial scene");
+		};
+		const auto Document = nlohmann::ordered_json::parse(Bytes);
+		Reject(Bytes.substr(0, Bytes.size() - 1));
+		for (int Case = 0; Case < 11; ++Case) {
+			auto Invalid = Document;
+			auto &Info = Invalid.at("WorldCoordinates");
+			auto &Children = Invalid.at("Children");
+			auto Space = std::find_if(Children.begin(), Children.end(), [](const auto &Node) {
+				return Node.at("ClassName") == "Workspace";
+			});
+			Require(Space != Children.end(), "no serialized workspace");
+			auto &Items = Space->at("Children");
+			auto Node = std::find_if(Items.begin(), Items.end(), [](const auto &Entry) {
+				return Entry.at("Name") == "Visitor";
+			});
+			Require(Node != Items.end(), "no serialized actor");
+			switch (Case) {
+				case 0: Invalid["Version"] = 5; break;
+				case 1: Info["MetresPerUnit"] = 2; break;
+				case 2: Info["Origin"][2] = 16777217; break;
+				case 3: Info["Origin"][0] = -0.5; break;
+				case 4: Info["BaseVersion"] = 9; break;
+				case 5: Node->erase("LocalPosition64"); break;
+				case 6: (*Node)["LocalPosition64"] = std::string(48, 'f'); break;
+				case 7: (*Node)["LocalPosition64"] = std::string(48, '0'); break;
+				case 8: (*Node)["LocalPosition64"] = std::string(47, '0'); break;
+				case 9: (*Node)["NodeId"] = Invalid.at("NodeId"); break;
+				case 10: (*Node)["WorldCoordinates"] = Info; break;
+			}
+			Reject(Invalid.dump());
+		}
+		Require(Actor->GetPreciseLocalPosition() == Local && SerializeCoordinateScene(Map.Game) == Bytes,
+			"failed load changed source");
+
+		Scene Legacy(std::nullopt);
+		Legacy.CharacterAt({100000.125f, -3, 2});
+		Legacy.Game->MarkPersistenceSubtreeArchivable();
+		RootNode = Legacy.Game;
+		const auto Original = Serialize(InstanceFormat::Json, RootNode);
+		Require(nlohmann::ordered_json::parse(Original).at("Version") == 5, "compact writer changed");
+		Reject(Original);
+		std::istringstream Stream(Original);
+		auto Restored = Deserialize(InstanceFormat::Json, Stream);
+		Require(Restored.Ok && !Restored.Instance->GetDataModel()->GetWorldOrigin(), "compact reader changed");
+		Restored.Instance->Destroy();
+	}
+
+	void ReadersAndTransfer() {
+		const WorldOrigin Origin{10000000, -10000000, 100000};
+		Scene Map(Origin);
+		auto A = std::make_shared<SpatialRegion>();
+		auto B = std::make_shared<SpatialRegion>();
+		A->SetParent(Map.Space);
+		B->SetParent(Map.Space);
+		const auto Frame = *A->GetWorldFrame();
+		auto Member = Map.Add({0, 2, 0}, {1, 1, 1}, false);
+		Member->SetSpatialRegion(A);
+		const auto Key = Member->GetObjectId();
+		const auto Camera = MakeLookAtRenderCameraInput({0, 1, 10}, {0, 2, 0}, {0, 1, 0}, 60);
+		RenderPublisher First, Paused;
+		RenderProjection View, Old;
+		auto Held = First.Publish(*A, Camera, 1920, 1080);
+		(void)View.Apply(*Held);
+		(void)Old.Apply(*Paused.Publish(*A, Camera, 1920, 1080));
+		Require(View.GetObjects().contains(Key) && View.GetFrame().Coordinates == Frame, "initial view");
+		Map.Space->SetCurrentSpatialRegion(B);
+		Require(WorldRoot::GetEffectiveWorld(*Member) == A, "view moved physical participant");
+		Member->SetCFrame(CFrame(.001f, 2, 0));
+		auto Delta = First.Publish(*A, Camera, 1920, 1080);
+		Require(!Delta->FullResync && Delta->Frame.Coordinates == Frame, "steady reader rebuilt");
+		auto Mixed = *Delta;
+		Mixed.Frame.Coordinates = B->GetWorldFrame();
+		Denied([&] { (void)View.Apply(Mixed); }, "wrong-view delta");
+		Require(View.GetLastPublicationId() == Held->Id, "rejected delta advanced reader");
+		(void)View.Apply(*Delta);
+
+		const auto Move = [&](const auto &Source, const auto &Destination, double X) {
+			const auto Receipt = Destination->PrepareSpatialDestination({V(-4), V(4)});
+			Require(Receipt.has_value(), "destination denied");
+			const auto Target = Origin.Position() + D(X, 2, 0);
+			SpatialMovementRequest Request{Key, Source->GetObjectId(), Source->GetSpatialActivation(),
+				Member->GetCFrame(), CFrame(V(*Origin.ToLocal(Target)))};
+			auto Invalid = Request;
+			++Invalid.SourceActivation;
+			Require(!Destination->CommitSpatialTransfer(Member, Invalid, *Receipt).Succeeded(), "stale transfer");
+			Require(Destination->CommitSpatialTransfer(Member, Request, *Receipt).Succeeded(), "transfer failed");
+			Require(Member->GetObjectId() == Key && WorldRoot::GetEffectiveWorld(*Member) == Destination &&
+				glm::length(*Origin.ToWorld(D(Member->GetPosition())) - Target) < .000001, "transfer drift");
+		};
+		Move(A, B, -.001);
+		auto Switch = First.Publish(*B, Camera, 1920, 1080);
+		Require(Switch->FullResync && Switch->Frame.Coordinates == B->GetWorldFrame(), "domain not re-established");
+		(void)View.Apply(*Switch);
+		(void)Old.Apply(*Paused.Publish(*A, Camera, 1920, 1080));
+		Require(View.GetObjects().contains(Key) && !Old.GetObjects().contains(Key), "paused reader retained departed part");
+		Move(B, A, .001);
+		(void)Old.Apply(*Paused.Publish(*A, Camera, 1920, 1080));
+		Require(Old.GetObjects().contains(Key) && Held->Frame.Coordinates == Frame, "return or held view");
+	}
+}
+
+int main() try {
+	BootstrapNativeRuntimeSchema();
+	Bounds();
+	for (const int Base : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
+		const WorldOrigin Origin{Base, -Base, Base};
+		Motion(Origin);
+		Mining(Origin);
+		InputsAndContacts(Origin);
+		SaveAndRestore(Origin);
+	}
+	ReadersAndTransfer();
+	std::cout << "[World:Coordinates] 9 reference positions, movement, mining, Luau, contacts and reader isolation passed\n";
+	return 0;
+} catch (const std::exception &Error) {
+	std::cerr << "[World:Coordinates] " << Error.what() << '\n';
+	return 1;
+}

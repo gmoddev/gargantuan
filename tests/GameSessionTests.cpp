@@ -3296,9 +3296,70 @@ end)
 		ServerRuntime.Destroy();
 	}
 
+	void TestCoordinateAdmission() {
+		const WorldOrigin Home{10000000, -100000, 0};
+		const auto Limits = GameSessionConfiguration::DefaultLimits();
+		GameSessionClientHello Hello{.Nonce = 132, .AdvertisedLimits = Limits, .Origin = Home};
+		GameSessionServerAccepted Accepted{
+			.Nonce = 132, .SessionEpoch = 74, .Replication = ReplicationEpoch(1), .Player = {8, 1},
+			.PlayerId = 3, .NegotiatedLimits = Limits, .Version = CoordinateSessionVersion, .Origin = Home};
+		GameSessionClientReady Ready{.SessionEpoch = 74, .Replication = ReplicationEpoch(1),
+			.Player = {8, 1}, .Version = CoordinateSessionVersion, .Origin = Home};
+		for (const auto &Item : std::array<GameSessionMessage, 3>{Hello, Accepted, Ready}) {
+			const auto Encoded = EncodeGameSessionMessage(Item);
+			if (!Encoded) throw std::runtime_error("coordinate session encode");
+			const auto Decoded = DecodeGameSessionMessage(*Encoded);
+			Check(Decoded && (*Encoded)[4] == std::byte{CoordinateSessionVersion} && std::visit([&](const auto &Value) {
+				if constexpr (requires { Value.Origin; }) return Value.Origin == Home;
+				else return false;
+			}, *Decoded), "coordinate session reference round trip");
+			for (std::size_t Size = 0; Size < Encoded->size(); ++Size)
+				Check(!DecodeGameSessionMessage(std::span(*Encoded).first(Size)), "truncated coordinate message");
+			auto Copy = *Encoded;
+			Copy.back() = std::byte{0x7f};
+			Check(!DecodeGameSessionMessage(Copy), "unbounded origin");
+			Copy = *Encoded;
+			Copy[4] = std::byte{2};
+			Check(!DecodeGameSessionMessage(Copy), "reference attached to legacy packet");
+		}
+		Ready.Origin.reset();
+		Accepted.Version = AuthenticatedGameSessionProtocolVersion;
+		Hello.RuntimeDistributionIdentity = std::string(64, 'f');
+		Check(!EncodeGameSessionMessage(Ready) && !EncodeGameSessionMessage(Accepted) &&
+			!EncodeGameSessionMessage(Hello), "unsupported coordinate combinations denied");
+		auto Remote = Configuration(GameSessionRole::Client, "192.0.2.18");
+		Remote.Origin = Home;
+		Check(!Remote.IsValid(), "coordinate admission limited to loopback");
+
+		for (int Case = 0; Case < 4; ++Case) {
+			auto ServerConfig = Configuration(GameSessionRole::Server, "127.0.0.1");
+			auto ClientConfig = Configuration(GameSessionRole::Client, "127.0.0.1");
+			if (Case != 0) ServerConfig.Origin = Home;
+			if (Case != 1) ClientConfig.Origin = Home;
+			if (Case == 2) ++ClientConfig.Origin->X;
+			if (Case == 3) ClientConfig.Limits.MaximumUnreliableMessageBytes = 512;
+			auto Network = SimulatedNetwork::Create({.BaseLatency = 1ms});
+			auto Realm = std::make_shared<DataModel>();
+			if (ServerConfig.Origin) Realm->InitializeWorldOrigin(*ServerConfig.Origin);
+			HeadlessRenderer View(Vector2(64, 64));
+			Engine Host(Realm, &View, nullptr, {.AudioEnabled = false, .Mode = RuntimeMode::NetworkServer});
+			Host.ProcessService->Alive = true;
+			GameSession Server(Network->CreateTransport(), ServerConfig, &Host);
+			GameSession Client(Network->CreateTransport(), ClientConfig);
+			Check(Server.Start().Succeeded() && Client.Start().Succeeded(), "admission fixture starts");
+			for (std::uint64_t Tick = 1; Tick <= 15 && Server.GetMetrics().RejectedHandshakes == 0; ++Tick)
+				Advance(Network, Server, Client, Tick);
+			Check(Server.GetMetrics().RejectedHandshakes == 1 && Server.GetMetrics().AcceptedPeers == 0 &&
+				!Client.GetClientDataModel() && Host.Players->GetPlayers().empty(), "reject before Player or replica creation");
+			Client.Stop();
+			Server.Stop();
+			Host.Destroy();
+		}
+	}
+
 	void TestProductionLifecycleComposition(
 		bool MeasureHandoff = false, bool WithByteAdmission = false, bool TestControlRebind = false,
-		bool SessionActionPredictable = true, bool WithReplicatedTemplate = false
+		bool SessionActionPredictable = true, bool WithReplicatedTemplate = false, std::optional<WorldOrigin> Origin = {}
 	) {
 		SimulatedTransportConfiguration TransportConfiguration;
 		TransportConfiguration.BaseLatency = 1ms;
@@ -3309,6 +3370,7 @@ end)
 		if (!Network || !ServerTransport || !ClientTransport) return;
 
 		auto ServerWorld = std::make_shared<DataModel>();
+		if (Origin) ServerWorld->InitializeWorldOrigin(*Origin);
 		if (WithReplicatedTemplate) {
 			auto Storage = ServerWorld->GetService("ReplicatedStorage");
 			auto Templates = std::make_shared<Folder>();
@@ -3494,6 +3556,11 @@ end)
 		);
 		ServerRuntime.ProcessService->Alive = true;
 		auto ServerConfiguration = Configuration(GameSessionRole::Server);
+		auto ClientConfiguration = Configuration(GameSessionRole::Client);
+		if (Origin) {
+			ServerConfiguration.Endpoint.Host = ClientConfiguration.Endpoint.Host = "127.0.0.1";
+			ServerConfiguration.Origin = ClientConfiguration.Origin = Origin;
+		}
 		if (WithByteAdmission) {
 			ServerConfiguration.ReliableService.emplace();
 			auto &Profile = *ServerConfiguration.ReliableService;
@@ -3502,7 +3569,7 @@ end)
 			Profile.RequireLatencyCompatibility = true;
 		}
 		GameSession Server(ServerTransport, ServerConfiguration, &ServerRuntime);
-		GameSession Client(ClientTransport, Configuration(GameSessionRole::Client));
+		GameSession Client(ClientTransport, ClientConfiguration);
 		Check(Server.Start().Succeeded() && Client.Start().Succeeded(), "production session endpoints start");
 		std::shared_ptr<Folder> HandoffMarker;
 		if (MeasureHandoff) {
@@ -3579,6 +3646,8 @@ end)
 			ClientRuntime && Client.GetStatus() == GameSessionStatus::Ready,
 			"client reaches ready only after replicated runtime attachment"
 		);
+		Check(Client.GetClientDataModel() && Client.GetClientDataModel()->GetWorldOrigin() == Origin,
+			"receiver has negotiated reference at first bootstrap");
 		if (WithReplicatedTemplate && Client.GetClientDataModel()) {
 			auto Storage = Client.GetClientDataModel()->GetService("ReplicatedStorage");
 			auto Templates = Storage ? Storage->FindFirstChild("StoredCharacterTemplates", false) : nullptr;
@@ -5424,6 +5493,12 @@ int main(int ArgumentCount, char **Arguments) {
 			TestRejectedStructuralAdmissionIsPeerTerminal(true);
 			TestProductionLifecycleComposition(true, true);
 			TestProductionLifecycleComposition(false, true);
+			return Failures == 0 ? 0 : 1;
+		}
+		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--coordinates") {
+			TestCoordinateAdmission();
+			for (int X : {0, 100000, -10000000})
+				TestProductionLifecycleComposition(false, false, false, true, false, WorldOrigin{X, 0, -X});
 			return Failures == 0 ? 0 : 1;
 		}
 		if (ArgumentCount == 2 && std::string_view(Arguments[1]) == "--authenticated-spatial-protocol") {

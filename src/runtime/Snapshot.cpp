@@ -732,7 +732,8 @@ namespace gargantuan {
 	}
 
 	static SnapshotLoadResult LoadSnapshotWithPolicy(
-		const Snapshot &snapshot, SnapshotLoadProfile *Profile, bool ReplicaProjection, const ReplicaValueEdits &Edits = {}
+		const Snapshot &snapshot, SnapshotLoadProfile *Profile, bool ReplicaProjection, const ReplicaValueEdits &Edits = {},
+		std::optional<WorldOrigin> Origin = {}
 	) {
 		AssertAuthoritativeMutation("LoadSnapshot");
 		using ProfileClock = std::chrono::steady_clock;
@@ -791,6 +792,14 @@ namespace gargantuan {
 				}
 			}
 			auto instance = InstanceClassRegistry::Construct(*Definition);
+			if (Origin && !object.Parent) {
+				const auto Realm = std::dynamic_pointer_cast<DataModel>(instance);
+				if (!Realm || !Origin->IsValid()) {
+					result.Errors.push_back("A coordinate replica requires a valid DataModel reference");
+					return result;
+				}
+				Realm->InitializeWorldOrigin(*Origin);
+			}
 			if (instance->ApplyPropertyMutation("Name", object.Name, Enums::Permission::Engine) != MutationStatus::Success) {
 				result.Errors.push_back("Snapshot object name was rejected");
 				return result;
@@ -962,8 +971,8 @@ namespace gargantuan {
 	}
 
 	SnapshotLoadResult runtime_detail::LoadReplicaSnapshot(
-		const Snapshot &Value, SnapshotLoadProfile *Profile, const ReplicaValueEdits &Edits
+		const Snapshot &Value, SnapshotLoadProfile *Profile, const ReplicaValueEdits &Edits, std::optional<WorldOrigin> Origin
 	) {
-		return LoadSnapshotWithPolicy(Value, Profile, true, Edits);
+		return LoadSnapshotWithPolicy(Value, Profile, true, Edits, Origin);
 	}
 }

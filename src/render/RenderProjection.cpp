@@ -287,6 +287,12 @@ namespace gargantuan {
 			throw std::invalid_argument("Render projection rejects a stale or out-of-order publication");
 		if (!Publication.FullResync && Publication.Id <= Publication.BaseId)
 			throw std::invalid_argument("Render projection requires publication identities to increase");
+		const auto &Coordinates = Publication.Frame.Coordinates;
+		if (Coordinates && (!Coordinates->Scope.IsValid() || !Coordinates->Domain.IsValid() ||
+			!Coordinates->Origin.IsValid() || !Coordinates->Activation))
+			throw std::invalid_argument("[Render:Coordinates] Invalid world frame");
+		if (!Publication.FullResync && Coordinates != Frame.Coordinates)
+			throw std::invalid_argument("[Render:Coordinates] A world frame change requires a full publication");
 		if (Publication.FullResync && (!Publication.Updates.empty() || !Publication.Removes.empty() ||
 			!Publication.MeshVertexUpdates.empty() || !Publication.MeshRemoves.empty() ||
 			!Publication.AnimationPoseRemoves.empty() || !Publication.TextureUpdates.empty() ||

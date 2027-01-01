@@ -93,9 +93,20 @@ namespace gargantuan::network {
 		}, Message);
 		if (Authenticated && Terrain && !Spatial)
 			return SerializationFailure(SerializationErrorCode::InvalidValue, "Authenticated terrain requires the spatial content profile");
+		const auto Origin = std::visit([](const auto &Value) -> std::optional<WorldOrigin> {
+			if constexpr (requires { Value.Origin; }) return Value.Origin;
+			else return {};
+		}, Message);
+		const bool MatchingVersion = std::visit([&](const auto &Value) {
+			if constexpr (requires { Value.Version; })
+				return (Value.Version == CoordinateSessionVersion) == Origin.has_value();
+			else return true;
+		}, Message);
+		if (!MatchingVersion || (Origin && (!Origin->IsValid() || Authenticated || Terrain || Spatial || !RuntimeDistribution.empty())))
+			return SerializationFailure(SerializationErrorCode::InvalidValue, "Invalid coordinate session profile");
 		const auto HostedVersion = Spatial ? (RuntimeDistribution.empty() ? AuthenticatedSpatialProtocolVersion : AuthenticatedManagedSpatialProtocolVersion) :
 			RuntimeDistribution.empty() ? AuthenticatedGameSessionProtocolVersion : AuthenticatedDistributionProtocolVersion;
-		Output.Integer(Authenticated ? HostedVersion : Spatial && !RuntimeDistribution.empty() ? GameSessionManagedSpatialProtocolVersion :
+		Output.Integer(Origin ? CoordinateSessionVersion : Authenticated ? HostedVersion : Spatial && !RuntimeDistribution.empty() ? GameSessionManagedSpatialProtocolVersion :
 			Spatial ? GameSessionSpatialProtocolVersion : Terrain ? GameSessionTerrainProtocolVersion : RuntimeDistribution.empty()
 			? GameSessionProtocolVersion : GameSessionDistributionProtocolVersion);
 		const auto Kind = std::visit(
@@ -157,6 +168,11 @@ namespace gargantuan::network {
 			},
 			Message
 		);
+		if (Origin) {
+			Output.Integer(Origin->X);
+			Output.Integer(Origin->Y);
+			Output.Integer(Origin->Z);
+		}
 		if (!RuntimeDistribution.empty()) Output.String(RuntimeDistribution);
 		if (!Valid || !Output.Succeeded())
 			return SerializationFailure(SerializationErrorCode::InvalidValue, "Game session message is invalid");
@@ -181,7 +197,7 @@ namespace gargantuan::network {
 		const bool Terrain = Version == GameSessionTerrainProtocolVersion;
 		const bool ManagedSpatial = Version == GameSessionManagedSpatialProtocolVersion || Version == AuthenticatedManagedSpatialProtocolVersion;
 		const bool Spatial = Version == GameSessionSpatialProtocolVersion || Version == AuthenticatedSpatialProtocolVersion || ManagedSpatial;
-		if (Version != GameSessionProtocolVersion && !Authenticated && !Distribution && !Terrain && !Spatial)
+		if (Version != GameSessionProtocolVersion && Version != CoordinateSessionVersion && !Authenticated && !Distribution && !Terrain && !Spatial)
 			return SerializationFailure(
 				SerializationErrorCode::UnsupportedVersion, "Game session version is unsupported"
 			);
@@ -277,6 +293,15 @@ namespace gargantuan::network {
 			else return Input.String(Value.RuntimeDistributionIdentity,64) &&
 				IsGameSessionDistributionIdentity(Value.RuntimeDistributionIdentity);
 		},Result)) return SerializationFailure(SerializationErrorCode::InvalidValue,"Invalid spatial package identity");
+		if (Version == CoordinateSessionVersion) {
+			WorldOrigin Origin;
+			if (!Input.Integer(Origin.X) || !Input.Integer(Origin.Y) || !Input.Integer(Origin.Z) || !Origin.IsValid())
+				return SerializationFailure(SerializationErrorCode::InvalidValue, "Invalid coordinate session reference");
+			std::visit([&](auto &Value) {
+				if constexpr (requires { Value.Origin; }) Value.Origin = Origin;
+				if constexpr (requires { Value.Version; }) Value.Version = Version;
+			}, Result);
+		}
 		if (!Input.Complete())
 			return SerializationFailure(
 				SerializationErrorCode::InvalidValue, "Game session frame contains trailing bytes"

@@ -77,6 +77,7 @@ namespace gargantuan::network {
 		std::size_t MaximumPublicationStatesPerPeerTick = DefaultCharacterPublicationStatesPerPeerTick;
 		std::size_t MaximumPublicationStatesPerTick = DefaultCharacterPublicationStatesPerTick;
 		std::size_t PublicationPeerQuantum = DefaultCharacterPublicationPeerQuantum;
+		std::optional<WorldOrigin> Origin;
 
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] std::uint64_t PublicationIntervalTicks() const;

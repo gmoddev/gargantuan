@@ -86,6 +86,8 @@ namespace gargantuan::network {
 		bool SpatialContent{};
 		std::function<ObjectId(const Player &)> ResolveInitialSpatialAudience;
 		std::shared_ptr<const blockgrid::SharedAssetPins> SharedGridAssets;
+		// A local host must opt in independently on both ends before bootstrap.
+		std::optional<WorldOrigin> Origin;
 
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] static NetworkLimits DefaultLimits();

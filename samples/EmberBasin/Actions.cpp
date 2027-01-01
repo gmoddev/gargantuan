@@ -133,6 +133,15 @@ namespace basin {
 		State.Actor.Stock = std::min(999, State.Actor.Stock + 1);
 	}
 
+	bool World::UseWorld(Tool Action, const WorldFrame &Frame, glm::dvec3 Eye, Vec Direction) {
+		if (Space->GetWorldFrame() != Frame) return false;
+		const auto Local = Frame.Origin.ToLocal(Eye);
+		if (!Local || !WorldOrigin::ContainsLocal(*Local + glm::dvec3(Direction) * 7.0)) return false;
+		// Use rechecks readiness, reach, the live target and edit admission.
+		// Neither the sector key nor a caller-supplied cell selects the target.
+		return Use(Action, Vec(*Local), Direction);
+	}
+
 	bool World::Use(Tool Action, Vec Eye, Vec Direction) {
 		auto &P = State.Actor;
 		const auto Refuse = [&](const char *Why) {

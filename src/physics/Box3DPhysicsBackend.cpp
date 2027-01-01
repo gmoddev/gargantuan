@@ -1,4 +1,5 @@
 #include "gargantuan/physics/PhysicsBackend.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "physics/Box3DConversions.hpp"
 #include "Box3DShapeQuery.hpp"
 #include "Box3DMeshChunks.hpp"
@@ -19,6 +20,7 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -341,7 +343,7 @@ namespace gargantuan {
 				Entry.Record->Description = Description;
 
 				b3BodyDef BodyDefinition = b3DefaultBodyDef();
-				BodyDefinition.position = Box3DConversions::ToBox3(Description.Transform.Position);
+				BodyDefinition.position = Box3DConversions::ToPosition(Description.Transform.Position);
 				BodyDefinition.rotation = Box3DConversions::ToBox3(Description.Transform.ToQuaternion());
 				BodyDefinition.type = Description.Anchored ? b3_staticBody :
 					Description.Kinematic ? b3_kinematicBody : b3_dynamicBody;
@@ -453,7 +455,7 @@ namespace gargantuan {
 					b3Body_EnableSleep(Record->Body, Description.SleepEnabled);
 				b3Body_SetTransform(
 					Record->Body,
-					Box3DConversions::ToBox3(Description.Transform.Position),
+					Box3DConversions::ToPosition(Description.Transform.Position),
 					Box3DConversions::ToBox3(Description.Transform.ToQuaternion())
 				);
 				Record->Description = Description;
@@ -906,6 +908,19 @@ namespace gargantuan {
 
 			[[nodiscard]] PhysicsKinematicMotionResult
 			MoveKinematicCapsule(const PhysicsKinematicMotionRequest &Request) const override {
+				if (!Request.PrecisePosition) return SolveCapsule(Request, Request.Position);
+				const auto Start = *Request.PrecisePosition;
+				if (!WorldOrigin::ContainsLocal(Start) || glm::vec3(Start) != Request.Position ||
+					!WorldOrigin::ContainsLocal(Start + glm::dvec3(Request.Translation)))
+					return {.Status = PhysicsOperationStatus::InvalidDescription,
+						.Message = "[Physics:Motion] Invalid local translation or projection"};
+				return SolveCapsule(Request, Start);
+			}
+
+			// Accumulate the displacement actually accepted by each sweep and
+			// depenetration, before rounding the next query for the local solver.
+			template <typename Point>
+			PhysicsKinematicMotionResult SolveCapsule(const PhysicsKinematicMotionRequest &Request, Point Start) const {
 				PhysicsKinematicMotionResult Result{
 					.Position = Request.Position,
 					.Velocity = Request.Velocity,
@@ -993,27 +1008,27 @@ namespace gargantuan {
 						}
 						return true;
 					};
-				auto GatherPlanes = [&](const glm::vec3 &Position) {
+				auto GatherPlanes = [&](Point Position) {
 					Context.PlaneCount = 0;
 					Context.ContactNormal = {};
 					Context.FloorNormal = {};
 					Context.ContactScore = 1.0f;
 					Context.FloorScore = 0.0f;
 					Context.Truncated = false;
-					const b3Pos Origin{Position.x, Position.y, Position.z};
+					const auto Origin = Box3DConversions::ToPosition(Position);
 					b3World_CollideMover(World, Origin, &Mover, b3DefaultQueryFilter(), CollectPlanes, &Context);
 				};
 
-				const glm::vec3 TargetPosition = Request.Position + Request.Translation;
+				const Point TargetPosition = Start + Point(Request.Translation);
 				auto CoverageDenied = [&]() {
 					Result.Status = PhysicsOperationStatus::ResourceLimit;
 					Result.Message = "[Terrain:Collision] Capsule sweep extends beyond ready coverage";
 					return Result;
 				};
 				if (Request.IsCenterCovered &&
-					(!Request.IsCenterCovered(Request.Position) || !Request.IsCenterCovered(TargetPosition)))
+					(!Request.IsCenterCovered(Request.Position) || !Request.IsCenterCovered(glm::vec3(TargetPosition))))
 					return CoverageDenied();
-				glm::vec3 CurrentPosition = Request.Position;
+				Point CurrentPosition = Start;
 				bool Collided = false;
 				bool PlanesTruncated = false;
 				constexpr float MotionToleranceSquared = 0.0001f;
@@ -1021,7 +1036,7 @@ namespace gargantuan {
 					GatherPlanes(CurrentPosition);
 					Collided = Collided || Context.PlaneCount != 0;
 					PlanesTruncated = PlanesTruncated || Context.Truncated;
-					const auto TargetDelta = TargetPosition - CurrentPosition;
+					const auto TargetDelta = glm::vec3(TargetPosition - CurrentPosition);
 					const auto SolvedDelta = Box3DConversions::FromBox3(
 						b3SolvePlanes(
 							Box3DConversions::ToBox3(TargetDelta),
@@ -1032,10 +1047,10 @@ namespace gargantuan {
 					// The convergence tolerance applies to residuals after the first sweep.
 					if (SolvedDelta == glm::vec3(0.0f) ||
 						(Iteration > 0 && glm::dot(SolvedDelta, SolvedDelta) < MotionToleranceSquared)) break;
-					if (Request.IsCenterCovered && !Request.IsCenterCovered(CurrentPosition + SolvedDelta))
+					if (Request.IsCenterCovered && !Request.IsCenterCovered(glm::vec3(CurrentPosition + Point(SolvedDelta))))
 						return CoverageDenied();
 
-					const b3Pos Origin{CurrentPosition.x, CurrentPosition.y, CurrentPosition.z};
+					const auto Origin = Box3DConversions::ToPosition(CurrentPosition);
 					const auto Box3Delta = Box3DConversions::ToBox3(SolvedDelta);
 					const float Fraction = std::clamp(
 						b3World_CastMover(
@@ -1052,7 +1067,7 @@ namespace gargantuan {
 					);
 					Collided = Collided || Fraction < 1.0f;
 					const auto AppliedDelta = SolvedDelta * Fraction;
-					CurrentPosition += AppliedDelta;
+					CurrentPosition += Point(AppliedDelta);
 					if (glm::dot(AppliedDelta, AppliedDelta) < MotionToleranceSquared) break;
 				}
 
@@ -1063,8 +1078,8 @@ namespace gargantuan {
 					const auto Correction = Box3DConversions::FromBox3(
 						b3SolvePlanes(b3Vec3_zero, Context.Planes.data(), static_cast<int>(Context.PlaneCount)).delta
 					);
-					CurrentPosition += Correction;
-					if (Request.IsCenterCovered && !Request.IsCenterCovered(CurrentPosition)) return CoverageDenied();
+					CurrentPosition += Point(Correction);
+					if (Request.IsCenterCovered && !Request.IsCenterCovered(glm::vec3(CurrentPosition))) return CoverageDenied();
 					// Clip against contact planes even when positional correction stayed within Box3D slop.
 					for (std::size_t Index = 0; Index < Context.PlaneCount; ++Index)
 						Context.Planes[Index].push = 1.0f;
@@ -1074,8 +1089,14 @@ namespace gargantuan {
 						static_cast<int>(Context.PlaneCount)
 					));
 				}
-				Result.Position = CurrentPosition;
-				Result.AppliedTranslation = CurrentPosition - Request.Position;
+				if constexpr (std::is_same_v<Point, glm::dvec3>) {
+					if (!WorldOrigin::ContainsLocal(CurrentPosition))
+						return {.Status = PhysicsOperationStatus::ResourceLimit,
+							.Message = "[Physics:Motion] Solver left the local frame"};
+					Result.PrecisePosition = CurrentPosition;
+				}
+				Result.Position = glm::vec3(CurrentPosition);
+				Result.AppliedTranslation = glm::vec3(CurrentPosition - Start);
 				Result.ContactNormal = Context.ContactNormal;
 				Result.FloorNormal = Context.FloorNormal;
 				Result.HasFloor = Context.FloorScore > 0.0f;

@@ -5,10 +5,12 @@
 #include "gargantuan/network/Limits.hpp"
 #include "gargantuan/network/Sequence.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "gargantuan/serialization/SerializationError.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -29,6 +31,8 @@ namespace gargantuan::network {
 	inline constexpr std::uint16_t AuthenticatedDistributionProtocolVersion = 20;
 	inline constexpr std::uint16_t AuthenticatedSpatialProtocolVersion = 21;
 	inline constexpr std::uint16_t AuthenticatedManagedSpatialProtocolVersion = 22;
+	// Native development loopback only. No packaged or authenticated admission.
+	inline constexpr std::uint16_t CoordinateSessionVersion = 23;
 	[[nodiscard]] constexpr bool IsAuthenticatedGameSessionVersion(std::uint16_t Version) {
 		return Version == AuthenticatedGameSessionProtocolVersion || Version == AuthenticatedDistributionProtocolVersion ||
 			Version == AuthenticatedSpatialProtocolVersion || Version == AuthenticatedManagedSpatialProtocolVersion;
@@ -52,6 +56,7 @@ namespace gargantuan::network {
 		AssetContentId TerrainBinding;
 		std::string RuntimeDistributionIdentity;
 		bool SpatialContent{};
+		std::optional<WorldOrigin> Origin;
 	};
 
 	struct GameSessionAuthenticatedClientHello {
@@ -76,6 +81,7 @@ namespace gargantuan::network {
 		bool SpatialContent{};
 		ObjectId AuthorizedSpatialRegion;
 		std::uint16_t Version = GameSessionProtocolVersion;
+		std::optional<WorldOrigin> Origin;
 	};
 
 	struct GameSessionClientReady {
@@ -85,6 +91,7 @@ namespace gargantuan::network {
 		AssetContentId TerrainBinding;
 		bool SpatialContent{};
 		std::uint16_t Version = GameSessionProtocolVersion;
+		std::optional<WorldOrigin> Origin;
 	};
 
 	using GameSessionMessage = std::variant<GameSessionClientHello, GameSessionAuthenticatedClientHello,

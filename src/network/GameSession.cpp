@@ -188,6 +188,12 @@ namespace gargantuan::network {
 											   : !AdmissionProvider && AdmissionProof.has_value() && !RequireServerIdentity &&
 												 (!ExpectedServerPublicKey || std::any_of(ExpectedServerPublicKey->begin(),
 													 ExpectedServerPublicKey->end(), [](std::byte Value) { return Value != std::byte{}; })));
+		// This first profile has no packaged, hosted or spatial-transfer variant.
+		if (Origin && (!Origin->IsValid() || !IsLoopbackTransportEndpoint(Endpoint) ||
+			AdmissionMode != GameSessionAdmissionMode::DevelopmentLocal || !RuntimeDistributionIdentity.empty() ||
+			SpatialContent || ReliableService || TerrainBootstrap || SharedGridAssets ||
+			Limits.MaximumUnreliableMessageBytes < MinimumCharacterFrameBudget(true) ||
+			Limits.MaximumReliableMessageBytes < MinimumCharacterFrameBudget(true))) return false;
 		return Endpoint.IsValid() && Limits.IsValid() && HandshakeTimeoutTicks > 0 &&
 			   HandshakeTimeoutTicks <= DefaultGameSessionHandshakeTimeoutTicks * 10 && Relevance.IsValid() &&
 			   StructuralReplication.IsValid() &&
@@ -436,7 +442,7 @@ namespace gargantuan::network {
 
 		std::unique_ptr<ReplicationCoordinator> Replication;
 		std::unique_ptr<ReplicationRelevance> Relevance;
-		ReplicaApplier Replica;
+		ReplicaApplier Replica{Configuration.Origin};
 		std::unique_ptr<RemoteManager> Remotes;
 		RemoteMetrics FinalRemoteMetrics;
 		std::unique_ptr<AuthoritativeCharacterNetwork> Authority;
@@ -474,6 +480,8 @@ namespace gargantuan::network {
 			Configuration.Relevance.ScopeSpatialDomains = Configuration.SpatialContent;
 			if (Configuration.Role == GameSessionRole::Server && !Runtime)
 				throw std::invalid_argument("[Network:Session] Server game session requires an Engine runtime");
+			if (Runtime && Runtime->DataModel && Runtime->DataModel->GetWorldOrigin() != Configuration.Origin)
+				throw std::invalid_argument("[Network:Session] Session reference must match the server DataModel");
 			if (Configuration.Role == GameSessionRole::Client && Runtime)
 				throw std::invalid_argument(
 					"[Network:Session] Client Engine attaches after trusted replication bootstrap"
@@ -655,7 +663,8 @@ namespace gargantuan::network {
 								   )
 							   ? std::optional<std::uint32_t>(Request.RequestedActionToken)
 							   : std::nullopt;
-				}
+				},
+				CharacterNetworkConfiguration{.Origin = Configuration.Origin}
 			);
 			Authority->SetTerminalHandler([this](ConnectionId Connection, const DisconnectInfo &Information) {
 				PendingPeerFailures.try_emplace(Connection, Information);
@@ -713,7 +722,8 @@ namespace gargantuan::network {
 				PeerValue.Limits,
 				[this](const CharacterInputCommand &Command, const KinematicCharacter &CharacterValue) {
 					return Runtime->CharacterControl->EvaluateMovement(Command, CharacterValue);
-				}
+				},
+				CharacterNetworkConfiguration{.Origin = Configuration.Origin}
 			);
 			if (Configuration.SpatialContent) Prediction->SetPredictionEnabled(false);
 			Prediction->SetTerminalHandler([this](ConnectionId FailedConnection, const DisconnectInfo &Information) {
@@ -1556,7 +1566,7 @@ namespace gargantuan::network {
 					PeerValue.Nonce, Configuration.Limits, *Configuration.AdmissionProof, Configuration.RuntimeDistributionIdentity,
 					GetTerrainBinding(), Configuration.SpatialContent})
 				: GameSessionMessage(GameSessionClientHello{PeerValue.Nonce, Configuration.Limits, GetTerrainBinding(),
-					Configuration.RuntimeDistributionIdentity, Configuration.SpatialContent});
+					Configuration.RuntimeDistributionIdentity, Configuration.SpatialContent, Configuration.Origin});
 			if (!QueueSession(Connection, Hello, Configuration.Limits))
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Client hello could not be queued");
 		}
@@ -1647,7 +1657,8 @@ namespace gargantuan::network {
 				Reject(Connection, DisconnectReason::IncompatibleVersion, "Game session admission mode does not match");
 				return;
 			}
-			if (Hello.SpatialContent != Configuration.SpatialContent || Hello.TerrainBinding != GetTerrainBinding()) {
+			if (Hello.Origin != Configuration.Origin || Hello.SpatialContent != Configuration.SpatialContent ||
+				Hello.TerrainBinding != GetTerrainBinding()) {
 				++Metrics.RejectedHandshakes;
 				Reject(Connection, DisconnectReason::IncompatibleVersion, "Client native content profile differs from the server");
 				return;
@@ -1658,6 +1669,15 @@ namespace gargantuan::network {
 				return;
 			}
 			auto Limits = NegotiateNetworkLimits(Configuration.Limits, Hello.AdvertisedLimits);
+			// Publication uses one server-wide batch ceiling. Refuse an endpoint
+			// that cannot receive those frames before registering any gameplay.
+			if (Configuration.Origin && (!Limits || Limits->MaximumUnreliableMessageBytes <
+				std::min(Configuration.Limits.MaximumUnreliableMessageBytes, MaximumCharacterStateFrameBytes) ||
+				Limits->MaximumReliableMessageBytes < MinimumCharacterFrameBudget(true))) {
+				++Metrics.RejectedHandshakes;
+				Reject(Connection, DisconnectReason::IncompatibleVersion, "Coordinate frame budget is too small");
+				return;
+			}
 			if (Configuration.SpatialContent && (!Limits || Limits->MaximumReliableMessageBytes < MaximumGridStreamFragment + 128 ||
 				std::ranges::count_if(Peers, [](const auto &Entry) { return Entry.second.SpatialAdmissionReserved || bool(Entry.second.Grids); }) >= 8)) {
 				Reject(Connection, DisconnectReason::ResourceExhaustion, "Spatial delivery capacity is unavailable");
@@ -1756,8 +1776,8 @@ namespace gargantuan::network {
 			auto Iterator = Peers.find(Connection);
 			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::TransportConnected ||
 				Accepted.Nonce != Iterator->second.Nonce || Accepted.TerrainBinding != GetTerrainBinding() ||
-				Accepted.SpatialContent != Configuration.SpatialContent ||
-				Accepted.Version != (Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated ?
+				Accepted.SpatialContent != Configuration.SpatialContent || Accepted.Origin != Configuration.Origin ||
+				Accepted.Version != (Configuration.Origin ? CoordinateSessionVersion : Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated ?
 					(Configuration.SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion) : GameSessionProtocolVersion)) {
 				++Metrics.RejectedHandshakes;
 				Reject(
@@ -1771,7 +1791,9 @@ namespace gargantuan::network {
 				Reject(Connection, DisconnectReason::ProtocolViolation, "Server runtime distribution identity is incompatible");
 				return;
 			}
-			if (!Expected || *Expected != Accepted.NegotiatedLimits) {
+			if (!Expected || *Expected != Accepted.NegotiatedLimits ||
+				(Configuration.Origin && (Expected->MaximumUnreliableMessageBytes < MinimumCharacterFrameBudget(true) ||
+					Expected->MaximumReliableMessageBytes < MinimumCharacterFrameBudget(true)))) {
 				++Metrics.RejectedHandshakes;
 				Reject(Connection, DisconnectReason::ProtocolViolation, "Server returned invalid negotiated limits");
 				return;
@@ -2100,7 +2122,7 @@ namespace gargantuan::network {
 			const auto RegistrationStarted = std::chrono::steady_clock::now();
 			auto Iterator = Peers.find(Connection);
 			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::Accepted ||
-				Ready.Version != Iterator->second.ProtocolVersion ||
+				Ready.Version != Iterator->second.ProtocolVersion || Ready.Origin != Configuration.Origin ||
 				Ready.SessionEpoch != Iterator->second.SessionEpoch ||
 				Ready.Replication != Iterator->second.Replication || Ready.Player != Iterator->second.PlayerObject ||
 				Ready.TerrainBinding != GetTerrainBinding() || Ready.SpatialContent != Configuration.SpatialContent ||
@@ -2174,7 +2196,7 @@ namespace gargantuan::network {
 			}
 			if (Configuration.Role == GameSessionRole::Server) {
 				if (const auto *Hello = std::get_if<GameSessionClientHello>(&*Decoded))
-					AcceptServerPeer(Connection, *Hello, GameSessionProtocolVersion);
+					AcceptServerPeer(Connection, *Hello, Hello->Origin ? CoordinateSessionVersion : GameSessionProtocolVersion);
 				else if (const auto *Hello = std::get_if<GameSessionAuthenticatedClientHello>(&*Decoded))
 					AcceptServerPeer(Connection, {Hello->Nonce, Hello->AdvertisedLimits, Hello->TerrainBinding, Hello->RuntimeDistributionIdentity, Hello->SpatialContent},
 						Hello->SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion, &Hello->Proof);
@@ -3322,6 +3344,7 @@ namespace gargantuan::network {
 									   GetTerrainBinding(),
 									   Configuration.SpatialContent,
 									   PeerValue.ProtocolVersion,
+									   Configuration.Origin,
 								   }
 							   );
 			auto ReadyIntent = Ready ? MakeNetworkMessageIntent(

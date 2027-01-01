@@ -4,6 +4,7 @@
 #include "gargantuan/datatypes/CFrame.hpp"
 #include "gargantuan/network/Sequence.hpp"
 #include "gargantuan/runtime/ObjectId.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "gargantuan/serialization/SerializationError.hpp"
 
 #include <array>
@@ -18,12 +19,21 @@ namespace gargantuan::network {
 	inline constexpr std::uint16_t LegacyCharacterProtocolVersion = 1;
 	inline constexpr std::uint16_t CharacterProtocolVersion = 4;
 	inline constexpr std::uint16_t ExtendedCharacterInputProtocolVersion = 5;
+	inline constexpr std::uint16_t PreciseCharacterFrameVersion = 6;
 	inline constexpr std::size_t MaximumCharacterFrameBytes = 256;
 	inline constexpr std::size_t MaximumCharacterStateFrameBytes = 1200;
 	inline constexpr std::size_t MaximumCharacterStatesPerFrame = 15;
 	inline constexpr std::size_t CompactCharacterStateBytes = 74;
 	inline constexpr std::size_t CompactCharacterActionStateBytes = 72;
 	inline constexpr std::size_t CharacterStateFrameHeaderBytes = 34;
+	inline constexpr std::size_t PreciseCharacterExtraBytes = 12; // Three doubles replace three floats.
+	[[nodiscard]] constexpr std::size_t CharacterFrameHeaderBytes(bool Precise) {
+		return CharacterStateFrameHeaderBytes + (Precise ? 12 : 0); // Three signed metres per reference.
+	}
+	[[nodiscard]] constexpr std::size_t MinimumCharacterFrameBudget(bool Precise) {
+		return CharacterFrameHeaderBytes(Precise) + CompactCharacterStateBytes + CompactCharacterActionStateBytes +
+			(Precise ? PreciseCharacterExtraBytes : 0);
+	}
 	inline constexpr float CompactCharacterVelocityResolution = 1.0f / 64.0f;
 	inline constexpr float MaximumCompactCharacterVelocity = 32767.0f / 64.0f;
 	inline constexpr float CompactCharacterUnitResolution = 1.0f / 32767.0f;
@@ -121,6 +131,8 @@ namespace gargantuan::network {
 		glm::vec3 FloorNormal{0.0f};
 		std::uint8_t Flags = 0;
 		std::optional<CharacterActionState> ActiveAction;
+		// Exact local translation, framed by CharacterStateFrame::Origin.
+		std::optional<glm::dvec3> PrecisePosition;
 
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] bool Grounded() const {
@@ -137,6 +149,7 @@ namespace gargantuan::network {
 		CharacterMaterializationEpoch MaterializationEpoch{1};
 		std::array<CharacterAuthoritativeState, MaximumCharacterStatesPerFrame> States{};
 		std::uint16_t StateCount = 0;
+		std::optional<WorldOrigin> Origin;
 
 		[[nodiscard]] bool IsValid() const;
 		[[nodiscard]] std::span<const CharacterAuthoritativeState> GetStates() const {

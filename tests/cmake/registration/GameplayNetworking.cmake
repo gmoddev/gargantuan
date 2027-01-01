@@ -30,6 +30,8 @@ target_compile_definitions(gargantuan_game_session_tests PRIVATE
 	GARGANTUAN_FIRST_COMPLETE_GAME_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame"
 )
 add_test(NAME GameSessionTests COMMAND gargantuan_game_session_tests)
+add_test(NAME gargantuan_coordinate_session COMMAND gargantuan_game_session_tests --coordinates)
+set_tests_properties(gargantuan_coordinate_session PROPERTIES LABELS "spatial;network;headless;protocol" TIMEOUT 90)
 
 # Use an isolated Release executable so allocation instrumentation is absent from the gates.
 add_executable(gargantuan_gameplay_allocation_workload EXCLUDE_FROM_ALL "tests/GameSessionTests.cpp")

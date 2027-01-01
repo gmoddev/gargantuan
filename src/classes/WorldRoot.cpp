@@ -1628,7 +1628,17 @@ namespace gargantuan {
 		if (!IsSpatiallyAvailable()) return {.Status = PhysicsOperationStatus::InvalidDescription,
 			.Message = "[Spatial:Motion] The destination domain is detached"};
 		const glm::vec3 Extents(Request.Radius, Request.Height * .5f, Request.Radius);
-		if (!HasTerrainQueryCoverage(Request.Position, Request.Position + Request.Translation, Extents))
+		auto End = Request.Position + Request.Translation;
+		if (Request.PrecisePosition) {
+			const auto Start = *Request.PrecisePosition;
+			const auto Destination = Start + glm::dvec3(Request.Translation);
+			if (!GetWorldFrame() || !WorldOrigin::ContainsLocal(Start) || glm::vec3(Start) != Request.Position ||
+				!WorldOrigin::ContainsLocal(Destination))
+				return {.Status = PhysicsOperationStatus::InvalidDescription,
+					.Message = "[World:Motion] Invalid local translation or projection"};
+			End = glm::vec3(Destination);
+		}
+		if (!HasTerrainQueryCoverage(Request.Position, End, Extents))
 			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Source] Required source collision is unavailable"};
 		const auto *TerrainPhysics = GetTerrainPhysics();
 		if (TerrainPhysics && (TerrainPhysics->IsStaging() || !TerrainPhysics->IsHealthy()))
@@ -1746,6 +1756,25 @@ namespace gargantuan {
 		return {};
 	}
 
+	std::optional<WorldFrame> WorldRoot::GetWorldFrame() const {
+		const auto Realm = GetDataModel();
+		if (!Realm || !Realm->GetWorldOrigin() || Realm->GetDestroyed() || Realm->IsDestroying() ||
+			GetDestroyed() || IsDestroying() || !SpatialActivation || !IsSpatiallyAvailable()) return {};
+		return WorldFrame{*Realm->GetWorldOrigin(), Realm->GetObjectId(), GetObjectId(), SpatialActivation};
+	}
+
+	WorldRaycastResult WorldRoot::ResolveWorldRaycast(const WorldFrame &Frame,
+		glm::dvec3 AbsoluteOrigin, glm::vec3 Direction, const RaycastParams &Params) {
+		if (GetWorldFrame() != Frame)
+			return {.Status = PhysicsOperationStatus::InvalidDescription,
+				.Message = "[World:Raycast] Stale or mismatched world frame"};
+		const auto Local = Frame.Origin.ToLocal(AbsoluteOrigin);
+		if (!Local || !WorldOrigin::ContainsLocal(*Local + glm::dvec3(Direction)))
+			return {.Status = PhysicsOperationStatus::InvalidDescription,
+				.Message = "[World:Raycast] Segment outside the local frame"};
+		return ResolveRaycast(glm::vec3(*Local), Direction, Params);
+	}
+
 	WorldRaycastResult WorldRoot::ResolveRaycast(glm::vec3 Origin, glm::vec3 Direction, const RaycastParams &Params) {
 		if (Params.IncludeTerrain && !HasTerrainQueryCoverage(Origin, Origin + Direction, glm::vec3(0.0f)))
 			return {.Status = PhysicsOperationStatus::ResourceLimit, .Message = "[Terrain:Query] Collision coverage is unavailable"};
@@ -1844,6 +1873,49 @@ namespace gargantuan {
 		};
 	}
 
+	namespace {
+		WorldFrame RequireWorldFrame(Instance *Object) {
+			if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::ReadDataModel))
+				throw std::runtime_error("[World:Coordinates] Coordinate queries require ReadDataModel");
+			const auto *World = dynamic_cast<const WorldRoot *>(Object);
+			const auto Frame = World ? World->GetWorldFrame() : std::nullopt;
+			if (!Frame) throw std::runtime_error("[World:Coordinates] No active coordinate frame");
+			return *Frame;
+		}
+
+		glm::dvec3 ReadAbsolutePosition(lua_State *L) {
+			for (int Index = 2; Index <= 4; ++Index)
+				if (lua_type(L, Index) != LUA_TNUMBER)
+					throw std::invalid_argument("[World:Coordinates] Expected three numeric coordinates");
+			return {lua_tonumber(L, 2), lua_tonumber(L, 3), lua_tonumber(L, 4)};
+		}
+	}
+
+	int WorldRoot::ToLocalPosition(lua_State *L, Instance *Object) {
+		const auto Frame = RequireWorldFrame(Object);
+		const auto Local = Frame.Origin.ToLocal(ReadAbsolutePosition(L));
+		if (!Local) throw std::invalid_argument("[World:Coordinates] Point outside local frame");
+		return StackValue<glm::vec3>::Push(L, glm::vec3(*Local));
+	}
+
+	int WorldRoot::ToWorldPosition(lua_State *L, Instance *Object) {
+		const auto Frame = RequireWorldFrame(Object);
+		const auto Point = Frame.Origin.ToWorld(glm::dvec3(CheckStackValue<glm::vec3>(L, 2)));
+		if (!Point) throw std::invalid_argument("[World:Coordinates] Point outside local frame");
+		lua_pushnumber(L, Point->x);
+		lua_pushnumber(L, Point->y);
+		lua_pushnumber(L, Point->z);
+		return 3;
+	}
+
+	int WorldRoot::RaycastWorld(lua_State *L, Instance *Object) {
+		const auto Frame = RequireWorldFrame(Object);
+		RaycastParams Params;
+		if (!lua_isnoneornil(L, 6)) Params = CheckStackValue<RaycastParams>(L, 6);
+		return PushRaycastResult(L, static_cast<WorldRoot *>(Object)->ResolveWorldRaycast(
+			Frame, ReadAbsolutePosition(L), CheckStackValue<glm::vec3>(L, 5), Params));
+	}
+
 	int WorldRoot::Raycast(lua_State *L, Instance *InstanceValue) {
 		if (!GetCurrentScriptSecurityContext().HasCapability(ScriptCapability::ReadDataModel))
 			throw std::runtime_error("Physics world queries require ReadDataModel");
@@ -1852,7 +1924,10 @@ namespace gargantuan {
 			throw std::runtime_error("Raycast requires a live WorldRoot");
 		RaycastParams Params;
 		if (!lua_isnoneornil(L, 4)) Params = CheckStackValue<RaycastParams>(L, 4);
-		auto Result = World->ResolveRaycast(CheckStackValue<glm::vec3>(L, 2), CheckStackValue<glm::vec3>(L, 3), Params);
+		return PushRaycastResult(L, World->ResolveRaycast(CheckStackValue<glm::vec3>(L, 2), CheckStackValue<glm::vec3>(L, 3), Params));
+	}
+
+	int WorldRoot::PushRaycastResult(lua_State *L, const WorldRaycastResult &Result) {
 		if (!Result.Succeeded())
 			throw std::runtime_error(Result.Message.empty() ? "Physics raycast failed" : Result.Message);
 		if (!Result.HasHit()) {

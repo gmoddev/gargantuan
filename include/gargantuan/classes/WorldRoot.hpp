@@ -14,6 +14,7 @@
 #include "gargantuan/runtime/SpatialDestination.hpp"
 #include "gargantuan/runtime/SpatialResidency.hpp"
 #include "gargantuan/runtime/WorldVisualPolicy.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "gargantuan/water/Surface.hpp"
 #include <span>
 
@@ -103,6 +104,7 @@ namespace gargantuan {
 		[[nodiscard]] PhysicsOperationResult CheckSpatialLanding(const std::shared_ptr<BasePart> &Member,
 			const SpatialMovementRequest &Movement,const SpatialDestinationReceipt &Receipt);
 		[[nodiscard]] std::uint64_t GetSpatialActivation() const noexcept { return SpatialActivation; }
+		[[nodiscard]] std::optional<WorldFrame> GetWorldFrame() const;
 		[[nodiscard]] std::expected<std::shared_ptr<SpatialCollisionLease>,SpatialRequestFailure> RequestSpatialCollision(
 			SpatialResidencyAudience Audience,const SpatialDestinationBounds &Bounds,std::span<const ObjectId> RequiredOwners,
 			SpatialDemandPriority Priority,std::chrono::milliseconds Duration,SpatialResidencyClock::time_point Now);
@@ -204,6 +206,9 @@ namespace gargantuan {
 		[[nodiscard]] PhysicsKinematicMotionResult ResolveKinematicMotion(const PhysicsKinematicMotionRequest &Request);
 		[[nodiscard]] WorldRaycastResult
 		ResolveRaycast(glm::vec3 Origin, glm::vec3 Direction, const RaycastParams &Params = {});
+		// Absolute input, local hit result. The caller retains Frame for interpreting the hit.
+		[[nodiscard]] WorldRaycastResult ResolveWorldRaycast(const WorldFrame &Frame,
+			glm::dvec3 AbsoluteOrigin, glm::vec3 Direction, const RaycastParams &Params = {});
 		[[nodiscard]] WorldRaycastResult ResolveShapeCast(const PhysicsQueryShape &Shape, glm::vec3 Direction, const RaycastParams &Params = {});
 		struct OverlapResult {
 			struct GridCell { std::shared_ptr<BlockGrid> Grid; glm::ivec3 Cell; std::string Revision; };
@@ -240,6 +245,7 @@ namespace gargantuan {
 		[[nodiscard]] std::uint64_t GetVisualPolicyRevision() const noexcept { return VisualPolicyRevision; }
 
 	  private:
+		static int PushRaycastResult(lua_State *L, const WorldRaycastResult &Result);
 		std::unique_ptr<const WorldVisualPolicy> VisualPolicy;
         [[nodiscard]] std::string ApplyVisualPolicy(const WorldVisualPolicy &Policy);
 		std::uint64_t VisualPolicyRevision = 0;

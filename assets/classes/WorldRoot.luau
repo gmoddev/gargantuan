@@ -124,6 +124,24 @@ return c({
 			asLuau = true,
 			luauSignature = "(self: WorldRoot) -> { SimulatedBodies: number, SimulatedVertices: number, JobsDispatched: number, ColliderQueries: number, CandidateColliders: number, FrozenBodies: number, BacklogDrops: number, StaleResults: number }?",
 		},
+		ToLocalPosition = {
+			description = "Projects three absolute metre coordinates into this world's local Vector3. Requires an active coordinate frame and rejects points outside its supported extent.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = "(self: WorldRoot, X: number, Y: number, Z: number) -> Vector3",
+		},
+		ToWorldPosition = {
+			description = "Expands a local Vector3 into three absolute metre coordinates. Requires an active coordinate frame.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = "(self: WorldRoot, Local: Vector3) -> (number, number, number)",
+		},
+		RaycastWorld = {
+			description = "Casts from absolute metre coordinates with a local direction and returns the ordinary local Raycast result. Both ends must be inside the active frame.",
+			asLuau = true,
+			requiredCapability = "ReadDataModel",
+			luauSignature = "(self: WorldRoot, X: number, Y: number, Z: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?",
+		},
 		Raycast = {
 			description = "Casts a bounded rigid-physics ray whose Direction magnitude is its maximum distance.",
 			asLuau = true,

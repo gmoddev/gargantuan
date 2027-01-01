@@ -214,6 +214,9 @@ namespace gargantuan {
 		glm::vec3 Velocity{0.0f};
 		// A synchronous caller can require every attempted sweep to stay in ready collision coverage.
 		std::function<bool(glm::vec3)> IsCenterCovered;
+		// When present this is the authoritative local translation. Position
+		// remains its exact float projection for current coverage consumers.
+		std::optional<glm::dvec3> PrecisePosition;
 	};
 
 	enum class PhysicsQueryFilterType : std::uint8_t {
@@ -293,6 +296,7 @@ namespace gargantuan {
 		bool Collided = false;
 		bool HasFloor = false;
 		bool PlanesTruncated = false;
+		std::optional<glm::dvec3> PrecisePosition;
 
 		[[nodiscard]] bool Succeeded() const { return Status == PhysicsOperationStatus::Success; }
 	};

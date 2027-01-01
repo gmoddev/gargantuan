@@ -5,7 +5,12 @@ authority: non-normative
 
 # World coordinate precision across spatial regions
 
-**Revisit after both Independent Review (core stabilization) and Unified Runtime Hosting finish.** Start from their final revisions and record which results still reproduce together. This note records a question for the next architecture review. No coordinate migration or public API change is approved.
+The original investigation used the combined core and hosting baseline. The
+[native qualification branch](../CurrentArchitecture/WorldCoordinates.md)
+now implements an opt-in profile under a
+[proposed decision](../../docs/adr/WorldCoordinatePrecision.md). This note
+retains the broader questions. A production range and automatic migration
+remain undecided.
 
 Can a player cross a large continuous world and still place, collide with and replicate small objects accurately? Decide the supported range and smallest interaction first. Separate that requirement from independent spaces such as interiors, which can reuse the same coordinates.
 

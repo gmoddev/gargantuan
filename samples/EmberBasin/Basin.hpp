@@ -8,6 +8,7 @@
 #include "gargantuan/classes/PointLight.hpp"
 #include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/terrain/Field.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 
 #include <array>
 #include <chrono>
@@ -92,7 +93,7 @@ namespace basin {
 		std::optional<Tool> Action;
 	};
 	struct World {
-		explicit World(Save Initial = {});
+		explicit World(Save Initial = {}, std::optional<WorldOrigin> Origin = {});
 		Save State;
 		std::shared_ptr<DataModel> Game;
 		std::shared_ptr<Workspace> Space;
@@ -127,6 +128,7 @@ namespace basin {
 		void Say(std::string Text);
 		void Walk(Input Keys, float Dt);
 		bool Use(Tool Action, Vec Eye, Vec Direction);
+		bool UseWorld(Tool Action, const WorldFrame &Frame, glm::dvec3 Eye, Vec Direction);
 		bool Edit(int Id, std::vector<blockgrid::Write> Writes);
 		bool Carve(Vec Center, float Radius);
 		bool Replay(int Tick);

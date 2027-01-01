@@ -1,6 +1,7 @@
 #pragma once
 
 #include "gargantuan/runtime/Snapshot.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 
 #include <cstddef>
 #include <optional>
@@ -44,7 +45,8 @@ namespace gargantuan {
 		SnapshotLoadResult LoadReplicaSnapshot(
 			const Snapshot &Value,
 			SnapshotLoadProfile *Profile = nullptr,
-			const ReplicaValueEdits &Edits = {}
+			const ReplicaValueEdits &Edits = {},
+			std::optional<WorldOrigin> Origin = {}
 		);
 	}
 }

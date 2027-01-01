@@ -119,9 +119,10 @@ namespace gargantuan::network {
 			Output.Integer(State.StateSequence.Value());
 			Output.Integer(State.AcknowledgedInput.Value());
 			Output.Integer(State.ResolvedAction.Value());
-			Output.Float(State.Transform.Position.x);
-			Output.Float(State.Transform.Position.y);
-			Output.Float(State.Transform.Position.z);
+			for (int Axis = 0; Axis < 3; ++Axis) {
+				if (State.PrecisePosition) Output.Double((*State.PrecisePosition)[Axis]);
+				else Output.Float(State.Transform.Position[Axis]);
+			}
 			for (const auto Value : Rotation)
 				Output.Integer(Value);
 			for (const auto Value : Velocity)
@@ -141,14 +142,22 @@ namespace gargantuan::network {
 			return Output.Succeeded();
 		}
 
-		bool ReadCompactState(GameBinaryReader &Input, std::uint64_t ServerTick, CharacterAuthoritativeState &State) {
+		bool ReadCompactState(GameBinaryReader &Input, std::uint64_t ServerTick, bool Precise,
+			CharacterAuthoritativeState &State) {
 			std::uint64_t Epoch = 0, StateSequence = 0, Acknowledged = 0, Resolved = 0;
 			std::array<std::int16_t, 4> Rotation{};
 			std::array<std::int16_t, 3> Velocity{};
 			std::array<std::int16_t, 3> FloorNormal{};
 			std::uint8_t HasAction = 0;
 			if (!ReadBinaryObjectId(Input, State.Character) || !Input.Integer(Epoch) || !Input.Integer(StateSequence) ||
-				!Input.Integer(Acknowledged) || !Input.Integer(Resolved) || !Input.Float(State.Transform.Position.x) ||
+				!Input.Integer(Acknowledged) || !Input.Integer(Resolved)) return false;
+			if (Precise) {
+				glm::dvec3 Local;
+				if (!Input.Double(Local.x) || !Input.Double(Local.y) || !Input.Double(Local.z)) return false;
+				if (!WorldOrigin::ContainsLocal(Local)) return Input.Fail("Character translation outside local frame");
+				State.PrecisePosition = Local;
+				State.Transform.Position = glm::vec3(Local);
+			} else if (!Input.Float(State.Transform.Position.x) ||
 				!Input.Float(State.Transform.Position.y) || !Input.Float(State.Transform.Position.z))
 				return false;
 			for (auto &Value : Rotation)
@@ -228,6 +237,7 @@ namespace gargantuan::network {
 
 	bool CharacterAuthoritativeState::IsValid() const {
 		return Character.IsValid() && ControlEpoch.IsValid() && StateSequence.IsValid() && AuthoritativeTick != 0 &&
+			   (!PrecisePosition || (WorldOrigin::ContainsLocal(*PrecisePosition) && glm::vec3(*PrecisePosition) == Transform.Position)) &&
 			   IsFinite(Transform) && IsFinite(Velocity) && IsFinite(FloorNormal) &&
 			   glm::length(FloorNormal) <= 1.001f && (Flags & ~ValidStateFlags) == 0 &&
 			   (!ActiveAction || ActiveAction->IsValid()) &&
@@ -246,16 +256,18 @@ namespace gargantuan::network {
 			if (!QuantizeSigned(State.Velocity[Axis], 64.0f, Quantized) ||
 				!QuantizeSigned(State.FloorNormal[Axis], 32767.0f, Quantized))
 				return 0;
-		return CompactCharacterStateBytes + (State.ActiveAction ? CompactCharacterActionStateBytes : 0);
+		return CompactCharacterStateBytes + (State.PrecisePosition ? PreciseCharacterExtraBytes : 0) +
+			(State.ActiveAction ? CompactCharacterActionStateBytes : 0);
 	}
 
 	bool CharacterStateFrame::IsValid() const {
 		if (ServerTick == 0 || !FrameSequence.IsValid() || !MaterializationEpoch.IsValid() || StateCount == 0 ||
-			StateCount > States.size())
+			StateCount > States.size() || (Origin && !Origin->IsValid()))
 			return false;
 		ObjectId Previous;
 		for (std::size_t Index = 0; Index < StateCount; ++Index) {
 			const auto &State = States[Index];
+			if (State.PrecisePosition.has_value() != Origin.has_value()) return false;
 			if (State.AuthoritativeTick != ServerTick || GetCompactCharacterStateEncodedBytes(State) == 0) return false;
 			if (Index != 0 && !(Previous < State.Character)) return false;
 			Previous = State.Character;
@@ -284,14 +296,18 @@ namespace gargantuan::network {
 			const bool Valid = std::visit([](const auto &Value) { return Value.IsValid(); }, Message);
 			if (!Valid)
 				return SerializationFailure(SerializationErrorCode::InvalidValue, "Character message is invalid");
-			const bool StateFrame = std::holds_alternative<CharacterStateFrame>(Message);
+			if (const auto *State = std::get_if<CharacterAuthoritativeState>(&Message); State && State->PrecisePosition)
+				return SerializationFailure(SerializationErrorCode::InvalidValue, "Precise translation requires a reference frame");
+			const auto *Frame = std::get_if<CharacterStateFrame>(&Message);
+			const bool StateFrame = Frame != nullptr;
 			const bool Modern = StateFrame || std::holds_alternative<CharacterActionResult>(Message);
 			const auto *Command = std::get_if<CharacterInputCommand>(&Message);
 			const bool ExtendedInput = Command && (Command->VerticalIntent != 0 || Command->MovementMode != 0);
 			GameBinaryWriter Output(StateFrame ? MaximumCharacterStateFrameBytes : MaximumCharacterFrameBytes);
 			Output.Bytes.reserve(StateFrame ? MaximumCharacterStateFrameBytes : MaximumCharacterFrameBytes);
 			Output.Integer(CharacterMagic);
-			Output.Integer(ExtendedInput ? ExtendedCharacterInputProtocolVersion : Modern ? CharacterProtocolVersion : LegacyCharacterProtocolVersion);
+			Output.Integer(Frame && Frame->Origin ? PreciseCharacterFrameVersion :
+				ExtendedInput ? ExtendedCharacterInputProtocolVersion : Modern ? CharacterProtocolVersion : LegacyCharacterProtocolVersion);
 			Output.Integer(static_cast<std::uint8_t>(GetCharacterMessageKind(Message)));
 			Output.Integer<std::uint8_t>(0);
 			std::visit(
@@ -302,6 +318,11 @@ namespace gargantuan::network {
 						Output.Integer(Value.FrameSequence.Value());
 						Output.Integer(Value.StateCount);
 						Output.Integer(Value.MaterializationEpoch.Value());
+						if (Value.Origin) {
+							Output.Integer(Value.Origin->X);
+							Output.Integer(Value.Origin->Y);
+							Output.Integer(Value.Origin->Z);
+						}
 						for (const auto &State : Value.GetStates())
 							if (!WriteCompactState(Output, State)) return;
 					} else {
@@ -395,7 +416,7 @@ namespace gargantuan::network {
 			if (Reserved != 0)
 				return SerializationFailure(SerializationErrorCode::InvalidValue, "Character frame header is invalid");
 
-			if (Version == CharacterProtocolVersion &&
+			if ((Version == CharacterProtocolVersion || Version == PreciseCharacterFrameVersion) &&
 				KindValue == static_cast<std::uint8_t>(CharacterMessageKind::StateFrame)) {
 				CharacterStateFrame Frame;
 				std::uint64_t FrameSequence = 0;
@@ -410,8 +431,16 @@ namespace gargantuan::network {
 					);
 				Frame.FrameSequence = CharacterStateFrameSequence(FrameSequence);
 				Frame.MaterializationEpoch = CharacterMaterializationEpoch(MaterializationEpoch);
+				if (Version == PreciseCharacterFrameVersion) {
+					WorldOrigin Origin;
+					if (!Input.Integer(Origin.X) || !Input.Integer(Origin.Y) || !Input.Integer(Origin.Z))
+						return SerializationFailure(SerializationErrorCode::TruncatedInput, Input.Error);
+					if (!Origin.IsValid())
+						return SerializationFailure(SerializationErrorCode::InvalidValue, "Invalid character reference");
+					Frame.Origin = Origin;
+				}
 				for (std::size_t Index = 0; Index < Frame.StateCount; ++Index)
-					if (!ReadCompactState(Input, Frame.ServerTick, Frame.States[Index]))
+					if (!ReadCompactState(Input, Frame.ServerTick, Frame.Origin.has_value(), Frame.States[Index]))
 						return SerializationFailure(SerializationErrorCode::InvalidValue, Input.Error);
 				if (!Input.Complete() || !Frame.IsValid())
 					return SerializationFailure(
