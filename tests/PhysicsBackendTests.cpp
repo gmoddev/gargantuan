@@ -19,6 +19,7 @@
 #include "../src/runtime/RuntimeWorkDiagnostics.hpp"
 
 #include <algorithm>
+#include <any>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -45,6 +46,11 @@ namespace gargantuan {
 		static std::size_t MeshPartCount(const WorldRoot &World) { return World.TrackedMeshPartCount; }
 		static std::uint64_t CollisionAssetCursor(const WorldRoot &World) { return World.CollisionAssetChangeSequence; }
 		static std::size_t DirtyPartCount(const WorldRoot &World) { return World.DirtyBodies.size(); }
+		static void StartFrameProfile(WorldRoot &World) {
+			World.CFrameDirtyProfile = {};
+			World.ProfileCFrameDirtyCallback = true;
+		}
+		static auto FrameProfile(const WorldRoot &World) { return World.CFrameDirtyProfile; }
 		static bool FullPartScanNeeded(const WorldRoot &World) { return World.FullPartScanNeeded; }
 		static void ForceFullPartScan(WorldRoot &World) { World.FullPartScanNeeded = true; }
 		static std::size_t DynamicReadbackCount(const WorldRoot &World) { return World.DynamicReadback.size(); }
@@ -2106,6 +2112,88 @@ namespace {
 			"throwing physics observer retains nested authored backend update for the next safe point");
 	}
 
+	void TestPartListenerOrderAndLifetime() {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Value = std::make_shared<Part>();
+		Value->SetAnchored(true);
+		const auto Frame = Value->GetPropertyChangedSignal("CFrame");
+		std::string Order;
+		const auto Record = [&](std::monostate) {
+			Order += WorldRootTestAccess::DirtyPartCount(*World) == 0 ? 'C' : 'D';
+		};
+		const auto Early = Frame->Connect(Record);
+		Value->SetParent(World);
+		const auto Late = Frame->Connect(Record);
+		World->StepPhysics(0.0, std::nullopt);
+		WorldRootTestAccess::StartFrameProfile(*World);
+		Frame->BaseSignal::Fire(std::any{});
+		Frame->BaseSignal::Fire(7);
+		Check(Order.empty() && WorldRootTestAccess::FrameProfile(*World).Calls == 0 &&
+			WorldRootTestAccess::DirtyPartCount(*World) == 0, "property listeners ignore empty and mistyped arguments");
+		{
+			ScopedSignalDeferral Deferred;
+			Value->SetCFrame(CFrame(1, 2, 3));
+			Check(Order.empty() && WorldRootTestAccess::DirtyPartCount(*World) == 0, "dirty listener waits for commit");
+			Deferred.Commit();
+		}
+		Check(Order == "CD", "physics listener runs between earlier and later property observers");
+		Value->SetCFrame(CFrame(2, 2, 3));
+		const auto Counts = WorldRootTestAccess::FrameProfile(*World);
+		Check(Order == "CDDD" && Counts.Calls == 2 && Counts.NewDirty == 1 && Counts.Coalesced == 1,
+			"coalescing dirty work retains both callbacks and both sets of observers");
+		World->StepPhysics(0.0, std::nullopt);
+
+		Value->SetParent(nullptr);
+		Order.clear();
+		Value->SetCFrame(CFrame(3, 2, 3));
+		Check(Order == "CC" && WorldRootTestAccess::FrameProfile(*World).Calls == 2,
+			"detach disconnects only the world listener");
+		Value->SetParent(World);
+		Order.clear();
+		Value->SetCFrame(CFrame(4, 2, 3));
+		Check(Order == "CC" && WorldRootTestAccess::DirtyPartCount(*World) == 1 &&
+			WorldRootTestAccess::FrameProfile(*World).Calls == 3, "reattach appends one fresh listener after both users");
+		Value->Destroy();
+		Order.clear();
+		Frame->Fire(std::monostate{});
+		Check(!Early->Connected && !Late->Connected && Order.empty() &&
+			WorldRootTestAccess::DirtyPartCount(*World) == 0 && WorldRootTestAccess::FrameProfile(*World).Calls == 3,
+			"destroy clears queued work and retained signal handles cannot call back");
+		Game->Destroy();
+	}
+
+	void TestPartListenerFeedback() {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		World->SetGravity(0.0f);
+		auto Moving = std::make_shared<Part>();
+		auto Other = std::make_shared<MeshPart>();
+		Moving->SetCanCollide(false);
+		Moving->SetParent(World);
+		Other->SetAnchored(true);
+		Other->SetCollisionMode(Enums::MeshCollisionMode::Box);
+		Other->SetParent(World);
+		World->StepPhysics(0.0, std::nullopt);
+		WorldRootTestAccess::StartFrameProfile(*World);
+		unsigned Motions = 0;
+		const auto Listener = Moving->GetPropertyChangedSignal("CFrame")->Connect([&](std::monostate) {
+			if (++Motions == 1) Other->SetCFrame(CFrame(9, 0, 0));
+		});
+		Moving->ApplyImpulse({10.0f, 0.0f, 0.0f});
+		World->StepPhysics(1.0 / 60.0, std::nullopt);
+		const auto Counts = WorldRootTestAccess::FrameProfile(*World);
+		Check(Motions > 0 && Counts.Suppressed == Motions && Counts.NewDirty == 1 &&
+			Counts.Calls == Motions + 1 && WorldRootTestAccess::DirtyPartCount(*World) == 1,
+			"physics publication suppresses only its own Part, preserving nested authored mesh edits");
+		World->StepPhysics(0.0, std::nullopt);
+		const auto State = WorldRootTestAccess::State(*World, WorldRootTestAccess::Body(*World, *Other));
+		Check(State && State->Description.Transform.FuzzyEq(Other->GetCFrame()) &&
+			WorldRootTestAccess::DirtyPartCount(*World) == 0, "nested mesh edit reaches the next safe point");
+		Listener->Disconnect();
+		Game->Destroy();
+	}
+
 	void TestPhysicsDirtyPartSafePointAndLifecycle() {
 		auto Game = std::make_shared<DataModel>();
 		auto Workspace = std::dynamic_pointer_cast<gargantuan::Workspace>(Game->GetService("Workspace"));
@@ -3648,6 +3736,8 @@ int main() {
 	TestPhysicsPublicationNestedMutation(false);
 	TestPhysicsPublicationNestedMutation(true);
 	TestPhysicsPublicationThrowKeepsAuthoredHistory();
+	TestPartListenerOrderAndLifetime();
+	TestPartListenerFeedback();
 	TestPhysicsDirtyPartSafePointAndLifecycle();
 	TestDynamicReadbackLifecycle();
 	TestDynamicReadbackFallbackParity();

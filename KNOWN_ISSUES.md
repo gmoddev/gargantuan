@@ -361,6 +361,22 @@ attachment, nested sources, replacement, removal, failed import and server
 eligibility after project reload. The [mount policy](devdocs/CurrentArchitecture/SourceMount.md)
 and ordinary Script eligibility checks still apply.
 
+## Physics / incomplete rigid Part listener registration
+
+**Corrected locally, pending main.** At `a6681c368`, an allocation failure
+during `WorldRoot::TrackPart` could leave a tracked Part with an incomplete
+listener set. A later admission could then skip registration. Growing the
+connection vector after connecting a listener could also lose its handle.
+
+[WorldRoot](src/classes/WorldRoot.cpp) now reserves the handles before
+connecting, removes its own partial connections on failure and publishes
+tracking only after registration succeeds. The
+[allocation fault test](tests/Runtime6DirtyInsertFaultTests.cpp) injects
+failures during both Part and MeshPart registration, checks an existing
+subscriber and retries on the same object. The guarantee covers listener
+registration. Parent changes and backend body creation have separate
+failure handling.
+
 ## Runtime / receiver retirement during attribute delivery
 
 **Corrected locally in `a0d1b49e6`, included in `98287bd32`, pending main.**
