@@ -232,17 +232,27 @@ def Installation(Test, Document):
     Script = next(Item for Item, _ in Fixture.WalkNodes(World) if Item["Name"] == "RD1Controller0144")
     Script["Properties"]["Source"]["String"] = "return 995841\n"
     Fixture.WriteJson(Document, World)
+    Revised = Document.read_bytes()
     Patch, _, _ = Test.Build("Patch")
     Document.write_bytes(Original)
     Check(Before != Inventory(Patch) and Digest(Fixture.PackageExecutable(Earlier)) !=
           Digest(Fixture.PackageExecutable(Patch)), "An authored update did not change the native binding")
-    Installed = Test.Root / "Installed"
-    for Label, Version in (("clean", Earlier), ("patch", Patch), ("rollback", Earlier)):
-        if Installed.exists():
-            Installed.rename(Test.Root / (Label + "Previous"))
-        shutil.copytree(Version, Installed)
-        Fixture.Startup(Installed, Label, Test.Root, InstalledEnvironment(), ())
-        Check(Inventory(Installed) == Inventory(Version), "Installed contents changed")
+    # Install a complete, relocated build, then exercise both real destination replacement paths.
+    # Native publication owns lock handling, cancellation, rollback and refusal of foreign content.
+    Installed, EditorInstall = (Test.Root / ("Installed" + Suffix) for Suffix in ("C", "E"))
+    for Folder in (Installed, EditorInstall):
+        shutil.copytree(Earlier, Folder)
+    for Label, Version, Saved in (("clean", Earlier, Original), ("patch", Patch, Revised),
+                                  ("rollback", Earlier, Original)):
+        if Label != "clean":
+            Document.write_bytes(Saved)
+            Current, EditorCurrent, _ = Test.Build("Installed")
+            Check((Current, EditorCurrent) == (Installed, EditorInstall), "Replacement path changed")
+        Expected = Inventory(Version)
+        for Folder in (Installed, EditorInstall):
+            Check(Inventory(Folder) == Expected, "Replacement did not match the clean build")
+            Fixture.Startup(Folder, Label + Folder.name[-1], Test.Root, InstalledEnvironment(), ())
+            Check(Inventory(Folder) == Expected, "Installed contents changed")
     # A trusted native program must not accept even a complete *other* valid release.
     Host = Fixture.PackageExecutable(Installed)
     shutil.copyfile(Fixture.PackageExecutable(Patch), Host)
