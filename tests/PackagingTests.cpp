@@ -849,6 +849,39 @@ namespace {
 			"compiled representation has executable bytes without original source");
 		const auto Rebuilt = BuildManaged(Capture({.Preset = RuntimeDistributionPreset::Compiled}), Paths.Root / "ManagedCompiledAgain");
 		Require(Rebuilt.Ok && Rebuilt.ManifestSha256 == Compiled.ManifestSha256, "unsigned compiled builds are deterministic");
+		Require(!Rebuilt.CommercialCandidate, "ordinary Release is not a commercial review");
+		const auto Commercial = ParseRuntimeDistributionRequest(R"({
+			"Version":1,"Target":"OfflinePlayer","Preset":"Compiled","Diagnostics":"Minimal",
+			"CommercialCandidate":{"Version":1,"Channel":"InternalTest"}
+		})");
+		bool Denied = false;
+		try {
+			(void)Capture(Commercial);
+		} catch (const RuntimeDistributionError &Error) {
+			Denied = Error.Code == "InvalidPolicy";
+		}
+		Require(Denied, "preset alone must not satisfy explicit commercial role selection");
+		Json ProjectPolicy{{"Version", 1}, {"Targets", {
+			{"OfflinePlayer", {{"Representation", "Compiled"}, {"Diagnostics", "Minimal"}}},
+		}}};
+		WriteText(PolicyFile, ProjectPolicy.dump());
+		const auto Destination = Paths.Root / "CommercialReview";
+		const auto Candidate = BuildManaged(Capture(Commercial), Destination);
+		Require(Candidate.Ok && Candidate.CommercialCandidate &&
+			Candidate.CommercialCandidate->Channel == "InternalTest" &&
+			Candidate.CommercialCandidate->IncludedScripts > 0 && Candidate.CommercialCandidate->PlanSha256.size() == 64 &&
+			Candidate.ManifestSha256 == Compiled.ManifestSha256,
+			"private commercial evidence must preserve the ordinary compiled O0 package");
+		for (const auto &Exception : {Json{{"Representation", "Source"}}, Json{{"Diagnostics", "LineInfo"}},
+				Json{{"Diagnostics", "PrivateSymbols"}}}) {
+			ProjectPolicy["Overrides"] = {{CompiledId, Exception}};
+			WriteText(PolicyFile, ProjectPolicy.dump());
+			const auto Refused = BuildManaged(Capture(Commercial), Destination);
+			Require(!Refused.Ok && !Refused.CommercialCandidate && HasDiagnostic(Refused.Diagnostics, "CommercialPolicy") &&
+				PackageTextHash(ReadText(Destination / ManifestPath)) == Candidate.ManifestSha256,
+				"commercial override must fail before replacing the previous candidate");
+		}
+
 
 		const auto SessionIdentity = ProjectId::New().ToString();
 		const auto WriteHybridPolicy = [&] {

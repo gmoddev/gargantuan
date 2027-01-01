@@ -149,6 +149,28 @@ int main() {
 			"the policy preview must be bounded and tied to the unsaved revision");
 		for (const auto &Row : PolicyResult.at("Rows"))
 			Require(!Row.contains("Source") && !Row.contains("Code"), "policy previews must omit script content");
+		Require(std::ranges::contains(Handshake["Result"]["Capabilities"], "CommercialCandidateV1") &&
+			std::ranges::contains(Handshake["Result"]["Capabilities"], "PackagePolicyPaging") &&
+			!PolicyResult.contains("NextScriptOffset"), "commercial capabilities and legacy preview shape");
+		auto Page = Inspect;
+		Page["ScriptOffset"] = PolicyResult.at("TotalScripts");
+		const auto End = Call("InspectPackagePolicy", Page);
+		Require(End.at("Ok") && End["Result"]["Rows"].empty() && End["Result"].at("NextScriptOffset").is_null(),
+			"policy end cursor returns a terminal empty page");
+		for (auto Offset : {Json(-1), Json(true), Json(4097), Json(0.5), Json("0")}) {
+			Page["ScriptOffset"] = Offset;
+			Require(Call("InspectPackagePolicy", Page).at("Error").at("Code") == "MalformedRequest",
+				"invalid policy cursor");
+		}
+		auto Commercial = Inspect;
+		Commercial["OutputDirectory"] = (Workspace.Root / "UnsavedReview").generic_string();
+		Commercial["RuntimeDistribution"].update({
+			{"Preset", "Compiled"}, {"Diagnostics", "Minimal"},
+			{"CommercialCandidate", {{"Version", 1}, {"Channel", "InternalTest"}}},
+		});
+		Require(Call("StartPackageBuild", Commercial).at("Error").at("Code") == "CommercialPolicy" &&
+			!std::filesystem::exists(Workspace.Root / "UnsavedReview"),
+			"commercial review must refuse unsaved authoring state without affecting ordinary builds");
 		auto Mismatch = Inspect;
 		auto WrongPolicy = PolicyResult.at("PolicySha256").get<std::string>();
 		WrongPolicy.front() = WrongPolicy.front() == '1' ? '2' : '1';

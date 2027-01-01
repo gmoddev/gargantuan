@@ -5,6 +5,13 @@ adds the optional `RuntimeDistributionPolicy` packaging capability, stateless
 revision-bound policy inspection, and a completion receipt for the exact
 published package. Signing and content keys are native provider inputs.
 
+Two additive capabilities cover [private commercial candidates](../../docs/protocols/Runtime-Distribution-Package-v4.md#private-commercial-candidates).
+`PackagePolicyPaging` enables opt-in bounded continuation of the policy preview.
+`CommercialCandidateV1` selects the shared saved Release checks and a review-only
+receipt on success. A client must still check the terminal job result. A successful
+start, a preview or a missing capability cannot authorize a release. Ordinary
+exports, unsaved development captures and package cancellation retain their contracts.
+
 ## Spatial domain inspection and editor views
 
 `GetSpatialDomainState` accepts an edit DataModel Scope and Object identifying its attached Workspace or SpatialRegion. It reports the activation, tracked Parts, registered BlockGrids, terrain collision runtime presence and active collision-request counts grouped by observed readiness. Requesting this snapshot performs no capture or package loading. The separate Play form accepts only the active PlaySessionId and reports the live camera domain with its own runtime Scope. Stale or mixed identities fail.

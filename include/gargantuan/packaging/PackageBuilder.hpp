@@ -142,6 +142,14 @@ namespace gargantuan {
 		std::optional<RuntimePackageProvisionedSecurity> DistributionSecurity;
 	};
 
+	struct CommercialCandidateSummary {
+		std::string Channel;
+		std::string PolicySha256;
+		std::string PlanSha256;
+		std::size_t TotalScripts{};
+		std::size_t IncludedScripts{};
+	};
+
 	struct PackageBuildResult {
 		bool Ok = false;
 		bool Cancelled = false;
@@ -157,6 +165,7 @@ namespace gargantuan {
 		std::string ManifestSha256;
 		std::string PlayerExecutableSha256;
 		std::filesystem::path PrivateDiagnosticsPath;
+		std::optional<CommercialCandidateSummary> CommercialCandidate;
 	};
 
 	struct RuntimeDistributionAdmission final {

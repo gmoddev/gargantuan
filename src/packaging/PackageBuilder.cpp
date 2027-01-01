@@ -1,6 +1,7 @@
 #include "gargantuan/packaging/PackageBuilder.hpp"
 
 #include "ClientPackage.hpp"
+#include "CommercialCandidate.hpp"
 #include "RuntimeDistributionCode.hpp"
 #include "gargantuan/assets/InstanceSerialization.hpp"
 #include "gargantuan/classes/DataModel.hpp"
@@ -1776,6 +1777,8 @@ namespace gargantuan {
 			terrain::DomainTerrainBindings Prior;
 			Dirty = ProjectValue.GetPersistedTerrainManifest(&Prior) != TerrainManifest || Prior != DomainBindings;
 		}
+		if (RuntimeDistribution && !RuntimeDistribution->CommercialChannel.empty() && (Dirty || !ApplicationEntry.empty()))
+			throw RuntimeDistributionError("CommercialPolicy", "Commercial candidates require a saved format-4 project.");
 		auto Assets = std::dynamic_pointer_cast<AssetService>(World->FindFirstChildOfClass("AssetService", false));
 		if (!Assets) throw std::runtime_error("Project has no canonical AssetService");
 		// Package-time preparation uses the existing bounded asset worker batch.
@@ -1915,6 +1918,7 @@ namespace gargantuan {
 #if defined(_WIN32)
 		windows_package_publication::OutputParents OutputParents;
 #endif
+		std::optional<CommercialCandidateSummary> CommercialCandidate;
 		std::filesystem::path PrivateDiagnosticsCandidate;
 		std::filesystem::path PrivateDiagnosticsTempDirectory;
 		std::filesystem::path NewPrivateDiagnosticsPath;
@@ -1936,6 +1940,8 @@ namespace gargantuan {
 
 			RunPhase(PackagePhase::Snapshot, [&] {
 				InjectFailure(Request.FailurePoint, PackageFailurePoint::Snapshot);
+				if (Plan && !Plan->Request.CommercialChannel.empty())
+					CommercialCandidate = commercial::ReviewPlan(Request, *Plan);
 				if (Request.Payload.ApplicationTemplate) {
 					application_template::Validate(*Request.Payload.ApplicationTemplate);
 				}
@@ -2433,6 +2439,7 @@ namespace gargantuan {
 
 			if (Request.Progress) Request.Progress(PackagePhase::Complete);
 			Result.Ok = true;
+			Result.CommercialCandidate = std::move(CommercialCandidate);
 			AddDiagnostic(
 				Result.Diagnostics,
 				PackageDiagnosticSeverity::Info,

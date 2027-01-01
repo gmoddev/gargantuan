@@ -9,6 +9,7 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/filesystem/Paths.hpp"
 #include "gargantuan/reflection/PreRunRegistration.hpp"
+#include "packaging/CommercialCandidate.hpp"
 
 #include <filesystem>
 #include <utility>
@@ -49,6 +50,8 @@ namespace gargantuan::editor_detail {
 					Result["PlayerExecutable"] = nullptr;
 					Result["ServerExecutable"] = std::move(Executable);
 				}
+				if (BuildResult.Ok && BuildResult.CommercialCandidate)
+					Result["CommercialCandidate"] = commercial::EncodeReceipt(BuildResult, "EditorHost");
 				if (!BuildResult.PrivateDiagnosticsPath.empty())
 					Result["PrivateDiagnosticsPath"] = Paths::ToGenericUtf8(BuildResult.PrivateDiagnosticsPath);
 			}
@@ -68,7 +71,7 @@ namespace gargantuan::editor_detail {
 		if (!Command.Security.HasCapability(ScriptCapability::EditorCommands) ||
 			!Command.Security.HasCapability(ScriptCapability::ReadDataModel))
 			return Command.Fail("Unauthorized", "Package policy preview requires project access.");
-		if (!HasOnlyFields(Params, {"ExpectedRevision", "Configuration", "RuntimeDistribution"}) ||
+		if (!HasOnlyFields(Params, {"ExpectedRevision", "Configuration", "RuntimeDistribution", "ScriptOffset"}) ||
 			!Params.contains("ExpectedRevision") ||
 			!Params.contains("RuntimeDistribution") || !Params["RuntimeDistribution"].is_object())
 			return Command.Fail("MalformedRequest", "Package policy preview requires a distribution request.");
@@ -77,11 +80,18 @@ namespace gargantuan::editor_detail {
 		if (World->Transactions.GetOpenCount() != 0 || Command.ConflictsWith(*World))
 			return Command.Fail("Conflict", "Package policy requires the current committed authoring revision.");
 		try {
+			const bool Paged = Params.contains("ScriptOffset");
+			const auto Offset = Paged ? JsonCodec::DecodeUnsigned32(Params["ScriptOffset"]) : std::optional(0u);
+			if (!Offset || *Offset > 4096)
+				return Command.Fail("MalformedRequest", "ScriptOffset must be an unsigned script index.");
 			const auto Request = ParseRuntimeDistributionRequest(Params["RuntimeDistribution"].dump());
 			const auto Policy = PackageBuilder::CaptureRuntimeDistribution(*CurrentProject, World, Request, false);
+			if (*Offset > Policy.Scripts.size())
+				return Command.Fail("MalformedRequest", "ScriptOffset exceeds the captured script count.");
 			Json Rows = Json::array();
 			std::size_t ReportBytes = 0;
-			for (const auto &Script : Policy.Scripts) {
+			for (std::size_t Index = *Offset; Index < Policy.Scripts.size(); ++Index) {
+				const auto &Script = Policy.Scripts[Index];
 				std::string DisplayPath;
 				for (const auto &Segment : Script.Path) {
 					if (!DisplayPath.empty()) DisplayPath += '/';
@@ -92,7 +102,7 @@ namespace gargantuan::editor_detail {
 					DisplayPath += Segment;
 				}
 				if (DisplayPath.size() > 1024) DisplayPath = "<long script path>";
-				ReportBytes += DisplayPath.size() + 192;
+				ReportBytes += DisplayPath.size() + (Paged ? 224 : 192);
 				if (Rows.size() == 128 || ReportBytes > 48 * 1024) break;
 				Rows.push_back({
 					{"SourceId", Script.SourceId}, {"Path", DisplayPath},
@@ -100,14 +110,18 @@ namespace gargantuan::editor_detail {
 					{"Representation", GetRuntimeDistributionName(Script.Representation)},
 					{"Diagnostics", GetRuntimeDistributionName(Script.Diagnostics)}, {"Origin", Script.Origin},
 				});
+				if (Paged) Rows.back()["Class"] = Script.Class;
 			}
-			return Command.Reply({
+			const auto Next = *Offset + Rows.size();
+			Json Response{
 				{"CapturedRevision", World->GetAuthoritativeRevision()},
 				{"CapturedUnsavedChanges", World->GetAuthoritativeRevision() != PersistedRevision},
 				{"PolicySha256", Policy.PolicySha256}, {"TotalScripts", Policy.Scripts.size()},
-				{"Truncated", Rows.size() != Policy.Scripts.size()}, {"Rows", std::move(Rows)},
+				{"Truncated", Next != Policy.Scripts.size()}, {"Rows", std::move(Rows)},
 				{"Diagnostics", Json::array()},
-			});
+			};
+			if (Paged) Response["NextScriptOffset"] = Next < Policy.Scripts.size() ? Json(Next) : Json(nullptr);
+			return Command.Reply(std::move(Response));
 		} catch (const RuntimeDistributionError &Error) {
 			return Command.Fail(Error.Code, Error.what());
 		} catch (const std::exception &) {

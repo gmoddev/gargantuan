@@ -47,6 +47,28 @@ The two network targets require the same randomly generated, nonzero 128-bit `Se
 
 EditorHost previews with `InspectPackagePolicy(ExpectedRevision, Configuration, RuntimeDistribution)`. Authoritative revision, unsaved state, script rows, and the captured `PolicySha256` return without source/key bytes. Preview caps output at 128 rows and a bounded aggregate. Supply `ExpectedPolicySha256` to bind the start request to the resolved project policy. Final package results include target, exact manifest and executable hashes, and optional private index path. Studio Build and Run is available for managed Offline Player and pins the emitted manifest.
 
+## Private commercial candidates
+
+`CommercialCandidateV1` is an optional build capability. It produces private review evidence for deterministic managed games. It changes no stored field, runtime capability, compiler option or launch rule. The same request works in the CLI policy file and in EditorHost `RuntimeDistribution`.
+
+```json
+{
+  "Version": 1,
+  "Target": "OfflinePlayer",
+  "Preset": "Compiled",
+  "Diagnostics": "Minimal",
+  "CommercialCandidate": { "Version": 1, "Channel": "InternalQA" }
+}
+```
+
+Use a nonempty distribution identifier for the channel. The actual target must have its own `Targets` entry in `.gargantuan/runtime-distribution.json` with explicit `"Representation":"Compiled"` and `"Diagnostics":"Minimal"` and no effective encryption. Supply the existing session identity and audience files for network roles. This profile accepts only digest-only admission with no keys, alias, PreRun, application entry, GAS substitution or unsaved authoring changes. Export a saved project in Release. Other presets and policies remain available outside this opt-in path.
+
+Invalid requests or missing role declarations fail with `InvalidPolicy`. Inspection can expose exceptions for review. The packaging worker checks **every eligible script** after all groups and overrides. Readable or protected code and non-Minimal diagnostics cannot produce a successful receipt. `CommercialPolicy` covers resolved exceptions, dirty snapshots and unsupported configuration. Existing policy, audience and runtime errors still apply. A successful CLI JSON result or completed EditorHost job includes `CommercialCandidate` with version 1, status `ReviewRequired`, producer `CLI` or `EditorHost`, channel, target, project ID, revision, policy, plan, manifest and executable SHA-256 values, total scripts and included scripts. The receipt and channel stay outside the game. This evidence cannot authorize publication or native admission.
+
+`PlanSha256` covers the UTF-8 compact JSON array of resolved decisions in capture order. Each row is `[SourceId, Class, Eligible, Origin, Representation, Diagnostics]` with a Boolean eligibility value. This includes excluded identities. The delivered binding paths and artifact identities are in the separately pinned native package. Preserve the saved inputs and require independent review of all file identities.
+
+With `PackagePolicyPaging` a caller can supply unsigned `ScriptOffset` from zero through `TotalScripts` (maximum 4,096) to `InspectPackagePolicy`. Each returned row also includes `Class`. Follow `NextScriptOffset` until null, requiring the same revision, policy hash and total count and exact coverage. An out-of-range or malformed offset returns `MalformedRequest`. Each page reuses the existing bounded, stateless capture. Omitting the offset retains the original sampled reply. The displayed path may be shortened. Read exact delivered paths from the catalog.
+
 ## Stored data
 
 The root manifest adds one closed `RuntimeDistribution` object with version, target, release ID, scoped PublisherId, signing and content key IDs, key-access mode, compiler identity, client code identity, and fixed catalog path. PublisherId initially equals ProjectId. The catalog `content/runtime-scripts.json` holds sorted rows keyed by SourceId, native Script/ModuleScript class, path segments, resolved representation, and diagnostics. Compiled and protected files have fixed names `content/scripts/<SourceId>.luac` and `content/scripts/<SourceId>.gse`. The root content table pins every artifact's stored bytes. The producer validates and installs the closed artifact set through existing bounded, atomic package publication. The catalog limit is 4,096 entries and 4 MiB, with 64 MiB aggregate decoded code and 1 MiB per artifact plaintext.

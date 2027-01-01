@@ -32,6 +32,8 @@ namespace gargantuan {
 		RuntimeDistributionKeyAccess KeyAccess = RuntimeDistributionKeyAccess::None;
 		std::string ContentKeyId;
 		std::string PolicyTarget;
+		// Opt-in private review only. An empty channel preserves normal authoring and export.
+		std::string CommercialChannel;
 	};
 
 	struct RuntimeDistributionScript final {

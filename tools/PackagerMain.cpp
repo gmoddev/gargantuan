@@ -6,6 +6,7 @@
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/serialization/GasDocument.hpp"
+#include "packaging/CommercialCandidate.hpp"
 #include "serialization/JsonCodec.hpp"
 
 #include <SDL3/SDL.h>
@@ -159,6 +160,8 @@ namespace {
 					PackageAudience::DistributedPlayer : PackageAudience::Trusted;
 				if (AudienceName && *Audience != Requested)
 					throw RuntimeDistributionError("AudienceViolation", "The requested target and audience disagree.");
+				if (!Policy->CommercialChannel.empty() && GasInput)
+					throw RuntimeDistributionError("CommercialPolicy", "Commercial candidates require the saved project origin.");
 				Audience = Requested;
 			}
 			const auto ProjectPath = AbsolutePath(*ProjectRoot);
@@ -215,6 +218,8 @@ namespace {
 					{"Diagnostics", std::move(Codes)}, {"PhaseMicroseconds", std::move(Timings)},
 					{"TotalBytes", Result.Size.TotalBytes}, {"ProjectBytes", Result.Size.ProjectBytes},
 				};
+				if (Result.Ok && Result.CommercialCandidate)
+					Receipt["CommercialCandidate"] = commercial::EncodeReceipt(Result, "CLI");
 				if (!Result.PrivateDiagnosticsPath.empty())
 					Receipt["PrivateDiagnosticsPath"] = Paths::ToGenericUtf8(Result.PrivateDiagnosticsPath);
 				std::cout << Receipt.dump() << '\n';
