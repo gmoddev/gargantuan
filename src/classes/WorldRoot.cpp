@@ -929,6 +929,9 @@ namespace gargantuan {
 	void WorldRoot::ApplyPendingPhysicsChanges() {
 		if (ShuttingDownPhysics || !Physics.IsValid()) return;
 		ObserveCollisionAssetChanges();
+		// Observing a mesh replacement can dirty a previously idle world.
+		if (!FullPartScanNeeded && !GravityDirty && DirtyBodies.empty() &&
+			DirtyConstraints.empty() && DirtyDeformables.empty()) return;
 		if (GravityDirty) {
 			auto Result = Physics.SetGravity({0.0f, -GetGravity(), 0.0f});
 			if (Result.Succeeded()) GravityDirty = false;
@@ -1685,9 +1688,12 @@ namespace gargantuan {
 		if (Params.FilterDescendantsInstances.Values.size() > RaycastParams::MaximumFilterRoots)
 			return {PhysicsOperationStatus::InvalidDescription, "RaycastParams exceeds the 128-root limit"};
 
-		const auto CandidateTerrain = Params.IncludeTerrain ? GetTerrainQueryOwner() : nullptr;
 		Filter.IncludeTerrain = Params.IncludeTerrain;
+		// An empty include list still means include nothing. Only skip
+		// hierarchy traversal when there is no exact support exclusion either.
+		if (Params.FilterDescendantsInstances.Values.empty() && Params.ExactExcludedPart.expired()) return {};
 
+		const auto CandidateTerrain = Params.IncludeTerrain ? GetTerrainQueryOwner() : nullptr;
 		std::vector<std::shared_ptr<Instance>> Pending;
 		Pending.reserve(Params.FilterDescendantsInstances.Values.size());
 		std::unordered_set<ObjectId> Seen;

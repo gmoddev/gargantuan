@@ -3179,6 +3179,48 @@ namespace {
 		return Value;
 	}
 
+	void TestQueriesWithoutFilterRoots() {
+		using namespace gargantuan;
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Front = MakeRayPart(World, "Front", {5, 0, 0});
+		auto Back = MakeRayPart(World, "Back", {9, 0, 0});
+		const glm::vec3 Direction(12, 0, 0);
+		Check(World->ResolveRaycast({}, Direction).Instance == Front, "first query flushes new colliders");
+		Check(World->ResolveRaycast({}, Direction).Instance == Front, "idle query keeps the nearest collider");
+		Front->SetCFrame(CFrame(5, 4, 0));
+		Check(World->ResolveRaycast({}, Direction).Instance == Back, "the next query observes a pending pose");
+		Front->SetCFrame(CFrame(5, 0, 0));
+
+		RaycastParams Empty;
+		Empty.FilterType = Enums::RaycastFilterType::Include;
+		const auto Ray = World->ResolveRaycast({}, Direction, Empty);
+		PhysicsQueryShape Sphere{.Kind = PhysicsQueryShapeKind::Sphere};
+		const auto Cast = World->ResolveShapeCast(Sphere, Direction, Empty);
+		Sphere.Transform = Front->GetCFrame();
+		const auto Overlap = World->ResolveOverlap(Sphere, Empty);
+		Check(Ray.Succeeded() && !Ray.HasHit() && Cast.Succeeded() && !Cast.HasHit() &&
+			Overlap.Succeeded() && Overlap.Parts.empty(), "empty include selects nothing across query types");
+		Empty.FilterType = Enums::RaycastFilterType::Exclude;
+		Empty.CollisionMask = 0;
+		const auto Masked = World->ResolveRaycast({}, Direction, Empty);
+		Check(Masked.Succeeded() && !Masked.HasHit(), "an empty filter still applies the mask");
+		Empty.CollisionGroup = -1;
+		Check(World->ResolveRaycast({}, Direction, Empty).Status == PhysicsOperationStatus::InvalidDescription,
+			"an empty filter still validates the group");
+
+		RaycastParams Support;
+		Support.ExactExcludedPart = Front;
+		Check(World->ResolveRaycast({}, Direction, Support).Status == PhysicsOperationStatus::InvalidDescription,
+			"an exact exclusion requires a character query");
+		Support.CharacterMotion = true;
+		Check(World->ResolveRaycast({}, Direction, Support).Instance == Back, "exact exclusion works without filter roots");
+		Front->Destroy();
+		Check(World->ResolveRaycast({}, Direction, Support).Status == PhysicsOperationStatus::InvalidDescription,
+			"an exact exclusion cannot name a destroyed collider");
+		Game->Destroy();
+	}
+
 	void TestSemanticRaycastContract() {
 		using namespace gargantuan;
 		auto WorkspaceValue = MakeWorkspace();
@@ -3625,6 +3667,7 @@ int main() {
 	TestTouchAndSensorUpdates(false);
 	TestTouchAndSensorUpdates(true);
 	TestStaticWorldStepReference();
+	TestQueriesWithoutFilterRoots();
 	TestSemanticRaycastContract();
 	TestPrimitiveRaycastsAndDeterministicTie();
 	TestGameplayLuauRaycastStress();
