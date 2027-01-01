@@ -13,7 +13,7 @@ import zipfile
 from build_runtime_source import SourceKit
 from commercial_content import (
     AssetPaths, Fields, Inspect, IsDigest, IsId, ManifestName, Names, Read, Regular, Request, Require, Role, Same,
-    SavedScripts, ScriptPath, Targets,
+    ReviewError, SavedScripts, ScriptPath, Targets,
 )
 from commercial_export import CheckBuild, ExportCLI, ExportEditor, Inputs, RunPackager, ToolPaths, Write
 from release_inventory import Digest, Inventory, Verify
@@ -110,8 +110,8 @@ def CheckSource(Archive, Revision):
 def CheckApproval(Args):
     Work, Installed = Args.workspace, Args.package
     for Private in (Args.review, Args.evidence, Args.retrieved_source):
-        Separate(Private, Work)
-        Separate(Private, Installed)
+        for Folder in (Work, Installed, Args.project, Args.tools):
+            Separate(Private, Folder)
     for Folder in (Work, Args.project, Args.tools):
         Separate(Folder, Installed)
     Require(IsDigest(Args.review_sha256), "An independent review digest is required")
@@ -147,6 +147,22 @@ def CheckApproval(Args):
     print(f"[Commercial:Verify] Verified {Args.target}, {len(Review['Files'])} files, manifest {Pin}. No publication.")
 
 
+def HoldReason(Error):
+    if isinstance(Error, ReviewError):
+        return str(Error)
+    # General inventory and archive helpers may include private path names.
+    # Return only a known reason, never their per-file detail.
+    if type(Error) is ValueError:
+        for Reason in ("Review role or exact delivered files differ", "Incomplete component review",
+                       "Unreviewed payload files", "Component paths or notice destinations differ",
+                       "Incomplete release notice", "Missing or changed component license",
+                       "Missing matched-source recipient retrieval evidence", "Retrieved source archive differs",
+                       "The delivered source differs", "Missing release-specific Windows prerequisite directions"):
+            if str(Error).startswith(Reason):
+                return Reason
+    return "Missing, malformed or unreadable input"
+
+
 def Main():
     Parser = argparse.ArgumentParser(description=__doc__)
     Commands = Parser.add_subparsers(required=True)
@@ -180,5 +196,4 @@ if __name__ == "__main__":
     except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError,
             RuntimeError, subprocess.CalledProcessError, zipfile.BadZipFile) as Error:
         # Keep raw replies, package contents, machine paths and private evidence out of release logs.
-        Detail = str(Error) if type(Error) is ValueError else "Missing, malformed or unreadable input"
-        sys.exit("[Commercial:Hold] " + Detail)
+        sys.exit("[Commercial:Hold] " + HoldReason(Error))

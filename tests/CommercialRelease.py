@@ -7,6 +7,7 @@ import argparse
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -42,6 +43,15 @@ def Run(Arguments, Expected=True, Message=None):
     Check((Process.returncode == 0) == Expected and (Message is None or Message in Output),
           f"Unexpected return {Process.returncode} or missing {Message!r}: {Output[-800:]}")
     return Output
+
+
+def InstalledEnvironment():
+    # An inherited build or tool directory must not supply missing runtime DLLs.
+    Environment = Fixture.Environment()
+    if os.name == "nt":
+        Windows = Path(Environment["SystemRoot"])
+        Environment["PATH"] = os.pathsep.join(map(str, (Windows / "System32", Windows)))
+    return Environment
 
 
 def Proof(Directory, Text):
@@ -99,8 +109,11 @@ class Trial:
         Plan = self.Review["Build"]["Plan"]
         Check(len(Plan) > 128 and self.Content["EngineSources"] == sorted(EngineSources) and
               all(Row["Representation"] == "Compiled" for Row in self.Content["Scripts"]), "Incomplete policy review")
-        PrivateId = Fixture.ResourceId("RD1AuthoritativeInventory")
-        Check((ScriptPath(PrivateId) in self.Files) == (Target != "DistributedPlayer"), "Wrong script audience")
+        Client = Target == "DistributedPlayer"
+        Markers = Fixture.CheckPackage(self.Package, "Compiled", Signed=False, Distributed=Client)
+        Check(not Markers[Fixture.PrivateMarker] and bool(Markers[Fixture.PrivateLiteral]) == (not Client),
+              "Wrong private script audience")
+        Check(Markers[Fixture.ProtectedLiteral], "Compiled literal control missing")
         Check(any(Item.get("PreparedContentId") for Item in self.Content["Assets"]), "Missing prepared asset witness")
         Passed(f"{Name} both exporters identical, {len(self.Files)} files, "
                f"{len(self.Content['Scripts'])}/{len(Plan)} scripts, {len(self.Content['Assets'])} assets")
@@ -113,8 +126,11 @@ class Trial:
                    "--evidence", self.Evidence, "--retrieved-source", self.Archive]
         return Run(Command, Error is None, Error or "[Commercial:Verify]")
 
-    def Trust(self):
-        return ["--expected-manifest-sha256", self.Files[ManifestName]]
+    def LaunchOptions(self):
+        Options = ["--expected-manifest-sha256", self.Files[ManifestName]]
+        if self.Target != "DedicatedServer":
+            Options.extend(("--profile-root", self.Area.parent / "Profiles"))
+        return Options
 
     def Install(self, Destination):
         Run([ToolPaths(self.Tools)["CLI"], "build", "--project", self.Project, "--output", Destination,
@@ -122,7 +138,7 @@ class Trial:
         Check(Inventory(Destination) == self.Files, "Replacement differs from clean install")
         if self.Covered:
             self.Verify(Installed=Destination)
-            Fixture.Startup(Destination, "relocated", self.Area, Fixture.Environment(), self.Trust())
+            Fixture.Startup(Destination, "relocated", self.Area, InstalledEnvironment(), self.LaunchOptions())
             Check(Inventory(Destination) == self.Files, "Startup modified the approved installation")
 
 
@@ -134,6 +150,11 @@ def RejectionControls(First):
         del Bad[Missing]
         First.Verify(Bad, "unexpected review fields")
     First.Verify(Error="digest mismatch", Pin="1" * 64)
+    First.Verify(Installed=First.Work / "CLI", Error="separate")
+    Private = First.Evidence
+    First.Evidence = First.Project / ".gargantuan"
+    First.Verify(Error="separate")
+    First.Evidence = Private
     for Option, Value in (("--channel", "Other"), ("--target", "DedicatedServer"), ("--project-id", "1" * 32)):
         Options = First.Options.copy()
         Options[Options.index(Option) + 1] = Value
@@ -202,6 +223,11 @@ def RejectionControls(First):
         First.Verify(Error="exact delivered files differ")
         File.write_bytes(Saved)
     if First.Covered:
+        # The file inventory alone cannot see this. Require the native directory closure check too.
+        ExtraDirectory = First.Package / "Unapproved"
+        ExtraDirectory.mkdir()
+        First.Verify(Error="Native packager rejected validate")
+        ExtraDirectory.rmdir()
         Bad = copy.deepcopy(First.Review)
         Bad["Source"]["Revision"] = "0" * 40
         First.Verify(Bad, "retrieval evidence")
@@ -212,7 +238,7 @@ def RejectionControls(First):
     Passed("extra payloads, changed executable, manifest, code, notices, prepared files and stale install held")
 
 
-def RequestControls(TrialCase):
+def RequestControls(TrialCase, Limits):
     Tools, Project = TrialCase.Tools, TrialCase.Project
     Settings = Project / ".gargantuan"
     File = Settings / "runtime-distribution.json"
@@ -227,6 +253,15 @@ def RequestControls(TrialCase):
         Run([CLI, "build", "--project", Project, "--distribution", RequestFile, "--configuration", Configuration,
              "--output", Transaction], False, Code)
         Check(not Transaction.exists(), "Denied request created an output")
+        if Configuration != "Release":
+            return
+        try:
+            ExportEditor(ToolPaths(Tools)["EditorHost"], Project, TrialCase.Area, Attempt)
+        except ValueError as Error:
+            Check(str(Error).endswith(" with " + Code), f"Expected EditorHost {Code}, got {Error}")
+        else:
+            raise RuntimeError("EditorHost accepted a rejected policy")
+        Check(not (TrialCase.Area / "EditorHost").exists(), "Failed job published a package")
 
     for Change in ({"CommercialCandidate": None}, {"CommercialCandidate": {"Version": 1, "Channel": ""}},
                    {"CommercialCandidate": {"Version": 2, "Channel": "Future"}}, {"Preset": "Open"},
@@ -241,6 +276,12 @@ def RequestControls(TrialCase):
     Check(Fixture.ReadJson(Legacy / ManifestName)["PackageFormatVersion"] == 2 and
           Fixture.ReadMarker in (Legacy / "content/game.instance.json").read_text(encoding="utf-8"),
           "Missing legacy readable source control")
+    for Key in ("Representation", "Diagnostics"):
+        Implicit = json.loads(Saved)
+        Role = Implicit["Targets"]["OfflinePlayer"]
+        Implicit["Defaults"] = {Key: Role.pop(Key)}
+        Fixture.WriteJson(File, Implicit)
+        Deny(Policy, "InvalidPolicy")
     Example = json.loads(Saved)
     Id = Fixture.ResourceId("RD1Controller0144")
     Example["Groups"] = {"Training": {"Members": [Id], "Representation": "Source"}}
@@ -248,16 +289,46 @@ def RequestControls(TrialCase):
     Deny(Policy, "CommercialPolicy")
     Plan = TrialCase.Review["Build"]["Plan"]
     Check(next(Index for Index, Row in enumerate(Plan) if Row["SourceId"] == Id) >= 128, "Exception was visible")
-    (TrialCase.Area / "DeniedEditor").mkdir()
-    try:
-        ExportEditor(ToolPaths(Tools)["EditorHost"], Project, TrialCase.Area / "DeniedEditor", Policy)
-    except ValueError as Error:
-        Check("Export failed" in str(Error), "Expected terminal EditorHost denial")
-    else:
-        raise RuntimeError("EditorHost accepted the hidden source exception")
-    Check(not (TrialCase.Area / "DeniedEditor/EditorHost").exists(), "Failed job published a package")
+    Example = json.loads(Saved)
+    Example["Overrides"] = {Id: {"Diagnostics": "PrivateSymbols"}}
+    Fixture.WriteJson(File, Example)
+    Deny(Policy, "CommercialPolicy")
     File.write_bytes(Saved)
-    Passed("legacy source preserved, missing role, malformed request and exception past row 128 held on both routes")
+    Passed("legacy source preserved, both routes held missing or partial role, malformed request, "
+           "source and symbols past row 128")
+    if Limits:
+        CheckScriptLimits(TrialCase, Deny)
+
+
+def CheckScriptLimits(TrialCase, Deny):
+    Document = TrialCase.Project / ".gargantuan/project.instance.json"
+    Saved = Document.read_bytes()
+    World = Fixture.ReadJson(Document)
+    Pending = [World]
+    while Pending:
+        Node = Pending.pop()
+        Node["Children"] = [Child for Child in Node.get("Children", [])
+                            if Child["ClassName"] not in ("Script", "ModuleScript")]
+        Pending.extend(Node["Children"])
+    Folder = next(Node for Node in World["Children"] if Node["Name"] == "GameScripts")
+    for Count in (0, 4096, 4097):
+        Folder["Children"] = [Fixture.CodeNode(f"Boundary{Index:04}", "ModuleScript", f"return {Index}")
+                              for Index in range(Count)]
+        Fixture.WriteJson(Document, World)
+        if Count > 4096:
+            Deny(Request("OfflinePlayer", "FixtureOnly"), "InvalidPolicy")
+            Passed("4097 scripts rejected by both exporters")
+            break
+        Work = TrialCase.Area / f"Limit{Count}"
+        Options = TrialCase.Options.copy()
+        Options[Options.index("--workspace") + 1] = Work
+        Run([*TrialCase.Command, "prepare", *Options], Message="Review required")
+        Draft = Fixture.ReadJson(Work / "Review.DRAFT.json")
+        Check(Draft["Decision"] == "Draft" and not Draft["Components"] and
+              len(Draft["Build"]["Plan"]) == len(Draft["Content"]["SavedSourceSha256"]) ==
+              len(Draft["Content"]["Scripts"]) == Count, "Truncated or approved boundary case")
+        Passed(f"{Count} scripts, complete draft across both exporters, {len(Draft['Files'])} files")
+    Document.write_bytes(Saved)
 
 
 def AddFutureAsset(Tools, Project):
@@ -296,14 +367,16 @@ def ExerciseChanges(Root, Tools, Project, ProjectId, Original):
     OldCode = ScriptPath(Removed["Properties"]["SourceId"]["String"])
     Check(OldCode in Original.Files and OldCode not in Patch.Files, "No retired script to test")
     Destination = Root / "Installed"
-    Saved = Root / "SeparateSave"
+    Original.Install(Destination)
+    Saved = Root / "Profiles" / ProjectId / "SeparateSave"
+    Saved.parent.mkdir(exist_ok=True, parents=True)
     Saved.write_bytes(b"fixture")
-    Original.Install(Destination)
     Patch.Install(Destination)
-    Check(not (Destination / OldCode).exists(), "Stale script survived upgrade")
+    Check(not (Destination / OldCode).exists() and Saved.read_bytes() == b"fixture",
+          "Update retained stale script or changed profile data")
     Original.Install(Destination)
-    Check((Destination / OldCode).is_file() and Saved.read_bytes() == b"fixture", "Reversal changed sibling data")
-    Passed("real replacement, withdrawn script, rollback and sibling preservation")
+    Check((Destination / OldCode).is_file() and Saved.read_bytes() == b"fixture", "Reversal changed profile data")
+    Passed("real replacement, withdrawn script, rollback and separate project profile preservation")
 
     return Updated, Future
 
@@ -320,9 +393,9 @@ def NetworkControls(Root, Tools, Project, ProjectId, Future):
             Case.Verify()
         Case.Verify(Installed=Client.Package if Case is Server else Server.Package, Error="exact delivered files differ")
     if Server.Covered and Client.Covered:
-        Fixture.Startup(Server.Package, "authority", Server.Area, Fixture.Environment(), Server.Trust(), Server=True)
-        Fixture.Loopback(Server.Package, Client.Package, Server.Area, Fixture.Environment(), Fixture.Environment(),
-                         ServerTrust=Server.Trust(), PlayerTrust=Client.Trust())
+        Fixture.Startup(Server.Package, "authority", Server.Area, InstalledEnvironment(), Server.LaunchOptions(), Server=True)
+        Fixture.Loopback(Server.Package, Client.Package, Server.Area, InstalledEnvironment(), InstalledEnvironment(),
+                         ServerTrust=Server.LaunchOptions(), PlayerTrust=Client.LaunchOptions())
         Check(Inventory(Server.Package) == Server.Files and Inventory(Client.Package) == Client.Files,
               "Loopback modified an installed package")
         Passed("installed server authority, client and GUI scripts, loopback join and reconnect")
@@ -344,11 +417,13 @@ def Main():
     Parser = argparse.ArgumentParser(description=__doc__)
     Parser.add_argument("--tools", type=Path, required=True)
     Parser.add_argument("--network", action="store_true")
+    Parser.add_argument("--limits", action="store_true", help="Also exercise zero and maximum script counts")
     Parser.add_argument("--require-covered-source", action="store_true")
     Args = Parser.parse_args()
     Tools = Args.tools.absolute()
     with tempfile.TemporaryDirectory(prefix="Gcr") as Temp:
-        Root = Path(Temp)
+        Root = Path(Temp).resolve()
+        (Root / "Profiles").mkdir()
         Project = Root / "Game"
         ProjectId, Doc = Fixture.MakeFixture(Repository / "samples/FirstCompleteGame", Project, 145)
         Fixture.WriteJson(Doc.parent / "runtime-distribution.json", {
@@ -361,9 +436,10 @@ def Main():
             Passed("recipient-recovered source, synthetic rights and verified native admission")
         else:
             Check(not Args.require_covered_source, "Expected covered source in the actual stage")
-            First.Verify(Error="[Commercial:Hold]")
-            Passed("development notice held")
-        RequestControls(First)
+            Notice = (First.Package / "notices/Gargantuan.txt").read_text(encoding="utf-8")
+            First.Verify(Error="Incomplete release notice" if "Internal build only." in Notice else "retrieval evidence")
+            Passed("unqualified source route held")
+        RequestControls(First, Args.limits)
         RejectionControls(First)
         Changed, Future = ExerciseChanges(Root, Tools, Project, ProjectId, First)
         if Args.network:

@@ -16,7 +16,7 @@ from runtime_source import BuildNotice, CheckArchive, ReadArchive, Marker, EndMa
 from release_inventory import MicrosoftRuntime
 from build_runtime_source import SourceFiles, WriteSource
 from commercial_content import Decode, Names, Same
-from commercial_release import CheckSource
+from commercial_release import CheckSource, HoldReason
 
 Root = Path(__file__).resolve().parents[2]
 Revision = "a" * 40
@@ -38,12 +38,15 @@ def IsEvidencePath(Value):
 class ReleaseComplianceTests(unittest.TestCase):
     def test_closed_commercial_review(self):
         for Invalid in (b'{"Decision":"Draft","Decision":"Approved"}', b'{"Assets":[{"Id":1,"Id":2}]}',
-                        b'{"Version":NaN}'):
+                        b'{"Version":NaN}', b'{"Version":1e999}'):
             with self.assertRaises(ValueError):
                 Decode(Invalid)
         for Invalid in ("one", {"one": 1}, ["one", "one"], [None], ["  "]):
             with self.assertRaises(ValueError):
                 Names(Invalid)
+        for Error in (FileNotFoundError("Private.txt"), ValueError("Linked package entry: Private.txt"),
+                      ValueError("Incomplete release notice: Private.txt"), ValueError("Invalid archive member Private.txt")):
+            self.assertNotIn("Private.txt", HoldReason(Error))
         self.assertFalse(Same({"Revision": 1}, {"Revision": True}))
         self.assertFalse(Same({"Version": 1}, {"Version": 1.0}))
         self.assertTrue(Same({"Target": "OfflinePlayer", "Version": 1}, {"Version": 1, "Target": "OfflinePlayer"}))

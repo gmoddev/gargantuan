@@ -5,6 +5,7 @@
 """Private evidence for closed, deterministic format-4 releases. Native validation remains mandatory."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import stat
@@ -29,9 +30,13 @@ RequiredNotices = {"notices/" + Name + ".txt" for Name in (
 NetworkNotices = {"notices/GameNetworkingSockets.txt", "notices/ProtocolBuffers.txt"}
 
 
+class ReviewError(ValueError):
+    """A bounded reason that can be reported without quoting private inputs."""
+
+
 def Require(Condition, Message):
     if not Condition:
-        raise ValueError(Message)
+        raise ReviewError(Message)
 
 
 def Object(Pairs):
@@ -41,11 +46,18 @@ def Object(Pairs):
 
 
 def InvalidNumber(_):
-    raise ValueError("Non-finite JSON number")
+    raise ReviewError("Non-finite JSON number")
+
+
+def FiniteNumber(Text):
+    Value = float(Text)
+    Require(math.isfinite(Value), "Non-finite JSON number")
+    return Value
 
 
 def Decode(Data):
-    return json.loads(Data.decode("utf-8"), object_pairs_hook=Object, parse_constant=InvalidNumber)
+    return json.loads(Data.decode("utf-8"), object_pairs_hook=Object, parse_constant=InvalidNumber,
+                      parse_float=FiniteNumber)
 
 
 def Regular(PathName, Directory=False):

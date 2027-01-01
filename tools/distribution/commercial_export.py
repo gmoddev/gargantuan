@@ -12,7 +12,7 @@ import subprocess
 import threading
 import time
 
-from commercial_content import Decode, Fields, IsDigest, IsId, Names, Read, Regular, Require, Same
+from commercial_content import Decode, Fields, IsDigest, IsId, Names, Read, Regular, Require, ReviewError, Same
 from release_inventory import Digest
 
 
@@ -60,7 +60,7 @@ def RunPackager(Binary, Arguments):
         Result = subprocess.run([Binary, *Arguments], cwd=Binary.parent, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=300, creationflags=Quiet)
     except subprocess.TimeoutExpired:
-        raise ValueError("Packager timed out") from None
+        raise ReviewError("Packager timed out") from None
     Require(Result.returncode == 0, "Native packager rejected " + Arguments[0])
     return Result.stdout
 
@@ -115,11 +115,15 @@ class Editor:
         try:
             Line = self.Replies.get(timeout=60)
         except queue.Empty:
-            raise ValueError("EditorHost timed out during " + Method) from None
+            raise ReviewError("EditorHost timed out during " + Method) from None
         Require(Line is not None, "EditorHost closed or exceeded the reply limit")
         Reply = Decode(Line[len(Prefix):])
-        Require(Same(Reply["Version"], 1) and Reply["RequestId"] == RequestId and Reply["Ok"] is True,
-                "EditorHost rejected " + Method)
+        Require(Same(Reply["Version"], 1) and Reply["RequestId"] == RequestId, "Unexpected EditorHost reply")
+        if Reply["Ok"] is not True:
+            Code = Reply["Error"]["Code"]
+            if Code in ("InvalidPolicy", "CommercialPolicy", "PolicyChanged"):
+                raise ReviewError("EditorHost rejected " + Method + " with " + Code)
+            raise ReviewError("EditorHost rejected " + Method)
         return Reply["Result"]
 
     def __exit__(self, Kind, Error, Trace):
@@ -137,6 +141,9 @@ class Editor:
 
 
 def Receipt(Result, Producer):
+    if Producer == "EditorHost" and Result["Ok"] is False and any(
+            Item["Severity"] == "Error" and Item["Code"] == "CommercialPolicy" for Item in Result["Diagnostics"]):
+        raise ReviewError("EditorHost export failed with CommercialPolicy")
     Require(Result["Ok"] is True and "PrivateDiagnosticsPath" not in Result, "Export failed or produced private symbols")
     Envelope = Result["CommercialCandidate"]
     Fields(Envelope, "Version Status Producer Channel Target ProjectId Revision PolicySha256 TotalScripts "
@@ -187,7 +194,7 @@ def ExportEditor(Binary, Project, Work, Policy):
                 return Envelope, Plan
             time.sleep(0.05)
         Host.Call("CancelPackageBuild", JobId=Job["JobId"])
-        raise ValueError("EditorHost export timed out")
+        raise ReviewError("EditorHost export timed out")
 
 
 def JsonDigest(Value):

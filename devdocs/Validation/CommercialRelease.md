@@ -90,10 +90,12 @@ The native validator remains the bytecode admission authority. A trusted launche
 
 ## Rehearse changes
 
-`gargantuan_commercial_release` runs the synthetic Windows CTest with both exporters. Ordinary internal stages exercise the release hold. An embedded-source build also exercises positive verification, using disposable test records. For a private run with GNS and the matching ZIP required, run the following on the worker.
+`gargantuan_commercial_release` runs the synthetic MSVC Release CTest with both exporters. Ordinary internal stages exercise the release hold. An embedded-source build also exercises positive verification, using disposable test records. For a private run with GNS and the matching ZIP required, run the following on the worker.
 
 ```text
-python -B tests/CommercialRelease.py --tools <release-tool-directory> --network --require-covered-source
+python -B tests/CommercialRelease.py --tools <release-tool-directory> --network --require-covered-source --limits
 ```
+
+Omit `--network` for the offline-only build. The optional `--limits` checks both producers at 0 and 4,096 scripts, then requires rejection at 4,097. Use a short disposable root on Windows. Both final and sibling staging paths must fit the native 240-character bound. The fixture checks actual game startup in headless mode with a separate profile and `PATH` restricted to the Windows system directories. It exercises script and GUI execution, installed content, replacement and rollback. The network option adds dedicated authority, a projected Player and a local join and reconnect. Test-only approvals and evidence never grant distribution rights.
 
 Rollback of the feature leaves the regular native export workflow intact. Retire the candidate request, preserve the review hold and keep prior manifests, receipts and source kits. The profile adds no new file to the game.

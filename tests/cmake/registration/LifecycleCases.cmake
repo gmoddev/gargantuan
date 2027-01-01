@@ -14,13 +14,21 @@ if(WIN32 AND GARGANTUAN_SPATIAL_TEST_PYTHON)
 			--packager "$<TARGET_FILE:gargantuan_packager>" --runtime "$<TARGET_FILE_DIR:gargantuan_player>/RuntimeDistribution"
 			--sample "${CMAKE_CURRENT_SOURCE_DIR}/samples/FirstCompleteGame")
 	set_tests_properties(gargantuan_windows_package_replacement PROPERTIES LABELS "packaging;windows" TIMEOUT 120)
+endif()
 
+# Commercial v1 qualifies the Windows MSVC Release stage. Debug deployments
+# can contain a different prerequisite and protobuf layout.
+if(WIN32 AND MSVC AND GARGANTUAN_SPATIAL_TEST_PYTHON AND
+	(CMAKE_CONFIGURATION_TYPES OR CMAKE_BUILD_TYPE STREQUAL "Release"))
 	set(CommercialReleaseOptions)
 	if(GARGANTUAN_WITH_GNS)
 		list(APPEND CommercialReleaseOptions --network)
 	endif()
 	if(GARGANTUAN_COVERED_SOURCE_ARCHIVE)
 		list(APPEND CommercialReleaseOptions --require-covered-source)
+	endif()
+	if(CMAKE_CONFIGURATION_TYPES)
+		list(APPEND CommercialReleaseOptions CONFIGURATIONS Release)
 	endif()
 	add_test(NAME gargantuan_commercial_release
 		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/CommercialRelease.py"
