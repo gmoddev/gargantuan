@@ -110,6 +110,8 @@ def Png(File, Width):
 
 def Check(Opts, Output, Result):
     Text = (Output / "Test.log").read_text(errors="replace")
+    if Opts.Reference is not None:
+        Require(f"[Basin:Coordinates] reference={Opts.Reference}" in Text.splitlines(), "reference missing")
     if Opts.Mode in ("peers", "coop"):
         Require("[Basin:Peers] ready=4 reconnect=1" in Text, "network test incomplete")
         with (Output / "Receipts.csv").open() as F:
@@ -158,6 +160,8 @@ def Execute(Opts, Probe, Kit, Result, Log):
         Args.extend([Opts.Device, str(Opts.Width), "auto" if Opts.Auto else "fixed"])
         if Probe.Attended:
             Args.append("--attended")
+    if Opts.Reference is not None:
+        Args.extend(["--reference", str(Opts.Reference)])
     Startup = subprocess.STARTUPINFO()
     Startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     Startup.wShowWindow = subprocess.SW_HIDE
@@ -199,6 +203,8 @@ def Main():
     Cli.add_argument("Mode", choices=["verify", "peers", "coop", "capture", "probe", "benchmark"])
     Cli.add_argument("Width", type=int, choices=[640, 1920, 2560, 3840])
     Cli.add_argument("Out", type=Path)
+    Cli.add_argument("--reference", dest="Reference", type=int, choices=(0, 10000000, -10000000),
+                     help="qualify a solo run at a signed world reference, on all three axes")
     Cli.add_argument("--auto", dest="Auto", action="store_true")
     Cli.add_argument("--uncapped", dest="Uncapped", action="store_true",
                      help="run the same fixed 120 Hz simulation steps without frame pacing")
@@ -210,6 +216,7 @@ def Main():
     Require(Opts.Device == "Amd" or not (Opts.Attended or Opts.Background), "unexpected option on worker")
     Require(Opts.Width != 640 or Opts.Mode == "probe", "diagnostic width only")
     Require(Opts.Mode == "benchmark" or not (Opts.Auto or Opts.Uncapped), "unexpected benchmark option")
+    Require(Opts.Reference is None or Opts.Mode in ("benchmark", "capture", "probe"), "solo reference only")
     Kit = Path(__file__).resolve().parent
     Require(not Opts.Out.resolve().is_relative_to(Kit), "output folder overlaps kit")
     Identity = Validate(Kit)
@@ -217,7 +224,7 @@ def Main():
     Mutex = Kernel.CreateMutexW(None, True, "Local\\EmberBasinTrial")
     Require(Mutex and Kernel.GetLastError() != 183, "another trial is open")
     Opts.Out.mkdir(parents=True, exist_ok=False)
-    Result = dict(Kit=Identity, Mode=Opts.Mode, Device=Opts.Device, Width=Opts.Width,
+    Result = dict(Kit=Identity, Mode=Opts.Mode, Device=Opts.Device, Width=Opts.Width, Reference=Opts.Reference,
                   Background=Opts.Background, Attended=Opts.Attended, Automatic=Opts.Auto, Uncapped=Opts.Uncapped,
                   Time=datetime.datetime.now(datetime.timezone.utc).isoformat(), Status="stopped")
     Log = []

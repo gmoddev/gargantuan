@@ -16,6 +16,11 @@ namespace gargantuan {
 	// are local to Reference. Local values are authoritative before projection.
 	// A different reference is a change of coordinates, never a physics write.
 	class IPhysicsTranslation {
+		friend class WorldRoot;
+		// Only the owner applying the current movement may report that it
+		// kept an earlier rounded projection below its notification threshold.
+		virtual void RetainBodyProjection(PhysicsBodyId Body, glm::vec3 Position) noexcept = 0;
+
 	  public:
 		virtual ~IPhysicsTranslation() = default;
 		[[nodiscard]] virtual PhysicsBodyId CreateBodyIn(const WorldOrigin &Reference, glm::dvec3 Local,

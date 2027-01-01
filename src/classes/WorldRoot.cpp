@@ -1760,7 +1760,7 @@ namespace gargantuan {
 		return {};
 	}
 
-	std::optional<glm::dvec3> WorldRoot::ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const {
+	std::optional<PhysicsPoseSample> WorldRoot::CapturePhysicsBody(const WorldFrame &Frame, ObjectId Part) const {
 		const auto *Translation = Physics.GetWorldTranslation();
 		if (!Translation || GetWorldFrame() != Frame || SteppingPhysics || ShuttingDownPhysics ||
 			FullPartScanNeeded || DirtyBodies.contains(Part)) return {};
@@ -1769,8 +1769,34 @@ namespace gargantuan {
 		const auto Member = ResolvePart(Body->second);
 		if (!Member || Member->GetObjectId() != Part || Member->IsDestroying() || Member->GetDestroyed() ||
 			GetEffectiveWorld(*Member).get() != this) return {};
-		const auto Local = Translation->GetBodyPosition(Body->second);
-		return Local ? Frame.Origin.ToWorld(*Local) : std::nullopt;
+		const auto Position = Translation->GetBodyPosition(Body->second);
+		if (!Position) return {};
+		const auto State = Physics.GetBodyState(Body->second);
+		if (!State) return {};
+		return PhysicsPoseSample(Frame, Part, *Position, *State);
+	}
+
+	std::optional<PhysicsPoseView> PhysicsPoseSample::Project(WorldOrigin View) const {
+		if (!View.IsValid()) return {};
+		// Subtract the two exact references first. Even a small relative
+		// displacement at a large world offset survives this conversion.
+		const auto Local = Position + (Frame.Origin.Position() - View.Position());
+		if (!WorldOrigin::ContainsLocal(Local)) return {};
+		return PhysicsPoseView{Frame, Part, View, Frame.Origin.Position() + Position,
+			CFrame(glm::vec3(Local), Rotation), LinearVelocity, AngularVelocity, Awake};
+	}
+
+	std::optional<PhysicsPoseView> WorldRoot::ProjectPhysicsBody(
+		const WorldFrame &Frame, ObjectId Part, WorldOrigin View
+	) const {
+		if (!View.IsValid()) return {};
+		const auto Sample = CapturePhysicsBody(Frame, Part);
+		return Sample ? Sample->Project(View) : std::nullopt;
+	}
+
+	std::optional<glm::dvec3> WorldRoot::ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const {
+		const auto Pose = ProjectPhysicsBody(Frame, Part, Frame.Origin);
+		return Pose ? std::optional(Pose->AbsolutePosition) : std::nullopt;
 	}
 
 	std::optional<WorldFrame> WorldRoot::GetWorldFrame() const {
@@ -2214,6 +2240,7 @@ namespace gargantuan {
 			static_cast<double>(StepAccumulator) + DeltaTime, MaximumAccumulatedTime));
 		const auto SessionRealm=GetDataModel();
 		const auto Protection=SessionRealm?SessionRealm->GetSpatialTransferProtection():nullptr;
+		auto *Translations = SessionRealm && SessionRealm->GetWorldOrigin() ? Physics.GetWorldTranslation() : nullptr;
 		int Steps = 0;
 		while (StepAccumulator >= STEP_INTERVAL && Steps < MAX_STEPS_PER_FRAME) {
 			ApplyPendingImpulses();
@@ -2258,7 +2285,15 @@ namespace gargantuan {
 			if (BreakObserverFailure) std::rethrow_exception(BreakObserverFailure);
 			for (const auto &Motion : Result.Motions) {
 				auto Part = ResolvePart(Motion.Body);
-				if (!Part || Part->GetCFrame().FuzzyEq(Motion.Transform)) continue;
+				if (!Part) continue;
+				const auto Pose = Part->GetCFrame();
+				if (Pose.FuzzyEq(Motion.Transform)) {
+					// Keep the normal event threshold. An unrelated property
+					// update will carry the retained graph pose, not a teleport.
+					if (Translations && Pose.Position != Motion.Transform.Position)
+						Translations->RetainBodyProjection(Motion.Body, Pose.Position);
+					continue;
+				}
 				const auto Object = Part->GetObjectId();
 				const auto PreviousPublishingPart = PublishingPhysicsPart;
 				PublishingPhysicsPart = Object;

@@ -1225,7 +1225,7 @@ namespace gargantuan::InstanceSerialization {
 					const auto &Pose = std::any_cast<const CFrame &>(deserialized);
 					if (glm::vec3(*Translation) != Pose.Position)
 						throw std::invalid_argument("Actor translation does not match its projection");
-					Actor->ApplyRuntimeTransform(Pose, Translation);
+					Actor->ApplyRuntimeTransform(Pose, Translation, *Origin);
 				}
 			} catch (const std::bad_any_cast &e) {
 				instance->Destroy();
@@ -1644,7 +1644,12 @@ namespace gargantuan::InstanceSerialization {
 			} catch (const std::exception& E) { state.PushError("Invalid native grid closure: {}",E.what());return state; }
 			auto Result = MaterializeJson(*Prepared, ApplyPendingTags, PreserveSourceIds, AdmitDomains, GridSegments,
 				Origin ? &*Origin : nullptr);
-			if (Origin) Result.FormatVersion = CoordinateSceneVersion;
+			if (Origin) {
+				Result.FormatVersion = CoordinateSceneVersion;
+				// This reader always applies tags during materialization. Do not
+				// keep node references after admission or a late terrain failure.
+				Result.PendingTags.clear();
+			}
 			Result.GridSegments=nullptr;
 			if (Result.Ok && Manifest) {
 				try {
@@ -1975,6 +1980,18 @@ namespace gargantuan::InstanceSerialization {
 		const TerrainSceneAdmission &AdmitTerrain, const DomainTerrainAdmission &AdmitDomains,const blockgrid::SegmentMap* GridSegments) {
 		return DeserializeImpl(format, input, true, true, AdmitTerrain, AdmitDomains,GridSegments);
 	}
+	std::expected<CoordinateSceneRequirements, std::string> InspectCoordinateScene(std::string_view Text) {
+		CoordinateSceneRequirements Required;
+		std::optional<WorldOrigin> Origin;
+		auto Parsed = PrepareJson(Text, &Required.Grids, &Origin);
+		if (!Parsed) return std::unexpected(std::move(Parsed.error()));
+		// PrepareJson checks the precise header and both terrain tables.
+		Required.Origin = Origin.value();
+		Required.Terrain = GetTerrainManifest(*Parsed).value();
+		Required.Domains = DecodeDomainBindings(*Parsed).value();
+		return Required;
+	}
+
 	DeserializationState DeserializeCoordinateScene(std::istream &Input, const TerrainSceneAdmission &AdmitTerrain,
 		const DomainTerrainAdmission &AdmitDomains, const blockgrid::SegmentMap *GridSegments) {
 		AssertAuthoritativeMutation("DeserializeCoordinateScene");

@@ -1,6 +1,9 @@
 // Copyright (c) 2027 Team Fireworks
 // SPDX-License-Identifier: MPL-2.0
+#include "../src/terrain/ScenePersistence.hpp"
 #include "gargantuan/assets/CoordinateScene.hpp"
+#include "gargantuan/blockgrid/Persistence.hpp"
+#include "gargantuan/classes/Terrain.hpp"
 #include "gargantuan/blockgrid/Edit.hpp"
 #include "gargantuan/blockgrid/Field.hpp"
 #include "gargantuan/classes/BlockGrid.hpp"
@@ -24,6 +27,8 @@
 
 #include <algorithm>
 #include <array>
+#include <expected>
+#include <vector>
 #include <sstream>
 #include <cmath>
 #include <iostream>
@@ -77,6 +82,37 @@ namespace {
 			return Actor;
 		}
 	};
+
+	void FirstAdoption() {
+		const WorldOrigin At{10000000, -1000000, 0};
+		Scene Matching(At), Wrong(WorldOrigin{At.X - 1, At.Y, At.Z}), Legacy(std::nullopt);
+		auto Container = std::make_shared<Folder>();
+		auto Actor = std::make_shared<KinematicCharacter>();
+		Actor->SetParent(Container);
+		const D Local(1024.0000002, 3, 4);
+		const CFrame Pose{V(Local)};
+		Denied([&] { Actor->ApplyRuntimeTransform(Pose, Local); }, "detached position lacks reference");
+		Actor->ApplyRuntimeTransform(Pose, Local, At);
+		for (const auto &Target : {Wrong.Space, Legacy.Space}) {
+			const auto Count = Target->GetDescendants().size();
+			Denied([&] { Container->SetParent(Target); }, "mismatched subtree adopted");
+			Require(!Container->GetParent().value_or(nullptr) && !Container->GetDataModel() &&
+				!Actor->GetDataModel() && Actor->GetPreciseLocalPosition() == Local &&
+				Count == Target->GetDescendants().size(), "failed adoption mutated graph");
+		}
+		Container->SetParent(Matching.Space);
+		Require(Actor->ReadWorldPosition() == At.ToWorld(Local), "matched adoption rounded position");
+		Denied([&] { Actor->ApplyRuntimeTransform(Pose, Local, WorldOrigin{}); }, "wrong live reference");
+		Denied([&] { Actor->ApplyRuntimeTransform(CFrame(3000, 0, 0)); }, "unbounded runtime projection");
+		Require(Actor->ReadWorldPosition() == At.ToWorld(Local), "rejected runtime write changed position");
+
+		auto Wide = std::make_shared<KinematicCharacter>();
+		Wide->SetPosition({100000, 4, 1});
+		Denied([&] { Wide->SetParent(Matching.Space); }, "unbounded detached position");
+		Wide->SetParent(Legacy.Space);
+		Require(Wide->GetPosition() == V(100000, 4, 1), "legacy placement changed");
+		Denied([&] { Wide->ApplyRuntimeTransform(Pose, Local); }, "legacy actor accepted explicit precision");
+	}
 
 	void Bounds() {
 		Scene Legacy(std::nullopt);
@@ -418,6 +454,115 @@ namespace {
 		Restored.Instance->Destroy();
 	}
 
+	void SceneDependencies(WorldOrigin Origin) {
+		using namespace InstanceSerialization;
+		const auto Field = [](double Height, terrain::MaterialId Material) {
+			auto Result = std::make_unique<terrain::Field>();
+			const terrain::SphereBrush Brush{{8, Height, 8}, 2.7, terrain::BrushMode::Add, Material};
+			const auto Bounds = terrain::GetBrushBounds(Result->GetGrid(), Brush).value();
+			const auto Keys = terrain::GetRegionChunks(Bounds).value();
+			auto Edit = terrain::Field::Prepare(Result->Capture(Keys).value(), Brush).value();
+			(void)Result->Commit(std::move(Edit)).value();
+			return Result;
+		};
+		Scene Map(Origin);
+		auto Room = std::make_shared<SpatialRegion>();
+		Room->SetName("Upper");
+		Room->SetParent(Map.Space);
+		Map.Space->RestoreTerrainField(Field(6., 3));
+		Room->RestoreTerrainField(Field(12., 5));
+
+		// 180 dense leaves cross the separate native segment threshold.
+		std::vector<blockgrid::Write> Walls;
+		for (int X = -48; X < 48; X += 8) {
+			for (int Z = -56; Z <= 56; Z += 8) {
+				Walls.push_back({{{X, 16, Z}, {X + 5, 24, Z + 2}}, {blockgrid::Stone, 0}});
+			}
+		}
+		blockgrid::Field Cells;
+		Require(Cells.Apply(Walls) && Cells.GetOccupiedCount() == 14400, "native cell fixture");
+		auto Grid = std::make_shared<BlockGrid>();
+		Grid->SetName("Interior cells");
+		Grid->RestoreField(std::move(Cells));
+		Grid->SetParent(Room);
+		(void)Map.Game->Tags.Add(Map.Game->GetObjectId(), Grid->GetObjectId(), "InteriorCells", ScriptSecurityContext::CoreTrusted());
+		const auto Actor = Map.CharacterAt({0, 0, 0});
+		const D Local(1024.0000001, 3.00000001, .25);
+		Actor->ApplyRuntimeTransform(CFrame(V(Local)), Local);
+
+		const auto Project = ProjectId::New();
+		Map.Game->MarkPersistenceSubtreeArchivable();
+		const auto Main = terrain::CaptureSceneTerrain(*Map.Game, Project).value();
+		const auto Rooms = terrain::CaptureDocumentTerrain(Map.Game, Project, Main.ClosureBytes);
+		const auto Domains = terrain::GetDomainTerrainBindings(Rooms);
+		Require(Rooms.size() == 1 && Domains.size() == 1, "missing terrain binding");
+		const auto &Upper = Rooms.begin()->second;
+		blockgrid::SegmentCapture Segments;
+		const auto Bytes = SerializeCoordinateScene(Map.Game, Main.ManifestDigest, Domains, &Segments);
+		Require(Segments.Parts.size() == 2, "grid fixture must exercise native segments");
+		const auto Required = InspectCoordinateScene(Bytes);
+		Require(Required && Required->Origin == Origin && Required->Terrain == Main.ManifestDigest &&
+			Required->Domains == Domains && Required->Grids.LogicalBytes == Segments.LogicalBytes &&
+			!InspectCoordinateScene(Bytes.substr(0, Bytes.size() / 2)) && !InspectTerrainManifest(Bytes),
+			"scene dependency discovery");
+		const auto Supplied = blockgrid::ReadSegments(Required->Grids, [&](const AssetContentId &Id, std::size_t Limit) {
+			const auto &Part = Segments.Parts.at(Id);
+			Require(Part.Bytes && Part.Bytes->size() <= Limit, "invalid segment budget");
+			return Part;
+		});
+		Require(Supplied == Segments.Parts, "incomplete grid dependency discovery");
+		const auto Open = [&](const blockgrid::SegmentMap *Parts, int Omit, ProjectId Identity) {
+			auto Read = terrain::BudgetDocumentTerrainReads([&](const terrain::TerrainArtifactId &Id, std::size_t Limit)
+				-> std::expected<std::vector<std::uint8_t>, terrain::TerrainPersistenceError> {
+				if (Omit != 1 && terrain::FindTerrainArtifact(Main.Artifacts, Id))
+					return terrain::ReadCapturedTerrainArtifact(Main.Artifacts, Id, Limit);
+				if (Omit != 2 && terrain::FindTerrainArtifact(Upper.Artifacts, Id))
+					return terrain::ReadCapturedTerrainArtifact(Upper.Artifacts, Id, Limit);
+				return std::unexpected(terrain::TerrainPersistenceError::MissingArtifact);
+			});
+			std::istringstream Input(Bytes);
+			return DeserializeCoordinateScene(Input, terrain::GetSceneTerrainAdmission(Identity, Read),
+				terrain::GetDomainTerrainAdmission(Identity, Read), Parts);
+		};
+		const auto Rejected = [](const auto &Result) {
+			Require(!Result.Ok && !Result.Instance && !Result.Errors.empty() && Result.DocumentNodes.empty() &&
+				Result.PendingReferences.empty() && Result.PendingTags.empty() && !Result.GridSegments,
+				"incomplete load exposed scene data");
+		};
+		Rejected(Open(nullptr, 0, Project));
+		auto Damaged = Segments.Parts;
+		Damaged.erase(Damaged.begin());
+		Rejected(Open(&Damaged, 0, Project));
+		Damaged = Segments.Parts;
+		auto Copy = std::make_shared<blockgrid::SegmentData>(*Damaged.begin()->second.Bytes);
+		Copy->at(0) ^= 1;
+		Damaged.begin()->second.Bytes = Copy;
+		Rejected(Open(&Damaged, 0, Project));
+		Rejected(Open(&Segments.Parts, 1, Project));
+		Rejected(Open(&Segments.Parts, 2, Project));
+		Rejected(Open(&Segments.Parts, 0, ProjectId::New()));
+		auto Loaded = Open(&Supplied, 0, Project);
+		Require(Loaded.Ok && Loaded.FormatVersion == CoordinateSceneVersion && Loaded.PendingTags.empty(),
+			Loaded.Errors.empty() ? "complete scene rejected" : Loaded.Errors.front());
+		const auto Game = std::dynamic_pointer_cast<DataModel>(Loaded.Instance);
+		Require(Game && Game->GetWorldOrigin() == Origin, "dependent scene lost origin");
+		const auto Other = std::dynamic_pointer_cast<SpatialRegion>(Game->FindFirstDescendant("Upper"));
+		const auto Replica = std::dynamic_pointer_cast<BlockGrid>(Game->FindFirstDescendant("Interior cells"));
+		const auto Visitor = std::dynamic_pointer_cast<KinematicCharacter>(Game->FindFirstDescendant("Visitor"));
+		Require(Visitor && Visitor->GetPreciseLocalPosition() == Local && Other && Replica &&
+			WorldRoot::GetEffectiveWorld(*Replica) == Other &&
+			Game->Tags.Has(Game->GetObjectId(), Replica->GetObjectId(), "InteriorCells", ScriptSecurityContext::CoreTrusted()) &&
+			blockgrid::Encode(Replica->GetField()) == blockgrid::Encode(Grid->GetField()), "missing cells or translation");
+		Game->MarkPersistenceSubtreeArchivable();
+		const auto Again = terrain::CaptureSceneTerrain(*Game, Project).value();
+		const auto Owners = terrain::CaptureDocumentTerrain(Game, Project, Again.ClosureBytes);
+		blockgrid::SegmentCapture NewParts;
+		Require(Again.ManifestDigest == Main.ManifestDigest && terrain::GetDomainTerrainBindings(Owners) == Domains &&
+			SerializeCoordinateScene(Game, Again.ManifestDigest, Domains, &NewParts) == Bytes &&
+			NewParts.Parts == Segments.Parts, "grid, terrain or document identity changed after reopening");
+		Game->Destroy();
+	}
+
 	void ReadersAndTransfer() {
 		const WorldOrigin Origin{10000000, -10000000, 100000};
 		Scene Map(Origin);
@@ -475,6 +620,7 @@ namespace {
 int main() try {
 	BootstrapNativeRuntimeSchema();
 	Bounds();
+	FirstAdoption();
 	for (const int Base : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
 		const WorldOrigin Origin{Base, -Base, Base};
 		Motion(Origin);
@@ -491,6 +637,7 @@ int main() try {
 		Mining(WorldOrigin{1 << Shift, 0, 0});
 		Mining(WorldOrigin{-(1 << Shift), 0, 0});
 	}
+	for (int X : {0, 10000000, -10000000}) SceneDependencies({X, -X, X});
 	ReadersAndTransfer();
 	std::cout << "[World:Coordinates] 9 reference positions, movement, mining, Luau, contacts and reader isolation passed\n";
 	return 0;

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MPL-2.0
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/Part.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
+#include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/physics/PhysicsBackend.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/runtime/WorldCoordinates.hpp"
@@ -194,28 +196,67 @@ namespace {
 		}
 	}
 
-	void Traverse() {
+	void Traverse(bool WithGates) {
 		// Follow one capsule across 156,250 reference boundaries and back. No
 		// solver bodies, joints or observers are rewritten to change the view.
 		Fixture F;
 		D Point(-10000000., .1234567, -.31234);
+		// The same world remains live on the return trip. Install thin gates
+		// on both sides of the power-of-two seams and at each test magnitude.
+		// Aim at each gate from the approaching direction, verify the owner
+		// with the same reference, and retire it only after a confirmed stop.
+		constexpr std::array<double, 17> Gates{
+			-9999936., -8388608., -1000000., -100000., -65536., -10000., -128., -64., 0.,
+			64., 128., 10000., 65536., 100000., 1000000., 8388608., 9999936.};
 		for (int Sign : {1, -1}) {
 			int Changed = 0;
-			const auto Initial = Point;
+			const D Initial(Sign * -10000000., .1234567, -.31234);
+			const auto Count = WithGates ? Gates.size() : 0;
 			auto Prior = WorldOrigin::Near(Point).value();
 			const V Delta(16.f * Sign, 0, 0);
+			std::array<PhysicsBodyId, Gates.size()> Barriers{};
+			for (std::size_t I = 0; I < Count; ++I) {
+				const auto X = Gates[Sign > 0 ? I : Gates.size() - 1 - I];
+				Barriers[I] = F.Add(D(X, 0, 0), {.125f, 6, 6}, true);
+			}
+			std::size_t Next = 0;
 			for (int I = 1; I <= 1250000; ++I) {
 				const auto Reference = WorldOrigin::Near(Point).value();
 				const D Local = Reference.ToLocal(Point).value();
 				if (Reference != Prior) ++Changed;
 				Prior = Reference;
-				const auto Motion = F.Solver.MoveKinematicCapsuleIn(Reference,
-					{.Position = V(Local), .Translation = Delta, .PrecisePosition = Local});
-				Require(Motion.Succeeded() && Motion.PrecisePosition && !Motion.Collided, "unobstructed sweep failed");
+				auto Move = [&](D From, V Command) {
+					auto M = F.Solver.MoveKinematicCapsuleIn(Reference,
+						{.Position = V(From), .Translation = Command, .PrecisePosition = From});
+					Require(M.Succeeded() && M.PrecisePosition && !M.PlanesTruncated, "incomplete crossing sweep");
+					if (!M.Collided)
+						Require(*M.PrecisePosition == From + D(Command), "unobstructed sweep changed displacement");
+					return M;
+				};
+				auto Motion = Move(Local, Delta);
+				const D Expected = Initial + D(Delta) * double(I);
+				const bool Gate = Next < Count && Expected.x == Gates[Sign > 0 ? Next : Gates.size() - 1 - Next];
+				Require(Motion.Collided == Gate, "tunnelled or collided with an absent gate");
+				if (Gate) {
+					const auto Hit = F.Solver.RaycastIn(Reference, Local, {.Origin = V(Local), .Direction = Delta});
+					Require(Hit.Succeeded() && Hit.Candidates.size() == 1 &&
+						Hit.Candidates.front().Body == Barriers[Next], "ray and sweep owner disagreed");
+					const auto Stop = Reference.ToWorld(*Motion.PrecisePosition).value();
+					Require(std::abs((Expected.x - Stop.x) * Sign - 1.0625) < .007, "gate stop drift");
+					Require(F.World.DestroyBody(Barriers[Next++]).Succeeded(), "gate removal");
+					Motion = Move(*Motion.PrecisePosition, V(Expected - Stop));
+					Require(!Motion.Collided, "retired gate still blocks crossing");
+				}
 				Point = Reference.ToWorld(*Motion.PrecisePosition).value();
-				Require(Point == Initial + D(Delta) * double(I), "motion discontinuity at frame boundary");
+				// The remaining distance past a stop is sent as binary32.
+				// At 1.0575 m this can round by 2^-24 m. Allow two binary64
+				// units at 10,000 km for global conversions. The ungated
+				// control and each free local displacement remain exact.
+				constexpr double Limit = 0x1p-24 + 2 * 0x1p-29;
+				Require(WithGates ? glm::length(Point - Expected) <= Limit : Point == Expected,
+					"motion discontinuity at frame boundary");
 			}
-			Require(Changed == 156250, "missed reference transition");
+			Require(Next == Count && Changed == 156250, "missed gate or reference transition");
 		}
 	}
 
@@ -263,6 +304,153 @@ namespace {
 				Require(std::abs(Near[I].Gap - Far[I].Gap) <= .002 &&
 					std::abs(Near[I].Travel - Far[I].Travel) <= .002 && Near[I].Events == Far[I].Events &&
 					Near[I].Begins == Far[I].Begins, "distance changed impact or contact sequence");
+		}
+	}
+
+	void MovingView(int X) {
+		auto Game = std::make_shared<DataModel>();
+		const WorldOrigin Origin{X, -X, X};
+		Game->InitializeWorldOrigin(Origin);
+		auto Space = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		auto Other = std::make_shared<SpatialRegion>();
+		Other->SetParent(Space);
+		Space->SetGravity(0);
+		const auto Frame = Space->GetWorldFrame().value();
+		const auto Body = std::make_shared<Part>();
+		const D Start(0, 2.125, -.25);
+		Body->SetCFrame(CFrame(V(Start)));
+		Body->SetParent(Space);
+		const auto Key = Body->GetObjectId();
+		const double Sign = X > 0 ? -1. : 1.;
+		D Target = Start;
+		auto Last = Origin;
+		int Changes = 0;
+		PhysicsBodyId Owner;
+		const auto Advance = [&](double Distance, int Count) {
+			const V Velocity(float(Distance * 60.), 0, 0);
+			Body->SetLinearVelocity(Velocity);
+			for (int I = 0; I < Count; ++I) {
+				Space->StepPhysics(1. / 60., {});
+				Target.x += Distance;
+				const D Expected = Origin.Position() + Target;
+				const auto View = WorldOrigin::Near(Expected).value();
+				Changes += Last != View;
+				Last = View;
+				const auto Revision = Game->GetAuthoritativeRevision();
+				const auto Cursor = ChangeJournal::Get().CreateCursor(Frame.Scope);
+				const auto Pose = Body->GetCFrame();
+				const auto Sample = Space->CapturePhysicsBody(Frame, Key);
+				Require(Sample.has_value(), "missing pose sample");
+				const auto A = Sample->Project(View);
+				const WorldOrigin Second{View.X + 128, View.Y, View.Z};
+				const auto B = Sample->Project(Second);
+				const auto Independent = Space->ProjectPhysicsBody(Frame, Key, Second);
+				Require(B && Independent && B->AbsolutePosition == Independent->AbsolutePosition &&
+					B->Transform.Position == Independent->Transform.Position && B->View == Independent->View,
+					"shared pose disagrees with current view");
+				Require(A && B && A->Part == Key && A->View == View && A->Frame == Frame &&
+					B->Part == Key && B->View == Second && B->Frame == Frame && A->Awake && B->Awake &&
+					A->LinearVelocity == Velocity && B->LinearVelocity == Velocity &&
+					A->AbsolutePosition == B->AbsolutePosition && A->Transform.Rotation == B->Transform.Rotation,
+					"views observed different rigid bodies");
+				Require(glm::length(A->AbsolutePosition - Expected) < .0005 &&
+					glm::length(*View.ToWorld(D(A->Transform.Position)) - Expected) < .0005 &&
+					glm::length(*Second.ToWorld(D(B->Transform.Position)) - Expected) < .0005,
+					"moving view lost translation");
+				if (std::abs(Target.x) > 2049.)
+					Require(!Space->ReadPhysicsWorldPosition(Frame, Key), "fixed local window silently expanded");
+				if (!Owner.IsValid()) Owner = Space->PartBodies.at(Key);
+				Require(Space->PartBodies.at(Key) == Owner && Space->GetWorldFrame() == Frame &&
+					Body->GetCFrame().Position == Pose.Position && Revision == Game->GetAuthoritativeRevision() &&
+					Cursor.NextSequence == ChangeJournal::Get().CreateCursor(Frame.Scope).NextSequence,
+					"view switch moved or replaced a body");
+			}
+		};
+		Advance(Sign * 2., 2048);
+		Advance(Sign * .001, 1000);
+		const auto Receipt = Space->CapturePhysicsBody(Frame, Key).value();
+		const auto Held = Receipt.Project(Last);
+		Require(!Receipt.Project({16777217, 0, 0}) && !Receipt.Project(Origin), "sample escaped local bounds");
+		Require(Held && !Space->ProjectPhysicsBody(Frame, Key, {16777217, 0, 0}) &&
+			!Space->ProjectPhysicsBody(*Other->GetWorldFrame(), Key, Last) &&
+			!Other->ProjectPhysicsBody(Frame, Key, Last), "unscoped view admitted");
+		Advance(Sign * -.001, 1000);
+		Advance(Sign * -2., 2048);
+		const auto Final = Space->ReadPhysicsWorldPosition(Frame, Key);
+		Require(Changes >= 64 && Final && glm::length(*Final - Origin.Position() - Start) < .0005 &&
+			std::abs(Held->AbsolutePosition.x - X - Sign * 4097.) < .0005,
+			"round trip or retained view changed");
+		Body->Destroy();
+		Require(!Space->CapturePhysicsBody(Frame, Key) && !Space->ProjectPhysicsBody(Frame, Key, Origin),
+			"retired part projected");
+		Game->Destroy();
+		// Last now follows the returned body. The outward observation is
+		// outside that window but must still project in its original view.
+		Require(!Receipt.Project(Last), "retained sample followed the live body home");
+		const auto Again = Receipt.Project(Held->View);
+		Require(Again && Again->AbsolutePosition == Held->AbsolutePosition &&
+			Again->Transform.Position == Held->Transform.Position && Again->Frame == Frame &&
+			Again->Part == Key && Again->View == Held->View && Again->Awake == Held->Awake &&
+			Again->Transform.Rotation == Held->Transform.Rotation &&
+			Again->LinearVelocity == Held->LinearVelocity && Again->AngularVelocity == Held->AngularVelocity,
+			"retained observation depended on a live owner");
+	}
+
+	void SubstepEdits(WorldOrigin Origin) {
+		// Below CFrame::FuzzyEq, 180 steps of 6 micrometres still add up
+		// to over 1 mm. A friction edit cannot own a new translation.
+		for (float X : {0.f, -32.f, 64.f, 128.f, 1024.f}) {
+			auto Game = std::make_shared<DataModel>();
+			Game->InitializeWorldOrigin(Origin);
+			auto Space = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+			Space->SetGravity(0);
+			const auto Frame = Space->GetWorldFrame().value();
+			const auto Body = std::make_shared<Part>();
+			Body->SetCFrame(CFrame(X, 2, 0));
+			Body->SetSleepEnabled(false);
+			Body->SetLinearDamping(0);
+			Body->SetParent(Space);
+			const auto Id = Body->GetObjectId();
+			Body->SetLinearVelocity({.00036f, 0, 0});
+			int Signals = 0;
+			auto Subscription = Body->GetPropertyChangedSignal("CFrame")->Connect(
+				[&](std::monostate) { ++Signals; });
+			double Prior = X;
+			for (int Tick = 1; Tick <= 180; ++Tick) {
+				const auto Previous = Body->GetCFrame();
+				const auto Before = Signals;
+				Body->SetFriction(Tick % 2 ? .2f : .25f);
+				Space->StepPhysics(1. / 60., {});
+				const auto View = Space->ProjectPhysicsBody(Frame, Id, Origin);
+				Require(View && View->Awake, "unavailable body after friction update");
+				const auto Local = View->AbsolutePosition.x - double(Origin.X);
+				Require(Local > Prior && std::abs(Local - X - .000006 * Tick) < .00000001,
+					"friction rewound slow rigid motion");
+				Require(Body->GetCFrame().FuzzyEq(View->Transform) &&
+					Signals == Before + !Previous.FuzzyEq(View->Transform),
+					"missing or synthetic projected pose event");
+				Prior = Local;
+			}
+			if (X == 0) {
+				// Force one more withheld pose. Even an explicit authoring
+				// edit smaller than the signal threshold must take effect.
+				Space->StepPhysics(1. / 60., {});
+				const auto Desired = Body->GetCFrame().Position.x - .000003f;
+				Body->SetCFrame(CFrame(Desired, 2, 0));
+				Body->SetFriction(.35f);
+				Space->StepPhysics(0., {});
+				const auto Applied = Space->ReadPhysicsWorldPosition(Frame, Id);
+				Require(Applied && Applied->x == Origin.X + double(Desired), "small explicit placement ignored");
+			}
+			Body->SetCFrame(CFrame(X + .25f, 2, 0));
+			Body->SetLinearVelocity({0, 0, 0});
+			Body->SetFriction(.55f);
+			Space->StepPhysics(1. / 60., {});
+			const auto Changed = Space->ReadPhysicsWorldPosition(Frame, Id);
+			Require(Changed && *Changed == Origin.Position() + D(X + .25, 2, 0),
+				"explicit translation lost behind material update");
+			Subscription->Disconnect();
+			Game->Destroy();
 		}
 	}
 
@@ -314,15 +502,18 @@ int main() try {
 		const WorldOrigin Origin{X, -X, X};
 		WorldReadback(Origin, Mixed);
 		if (!Mixed) continue;
+		SubstepEdits(Origin);
 		AdmissionAndMotion(Origin);
 		Queries(Origin);
 		ContactAndSleep(Origin);
 		Projectiles(Origin);
 	}
 	if (Mixed) {
+		for (int X : {0, 10000000, -10000000}) MovingView(X);
 		MovingChains();
-		Traverse();
-		std::cout << "[Physics:Coordinates] 9 placements, contacts, queries, CCD, constraints and 312500 view changes passed\n";
+		Traverse(false);
+		Traverse(true);
+		std::cout << "[Physics:Coordinates] 9 placements, contacts, queries, CCD, constraints and 312500 view changes per traversal passed\n";
 	} else std::cout << "[Physics:Coordinates] Compact solver refused unsupported translation at all 9 placements\n";
 	return 0;
 } catch (const std::exception &Error) {

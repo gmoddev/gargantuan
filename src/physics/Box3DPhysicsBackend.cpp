@@ -334,6 +334,11 @@ namespace gargantuan {
 			static_assert(sizeof(b3Pos::x) == sizeof(double) && sizeof(b3Vec3::x) == sizeof(float));
 			IPhysicsTranslation *GetWorldTranslation() noexcept override { return this; }
 
+			void RetainBodyProjection(PhysicsBodyId Body, glm::vec3 Position) noexcept override {
+				if (auto *Record = FindBody(Body); Record && !Record->RequiresReference)
+					Record->RetainedProjection = Position;
+			}
+
 			// A mixed solver owns the unprojected point. Its stored description and
 			// motion events are compatibility projections, never authoring input.
 			[[nodiscard]] std::optional<glm::dvec3> GetBodyPosition(PhysicsBodyId Body) const override {
@@ -446,7 +451,8 @@ namespace gargantuan {
 					return {PhysicsOperationStatus::InvalidDescription, "[Physics:Body] Mismatched translation profile"};
 				// A friction, shape or rotation update must not write the last rounded
 				// motion event back to the solver as a new position.
-				if (!Referenced && Record->Description.Transform.Position == Description.Transform.Position)
+				if (!Referenced && (Record->Description.Transform.Position == Description.Transform.Position ||
+					Record->RetainedProjection == Description.Transform.Position))
 					Position = b3Body_GetPosition(Record->Body);
 #endif
 				if (!IsValidBodyDescription(Description)) {
@@ -529,6 +535,9 @@ namespace gargantuan {
 					Box3DConversions::ToBox3(Description.Transform.ToQuaternion())
 				);
 				Record->Description = Description;
+#if defined(BOX3D_DOUBLE_PRECISION)
+				Record->RetainedProjection.reset();
+#endif
 				return {};
 			}
 
@@ -1415,6 +1424,9 @@ namespace gargantuan {
 					if (!Record || FindBody(Record->Id) != Record) continue;
 					// The pinned backend captures move events before its continuous pass.
 					// Publish final owned body state, including any CCD correction.
+#if defined(BOX3D_DOUBLE_PRECISION)
+					Record->RetainedProjection.reset();
+#endif
 					Record->Description.Transform = Box3DConversions::FromBox3(b3Body_GetTransform(Record->Body));
 					Result.Motions.push_back({Record->Id, Record->Description.Transform});
 				}
@@ -1537,6 +1549,7 @@ namespace gargantuan {
 			struct BodyRecord {
 #if defined(BOX3D_DOUBLE_PRECISION)
 				bool RequiresReference = false;
+				std::optional<glm::vec3> RetainedProjection;
 #endif
 				PhysicsBodyId Id{};
 				PhysicsBodyDesc Description{};

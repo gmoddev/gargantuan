@@ -1,5 +1,21 @@
 # Known issues
 
+## Large worlds / positions near a distant reference
+
+**Partially mitigated in an opt-in native profile.** A compact character at
+100 km can accept a 1 mm move without changing position. An absolute float32
+mining ray can select an adjacent cell. At 10,000 km the translated Ember
+Basin control accepted every tool call and still saved the wrong edit set.
+
+Use the [coordinate profile](devdocs/CurrentArchitecture/WorldCoordinates.md)
+only for qualified local interactions. Its reference stays fixed for each
+live DataModel. A camera or solver query can select a different observation
+window without moving a body. The general renderer, controller, networking
+and scene writers do not follow rolling gameplay windows. An authored scene
+is not a checkpoint of the running physics solver. Old clients and ordinary
+project readers cannot load a precision session or scene. Keep the original
+compact project and executable together while testing.
+
 ## Ember Basin / coverage and admission during traversal
 
 **Open.** The sample admits one sector per measured step. A four-metre

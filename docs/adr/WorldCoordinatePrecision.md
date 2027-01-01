@@ -64,6 +64,11 @@ signed reference. This avoids repeated accumulation at the global magnitude.
   never requires a property write or a second collision world. A binary-wide
   option affects compact projects in that binary too. Qualify it separately
   and retain the default build until a release decision.
+- Expose a synchronous rigid-body observation for independent local views.
+  The solver owns motion. A view takes a copy with its own reference and
+  scope, without rewriting a body, changing its activation or notifying
+  observers. The cost is per requested body per reader. Full render, script,
+  storage and networking support for rolling references remains open.
 - Public native structure sizes can change. Rebuild the engine, native
   consumers and tests together. This branch makes no plugin ABI guarantee.
 

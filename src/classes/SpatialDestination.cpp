@@ -338,6 +338,7 @@ namespace gargantuan {
 		const auto Actor=Profile->Controller.IsValid()?std::dynamic_pointer_cast<KinematicCharacter>(ObjectRegistry::Get().Lookup(Profile->Controller)):nullptr;
 		const auto PreviousOffset=Actor?Actor->PresentationOffset:std::optional<CFrame>{};
 		const auto PreviousPosition = Actor ? Actor->PrecisePosition : std::nullopt;
+		const auto PreviousOrigin = Actor ? Actor->PositionOrigin : WorldOrigin{};
 		const auto PreviousNormal=Actor?Actor->GetFloorNormal():glm::vec3(0);
 		const bool PreviouslyGrounded=Actor && Actor->GetGrounded();
 		bool Staged=false;
@@ -346,6 +347,7 @@ namespace gargantuan {
 			if (!Staged) return;
 			Actor->Transform=Movement.SourcePose; Actor->PresentationOffset=PreviousOffset;
 			Actor->PrecisePosition = PreviousPosition;
+			Actor->PositionOrigin = PreviousOrigin;
 			Member->SetCharacterPresentationOffset(PreviousOffset);
 			Actor->ApplyRuntimeControllerFacts(Profile->ControllerVelocity,PreviousNormal,PreviouslyGrounded);
 		};

@@ -10,6 +10,7 @@ related_code:
   - include/gargantuan/physics/PhysicsBackend.hpp
   - src/physics/Box3DPhysicsBackend.cpp
   - tests/ContinuousPhysicsTests.cpp
+  - tests/AnimationFoundationTests.cpp
   - src/network/CharacterProtocol.cpp
   - src/network/GameSession.cpp
   - src/assets/InstanceSerialization.cpp
@@ -48,6 +49,11 @@ existing simulation notifications. A change below the projection resolution
 still participates in state publication, with no synthetic property change.
 An intentional local placement that changes position replaces the previous
 translation. Presentation corrections never become authoritative coordinates.
+A detached Character with a precise translation must retain its explicit
+source reference. On first adoption, check the entire subtree against the
+destination before changing ownership. Reject a missing, incompatible or
+oversized translation. Compact projects retain their original placement range.
+
 The unmodified physics profile still integrates ordinary dynamic rigid bodies
 locally. Do not infer arbitrary-range rigid-body precision from Character tests.
 
@@ -60,6 +66,14 @@ objects or static libraries with the ordinary build. The default remains off.
 
 `PhysicsWorld::GetWorldTranslation` borrows the optional synchronous
 `IPhysicsTranslation` capability. The ordinary solver returns null.
+Small body movement retains the ordinary CFrame signal threshold. If a
+motion leaves a different rounded position in the graph, the owning world
+records that projection in the current mixed-solver body. A material edit
+that carries the retained graph position cannot replace solver motion.
+A different authored position is honored even below the signal threshold.
+A successful body update, a new motion or body destruction retires the
+previous hint. Compact worlds do not report withheld projections.
+
 A reference supplied to this interface is in **solver coordinates**. A solver
 in a WorldRoot already uses coordinates relative to the DataModel reference.
 An independent solver can operate directly in absolute metres.
@@ -90,6 +104,17 @@ For an ordinary synchronized rigid part, `WorldRoot::ReadPhysicsWorldPosition`
 checks scope, domain, activation, body ownership and synchronization before it
 returns a global point. A pending edit requires the ordinary synchronization
 pass. Precision world rays use the exact start on the mixed backend.
+For a moving view, use `WorldRoot::ProjectPhysicsBody` on the owning thread.
+When several views need the same pose, take one `CapturePhysicsBody` sample
+per body and call `Project` for each view. A sample owns only values. Its
+projection never contacts the live world or subtracts rounded CFrames.
+Keep the frame, ObjectId and chosen view with the observed point, local
+CFrame, velocities and sleep state. This read can follow a synchronized rigid
+body beyond the fixed gameplay window. The solver displacement must remain in
+its own range. The combination of that displacement and the difference of the
+two integer references must fit in the view. Read the pose again for the next
+tick. A held value describes a past observation and grants no write authority.
+
 These operations do not extend the fixed gameplay window. The coordinate
 scene describes the authored rigid pose. It does not checkpoint the mixed
 solver, its velocities, residuals, contacts or constraint state.
@@ -135,11 +160,19 @@ the returned owner and integer cell for edits.
 Each immutable render publication carries its frame. Reject a mismatched
 incremental publication before mutating projection state. A complete publication
 re-establishes the frame after a domain switch. GPU object layout stays local.
+The ordinary renderer, animated attachments and audio listener consume the
+same fixed local projection. A moving rigid-body view is a separate native
+observation. It does not recenter the renderer or listener.
 
 ## Persistence
 
 Use `SerializeCoordinateScene` and `DeserializeCoordinateScene` on the native
-owner. The JSON root version is 9. `WorldCoordinates` holds `BaseVersion`
+owner. To discover external dependencies, `InspectCoordinateScene` checks
+the bounded header, terrain bindings and grid requirements before object
+construction. Supply the same document bytes to the reader. Resolve each
+dependency with the existing project or package owner's admission and size
+checks. The inspection does not grant access, validate scene properties or
+prove that the dependencies exist. The JSON root version is 9. `WorldCoordinates` holds `BaseVersion`
 (5 through 8), `MetresPerUnit` (integer 1) and `Origin` (three signed integer
 metres). The underlying [document rules](ProjectPersistenceV5.md), terrain
 callbacks and grid closure checks still apply. Each serialized Character node
@@ -163,8 +196,8 @@ The server's DataModel must agree. GSES 23 appends three little-endian signed
 32-bit coordinates to the v2 hello, acceptance and ready shapes. GSES 24
 appends the same coordinates to the v17 spatial shapes, preserving the terrain
 binding and authorized audience. Both sides must agree on the spatial bit.
-Refuse
-mismatch and insufficient frame budgets before allocating a gameplay Player.
+Refuse mismatch and insufficient frame budgets before allocating a gameplay
+Player.
 The receiver sets the admitted reference before constructing the initial
 structural graph, including preflight and rollback. The structural projection
 keeps local CFrames. Character state carries the precise translation.
@@ -200,7 +233,17 @@ hosted admission.
 Run `gargantuan_continuous_physics` on both builds. The default must report
 the capability unavailable. The other build exercises moving references,
 impulses, projections, signed rays, thin-wall CCD, constraints, sleeping stacks
-and readback after material edits.
+and readback after material edits. Run the 40,000 km out-and-back sweep
+twice. The ungated route must be exact. In the other run, stop at each thin
+gate, verify the owner and remove that gate. Every free sweep must match its
+actual binary32 command. Check the completed route against the intended
+metres within the rounding of the remaining distance after a contact.
+Follow a live body in two views on an
+8,192 m round trip plus 1,000 one-millimetre steps in each direction.
+Run `gargantuan_animation_foundation` to compare the actual semantic joint,
+socket and captured stereo output at nine placements. The optional
+[Ember Basin worker](../../samples/EmberBasin/README.md) checks offscreen
+rendering and the reference on every publication.
 
 Run CTest cases `gargantuan_world_coordinates`, `gargantuan_ember_coordinates`,
 `gargantuan_character_networking`, `gargantuan_coordinate_session`,
@@ -211,5 +254,8 @@ Check signed ±10, ±100, ±1,000 and ±10,000 km, the zero reference, 1,000
 steps in each direction, blocked motion, signed power boundaries and 64 signed
 1 mm probes per nonzero magnitude across both signs and independent grid owners. Exercise activation
 changes, stale publications, precise pose loading, invalid documents, malformed
-frames and rejected peers. Ember Basin requires identical active sectors,
+frames and rejected peers. Reopen a scene with separate Workspace and
+SpatialRegion terrain manifests and a segmented grid. Reject partial,
+corrupt or foreign dependencies without returning a graph or pending links.
+Ember Basin requires identical active sectors,
 per-tick edits and saved bytes to the compact control.

@@ -62,6 +62,38 @@ namespace gargantuan {
         struct SourceVisualInfo;
 	}
 
+	// Synchronous snapshot of one synchronized rigid body. AbsolutePosition
+	// comes from the solver. Transform is relative to View for this capture.
+	struct PhysicsPoseView {
+		WorldFrame Frame;
+		ObjectId Part;
+		WorldOrigin View;
+		glm::dvec3 AbsolutePosition;
+		CFrame Transform;
+		glm::vec3 LinearVelocity;
+		glm::vec3 AngularVelocity;
+		bool Awake;
+	};
+
+	// Copy one synchronized pose on the owning thread. Project on demand
+	// without a second world lookup. A copy never authorizes later writes.
+	class PhysicsPoseSample final {
+		friend class WorldRoot;
+		WorldFrame Frame;
+		ObjectId Part;
+		glm::dvec3 Position;
+		glm::mat3 Rotation;
+		glm::vec3 LinearVelocity, AngularVelocity;
+		bool Awake;
+
+		PhysicsPoseSample(const WorldFrame &Source, ObjectId Owner, glm::dvec3 Point, const PhysicsBodyState &State)
+			: Frame(Source), Part(Owner), Position(Point), Rotation(State.Transform.Rotation),
+			  LinearVelocity(State.LinearVelocity), AngularVelocity(State.AngularVelocity), Awake(State.Awake) {}
+
+	  public:
+		[[nodiscard]] std::optional<PhysicsPoseView> Project(WorldOrigin View) const;
+	};
+
 	struct WorldRaycastResult {
 		PhysicsOperationStatus Status = PhysicsOperationStatus::Success;
 		std::string Message;
@@ -105,7 +137,12 @@ namespace gargantuan {
 			const SpatialMovementRequest &Movement,const SpatialDestinationReceipt &Receipt);
 		[[nodiscard]] std::uint64_t GetSpatialActivation() const noexcept { return SpatialActivation; }
 		[[nodiscard]] std::optional<WorldFrame> GetWorldFrame() const;
-		// Synchronized mixed-solver position of an ordinary rigid part.
+		// A read-only projection. A view can follow a rigid body beyond the
+		// original gameplay window without rebinding any live coordinates.
+		[[nodiscard]] std::optional<PhysicsPoseSample> CapturePhysicsBody(const WorldFrame &Frame, ObjectId Part) const;
+		[[nodiscard]] std::optional<PhysicsPoseView> ProjectPhysicsBody(
+			const WorldFrame &Frame, ObjectId Part, WorldOrigin View) const;
+		// Synchronized mixed-solver position within the gameplay window.
 		[[nodiscard]] std::optional<glm::dvec3> ReadPhysicsWorldPosition(const WorldFrame &Frame, ObjectId Part) const;
 		[[nodiscard]] std::expected<std::shared_ptr<SpatialCollisionLease>,SpatialRequestFailure> RequestSpatialCollision(
 			SpatialResidencyAudience Audience,const SpatialDestinationBounds &Bounds,std::span<const ObjectId> RequiredOwners,

@@ -25,6 +25,7 @@
 #include "gargantuan/render/Renderer.hpp"
 #include "gargantuan/runtime/ChangeJournal.hpp"
 #include "gargantuan/runtime/SemanticSpatialResolver.hpp"
+#include "gargantuan/runtime/WorldCoordinates.hpp"
 #include "gargantuan/services/ActionMap.hpp"
 #include "gargantuan/services/AssetService.hpp"
 #include "gargantuan/services/InteractionService.hpp"
@@ -884,6 +885,114 @@ namespace {
 
 		Spatial->Shutdown();
 		Runtime.Shutdown();
+		ChangeJournal::Get().Clear();
+	}
+
+	void TestCoordinateAnchors(
+		const gargantuan::AssetProjectSnapshot &ProjectAssets,
+		const std::string &MeshReference, const std::string &AnimationReference, const std::string &AudioReference
+	) {
+		using namespace gargantuan;
+		using D = glm::dvec3;
+		using V = glm::vec3;
+		constexpr int Frames = 60;
+		std::array<glm::mat4, Frames> NearJoint{};
+		std::array<V, Frames> NearSocket{};
+		std::array<double, Frames> NearRatio{};
+		const auto Rotation = glm::mat3(glm::rotate(glm::mat4(1.f), .37f, V(0, 0, 1)));
+		const D Displacement = 5. * glm::normalize(D(.637, .213, -.51));
+		double WorstSocket = 0., WorstAudio = 0., WorstRatio = 0.;
+		for (int X : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
+			const WorldOrigin Reference{X, -X, X};
+			auto World = std::make_shared<DataModel>();
+			World->InitializeWorldOrigin(Reference);
+			auto Assets = GetAssets(World);
+			Assets->LoadProjectAssetSnapshot(ProjectAssets);
+			auto People = std::dynamic_pointer_cast<Players>(World->GetService("Players"));
+			People->SetDefaultControllerEnabled(false);
+			People->SetDefaultCameraEnabled(false);
+			HeadlessRenderer Renderer(Vector2(640.f, 360.f));
+			Engine Runtime(World, &Renderer, {}, EngineProviderConfiguration{.AudioEnabled = false});
+			auto Rig = std::make_shared<MeshPart>();
+			Rig->SetMesh(MeshReference);
+			Rig->SetAnchored(true);
+			Rig->SetSize({2, 3, .5f});
+			Rig->SetParent(Runtime.Workspace);
+			auto Driver = std::make_shared<Animator>();
+			Driver->SetParent(Rig);
+			auto Anchor = std::make_shared<Attachment>();
+			Anchor->SetJointPath("Root/Upper/Lower");
+			Anchor->SetCFrame(CFrame(.25f, .5f, -.25f));
+			Anchor->SetParent(Rig);
+			auto Source = std::make_shared<Sound>();
+			Source->SetSoundId(AudioReference);
+			Source->SetRollOffMinDistance(.1f);
+			Source->SetRollOffMaxDistance(100.f);
+			Source->SetParent(Anchor);
+			auto Track = Driver->CreateTrack(AnimationReference);
+			Track->SetLooped(true);
+			Track->Play();
+			auto Backend = std::make_unique<CapturingSemanticAudioBackend>();
+			auto *Listener = Backend.get();
+			AudioRuntime Audio(Assets, std::move(Backend), {}, Runtime.Spatial);
+			Audio.RegisterSound(Source);
+			for (int T = 0; T < Frames; ++T) {
+				const D Point = Reference.Position() + D(1023.981 + T * .001, 1.006, -2.137);
+				const auto View = Runtime.Workspace->GetWorldFrame().value();
+				Check(View.Origin == Reference, "semantic rig acquired the wrong reference");
+				Rig->SetCFrame(CFrame(V(View.Origin.ToLocal(Point).value()), Rotation));
+				Track->SetTimePosition(float(T) / Frames);
+				Runtime.Animation->Step(0.f);
+				Runtime.Spatial->Step();
+				const auto Pose = Runtime.Animation->GetPose(Rig->GetObjectId());
+				const auto Resolved = Runtime.Spatial->ResolveAttachment(Anchor);
+				if (!Pose || !Pose->JointModelTransforms || Pose->JointModelTransforms->size() != 3 ||
+					!Resolved || !Resolved->Animated) {
+					Check(false, "missing semantic rig pose in coordinate world");
+					break;
+				}
+				const auto &Joint = Pose->JointModelTransforms->at(2);
+				const D Target = Point + glm::dmat3(Rotation) * (D(Rig->GetSize()) *
+					D(glm::dmat4(Joint) * glm::dvec4(Anchor->GetCFrame().Position, 1.)));
+				const auto Socket = Anchor->GetWorldCFrame().Position;
+				Check(Socket == Resolved->WorldCFrame.Position, "attachment read changed coordinate frame");
+				const auto Absolute = View.Origin.ToWorld(D(Socket)).value();
+				const V Ear(View.Origin.ToLocal(Target - Displacement).value());
+				const D Heard = D(Socket) - D(Ear);
+				WorstSocket = std::max(WorstSocket, glm::length(Absolute - Target));
+				WorstAudio = std::max(WorstAudio, glm::length(Heard - Displacement));
+				Listener->LastSubmission.clear();
+				Source->Play();
+				Audio.Step(CFrame(Ear));
+				double Left = 0., Right = 0.;
+				const auto &Samples = Listener->LastSubmission;
+				for (std::size_t I = 1; I < Samples.size(); I += 2) {
+					Left += std::abs(Samples[I - 1]);
+					Right += std::abs(Samples[I]);
+				}
+				const auto Paired = Samples.size() % 2 == 0;
+				Source->Stop();
+				if (!Paired || !(Left + Right > 1.e-12)) {
+					Check(false, "missing stereo audio in coordinate world");
+					break;
+				}
+				const auto Ratio = Right / (Left + Right);
+				if (!X) {
+					NearJoint[T] = Joint;
+					NearSocket[T] = Socket;
+					NearRatio[T] = Ratio;
+				}
+				Check(Joint == NearJoint[T] && Socket == NearSocket[T], "translation changed joint or socket");
+				WorstRatio = std::max(WorstRatio, std::abs(Ratio - NearRatio[T]));
+			}
+			Check(Audio.GetMetrics().SemanticSourceResolutions >= Frames, "audio skipped a semantic anchor");
+			Audio.Shutdown();
+			Runtime.Destroy();
+			if (!World->GetDestroyed()) World->Destroy();
+		}
+		Check(WorstSocket < .0005 && WorstAudio < .0005 && WorstRatio < .0001, "semantic precision budget");
+		std::cout << "[Animation:Coordinates] socket=" << WorstSocket << " listener=" << WorstAudio
+				  << " channelRatio=" << WorstRatio << '\n';
 		ChangeJournal::Get().Clear();
 	}
 
@@ -2370,6 +2479,8 @@ int main() {
 	ValidateFailure("assets/nan-root.glb", "NonFiniteGltf");
 	ValidateFailure("assets/infinite-root.glb", "NonFiniteGltf");
 	ValidateFailure("assets/oversized.glb", "GltfLimit");
+	if (MeshRecord && WaveRecord && AudioRecord)
+		TestCoordinateAnchors(ProjectAssets, MeshRecord->Reference.Value, WaveRecord->Reference.Value, AudioRecord->Reference.Value);
 	if (MeshRecord && WaveRecord && CounterRecord && AudioRecord)
 		TestSemanticAnimatedAnchors(
 			ProjectAssets, MeshRecord->Reference.Value, WaveRecord->Reference.Value,
