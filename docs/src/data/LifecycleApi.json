@@ -131,7 +131,7 @@
       "Name": "Character",
       "Kind": "Class",
       "Source": "assets/classes/Character.luau",
-      "SourceSha256": "92e600db580cbbf1d35c685b4f692faba91c05c956cf9057edaefe2f69ff2260",
+      "SourceSha256": "c1c62d0b26e422fbc0b97be8b80b759fa3cc0695eed6d1990bca8e6b0aeef4a4",
       "Description": "A movable character semantic root with one authoritative motion-admission boundary.",
       "Extends": "Folder",
       "Abstract": false,
@@ -181,6 +181,13 @@
           "AsLuau": true,
           "RequiredCapability": "ReadDataModel",
           "LuauSignature": "(self: Character) -> WorldRoot?"
+        },
+        {
+          "Name": "GetWorldPosition",
+          "Description": "Returns the semantic position as three absolute metre coordinates in a precision-enabled world. Presentation offsets are excluded.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: Character) -> (number, number, number)"
         },
         {
           "Name": "Move",

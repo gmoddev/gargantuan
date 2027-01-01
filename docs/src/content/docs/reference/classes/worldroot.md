@@ -344,6 +344,23 @@ Casts a bounded rigid-physics ray whose Direction magnitude is its maximum dista
 
 Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
 
+### WorldRoot.RaycastWorld
+
+Casts from absolute metre coordinates with a local direction and returns the ordinary local Raycast result. Both ends must be inside the active frame.
+
+```text
+(self: WorldRoot, X: number, Y: number, Z: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
 ### WorldRoot.RequestCollisionArea
 
 Holds an observation of applied collision for this world in an authorized running server Script. Each Script execution owns its handles. Seconds defaults to five.
@@ -405,6 +422,40 @@ Sweeps a sphere; Direction magnitude is distance. Initial overlaps are ignored.
 ```json
 {
   "AsLuau": true
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.ToLocalPosition
+
+Projects three absolute metre coordinates into this world's local Vector3. Requires an active coordinate frame and rejects points outside its supported extent.
+
+```text
+(self: WorldRoot, X: number, Y: number, Z: number) -> Vector3
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
+}
+```
+
+Metadata reproduces declaration expressions. Missing defaults, validation, permissions, yielding or lifecycle details require behavioral documentation. Omitted flags imply no documented guarantee.
+
+### WorldRoot.ToWorldPosition
+
+Expands a local Vector3 into three absolute metre coordinates. Requires an active coordinate frame.
+
+```text
+(self: WorldRoot, Local: Vector3) -> (number, number, number)
+```
+
+```json
+{
+  "AsLuau": true,
+  "RequiredCapability": "ReadDataModel"
 }
 ```
 

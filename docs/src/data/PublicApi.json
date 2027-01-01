@@ -1322,7 +1322,7 @@
       "Name": "Character",
       "Kind": "Class",
       "Source": "assets/classes/Character.luau",
-      "SourceSha256": "92e600db580cbbf1d35c685b4f692faba91c05c956cf9057edaefe2f69ff2260",
+      "SourceSha256": "c1c62d0b26e422fbc0b97be8b80b759fa3cc0695eed6d1990bca8e6b0aeef4a4",
       "Description": "A movable character semantic root with one authoritative motion-admission boundary.",
       "Extends": "Folder",
       "Abstract": false,
@@ -1372,6 +1372,13 @@
           "AsLuau": true,
           "RequiredCapability": "ReadDataModel",
           "LuauSignature": "(self: Character) -> WorldRoot?"
+        },
+        {
+          "Name": "GetWorldPosition",
+          "Description": "Returns the semantic position as three absolute metre coordinates in a precision-enabled world. Presentation offsets are excluded.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: Character) -> (number, number, number)"
         },
         {
           "Name": "Move",
@@ -6794,7 +6801,7 @@
       "Name": "WorldRoot",
       "Kind": "Class",
       "Source": "assets/classes/WorldRoot.luau",
-      "SourceSha256": "f48c72c6b7cf750c752911a6ae24cfdeb18a9f3a211c0244e71e53d5cb710f00",
+      "SourceSha256": "0734afdd530a82f2c8f65718d247a1932089be1ae1eecf2e50e7de4593c10fa4",
       "Description": "Abstract class for a physical 3D world.",
       "Extends": "Instance",
       "Abstract": true,
@@ -6954,6 +6961,13 @@
           "LuauSignature": "(self: WorldRoot, Origin: Vector3, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
         },
         {
+          "Name": "RaycastWorld",
+          "Description": "Casts from absolute metre coordinates with a local direction and returns the ordinary local Raycast result. Both ends must be inside the active frame.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: WorldRoot, X: number, Y: number, Z: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+        },
+        {
           "Name": "RequestCollisionArea",
           "Description": "Holds an observation of applied collision for this world in an authorized running server Script. Each Script execution owns its handles. Seconds defaults to five.",
           "AsLuau": true,
@@ -6978,6 +6992,20 @@
           "Description": "Sweeps a sphere; Direction magnitude is distance. Initial overlaps are ignored.",
           "AsLuau": true,
           "LuauSignature": "(self: WorldRoot, Origin: Vector3, Radius: number, Direction: Vector3, Params: RaycastParams?) -> { Instance: BasePart | Terrain | BlockGrid, GridHit: { Cell: Vector3, Block: { Definition: string, Orientation: { Up: string, Front: string } }, Position: Vector3, Normal: Vector3, FaceNormal: Vector3, AdjacentCell: Vector3?, Revision: string }?, Position: Vector3, Normal: Vector3, Distance: number }?"
+        },
+        {
+          "Name": "ToLocalPosition",
+          "Description": "Projects three absolute metre coordinates into this world's local Vector3. Requires an active coordinate frame and rejects points outside its supported extent.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: WorldRoot, X: number, Y: number, Z: number) -> Vector3"
+        },
+        {
+          "Name": "ToWorldPosition",
+          "Description": "Expands a local Vector3 into three absolute metre coordinates. Requires an active coordinate frame.",
+          "AsLuau": true,
+          "RequiredCapability": "ReadDataModel",
+          "LuauSignature": "(self: WorldRoot, Local: Vector3) -> (number, number, number)"
         }
       ],
       "Signals": []
@@ -7200,6 +7228,12 @@
       ]
     },
     {
+      "Path": "include/gargantuan/assets/CoordinateScene.hpp",
+      "Types": [
+        "CoordinateSceneRequirements"
+      ]
+    },
+    {
       "Path": "include/gargantuan/assets/GasDependencies.hpp",
       "Types": []
     },
@@ -7345,7 +7379,8 @@
     {
       "Path": "include/gargantuan/blockgrid/Picking.hpp",
       "Types": [
-        "CellHit"
+        "CellHit",
+        "WorldRayBudget"
       ]
     },
     {
@@ -7870,6 +7905,8 @@
         "LocalLight",
         "OverlapResult",
         "PersistenceRuntime",
+        "PhysicsPoseSample",
+        "PhysicsPoseView",
         "PhysicsStage",
         "ReflectionProbe",
         "RegionSource",
@@ -8765,6 +8802,7 @@
     {
       "Path": "include/gargantuan/packaging/PackageBuilder.hpp",
       "Types": [
+        "CommercialCandidateSummary",
         "ContentUnit",
         "DataModel",
         "DistributedPlayerCapture",
@@ -8782,6 +8820,7 @@
         "PackageInspection",
         "PackagePhase",
         "PackagePhaseTiming",
+        "PackageReleaseMode",
         "PackageRuntimeLoadMode",
         "PackageSizeBreakdown",
         "Project",
@@ -8878,7 +8917,9 @@
       "Path": "include/gargantuan/physics/PhysicsBackend.hpp",
       "Types": [
         "IPhysicsBackend",
-        "PhysicsWorld"
+        "IPhysicsTranslation",
+        "PhysicsWorld",
+        "WorldOrigin"
       ]
     },
     {
@@ -9162,7 +9203,6 @@
     {
       "Path": "include/gargantuan/reflection/RuntimeSchema.hpp",
       "Types": [
-        "ClassNameHash",
         "CustomSubclassPolicy",
         "Instance",
         "RuntimeSchemaRegistry",
@@ -9176,6 +9216,7 @@
         "SchemaExtensionDefinition",
         "SchemaExtensionProperty",
         "SchemaExtensionPropertyType",
+        "SchemaNameHash",
         "SchemaPropertyDefaultOverride",
         "SchemaProvenance",
         "SchemaServicePolicy"
@@ -9874,6 +9915,13 @@
         "WorldCatalogResult",
         "WorldSlot",
         "lua_State"
+      ]
+    },
+    {
+      "Path": "include/gargantuan/runtime/WorldCoordinates.hpp",
+      "Types": [
+        "WorldFrame",
+        "WorldOrigin"
       ]
     },
     {

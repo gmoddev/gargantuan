@@ -5383,6 +5383,34 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/CurrentArchitecture/WorldCoordinates.md",
+      "Purpose": "Native coordinate precision profile",
+      "LastMeaningfulUpdate": {
+        "Date": "2027-01-01",
+        "Basis": "Document-declared verification/review date; scope remains revision-specific"
+      },
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "include/gargantuan/assets/CoordinateScene.hpp",
+        "include/gargantuan/physics/PhysicsBackend.hpp",
+        "include/gargantuan/runtime/WorldCoordinates.hpp",
+        "src/assets/InstanceSerialization.cpp",
+        "src/classes/Character.cpp",
+        "src/classes/WorldRoot.cpp",
+        "src/network/CharacterProtocol.cpp",
+        "src/network/GameSession.cpp",
+        "src/physics/Box3DPhysicsBackend.cpp",
+        "tests/AnimationFoundationTests.cpp",
+        "tests/ContinuousPhysicsTests.cpp",
+        "tests/EmberCoordinateTests.cpp",
+        "tests/WorldCoordinatesTests.cpp"
+      ],
+      "Status": "Unverified",
+      "StatusLabel": "Unverified",
+      "ProposedAction": "Retain subsystem contract; reverify complete prose before treating all claims as current",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/DocumentationReconstruction/AccuracyReport.md",
       "Purpose": "Documentation accuracy and integrated-source reconciliation",
       "LastMeaningfulUpdate": {
@@ -8700,6 +8728,20 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/CommercialRelease.md",
+      "Purpose": "Strict Commercial candidate review v1",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/CommercialRelease.py",
+        "tools/distribution/commercial_release.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/ConcreteClassPropertyDefaults.md",
       "Purpose": "Concrete-class property default qualification",
       "LastMeaningfulUpdate": null,
@@ -10750,6 +10792,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "devdocs/Validation/StandardRelease.md",
+      "Purpose": "Standard Release",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "tests/StandardRelease.py"
+      ],
+      "Status": "Historical",
+      "StatusLabel": "Historical evidence requiring preservation",
+      "ProposedAction": "Preserve decision/evidence, source identity and original outcome; follow current guide for behavior",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "devdocs/Validation/SurfaceLayersMaterialField.md",
       "Purpose": "Explicit SurfaceLayersV1 material reconstruction",
       "LastMeaningfulUpdate": null,
@@ -11727,6 +11782,19 @@
       "ObsoleteTermMentions": []
     },
     {
+      "Path": "docs/adr/Standard-Release-1.md",
+      "Purpose": "Standard Release and Strict Commercial",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
       "Path": "docs/adr/TerrainFoundation1.md",
       "Purpose": "World-owned terrain and private chunk execution",
       "LastMeaningfulUpdate": null,
@@ -11783,6 +11851,19 @@
     {
       "Path": "docs/adr/WaterSurface.md",
       "Purpose": "A queryable water surface at the fixed simulation boundary",
+      "LastMeaningfulUpdate": null,
+      "LastPathCommit": null,
+      "RelevantSourceSubsystem": [
+        "Owning source not established; consult traceability matrix"
+      ],
+      "Status": "Current",
+      "StatusLabel": "Current and authoritative",
+      "ProposedAction": "Preserve accepted decision authority and explicit amendments; acceptance is not implementation proof",
+      "ObsoleteTermMentions": []
+    },
+    {
+      "Path": "docs/adr/WorldCoordinatePrecision.md",
+      "Purpose": "Keep world translation separate from local transforms",
       "LastMeaningfulUpdate": null,
       "LastPathCommit": null,
       "RelevantSourceSubsystem": [
