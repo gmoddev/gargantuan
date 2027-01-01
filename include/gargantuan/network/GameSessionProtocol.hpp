@@ -33,6 +33,10 @@ namespace gargantuan::network {
 	inline constexpr std::uint16_t AuthenticatedManagedSpatialProtocolVersion = 22;
 	// Native development loopback only. No packaged or authenticated admission.
 	inline constexpr std::uint16_t CoordinateSessionVersion = 23;
+	inline constexpr std::uint16_t CoordinateSpatialSessionVersion = 24;
+	[[nodiscard]] constexpr std::uint16_t CoordinateVersion(bool Spatial) {
+		return Spatial ? CoordinateSpatialSessionVersion : CoordinateSessionVersion;
+	}
 	[[nodiscard]] constexpr bool IsAuthenticatedGameSessionVersion(std::uint16_t Version) {
 		return Version == AuthenticatedGameSessionProtocolVersion || Version == AuthenticatedDistributionProtocolVersion ||
 			Version == AuthenticatedSpatialProtocolVersion || Version == AuthenticatedManagedSpatialProtocolVersion;

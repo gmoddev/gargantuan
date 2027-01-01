@@ -114,7 +114,10 @@ EditorHost history, general-purpose player data or a game's own storage scheme.
 
 Both native endpoints must select the same valid `GameSessionConfiguration::Origin`.
 The server's DataModel must agree. GSES 23 appends three little-endian signed
-32-bit coordinates to the v2 hello, acceptance and ready shapes. Refuse
+32-bit coordinates to the v2 hello, acceptance and ready shapes. GSES 24
+appends the same coordinates to the v17 spatial shapes, preserving the terrain
+binding and authorized audience. Both sides must agree on the spatial bit.
+Refuse
 mismatch and insufficient frame budgets before allocating a gameplay Player.
 The receiver sets the admitted reference before constructing the initial
 structural graph, including preflight and rollback. The structural projection
@@ -130,16 +133,29 @@ control, action and correction checks remain in force. Legacy unframed states
 are refused in precision sessions. Compact frames retain the 34-byte header
 and 74-byte states.
 
-The initial profile excludes authenticated, packaged, external, pooled-service,
-terrain-bootstrap and networked spatial-transfer sessions. Their compact
-profiles remain available. Do not substitute a development session for hosted
-admission.
+A spatial offer and its replies retain the GST2 tag and use version 4 in a
+precision session. After the optional controller facts, before the collision
+digest, add the three signed coordinates and, for a controller only, three
+little-endian binary64 components of its exact local source position. Rigid
+transfers use their existing local poses. All destination poses use the admitted
+local CFrame. Match the precise controller position to its rounded projection
+and to the held offer. Install a correction only under the existing checkpoint
+guard. Recheck the source, landing, epoch and authority at commit. A change
+smaller than one local float step can invalidate an offer. Compact transfers
+keep version 3.
+
+The development profiles exclude authenticated, packaged, external, pooled
+service and shared grid asset sessions. Terrain bootstrap requires the spatial
+profile and its existing limits. Do not substitute a development session for
+hosted admission.
 
 ## Repeatable checks
 
 Run CTest cases `gargantuan_world_coordinates`, `gargantuan_ember_coordinates`,
 `gargantuan_character_networking`, `gargantuan_coordinate_session`,
-`gargantuan_authenticated_spatial_protocol` and `GameSessionTests`.
+`gargantuan_spatial_transfer`, `gargantuan_spatial_session_transfer`,
+`gargantuan_spatial_session_transfer_gns`, `gargantuan_authenticated_spatial_protocol`
+and `GameSessionTests`.
 Check signed ±10, ±100, ±1,000 and ±10,000 km, the zero reference, 1,000
 steps in each direction, blocked motion, signed power boundaries and 64 signed
 1 mm probes per nonzero magnitude across both signs and independent grid owners. Exercise activation

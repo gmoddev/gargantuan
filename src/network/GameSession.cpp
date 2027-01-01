@@ -188,10 +188,10 @@ namespace gargantuan::network {
 											   : !AdmissionProvider && AdmissionProof.has_value() && !RequireServerIdentity &&
 												 (!ExpectedServerPublicKey || std::any_of(ExpectedServerPublicKey->begin(),
 													 ExpectedServerPublicKey->end(), [](std::byte Value) { return Value != std::byte{}; })));
-		// This first profile has no packaged, hosted or spatial-transfer variant.
+		// The spatial variant carries the existing terrain binding and precise checkpoints.
 		if (Origin && (!Origin->IsValid() || !IsLoopbackTransportEndpoint(Endpoint) ||
 			AdmissionMode != GameSessionAdmissionMode::DevelopmentLocal || !RuntimeDistributionIdentity.empty() ||
-			SpatialContent || ReliableService || TerrainBootstrap || SharedGridAssets ||
+			ReliableService || (TerrainBootstrap && !SpatialContent) || SharedGridAssets ||
 			Limits.MaximumUnreliableMessageBytes < MinimumCharacterFrameBudget(true) ||
 			Limits.MaximumReliableMessageBytes < MinimumCharacterFrameBudget(true))) return false;
 		return Endpoint.IsValid() && Limits.IsValid() && HandshakeTimeoutTicks > 0 &&
@@ -277,6 +277,7 @@ namespace gargantuan::network {
 				SpatialDestinationBounds Bounds;
 				std::uint64_t Serial{}, PossessionRevision{}, FocusRevision{}, SourceActivation{}, DestinationActivation{};
 				CFrame SourcePose, DestinationPose;
+				std::optional<glm::dvec3> SourcePosition;
 				SpatialTransferClock::time_point Deadline;
 				std::optional<SpatialTransferFrame> WaitingOffer;
 				SpatialResidencyAudience Issuer;
@@ -1778,7 +1779,7 @@ namespace gargantuan::network {
 			if (Iterator == Peers.end() || Iterator->second.Phase != PeerPhase::TransportConnected ||
 				Accepted.Nonce != Iterator->second.Nonce || Accepted.TerrainBinding != GetTerrainBinding() ||
 				Accepted.SpatialContent != Configuration.SpatialContent || Accepted.Origin != Configuration.Origin ||
-				Accepted.Version != (Configuration.Origin ? CoordinateSessionVersion : Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated ?
+				Accepted.Version != (Configuration.Origin ? CoordinateVersion(Configuration.SpatialContent) : Configuration.AdmissionMode == GameSessionAdmissionMode::Authenticated ?
 					(Configuration.SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion) : GameSessionProtocolVersion)) {
 				++Metrics.RejectedHandshakes;
 				Reject(
@@ -2197,7 +2198,7 @@ namespace gargantuan::network {
 			}
 			if (Configuration.Role == GameSessionRole::Server) {
 				if (const auto *Hello = std::get_if<GameSessionClientHello>(&*Decoded))
-					AcceptServerPeer(Connection, *Hello, Hello->Origin ? CoordinateSessionVersion : GameSessionProtocolVersion);
+					AcceptServerPeer(Connection, *Hello, Hello->Origin ? CoordinateVersion(Hello->SpatialContent) : GameSessionProtocolVersion);
 				else if (const auto *Hello = std::get_if<GameSessionAuthenticatedClientHello>(&*Decoded))
 					AcceptServerPeer(Connection, {Hello->Nonce, Hello->AdvertisedLimits, Hello->TerrainBinding, Hello->RuntimeDistributionIdentity, Hello->SpatialContent},
 						Hello->SpatialContent ? AuthenticatedSpatialProtocolVersion : AuthenticatedGameSessionProtocolVersion, &Hello->Proof);

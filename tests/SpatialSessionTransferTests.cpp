@@ -86,7 +86,7 @@ namespace {
 		Require(Imported.Ok && Imported.Record.has_value(),"offset mesh import failed");
 		return Imported.Record->Reference.Value;
 	}
-	void Run(bool CharacterProfile, bool Socket, bool Reactivate = false) {
+	void Run(bool CharacterProfile, bool Socket, bool Reactivate = false, std::optional<WorldOrigin> Origin = {}) {
 		auto Sim = SimulatedNetwork::Create(
 			{.BaseLatency = 2ms, .MaximumReorderDelay = 5ms, .UnreliableReorderProbability = .25}
 		);
@@ -98,6 +98,7 @@ namespace {
 			return Sim->CreateTransport();
 		};
 		const auto World = std::make_shared<DataModel>();
+		if (Origin) World->InitializeWorldOrigin(*Origin);
 		const auto Space = std::dynamic_pointer_cast<Workspace>(World->GetService("Workspace"));
 		std::shared_ptr<const TerrainSessionData> ServerTerrain, ReceiverTerrain;
 		if (CharacterProfile) {
@@ -163,11 +164,13 @@ namespace {
 			 .TerrainBootstrap=ServerTerrain,
 			 .SpatialContent = true,
 			 .ResolveInitialSpatialAudience =
-				 [&](const Player &) { return SpectatorStarted ? Gallery->GetObjectId() : ObjectId{}; }},
+				 [&](const Player &) { return SpectatorStarted ? Gallery->GetObjectId() : ObjectId{}; },
+			 .Origin = Origin},
 			&ServerRuntime
 		);
 		const GameSessionConfiguration Client{
-			.Role = GameSessionRole::Client, .Endpoint = Endpoint, .Limits = Limits, .TerrainBootstrap=ReceiverTerrain, .SpatialContent = true
+			.Role = GameSessionRole::Client, .Endpoint = Endpoint, .Limits = Limits, .TerrainBootstrap=ReceiverTerrain, .SpatialContent = true,
+			.Origin = Origin
 		};
 		std::unique_ptr<Engine> OwnerRuntime, SpectatorRuntime;
 		GameSession Owner(Transport(), Client), Spectator(Transport(), Client);
@@ -384,6 +387,13 @@ namespace {
 		if (Avatar) {
 			const auto LocalAvatar=std::dynamic_pointer_cast<KinematicCharacter>(Find(*OwnerRuntime,"TransferCharacter"));
 			const auto Normal=glm::normalize(glm::vec3(.034f,1.f,-.091f));
+			if (Origin) {
+				Require(OwnerRuntime->DataModel->GetWorldOrigin() == Origin &&
+					SpectatorRuntime->DataModel->GetWorldOrigin() == Origin, "spatial bootstrap lost reference");
+				// Both CFrames round to y=8. Only the exact source is authorized.
+				Avatar->ApplyRuntimeTransform(SourcePose, glm::dvec3(0, 8.0000002, 0));
+				LocalAvatar->ApplyRuntimeTransform(SourcePose, glm::dvec3(0, 7.9999999, 0));
+			}
 			Avatar->ApplyRuntimeControllerFacts(SourceControllerVelocity,Normal,true);
 			LocalAvatar->ApplyRuntimeControllerFacts(glm::round(SourceControllerVelocity*64.f)/64.f,glm::round(Normal*32767.f)/32767.f,true);
 			LandingObservation=LocalAvatar->GetPropertyChangedSignal("CFrame")->Connect(
@@ -643,6 +653,11 @@ int main(int Count, char **Args) {
 		Run(false, Socket);
 		Run(true, Socket);
 		Run(true, Socket, true);
+		for (int Offset : {0, -10000000}) {
+			const WorldOrigin Origin{Offset, -Offset, Offset};
+			Run(false, Socket, false, Origin);
+			Run(true, Socket, false, Origin);
+		}
 		std::cout
 			<< "[Spatial:Session] Controlled rigid and character transfers converged with an isolated spectator\n";
 		return 0;

@@ -3322,6 +3322,30 @@ end)
 			Copy[4] = std::byte{2};
 			Check(!DecodeGameSessionMessage(Copy), "reference attached to legacy packet");
 		}
+		Hello.SpatialContent = Accepted.SpatialContent = Ready.SpatialContent = true;
+		Check(!EncodeGameSessionMessage(Accepted) && !EncodeGameSessionMessage(Ready),
+			"spatial reference cannot use the ordinary coordinate session");
+		Accepted.Version = Ready.Version = CoordinateSpatialSessionVersion;
+		Accepted.AuthorizedSpatialRegion = {12, 7};
+		for (const auto &Item : std::array<GameSessionMessage, 3>{Hello, Accepted, Ready}) {
+			const auto Encoded = EncodeGameSessionMessage(Item);
+			if (!Encoded) throw std::runtime_error("coordinate spatial session encode");
+			const auto Decoded = DecodeGameSessionMessage(*Encoded);
+			Check(Decoded && (*Encoded)[4] == std::byte{CoordinateSpatialSessionVersion} && std::visit([&](const auto &Value) {
+				if constexpr (requires { Value.Origin; }) {
+					if constexpr (requires { Value.AuthorizedSpatialRegion; })
+						if (Value.AuthorizedSpatialRegion != Accepted.AuthorizedSpatialRegion) return false;
+					return Value.Origin == Home && Value.SpatialContent;
+				} else return false;
+			}, *Decoded), "coordinate reference and audience round trip together");
+			for (std::size_t Size = 0; Size < Encoded->size(); ++Size)
+				Check(!DecodeGameSessionMessage(std::span(*Encoded).first(Size)), "truncated spatial reference");
+			for (auto Version : {GameSessionSpatialProtocolVersion, CoordinateSessionVersion}) {
+				auto Copy = *Encoded;
+				Copy[4] = std::byte(Version);
+				Check(!DecodeGameSessionMessage(Copy), "spatial coordinate downgrade");
+			}
+		}
 		Ready.Origin.reset();
 		Accepted.Version = AuthenticatedGameSessionProtocolVersion;
 		Hello.RuntimeDistributionIdentity = std::string(64, 'f');
@@ -3331,18 +3355,21 @@ end)
 		Remote.Origin = Home;
 		Check(!Remote.IsValid(), "coordinate admission limited to loopback");
 
-		for (int Case = 0; Case < 4; ++Case) {
+		for (int Case = 0; Case < 6; ++Case) {
 			auto ServerConfig = Configuration(GameSessionRole::Server, "127.0.0.1");
 			auto ClientConfig = Configuration(GameSessionRole::Client, "127.0.0.1");
 			if (Case != 0) ServerConfig.Origin = Home;
 			if (Case != 1) ClientConfig.Origin = Home;
 			if (Case == 2) ++ClientConfig.Origin->X;
 			if (Case == 3) ClientConfig.Limits.MaximumUnreliableMessageBytes = 512;
+			if (Case == 4) ClientConfig.SpatialContent = true;
+			if (Case == 5) ServerConfig.SpatialContent = true;
 			auto Network = SimulatedNetwork::Create({.BaseLatency = 1ms});
 			auto Realm = std::make_shared<DataModel>();
 			if (ServerConfig.Origin) Realm->InitializeWorldOrigin(*ServerConfig.Origin);
 			HeadlessRenderer View(Vector2(64, 64));
-			Engine Host(Realm, &View, nullptr, {.AudioEnabled = false, .Mode = RuntimeMode::NetworkServer});
+			Engine Host(Realm, &View, nullptr, {.AudioEnabled = false, .Mode = RuntimeMode::NetworkServer,
+				.AdmitSpatialContent = ServerConfig.SpatialContent});
 			Host.ProcessService->Alive = true;
 			GameSession Server(Network->CreateTransport(), ServerConfig, &Host);
 			GameSession Client(Network->CreateTransport(), ClientConfig);

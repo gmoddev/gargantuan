@@ -16,6 +16,7 @@ namespace gargantuan::network {
 	namespace {
 		constexpr std::uint32_t Magic = 0x32545347;
 		constexpr std::uint8_t Version = 3;
+		constexpr std::uint8_t CoordinateTransferVersion = 4;
 		constexpr auto Lifetime = std::chrono::seconds(3);
 
 		void Put(GameBinaryWriter &Out, WireObjectId Id) {
@@ -84,6 +85,16 @@ namespace gargantuan::network {
 					!std::isfinite(Frame.AngularVelocity[I]) || !std::isfinite(Frame.ControllerVelocity[I]) ||
 					!std::isfinite(Frame.FloorNormal[I]))
 					return false;
+			if (Frame.SourcePosition.has_value() != (Frame.Origin && Frame.Scope.Controller.IsValid())) return false;
+			if (Frame.Origin) {
+				const auto Position = [](const WireCFrame &Pose) {
+					return glm::vec3(Pose.Components[0], Pose.Components[1], Pose.Components[2]);
+				};
+				if (!Frame.Origin->IsValid() || !WorldOrigin::ContainsLocal(glm::dvec3(Position(Frame.SourcePose))) ||
+					!WorldOrigin::ContainsLocal(glm::dvec3(Position(Frame.DestinationPose))) ||
+					(Frame.SourcePosition && (!WorldOrigin::ContainsLocal(*Frame.SourcePosition) ||
+						glm::vec3(*Frame.SourcePosition) != Position(Frame.SourcePose)))) return false;
+			}
 			if (!Frame.Scope.Controller.IsValid() &&
 				(Frame.ControllerVelocity != glm::vec3(0) || Frame.FloorNormal != glm::vec3(0) || Frame.Grounded)) return false;
 			return std::ranges::all_of(Frame.Owners, [](const auto &Key) {
@@ -92,6 +103,7 @@ namespace gargantuan::network {
 		}
 		bool Same(const SpatialTransferFrame &A, const SpatialTransferFrame &B) {
 			return A.Scope == B.Scope && A.Serial == B.Serial && A.Bounds == B.Bounds && A.Collision == B.Collision &&
+				   A.Origin == B.Origin && A.SourcePosition == B.SourcePosition &&
 				   A.SubjectGeometry == B.SubjectGeometry && A.SourcePose == B.SourcePose &&
 				   A.DestinationPose == B.DestinationPose && A.LinearVelocity == B.LinearVelocity &&
 				   A.AngularVelocity == B.AngularVelocity && A.Owners == B.Owners &&
@@ -213,7 +225,8 @@ namespace gargantuan::network {
 			if (Profile->Controller.IsValid() != Frame.Scope.Controller.IsValid() ||
 				(Profile->Controller.IsValid() && Adapters.ResolveObject(Frame.Scope.Controller) != Profile->Controller))
 				return "controller identity";
-			if (!World || World->GetDataModel() != Destination.GetDataModel() ||
+			const auto Realm = Destination.GetDataModel();
+			if (!World || !Realm || World->GetDataModel() != Realm || Realm->GetWorldOrigin() != Frame.Origin ||
 				Adapters.ResolveObject(Frame.Scope.Source) != World->GetObjectId()) return "source domain";
 			if (Member->GetLinearVelocity() != Frame.LinearVelocity || Member->GetAngularVelocity() != Frame.AngularVelocity)
 				return "source body velocity";
@@ -224,6 +237,7 @@ namespace gargantuan::network {
 			const SpatialTransferAdapters &Adapters, const SpatialDestinationReceipt *Landing = nullptr) {
 			TransferSource Source;
 			if (const auto Reason = ReadSource(Frame, Destination, Adapters, Source)) return Reason;
+			if (Source.Profile.ControllerPosition != Frame.SourcePosition) return "source controller translation";
 			if (Source.Profile.ControllerVelocity != Frame.ControllerVelocity || Source.Profile.FloorNormal != Frame.FloorNormal ||
 				Source.Profile.Grounded != Frame.Grounded) return "source controller state";
 			if (WirePose(Source.Member->GetCFrame()) != Frame.SourcePose) return "source pose";
@@ -232,7 +246,7 @@ namespace gargantuan::network {
 				if (!Actor || WirePose(Actor->GetCFrame()) != Frame.SourcePose) return "source controller pose";
 			}
 			if (Landing && !Destination.CheckSpatialLanding(Source.Member, {Source.Member->GetObjectId(), Source.World->GetObjectId(),
-				Source.World->GetSpatialActivation(), LocalPose(Frame.SourcePose), LocalPose(Frame.DestinationPose)}, *Landing).Succeeded())
+				Source.World->GetSpatialActivation(), LocalPose(Frame.SourcePose), LocalPose(Frame.DestinationPose), Frame.SourcePosition}, *Landing).Succeeded())
 				return "destination landing";
 			return nullptr;
 		}
@@ -269,7 +283,8 @@ namespace gargantuan::network {
 		if (const auto Reason = ReadSource(Offer, Destination, Adapters, Source)) return Reason;
 		const auto Actor=std::dynamic_pointer_cast<KinematicCharacter>(ObjectRegistry::Get().Lookup(Source.Profile.Controller));
 		if (!Actor || Actor->GetRootPart().value_or(nullptr) != Source.Member) return "controller root";
-		if (!Actor->ApplyRuntimeSourceCheckpoint(LocalPose(Offer.SourcePose), Offer.ControllerVelocity, Offer.FloorNormal, Offer.Grounded))
+		if (!Actor->ApplyRuntimeSourceCheckpoint(LocalPose(Offer.SourcePose), Offer.ControllerVelocity, Offer.FloorNormal,
+			Offer.Grounded, Offer.SourcePosition))
 			return "source correction";
 		if (!Adapters.AuthorizeControllerCheckpoint(Offer)) return "retired controller offer";
 		return SourceMismatch(Offer, Destination, Adapters);
@@ -303,7 +318,7 @@ namespace gargantuan::network {
 		if (!Valid(Frame)) return {};
 		GameBinaryWriter Out(MaximumSpatialTransferBytes);
 		Out.Integer(Magic);
-		Out.Integer(Version);
+		Out.Integer(Frame.Origin ? CoordinateTransferVersion : Version);
 		Out.Integer(std::uint8_t(Frame.Phase));
 		const auto &Scope = Frame.Scope;
 		Out.Integer(Scope.SessionEpoch);
@@ -328,6 +343,13 @@ namespace gargantuan::network {
 			Put(Out, Frame.FloorNormal);
 			Out.Integer(static_cast<std::uint8_t>(Frame.Grounded));
 		}
+		if (Frame.Origin) {
+			Out.Integer(Frame.Origin->X);
+			Out.Integer(Frame.Origin->Y);
+			Out.Integer(Frame.Origin->Z);
+			if (Frame.SourcePosition)
+				for (int Axis = 0; Axis < 3; ++Axis) Out.Double((*Frame.SourcePosition)[Axis]);
+		}
 		Put(Out, Frame.Collision);
 		Put(Out, Frame.SubjectGeometry);
 		Out.Integer(std::uint8_t(Frame.Owners.size()));
@@ -342,7 +364,8 @@ namespace gargantuan::network {
 		std::uint32_t Tag{};
 		std::uint8_t V{}, Phase{}, Count{};
 		auto &Scope = Frame.Scope;
-		if (!In.Integer(Tag) || Tag != Magic || !In.Integer(V) || V != Version || !In.Integer(Phase) ||
+		if (!In.Integer(Tag) || Tag != Magic || !In.Integer(V) || (V != Version && V != CoordinateTransferVersion) ||
+			!In.Integer(Phase) ||
 			!In.Integer(Scope.SessionEpoch) || !In.Integer(Scope.WorldEpoch) || !In.Integer(Scope.FocusEpoch) ||
 			!In.Integer(Scope.PlayerId) || !Get(In, Scope.Subject) || !Get(In, Scope.Source) ||
 			!Get(In, Scope.Destination) || !In.Integer(Scope.Controller.Slot) ||
@@ -360,6 +383,14 @@ namespace gargantuan::network {
 			if (!Get(In, Frame.ControllerVelocity) || !Get(In, Frame.FloorNormal) || !In.Integer(Grounded) || Grounded > 1)
 				return {};
 			Frame.Grounded = Grounded != 0;
+		}
+		if (V == CoordinateTransferVersion) {
+			auto &Origin = Frame.Origin.emplace();
+			if (!In.Integer(Origin.X) || !In.Integer(Origin.Y) || !In.Integer(Origin.Z)) return {};
+			if (Scope.Controller.IsValid()) {
+				auto &Point = Frame.SourcePosition.emplace();
+				for (int Axis = 0; Axis < 3; ++Axis) if (!In.Double(Point[Axis])) return {};
+			}
 		}
 		if (!Get(In, Frame.Collision) ||
 			!Get(In, Frame.SubjectGeometry) || !In.Integer(Count) || !Count ||
@@ -442,7 +473,7 @@ namespace gargantuan::network {
 		return Lease && Records->Contains([&](auto &Hold) {
 			if (!Hold.Armed || Hold.Consumed || Hold.Grant.lock() != Lease || Hold.Subject != Movement.Member ||
 				Hold.Source != Movement.SourceDomain || Hold.Receipt != Receipt ||
-				Hold.Frame.SourcePose != WirePose(Movement.SourcePose) ||
+				Hold.Frame.SourcePose != WirePose(Movement.SourcePose) || Hold.Frame.SourcePosition != Movement.SourcePosition ||
 				Hold.Frame.DestinationPose != WirePose(Movement.DestinationPose) || !(*Lease)())
 				return false;
 			Hold.Consumed = true;
@@ -576,6 +607,8 @@ namespace gargantuan::network {
 		Next->Deadline = Now + Lifetime;
 		const auto Profile = WorldRoot::DescribeSpatialMovement(Subject);
 		if (!Profile) return {SpatialTransferStatus::Denied, {}};
+		const auto Realm = Destination->GetDataModel();
+		if (!Realm || Movement.SourcePosition != Profile->ControllerPosition) return {SpatialTransferStatus::Denied, {}};
 		Next->Frame = {
 			SpatialTransferPhase::Offer,
 			Scope,
@@ -590,7 +623,9 @@ namespace gargantuan::network {
 			SubjectGeometry(*Profile),
 			Profile->ControllerVelocity,
 			Profile->FloorNormal,
-			Profile->Grounded
+			Profile->Grounded,
+			Realm->GetWorldOrigin(),
+			Profile->ControllerPosition
 		};
 		if (!Valid(Next->Frame) || SourceMismatch(Next->Frame, *Destination, Adapters))
 			return {SpatialTransferStatus::Denied, {}};

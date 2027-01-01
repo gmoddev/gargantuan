@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -24,12 +25,15 @@ namespace gargantuan {
 		std::uint16_t CollisionGroup{}, CollisionMask{};
 		float CapsuleRadius{}, CapsuleHeight{};
 		bool Collidable{}, Anchored{}, Kinematic{}, Grounded{};
+		std::optional<glm::dvec3> ControllerPosition;
 	};
 
 	struct SpatialMovementRequest {
 		ObjectId Member, SourceDomain;
 		std::uint64_t SourceActivation{};
 		CFrame SourcePose, DestinationPose;
+		// A precise controller can move without changing its projected source CFrame.
+		std::optional<glm::dvec3> SourcePosition;
 	};
 
 	enum class SpatialCollisionProvider : std::uint8_t { Rigid, Terrain, BlockGrid };

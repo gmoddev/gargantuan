@@ -150,13 +150,16 @@ namespace gargantuan {
 		CommitSimulationTransform(Value, Position);
 	}
 
-	bool Character::ApplyRuntimeSourceCheckpoint(const CFrame &Value, glm::vec3 Velocity, glm::vec3 FloorNormal, bool Grounded) {
+	bool Character::ApplyRuntimeSourceCheckpoint(const CFrame &Value, glm::vec3 Velocity, glm::vec3 FloorNormal,
+		bool Grounded, std::optional<glm::dvec3> Position) {
 		const auto Root = RootPartValue;
 		auto *Controller = dynamic_cast<KinematicCharacter *>(this);
 		if (!Controller || !Root || GetDestroyed() || IsDestroying() || Root->GetDestroyed() || Root->IsDestroying() ||
 			!IsFinite(Value) || !IsFinite(Velocity) || !IsFinite(FloorNormal)) return false;
 		const auto Realm = GetDataModel();
-		const auto Guard = Realm ? Realm->GetSpatialTransferProtection() : nullptr;
+		if (!Realm || Realm->GetWorldOrigin().has_value() != Position.has_value() ||
+			(Position && (!WorldOrigin::ContainsLocal(*Position) || glm::vec3(*Position) != Value.Position))) return false;
+		const auto Guard = Realm->GetSpatialTransferProtection();
 		const auto Source = WorldRoot::GetEffectiveWorld(*Root);
 		if (!Source || !Guard || !Guard->Controls(*Root) || !Guard->AllowsSimulationPose(*Root, Value) ||
 			!Source->CanHoldSpatialSubject(Root->GetObjectId())) return false;
@@ -175,7 +178,7 @@ namespace gargantuan {
 		const bool Changed = Transform.Position != Value.Position || Transform.Rotation != Value.Rotation;
 		// A source-world raycast from the first callback must already see the corrected native body.
 		Controller->ApplyRuntimeControllerFacts(Velocity, FloorNormal, Grounded);
-		PrecisePosition.reset();
+		PrecisePosition = Position;
 		Transform = Value;
 		Root->SetSimulationCFrame(Value, true);
 		const auto Current = [&] {

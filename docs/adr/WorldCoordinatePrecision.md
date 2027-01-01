@@ -55,7 +55,9 @@ signed reference. This avoids repeated accumulation at the global magnitude.
 - Refuse lossy legacy export, unsupported session combinations and mixed
   state before adoption. Keep private GSES and GCHR versions separate from
   authenticated and managed profiles. Retain all existing terrain and grid
-  admission requirements.
+  admission requirements. Bind a spatial transfer to the precise source
+  even when its float projection is unchanged. Keep destination selection
+  within the existing admitted landing and local CFrame contract.
 - Public native structure sizes can change. Rebuild the engine, native
   consumers and tests together. This branch makes no plugin ABI guarantee.
 

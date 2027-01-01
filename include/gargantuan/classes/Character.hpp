@@ -70,7 +70,8 @@ namespace gargantuan {
 			MotionCaller Caller, const CharacterMotionRequest &Request);
 		friend const char *network::InstallSpatialControllerCheckpoint(const network::SpatialTransferFrame &, WorldRoot &,
 			const network::SpatialTransferAdapters &);
-		[[nodiscard]] bool ApplyRuntimeSourceCheckpoint(const CFrame &Pose, glm::vec3 Velocity, glm::vec3 FloorNormal, bool Grounded);
+		[[nodiscard]] bool ApplyRuntimeSourceCheckpoint(const CFrame &Pose, glm::vec3 Velocity, glm::vec3 FloorNormal,
+			bool Grounded, std::optional<glm::dvec3> Position = {});
 
 	  public:
 		static constexpr float MaximumMotionTranslation = 16.0f;
