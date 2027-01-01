@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ConsoleCapture, ManagedEnvironment
 
 
@@ -163,11 +164,14 @@ def Main():
             Receipt["Prepared"] = True
             return None
         Stage = Root / (Name + "-Staging")
-        Invoke(Name + "-Build", [Packager, "build", "--project", Project, "--runtime", Runtime,
+        BuildLog = Invoke(Name + "-Build", [Packager, "build", "--project", Project, "--runtime", Runtime,
             "--output", Stage, "--configuration", "Release"], 120)
         Installed = Root / Name
         Stage.rename(Installed)
-        Invoke(Name + "-Validate", [Packager, "validate", Installed], 30)
+        # The explicitly supplied pre-migration Packager may predate build receipts.
+        OldTool = Packager == Options.previous_packager and '"ManifestSha256"' not in BuildLog
+        Pin = [] if OldTool else ManifestPin(BuildLog)
+        Invoke(Name + "-Validate", [Packager, "validate", Installed, *Pin], 30)
         Manifest = json.loads((Installed / "game.package.json").read_bytes())
         assert Manifest["ProjectId"] == Identity
         Receipt["Packages"][Name] = dict(ManifestSha256=Digest(Installed / "game.package.json"),

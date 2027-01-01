@@ -138,7 +138,7 @@ int main() {
 		Require(UnsavedMutation["Ok"], "unsaved authoritative mutation failed before package capture");
 		const auto CapturedRevision = UnsavedMutation["Result"]["AuthoritativeRevision"].get<std::uint64_t>();
 
-		const Json Distribution{{"Version", 1}, {"Target", "OfflinePlayer"}, {"Preset", "Open"}};
+		const Json Distribution{{"Version", 1}, {"Target", "OfflinePlayer"}, {"Preset", "Compiled"}};
 		const Json Inspect{{"ExpectedRevision", CapturedRevision}, {"Configuration", "Release"},
 			{"RuntimeDistribution", Distribution}};
 		const auto PolicyPreview = Call("InspectPackagePolicy", Inspect);
@@ -149,7 +149,9 @@ int main() {
 			"the policy preview must be bounded and tied to the unsaved revision");
 		for (const auto &Row : PolicyResult.at("Rows"))
 			Require(!Row.contains("Source") && !Row.contains("Code"), "policy previews must omit script content");
-		Require(std::ranges::contains(Handshake["Result"]["Capabilities"], "CommercialCandidateV1") &&
+		Require(std::ranges::contains(Handshake["Result"]["Capabilities"], "StandardReleaseV1") &&
+			PolicyResult.at("ReleaseMode") == "Standard" &&
+			std::ranges::contains(Handshake["Result"]["Capabilities"], "CommercialCandidateV1") &&
 			std::ranges::contains(Handshake["Result"]["Capabilities"], "PackagePolicyPaging") &&
 			!PolicyResult.contains("NextScriptOffset"), "commercial capabilities and legacy preview shape");
 		auto Page = Inspect;
@@ -216,6 +218,9 @@ int main() {
 		} while (std::chrono::steady_clock::now() < Deadline);
 		Require(
 			Completed["Result"].value("Complete", false) && Completed["Result"].value("Ok", false) &&
+				Completed["Result"]["ReleaseMode"] == "Standard" &&
+				Completed["Result"]["Target"] == "OfflinePlayer" &&
+				!Completed["Result"].contains("CommercialCandidate") &&
 				Completed["Result"]["CapturedRevision"] == CapturedRevision &&
 				Completed["Result"]["CapturedUnsavedChanges"].get<bool>() &&
 				Completed["Result"]["Size"]["TotalBytes"].get<std::uint64_t>() > 0,
@@ -250,8 +255,14 @@ int main() {
 		const Json DistributedRequest{{"OutputDirectory", DistributedOutput.generic_string()},
 			{"Configuration", "Release"}, {"Audience", "DistributedPlayer"}};
 		const auto MissingPolicy = Call("StartPackageBuild", DistributedRequest);
-		Require(!MissingPolicy["Ok"].get<bool>() && MissingPolicy["Error"]["Code"] == "PackageCaptureFailed" &&
-			!std::filesystem::exists(DistributedOutput), "Studio distributed build did not require explicit audience policy");
+		Require(!MissingPolicy["Ok"].get<bool>() && MissingPolicy["Error"]["Code"] == "ReleaseAsset" &&
+			!std::filesystem::exists(DistributedOutput), "Missing audience policy should reject Release before staging: " +
+				MissingPolicy.dump());
+		auto DevelopmentRequest = DistributedRequest;
+		DevelopmentRequest["Configuration"] = "Development";
+		const auto MissingDevelopment = Call("StartPackageBuild", DevelopmentRequest);
+		Require(!MissingDevelopment["Ok"].get<bool>() && MissingDevelopment["Error"]["Code"] == "PackageCaptureFailed" &&
+			!std::filesystem::exists(DistributedOutput), "Development audience handling changed");
 		{
 			std::ofstream Policy(Workspace.ProjectRoot / ".gargantuan/package-audience.json", std::ios::binary);
 			Policy << R"({"Version":1,"SharedAssets":[]})";
@@ -276,7 +287,11 @@ int main() {
 				return Entry["Path"] == "notices/MC33.txt" && Entry["Category"] == "Notice";
 			}) && std::filesystem::is_regular_file(DistributedOutput / "notices/MC33.txt"),
 				"Studio distributed Player omitted the terrain algorithm notice");
-			Require(DistributedManifest["Audience"] == "DistributedPlayer" && DistributedAssets["Assets"].empty() &&
+			Require(Completed["Result"]["ReleaseMode"] == "Standard" &&
+				Completed["Result"]["Target"] == "DistributedPlayer" &&
+				DistributedManifest["PackageFormatVersion"] == 4 &&
+				DistributedManifest["RuntimeDistribution"]["Target"] == "DistributedPlayer" &&
+				DistributedManifest["Audience"] == "DistributedPlayer" && DistributedAssets["Assets"].empty() &&
 				std::filesystem::exists(DistributedOutput / "content/client-code.json") &&
 				!std::filesystem::exists(DistributedOutput / "content/game.instance.json"),
 				"Studio distributed output retained trusted authoring state");

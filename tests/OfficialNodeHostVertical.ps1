@@ -82,6 +82,7 @@ function Copy-ScriptTemplate {
 	$Result.Properties.Enabled.Bool = $true
 	$Result.Properties.RunContext.EnumItem[1] = $RunContext
 	$Result.Properties.Source.String = $Source
+	$Result.Properties | Add-Member -Force -NotePropertyName SourceId -NotePropertyValue @{String=[Guid]::NewGuid().ToString('N')}
 	return $Result
 }
 
@@ -559,9 +560,11 @@ end)
 		# the already-staged Player native closure while creating the two packages;
 		# host execution below still uses a deliberately scrubbed PATH.
 		$env:PATH = "$PlayerRuntimeDistribution;$SavedPath"
-		& $Packager build --project $FixtureRoot --output $PlayerPackageRoot --runtime $PlayerRuntimeDistribution --configuration Release
+		# This legacy protocol fixture deliberately uses one trusted, readable snapshot for both
+		# offline startup and online Node hosting. Standard uses distinct client and offline roles.
+		& $Packager build --project $FixtureRoot --output $PlayerPackageRoot --runtime $PlayerRuntimeDistribution --configuration Release --release-mode Source
 		if ($LASTEXITCODE -ne 0) { throw "Player packager exited with $LASTEXITCODE" }
-		& $Packager build --project $FixtureRoot --output $ServerPackageRoot --runtime $ServerRuntimeDistribution --configuration Release
+		& $Packager build --project $FixtureRoot --output $ServerPackageRoot --runtime $ServerRuntimeDistribution --configuration Release --release-mode Source
 		if ($LASTEXITCODE -ne 0) { throw "Server packager exited with $LASTEXITCODE" }
 	} finally {
 		$env:PATH = $SavedPath

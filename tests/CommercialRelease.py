@@ -21,7 +21,8 @@ import RuntimeDistributionQualification as Fixture
 Repository = Path(__file__).resolve().parents[1]
 Distribution = Repository / "tools/distribution"
 sys.path.insert(0, str(Distribution))
-from commercial_content import AssetPaths, EngineSources, ManifestName, Request, ScriptPath, Targets
+from commercial_content import (AssetPaths, CheckProject, EngineSources, ManifestName, Request, ReviewError,
+                                ScriptCatalog, ScriptPath, Targets)
 from commercial_export import Editor, ExportEditor, ToolPaths
 from release_inventory import Digest, Inventory
 from runtime_source import Marker, ReadArchive
@@ -267,12 +268,12 @@ def RequestControls(TrialCase, Limits):
                    {"CommercialCandidate": {"Version": 2, "Channel": "Future"}}, {"Preset": "Open"},
                    {"Preset": "Hybrid"}, {"Diagnostics": "PrivateSymbols"}, {"PolicyTarget": "Elsewhere"}):
         Deny(dict(Policy, **Change), "InvalidPolicy")
-    Deny(Policy, "CommercialPolicy", "Development")
+    Deny(Policy, "InvalidReleaseMode", "Development")
     File.unlink()
     Deny(Policy, "InvalidPolicy")
-    # A normal offline Release retains the legacy project semantics.
+    # A legacy source export requires explicit intent even when the policy file is absent.
     Legacy = TrialCase.Area / "Legacy"
-    Run([CLI, "build", "--project", Project, "--output", Legacy, "--configuration", "Release"])
+    Run([CLI, "build", "--project", Project, "--output", Legacy, "--configuration", "Release", "--release-mode", "Source"])
     Check(Fixture.ReadJson(Legacy / ManifestName)["PackageFormatVersion"] == 2 and
           Fixture.ReadMarker in (Legacy / "content/game.instance.json").read_text(encoding="utf-8"),
           "Missing legacy readable source control")
@@ -413,6 +414,31 @@ def NetworkControls(Root, Tools, Project, ProjectId, Future):
     Passed("full server, projected client, wrong role and new shared asset under unchanged client code identity")
 
 
+def CheckProjectionFields(Root):
+    # Exercise the independent review reader even when the supplied inventory matches the input bytes.
+    for Relative in ("content/game.instance.json", "content/regions/00000000.instance.json", "content/client-code.json"):
+        Folder = Root / "Projection"
+        File = Folder / Relative
+        File.parent.mkdir(parents=True, exist_ok=True)
+        Client = Relative == "content/client-code.json"
+        World, Content = "content/game.instance.json", "content/content.manifest.json"
+        Names = {ScriptCatalog, Relative} if Client else {ScriptCatalog, Relative, World, Content}
+        if not Client:
+            Fixture.WriteJson(Folder / World, {"Properties": {}})
+        for Key in (None, "Source", "ReplicatedSource"):
+            Properties = {Key: "private test source"} if Key else {}
+            Record = ({"Code": [{"Source": "", **Properties}]} if Client else
+                      {"Children": [{"ClassName": "ModuleScript", "Properties": Properties}]})
+            Fixture.WriteJson(File, Record)
+            try:
+                CheckProject(Folder, Names, Inventory(Folder), Client, set())
+            except ReviewError as Error:
+                Check(Key and "projection contains authored source" in str(Error), "Unexpected projection refusal")
+            else:
+                Check(Key is None, "Unexpected source accepted in " + Relative)
+    Passed("readable and replicated fields held for world, region and client with matching inventories")
+
+
 def Main():
     Parser = argparse.ArgumentParser(description=__doc__)
     Parser.add_argument("--tools", type=Path, required=True)
@@ -424,6 +450,7 @@ def Main():
     with tempfile.TemporaryDirectory(prefix="Gcr") as Temp:
         Root = Path(Temp).resolve()
         (Root / "Profiles").mkdir()
+        CheckProjectionFields(Root)
         Project = Root / "Game"
         ProjectId, Doc = Fixture.MakeFixture(Repository / "samples/FirstCompleteGame", Project, 145)
         Fixture.WriteJson(Doc.parent / "runtime-distribution.json", {

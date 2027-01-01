@@ -69,6 +69,7 @@ namespace {
 			.RuntimeDistributionRoot = Runtime,
 			.OutputDirectory = Output,
 			.Configuration = PackageConfiguration::Release,
+			.ReleaseMode = PackageReleaseMode::Source,
 		});
 		const auto Total =
 			std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - Started).count();

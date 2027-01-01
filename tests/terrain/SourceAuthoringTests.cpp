@@ -112,7 +112,7 @@ int main(int Argc, char **Argv) try {
     const auto Payload = PackageBuilder::Capture(ProjectValue, Reopened, Reopened->GetAuthoritativeRevision(), Reopened->GetAuthoritativeRevision());
     const auto Output = Root / "Package";
     const auto Result = PackageBuilder::Build({.Payload = Payload,
-        .RuntimeDistributionRoot = Paths::GetExecutableDirectory() / "RuntimeDistribution", .OutputDirectory = Output});
+        .RuntimeDistributionRoot = Paths::GetExecutableDirectory() / "RuntimeDistribution", .OutputDirectory = Output, .ReleaseMode = PackageReleaseMode::Source});
     if (!Result.Ok) for (const auto &Diagnostic : Result.Diagnostics) std::cerr << Diagnostic.Code << ": " << Diagnostic.Message << " [" << Diagnostic.Item << "]\n";
     Require(Result.Ok, "complete source-backed authored package did not build");
     std::vector<PackageDiagnostic> Diagnostics;

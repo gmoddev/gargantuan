@@ -33,7 +33,10 @@ if(WIN32 AND MSVC AND GARGANTUAN_SPATIAL_TEST_PYTHON AND
 	add_test(NAME gargantuan_commercial_release
 		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/CommercialRelease.py"
 			--tools "$<TARGET_FILE_DIR:gargantuan_packager>" ${CommercialReleaseOptions})
-	set_tests_properties(gargantuan_commercial_release PROPERTIES
+	add_test(NAME gargantuan_standard_release
+		COMMAND "${GARGANTUAN_SPATIAL_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/StandardRelease.py"
+			--tools "$<TARGET_FILE_DIR:gargantuan_packager>" ${CommercialReleaseOptions})
+	set_tests_properties(gargantuan_commercial_release gargantuan_standard_release PROPERTIES
 		LABELS "packaging;windows;editorhost;headless" TIMEOUT 300)
 	unset(CommercialReleaseOptions)
 endif()

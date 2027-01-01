@@ -17,6 +17,15 @@ try {
 	$RuntimeHost = Join-Path $RuntimeFixture 'GargantuanServer.exe'
 	if (-not (Test-Path -LiteralPath $RuntimeHost)) { throw 'Server runtime executable is missing' }
 	Copy-Item -LiteralPath $ManagedHostTests -Destination $RuntimeHost -Force
+	# This private test SDK owns its synthetic Server host. Declare its exact digest in both SDK receipts.
+	$HostDigest = (Get-FileHash -LiteralPath $ManagedHostTests -Algorithm SHA256).Hash.ToLowerInvariant()
+	foreach ($Name in @('release-template.json', 'runtime-distribution-capability.json')) {
+		$File = Join-Path $RuntimeFixture $Name
+		$Receipt = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json
+		if ($Name -eq 'release-template.json') { $Receipt.Files.'GargantuanServer.exe'[1] = $HostDigest }
+		else { $Receipt.ExecutableSha256 = $HostDigest }
+		[IO.File]::WriteAllText($File, ($Receipt | ConvertTo-Json -Depth 5 -Compress), [Text.UTF8Encoding]::new($false))
+	}
 	& $Packager build --project $ProjectRoot --output $PackageRoot --runtime $RuntimeFixture --configuration Release
 	if ($LASTEXITCODE -ne 0) { throw 'Managed host fixture package build failed' }
 	$TestExecutable = Join-Path $PackageRoot 'GargantuanServer.exe'

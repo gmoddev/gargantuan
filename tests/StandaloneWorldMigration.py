@@ -11,6 +11,7 @@ import re
 import sqlite3
 from uuid import uuid4
 
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ManagedEnvironment, WriteJson
 from InstalledWorldAcceptance import Run, Workspace
 from StandaloneLifecyclePlayer import PrepareProject
@@ -114,11 +115,11 @@ def Main():
                 Application["Children"][0]["Properties"]["Source"]["String"] = Entry
             WriteJson(File, Scene)
             Stage = Root / (Name + "-Stage")
-            Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
+            BuildLog = Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
                  "--output", Stage, "--configuration", "Release"], Root)
             Installed = Root / Name
             Stage.rename(Installed)
-            Run([Options.packager, "validate", Installed], Root)
+            Run([Options.packager, "validate", Installed, *ManifestPin(BuildLog)], Root)
             return Installed / ("GargantuanPlayer.exe" if os.name == "nt" else "GargantuanPlayer")
 
         def Play(Player, Marker, Schema=None):

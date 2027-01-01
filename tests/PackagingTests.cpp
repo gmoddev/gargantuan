@@ -148,12 +148,12 @@ namespace {
 			}
 			Invalid.ProjectJson = InvalidScene.dump();
 			const auto Refused = PackageBuilder::Build({.Payload = std::move(Invalid), .RuntimeDistributionRoot = Runtime,
-				.OutputDirectory = Destination.parent_path() / "InvalidWorldContract"});
+				.OutputDirectory = Destination.parent_path() / "InvalidWorldContract", .ReleaseMode = PackageReleaseMode::Source});
 			Require(!Refused.Ok && !std::filesystem::exists(Refused.OutputDirectory),
 				"package admission published an invalid persistent-world compatibility declaration");
 		}
 		const auto Built = PackageBuilder::Build({.Payload = std::move(Payload), .RuntimeDistributionRoot = Runtime,
-			.OutputDirectory = Destination});
+			.OutputDirectory = Destination, .ReleaseMode = PackageReleaseMode::Source});
 		Require(Built.Ok, "standalone package build failed");
 		std::vector<PackageDiagnostic> Diagnostics;
 		auto Loaded = PackageBuilder::Load(Destination, Diagnostics);
@@ -312,6 +312,7 @@ namespace {
 			.RuntimeDistributionRoot = Runtime,
 			.OutputDirectory = Output,
 			.Configuration = Configuration,
+			.ReleaseMode = PackageReleaseMode::Source,
 			.Cancellation = std::move(Cancellation),
 			.FailurePoint = Failure,
 		});
@@ -724,6 +725,7 @@ namespace {
 			.Payload = Trusted,
 			.RuntimeDistributionRoot = Runtime,
 			.OutputDirectory = ConcurrentOutput,
+			.ReleaseMode = PackageReleaseMode::Source,
 			.Progress = [&](PackagePhase Phase) {
 				if (Phase == PackagePhase::Finalize)
 					PublishedDuringStaging = Build(Payload, Runtime, ConcurrentOutput).Ok;
@@ -812,7 +814,11 @@ namespace {
 		const auto BuildManaged = [&](const GamePayload &Payload, const std::filesystem::path &Destination,
 			std::optional<RuntimePackageProvisionedSecurity> Security = std::nullopt) {
 			return PackageBuilder::Build({.Payload = Payload, .RuntimeDistributionRoot = Runtime,
-				.OutputDirectory = Destination, .DistributionSecurity = std::move(Security)});
+				.OutputDirectory = Destination,
+				.ReleaseMode = !Payload.DistributionPlan->Request.CommercialChannel.empty() ?
+					PackageReleaseMode::StrictCommercial : Payload.DistributionPlan->Request.Preset == RuntimeDistributionPreset::Compiled ?
+					PackageReleaseMode::Advanced : PackageReleaseMode::Source,
+				.DistributionSecurity = std::move(Security)});
 		};
 		const auto CatalogPath = "content/runtime-scripts.json";
 		const auto ProjectPath = "content/game.instance.json";
@@ -822,6 +828,13 @@ namespace {
 		const auto ProtectedPath = "content/scripts/" + ProtectedId + ".gse";
 		std::vector<PackageDiagnostic> Diagnostics;
 
+		const auto NoOptIn = Paths.Root / "ImplicitOpen";
+		const auto Refused = PackageBuilder::Build({
+			.Payload = Capture({.Preset = RuntimeDistributionPreset::Open}), .RuntimeDistributionRoot = Runtime,
+			.OutputDirectory = NoOptIn,
+		});
+		Require(!Refused.Ok && HasDiagnostic(Refused.Diagnostics, "InvalidReleaseMode") && !std::filesystem::exists(NoOptIn),
+			"native Release must never fall back to an Open snapshot");
 		const auto OpenOutput = Paths.Root / "ManagedOpen";
 		const auto Open = BuildManaged(Capture({.Preset = RuntimeDistributionPreset::Open}), OpenOutput);
 		Require(Open.Ok && Json::parse(ReadText(OpenOutput / ManifestPath))["PackageFormatVersion"] == RuntimeDistributionPackageFormatVersion,
@@ -1370,6 +1383,7 @@ int main(int Count, char **Arguments) {
 				.RuntimeDistributionRoot = Runtime,
 				.OutputDirectory = ReleaseA,
 				.Configuration = PackageConfiguration::Release,
+				.ReleaseMode = PackageReleaseMode::Source,
 				.Cancellation = PhaseCancellation,
 				.Progress = [PhaseCancellation, CancellationPhase](PackagePhase Phase) {
 					if (Phase == CancellationPhase) PhaseCancellation.Cancel();
@@ -1444,11 +1458,15 @@ int main(int Count, char **Arguments) {
 		auto StaleCatalog = Json::parse(StalePayload.Assets.CatalogJson);
 		StaleCatalog["Assets"][0]["State"] = "Stale";
 		StalePayload.Assets.CatalogJson = StaleCatalog.dump();
-		auto Stale = Build(StalePayload, Runtime, Workspace.Root / "StalePackage");
+		auto Stale = Build(StalePayload, Runtime, Workspace.Root / "StalePackage", PackageConfiguration::Development);
 		Require(
 			Stale.Ok && HasDiagnostic(Stale.Diagnostics, "StaleAsset"),
-			"last-known-good stale asset was not packaged with an explicit warning"
+			"Development lost its last-known-good asset or its warning"
 		);
+		const auto StaleRelease = Build(StalePayload, Runtime, Workspace.Root / "StaleRelease");
+		Require(!StaleRelease.Ok && HasDiagnostic(StaleRelease.Diagnostics, "ReleaseAsset") &&
+			!std::filesystem::exists(Workspace.Root / "StaleRelease"),
+			"Release must not publish stale canonical assets, even with explicit source sharing");
 		auto FailedPayload = Payload;
 		auto FailedCatalog = Json::parse(FailedPayload.Assets.CatalogJson);
 		FailedCatalog["Assets"][0]["State"] = "Failed";

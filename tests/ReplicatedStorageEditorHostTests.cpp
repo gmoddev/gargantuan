@@ -127,7 +127,8 @@ int main() {
 		);
 		auto Started = Call(
 			"StartPackageBuild",
-			{{"OutputDirectory", (Root / "Package").generic_string()}, {"Configuration", "Release"}}
+			// This test exercises a custom PreRun service and persisted readable module source.
+			{{"OutputDirectory", (Root / "Package").generic_string()}, {"Configuration", "Release"}, {"ReleaseMode", "Source"}}
 		);
 		Check(Started["Ok"], "Capture package through existing EditorHost job");
 		Json Completed;

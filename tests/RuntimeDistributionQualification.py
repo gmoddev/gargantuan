@@ -265,6 +265,9 @@ def Build(Options, Name, Target, Preset, Project, Output, PolicyFile, Reports, E
     Distribution = Options.ServerDistribution if Target == "DedicatedServer" else Options.PlayerDistribution
     Command = [Options.Packager, "build", "--project", Project, "--output", Output, "--runtime", Distribution,
                "--configuration", Configuration]
+    if Configuration == "Release":
+        # These tests select an explicit policy and external admission, including intentionally readable controls.
+        Command.extend(("--release-mode", "Source" if Legacy or Preset in ("Open", "Hybrid") else "Advanced"))
     if not Legacy:
         Policy = {"Version": 1, "Target": Target, "Preset": Preset, "PublisherTrust": "DigestOnly", "ModLoading": "Disabled"}
         if Signed:
@@ -425,6 +428,28 @@ def ProtectedHost(Client, Server, Pin, Profile, Reports, LocalEnv, HostRuntime, 
     return {"Guest": GuestTime, "WorldId": WorldId.decode("ascii"), "Withdrawal": True, "CompiledGui": True}
 
 
+def AddApplication(World):
+    Entry = CodeNode("TitleController", "Script", """
+-- application-source-only-marker
+local Title = Instance.new("ScreenGui")
+Title.Parent = script.Parent
+assert(require('./TitleText') == "Ready")
+assert(game:SetMainMenu(Title).Ok)
+task.defer(function()
+    print("[Lifecycle:SignedPackage] Title ready")
+    assert(game:GetService("ApplicationService"):Quit().Ok)
+end)
+""", "Client")
+    Entry["Properties"]["Enabled"] = {"Bool": True}
+    Entry["Properties"]["RunContext"]["EnumItem"][0] = next(
+        Item["Properties"]["RunContext"]["EnumItem"][0] for Item, _ in WalkNodes(World)
+        if "RunContext" in Item["Properties"])
+    Module = CodeNode("TitleText", "ModuleScript", "-- application-module-only-marker\nreturn 'Ready'")
+    World["Children"].append(Node("StandaloneTitle", "Folder", Children=[Entry, Module]))
+    World["Properties"]["ApplicationEntry"] = Entry["Properties"]["SourceId"]
+    return Entry
+
+
 def Main():
     Parser = argparse.ArgumentParser(description=__doc__)
     Parser.add_argument("--packager", type=Path, required=True, dest="Packager")
@@ -506,24 +531,7 @@ def Main():
     # projection uses the same policy/enrollment and an optional authored menu.
     DirectDocument = Document.read_bytes()
     World = ReadJson(Document)
-    Entry = CodeNode("TitleController", "Script", """
--- application-source-only-marker
-local Title = Instance.new("ScreenGui")
-Title.Parent = script.Parent
-assert(require('./TitleText') == "Ready")
-assert(game:SetMainMenu(Title).Ok)
-task.defer(function()
-    print("[Lifecycle:SignedPackage] Title ready")
-    assert(game:GetService("ApplicationService"):Quit().Ok)
-end)
-""", "Client")
-    Entry["Properties"]["Enabled"] = {"Bool": True}
-    Entry["Properties"]["RunContext"]["EnumItem"][0] = next(
-        Item["Properties"]["RunContext"]["EnumItem"][0] for Item, _ in WalkNodes(World)
-        if "RunContext" in Item["Properties"])
-    Module = CodeNode("TitleText", "ModuleScript", "-- application-module-only-marker\nreturn 'Ready'")
-    World["Children"].append(Node("StandaloneTitle", "Folder", Children=[Entry, Module]))
-    World["Properties"]["ApplicationEntry"] = Entry["Properties"]["SourceId"]
+    Entry = AddApplication(World)
     WriteJson(Document, World)
     WritePolicy(AuthoringPolicy, SessionIdentity, False)
     Evidence["Application"] = {}

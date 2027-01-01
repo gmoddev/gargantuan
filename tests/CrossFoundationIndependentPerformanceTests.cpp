@@ -236,6 +236,7 @@ int main(int ArgumentCount, char **Arguments) {
 			.Payload = Payload,
 			.RuntimeDistributionRoot = Filesystem::absolute(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT),
 			.OutputDirectory = Output,
+			.ReleaseMode = PackageReleaseMode::Source,
 		});
 		const auto BuildUs = Microseconds(BuildStarted);
 		if (!Built.Ok || HasError(Built.Diagnostics))

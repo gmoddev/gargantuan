@@ -11,6 +11,7 @@ import sys
 import time
 import tempfile
 
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ConsoleCapture, ManagedEnvironment, Run, WriteJson
 
 Samples = Path(__file__).resolve().parents[1] / "samples"
@@ -225,11 +226,11 @@ def Main():
         Yard["Properties"]["Source"]["String"] += AuthorityProbe
         WriteJson(ScenePath, Scene)
         Stage = Root / "Stage"
-        Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
+        BuildLog = Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
              "--output", Stage, "--configuration", "Release"], Root)
         Installed = Root / "Installed"
         Stage.rename(Installed)
-        Run([Options.packager, "validate", Installed], Root)
+        Run([Options.packager, "validate", Installed, *ManifestPin(BuildLog)], Root)
         Player = Installed / ("GargantuanPlayer.exe" if os.name == "nt" else "GargantuanPlayer")
         Environment = ManagedEnvironment()
         if Options.graphical:

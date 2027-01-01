@@ -16,6 +16,7 @@ import tempfile
 import wave
 
 from StandaloneLifecyclePlayer import PrepareProject
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ConsoleCapture, ManagedEnvironment, Run, WriteJson
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "samples" / "TerrainQuarry"))
@@ -212,11 +213,11 @@ def Exercise(Options, Root):
         Game["Children"][0]["Properties"]["Source"] = {"String": "script.Parent.Tone:Play()"}
         WriteJson(File, Scene)
         Stage = Root / "Stage"
-        Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
+        BuildLog = Run([Options.packager, "build", "--project", Project, "--runtime", Options.runtime,
              "--output", Stage, "--configuration", "Release"], Root)
         Installed = Root / "Installed"
         Stage.rename(Installed)
-        Run([Options.packager, "validate", Installed], Root)
+        Run([Options.packager, "validate", Installed, *ManifestPin(BuildLog)], Root)
         Player = Installed / ("GargantuanPlayer.exe" if os.name == "nt" else "GargantuanPlayer")
         Evidence.update(PlayerSha256=hashlib.sha256(Player.read_bytes()).hexdigest(),
                         ManifestSha256=hashlib.sha256((Installed / "game.package.json").read_bytes()).hexdigest())
