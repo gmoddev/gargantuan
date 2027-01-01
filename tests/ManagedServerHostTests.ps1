@@ -18,7 +18,18 @@ try {
 	if (-not (Test-Path -LiteralPath $RuntimeHost)) { throw 'Server runtime executable is missing' }
 	Copy-Item -LiteralPath $ManagedHostTests -Destination $RuntimeHost -Force
 	# This private test SDK owns its synthetic Server host. Declare its exact digest in both SDK receipts.
-	$HostDigest = (Get-FileHash -LiteralPath $ManagedHostTests -Algorithm SHA256).Hash.ToLowerInvariant()
+	# The Windows PowerShell CTest child may not expose the Get-FileHash function.
+	$Hasher = [Security.Cryptography.SHA256]::Create()
+	try {
+		$Stream = [IO.File]::OpenRead((Get-Item -LiteralPath $ManagedHostTests).FullName)
+		try {
+			$HostDigest = [BitConverter]::ToString($Hasher.ComputeHash($Stream)).Replace('-', '').ToLowerInvariant()
+		} finally {
+			$Stream.Dispose()
+		}
+	} finally {
+		$Hasher.Dispose()
+	}
 	foreach ($Name in @('release-template.json', 'runtime-distribution-capability.json')) {
 		$File = Join-Path $RuntimeFixture $Name
 		$Receipt = Get-Content -LiteralPath $File -Raw | ConvertFrom-Json
