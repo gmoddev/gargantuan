@@ -96,7 +96,8 @@ namespace gargantuan::application_template {
 	std::string WorldBaseline(const RuntimePackagePayload &Package) {
 		if (const auto Declared = DeclaredWorldBaseline(Package.Inspection.Identity, Package.ProjectJson, Package.PreRunSource.value_or("")))
 			return *Declared;
-		return Digest(Package.ProjectJson) + "/" + Digest(Package.Assets.CatalogJson) + "/" +
+		const auto Gameplay = Package.LegacyWorldProjectSha256 ? *Package.LegacyWorldProjectSha256 : Digest(Package.ProjectJson);
+		return Gameplay + "/" + Digest(Package.Assets.CatalogJson) + "/" +
 			Package.ContentManifestDigest.ToString() + "/" + Digest(Package.PreRunSource.value_or(""));
 	}
 	bool MatchesWorldBaseline(const RuntimePackagePayload &Package, std::string_view Baseline) {

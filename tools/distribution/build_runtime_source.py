@@ -58,7 +58,7 @@ def SourceFiles(Repository, Revision):
     return Files
 
 
-def WriteSource(Repository, Revision, Output, BuildRoot=None):
+def SourceKit(Repository, Revision, BuildRoot=None):
     Files = SourceFiles(Repository, Revision)
     if BuildRoot:
         for Name, Data in Files.items():
@@ -101,6 +101,11 @@ def WriteSource(Repository, Revision, Output, BuildRoot=None):
         "Optional GNS, SQLite, Node and external Filament/Steamworks compositions require their separately documented "
         "dependencies and license terms; this baseline command does not qualify them. Keep the original source ZIP "
         "available for the existing exact-revision notice embedding and recipient-integrity checks.\n").encode()
+    return Files
+
+
+def WriteSource(Repository, Revision, Output, BuildRoot=None):
+    Files = SourceKit(Repository, Revision, BuildRoot)
     Buffer = io.BytesIO()
     with zipfile.ZipFile(Buffer, "w") as Archive:
         for Name, Data in sorted(Files.items()):

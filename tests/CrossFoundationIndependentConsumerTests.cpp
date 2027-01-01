@@ -103,6 +103,7 @@ namespace {
 				.RuntimeDistributionRoot = std::filesystem::path(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT),
 				.OutputDirectory = PackageRoot,
 				.Configuration = PackageConfiguration::Release,
+				.ReleaseMode = PackageReleaseMode::Source,
 			});
 			Check(Build.Ok, "production package build failed");
 			Check(std::ranges::none_of(PackageBuilder::Validate(PackageRoot), [](const PackageDiagnostic &Value) {

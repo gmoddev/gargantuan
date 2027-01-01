@@ -42,14 +42,22 @@ The same canonical PackageBuilder is available to CI and terminal workflows:
 
 ```powershell
 New-Item -ItemType Directory -Force packages | Out-Null
-build-production-checkpoint\gargantuan-packager.exe build `
+$Log = & .\build-production-checkpoint\gargantuan-packager.exe build `
     --project samples\FirstCompleteGame `
     --output packages\FirstCompleteGame `
     --configuration Release
-build-production-checkpoint\gargantuan-packager.exe validate packages\FirstCompleteGame
+if ($LASTEXITCODE -ne 0) { throw 'Export failed' }
+$Log
+$Receipt = $Log | Where-Object { $_.StartsWith('{') } | ConvertFrom-Json
+if ($Receipt.Ok -ne $true -or $Receipt.ReleaseMode -cne 'Standard' -or $Receipt.Target -cne 'OfflinePlayer' -or
+    $Receipt.ManifestSha256 -cnotmatch '^[0-9a-f]{64}$') { throw 'Expected the Standard Release build receipt' }
+& .\build-production-checkpoint\gargantuan-packager.exe validate packages\FirstCompleteGame --expected-manifest-sha256 $Receipt.ManifestSha256
+if ($LASTEXITCODE -ne 0) { throw 'Package validation failed' }
 packages\FirstCompleteGame\GargantuanPlayer.exe
 ```
 
+Keep the original build receipt outside the game for future verification. See
+[Standard Release](../../devdocs/Validation/StandardRelease.md) for sharing and notice requirements.
 After creation, only the output directory is needed. It may be moved, and the
 player may be launched from any current working directory. Runtime modules,
 shaders, SDL, canonical assets, and notices are already inside the package; CMake,

@@ -139,6 +139,7 @@ namespace {
 				// spatial proof must fail before this unrelated runtime lookup.
 				.RuntimeDistributionRoot = Root / "UnreachableRuntime",
 				.OutputDirectory = Output,
+				.ReleaseMode = PackageReleaseMode::Source,
 				.Progress = [&](PackagePhase Phase) { Observed.push_back(Phase); },
 			});
 			Require(!Result.Ok && !std::filesystem::exists(Output), "sentinel build published an output");

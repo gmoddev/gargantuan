@@ -15,6 +15,8 @@ import zipfile
 from runtime_source import BuildNotice, CheckArchive, ReadArchive, Marker, EndMarker
 from release_inventory import MicrosoftRuntime
 from build_runtime_source import SourceFiles, WriteSource
+from commercial_content import Decode, Names, Same
+from commercial_release import CheckSource, HoldReason
 
 Root = Path(__file__).resolve().parents[2]
 Revision = "a" * 40
@@ -34,6 +36,21 @@ def IsEvidencePath(Value):
 
 
 class ReleaseComplianceTests(unittest.TestCase):
+    def test_closed_commercial_review(self):
+        for Invalid in (b'{"Decision":"Draft","Decision":"Approved"}', b'{"Assets":[{"Id":1,"Id":2}]}',
+                        b'{"Version":NaN}', b'{"Version":1e999}'):
+            with self.assertRaises(ValueError):
+                Decode(Invalid)
+        for Invalid in ("one", {"one": 1}, ["one", "one"], [None], ["  "]):
+            with self.assertRaises(ValueError):
+                Names(Invalid)
+        for Error in (FileNotFoundError("Private.txt"), ValueError("Linked package entry: Private.txt"),
+                      ValueError("Incomplete release notice: Private.txt"), ValueError("Invalid archive member Private.txt")):
+            self.assertNotIn("Private.txt", HoldReason(Error))
+        self.assertFalse(Same({"Revision": 1}, {"Revision": True}))
+        self.assertFalse(Same({"Version": 1}, {"Version": 1.0}))
+        self.assertTrue(Same({"Target": "OfflinePlayer", "Version": 1}, {"Version": 1, "Target": "OfflinePlayer"}))
+
     def test_vendored_simplifier_source_closure(self):
         # Exercise immutable Git extraction, not the working-tree contents or
         # just the allowlist spelling. This dependency is not a submodule.
@@ -111,6 +128,11 @@ class ReleaseComplianceTests(unittest.TestCase):
             with zipfile.ZipFile(Output) as Archive:
                 Readme = Archive.read("Readme.txt").decode()
                 self.assertIn("tools/ProbeBakerMain.cpp", Archive.namelist())
+            CheckSource(Output, GitRevision)
+            with zipfile.ZipFile(Output, "a") as Archive:
+                Archive.writestr("games/Unreleased.luau", "return 1")
+            with self.assertRaisesRegex(ValueError, "archive membership"):
+                CheckSource(Output, GitRevision)
         for Command in ("rokit install\n", "lute tools/classgen\n"):
             self.assertLess(Readme.index(Command), Readme.index("cmake -S ."))
         self.assertIn("clang-format", Readme)

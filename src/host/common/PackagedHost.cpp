@@ -1,6 +1,7 @@
 #include "host/common/PackagedHost.hpp"
 
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
+#include "packaging/NativeRelease.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -12,6 +13,21 @@
 #endif
 
 namespace gargantuan::host {
+	namespace {
+		std::optional<std::string> NativeReleaseBinding() {
+			// A template is unbound. An exported game's native image pins the exact managed build.
+			// Volatile ensures the compiler reads the installed field even with whole-program optimization.
+			static const volatile char Field[] =
+				"Gargantuan.StandardRelease.v1/----------------------------------------------------------------/";
+			static_assert(sizeof(Field) == release::BindingPrefix.size() + release::BindingLength + 2);
+			std::string Binding(release::BindingLength, release::Unbound);
+			for (std::size_t Index = 0; Index < Binding.size(); ++Index)
+				Binding[Index] = Field[release::BindingPrefix.size() + Index];
+			if (Binding == std::string(release::BindingLength, release::Unbound)) return std::nullopt;
+			return Binding;
+		}
+	}
+
 	void ReportPackagedRuntimeDiagnostic(std::string Code, std::string Message) {
 		if (Code != "Information") std::cerr << "[Runtime:Diagnostic] [" << Code << "] " << Message << '\n';
 	}
@@ -80,12 +96,15 @@ namespace gargantuan::host {
 		PackageRuntimeLoadMode Mode
 	) {
 		std::vector<PackageDiagnostic> Diagnostics;
-		auto Payload = PackageBuilder::Load(PackageRoot, Diagnostics, Admission, Mode);
+		auto Installed = Admission;
+		Installed.NativeReleaseBinding = NativeReleaseBinding();
+		auto Payload = PackageBuilder::Load(PackageRoot, Diagnostics, Installed, Mode);
 		if (!Payload) {
 			std::cerr << HostName << " could not validate this game package.\n";
 			for (const auto &Diagnostic : Diagnostics)
 				if (Diagnostic.Severity == PackageDiagnosticSeverity::Error)
-					std::cerr << "[Package:" << Diagnostic.Category << "] " << Diagnostic.Message << '\n';
+					std::cerr << "[Package:" << Diagnostic.Category << "] " << Diagnostic.Code
+						<< " - " << Diagnostic.Message << '\n';
 			ExitCode = 3;
 			return std::nullopt;
 		}

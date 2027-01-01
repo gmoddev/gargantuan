@@ -6,6 +6,8 @@
 #include "gargantuan/reflection/PreRunRegistration.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/serialization/GasDocument.hpp"
+#include "packaging/CommercialCandidate.hpp"
+#include "packaging/ReleasePolicy.hpp"
 #include "serialization/JsonCodec.hpp"
 
 #include <SDL3/SDL.h>
@@ -121,8 +123,8 @@ namespace {
 	}
 
 	int BuildPackage(int argc, char *argv[]) {
-		constexpr std::array<std::string_view, 7> BuildOptions{
-			"--project", "--output", "--gasp", "--runtime", "--configuration", "--audience", "--distribution",
+		constexpr std::array<std::string_view, 9> BuildOptions{
+			"--project", "--output", "--gasp", "--runtime", "--configuration", "--audience", "--distribution", "--release-mode", "--target",
 		};
 		std::set<std::string_view> Seen;
 		bool ValidOptions = argc % 2 == 0;
@@ -143,7 +145,11 @@ namespace {
 		if (!ValidOptions || !ProjectRoot || !Output || !Configuration || !Audience) {
 			std::cerr << "Usage: gargantuan-packager build --project <root> --output <directory> "
 						 "[--gasp <file>] [--runtime <distribution>] [--configuration Development|Release] "
-						 "[--audience Trusted|DistributedPlayer] [--distribution <policy-request.json>]\n";
+						 "[--audience Trusted|DistributedPlayer] [--distribution <policy-request.json>] "
+						 "[--target OfflinePlayer|DistributedPlayer|DedicatedServer] "
+						 "[--release-mode Standard|Source|Advanced|StrictCommercial]\n"
+						 "Release defaults to Standard (compiled Luau O0, minimal diagnostics). "
+						 "Source explicitly allows readable game scripts. StrictCommercial requires a candidate request.\n";
 			return 2;
 		}
 		try {
@@ -155,16 +161,20 @@ namespace {
 				if (PolicyFile.gcount() == 0 || PolicyFile.gcount() == Buffer.size() || PolicyFile.bad())
 					throw RuntimeDistributionError("InvalidPolicy", "The runtime distribution request could not be read safely.");
 				Policy = ParseRuntimeDistributionRequest({Buffer.data(), static_cast<std::size_t>(PolicyFile.gcount())});
-				const auto Requested = Policy->Target == RuntimeDistributionTarget::DistributedPlayer ?
-					PackageAudience::DistributedPlayer : PackageAudience::Trusted;
-				if (AudienceName && *Audience != Requested)
-					throw RuntimeDistributionError("AudienceViolation", "The requested target and audience disagree.");
-				Audience = Requested;
 			}
+			const auto Export = release::Select(*Configuration, AudienceName ? Audience : std::nullopt,
+				std::move(Policy), ValueAfter(argc, argv, "--release-mode"), ValueAfter(argc, argv, "--target"),
+				RuntimeRoot ? std::optional(AbsolutePath(*RuntimeRoot)) : std::nullopt);
+			Audience = Export.Audience;
+			if (Export.Mode == PackageReleaseMode::StrictCommercial && GasInput)
+				throw RuntimeDistributionError("CommercialPolicy", "Commercial candidates require the saved project origin.");
+			if (*Configuration == PackageConfiguration::Release)
+				std::cout << "[Package:Release] " << GetPackageReleaseModeName(Export.Mode)
+					<< " target=" << GetRuntimeDistributionName(Export.Target) << '\n';
 			const auto ProjectPath = AbsolutePath(*ProjectRoot);
 			const auto OutputPath = AbsolutePath(*Output);
 			const auto DistributionPath = RuntimeRoot ? AbsolutePath(*RuntimeRoot)
-				: Paths::GetExecutableDirectory() / (Policy && Policy->Target == RuntimeDistributionTarget::DedicatedServer ?
+				: Paths::GetExecutableDirectory() / (Export.Target == RuntimeDistributionTarget::DedicatedServer ?
 					"ServerRuntimeDistribution" : "RuntimeDistribution");
 			std::optional<Gas::Document> GasPlace;
 			if (GasInput) {
@@ -190,7 +200,7 @@ namespace {
 			}
 			World->InitializeLoadedProjectRevision();
 			auto Payload = PackageBuilder::Capture(
-				ProjectValue, World, World->GetAuthoritativeRevision(), World->GetAuthoritativeRevision(), *Audience, Policy
+				ProjectValue, World, World->GetAuthoritativeRevision(), World->GetAuthoritativeRevision(), *Audience, Export.Distribution
 			);
 			if (GasInput && Payload.PreRunSource != TrustedPreRun)
 				return GasFailure("Project PreRun source changed during package capture.");
@@ -199,22 +209,27 @@ namespace {
 				.RuntimeDistributionRoot = DistributionPath,
 				.OutputDirectory = OutputPath,
 				.Configuration = *Configuration,
+				.ReleaseMode = Export.Mode,
+				.ExpectedTarget = *Configuration == PackageConfiguration::Release ? std::optional(Export.Target) : std::nullopt,
 				.Progress = [](PackagePhase Phase) {
 					std::cout << "[Package:Progress] " << GetPackagePhaseName(Phase) << '\n';
 				},
 			});
 			PrintDiagnostics(Result.Diagnostics);
-			if (Policy) {
+			if (Export.Distribution || Result.ReleaseMode) {
 				JsonCodec::Json Codes = JsonCodec::Json::array();
 				JsonCodec::Json Timings = JsonCodec::Json::object();
 				for (const auto &Value : Result.Diagnostics) Codes.push_back(Value.Code);
 				for (const auto &Timing : Result.Timings) Timings[GetPackagePhaseName(Timing.Phase)] = Timing.Duration.count();
 				auto Receipt = JsonCodec::Json{
-					{"Ok", Result.Ok}, {"Target", GetRuntimeDistributionName(Policy->Target)},
+					{"Ok", Result.Ok}, {"Target", GetRuntimeDistributionName(Export.Target)},
 					{"ManifestSha256", Result.ManifestSha256}, {"ExecutableSha256", Result.PlayerExecutableSha256},
 					{"Diagnostics", std::move(Codes)}, {"PhaseMicroseconds", std::move(Timings)},
 					{"TotalBytes", Result.Size.TotalBytes}, {"ProjectBytes", Result.Size.ProjectBytes},
 				};
+				if (Result.ReleaseMode) Receipt["ReleaseMode"] = GetPackageReleaseModeName(*Result.ReleaseMode);
+				if (Result.Ok && Result.CommercialCandidate)
+					Receipt["CommercialCandidate"] = commercial::EncodeReceipt(Result, "CLI");
 				if (!Result.PrivateDiagnosticsPath.empty())
 					Receipt["PrivateDiagnosticsPath"] = Paths::ToGenericUtf8(Result.PrivateDiagnosticsPath);
 				std::cout << Receipt.dump() << '\n';

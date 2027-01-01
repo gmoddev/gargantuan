@@ -49,17 +49,33 @@ filesystem synchronization service. See [Studio ownership and limits](../../deve
 
 ## Package the sample
 
-From the repository root, choose a new output directory:
+Choose **Package game → Release → Standard Release** in a current Studio
+pairing, or run the following from the repository root with a new output path.
+Standard compiles game Luau at O0 with minimal diagnostics. It needs no
+project policy, private worker or approval.
 
 ```sh
 build/gargantuan-packager build --project samples/FirstCompleteGame --output packages/FirstCompleteGame --configuration Release
-build/gargantuan-packager validate packages/FirstCompleteGame
 ```
 
-Append `.exe` to the packager on Windows. Launch the generated
-`packages/FirstCompleteGame/GargantuanPlayer` (`.exe` on Windows). Packages own
-runtime modules, shaders, assets, dependencies and notices; the source checkout
-and Studio are not required after packaging.
+Append `.exe` to the packager on Windows. Start the generated
+`packages/FirstCompleteGame/GargantuanPlayer` (`.exe` on Windows) directly.
+Keep the entire directory together. For a separate check, set
+`BuildDigest` to `ManifestSha256` from the **original build output**.
+
+```sh
+build/gargantuan-packager validate packages/FirstCompleteGame --expected-manifest-sha256 "$BuildDigest"
+```
+
+Offline Player contains the full game, including local authority and unused
+assets. Use a Distributed Player to keep private server content off clients.
+Keep the Engine runtime modules and notices, ensure recipients can obtain
+matching Engine source and check the redistribution rights for your own work.
+Respect an internal-only warning before sharing.
+
+Choose **Share source** or `--release-mode Source` only for deliberate readable
+distribution. **Strict Commercial** is a separate opt-in review workflow.
+See [release modes, troubleshooting and roles](../../../../../devdocs/Validation/StandardRelease.md).
 
 Packaging and local Play do not certify online identity, provider deployment,
 physical F1 or every GPU. See [networking](../../developing/current-networking/)

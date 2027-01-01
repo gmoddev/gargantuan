@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from ReleaseReceipt import ManifestPin
 from SpatialConstructionPackageSession import ManagedEnvironment, Run, WriteJson
 
 
@@ -136,11 +137,11 @@ def PrepareProject(Options, Directory, Case):
 def Exercise(Options, Directory, Case):
     Project = PrepareProject(Options, Directory, Case)
     Stage = Directory / "Stage"
-    Run([Options.packager, "build", "--project", Project, "--output", Stage,
+    BuildLog = Run([Options.packager, "build", "--project", Project, "--output", Stage,
          "--runtime", Options.runtime, "--configuration", "Release"], Directory)
     Installed = Directory / "Installed"
     Stage.rename(Installed)
-    Run([Options.packager, "validate", Installed], Directory)
+    Run([Options.packager, "validate", Installed, *ManifestPin(BuildLog)], Directory)
     Player = Installed / ("GargantuanPlayer.exe" if os.name == "nt" else "GargantuanPlayer")
     Arguments = [Player] if Options.graphical else [Player, "--headless"]
     Arguments.extend(["--profile-root", Directory.resolve()])

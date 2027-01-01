@@ -14,6 +14,8 @@ from contextlib import contextmanager
 from ctypes import wintypes
 from pathlib import Path
 
+from ReleaseReceipt import ManifestPin
+
 
 def Require(Value, Reason):
     if not Value:
@@ -169,12 +171,12 @@ def Main():
             Require("Stage runtime:" in Failed, "unexpected staging disposition: " + Failed[-1500:])
             Restored = Identity()
             Require(Restored == Changed, "fresh publisher failed to restore the exact prior package")
-        Check("recovered-overwrite", Build("Release"))
+        Pin = ManifestPin(Check("recovered-overwrite", Build("Release")))
         Require(Identity() == Original and not Journal.exists(), "recovery did not publish the requested manifest")
-        Check("recovered-integrity", [PackageTool, "validate", Output])
+        Check("recovered-integrity", [PackageTool, "validate", Output, *Pin])
         Relocated = Root / "再配置"
         Output.rename(Relocated)
-        Check("relocated-integrity", [PackageTool, "validate", Relocated])
+        Check("relocated-integrity", [PackageTool, "validate", Relocated, *Pin])
         Check("relocated-start", [Relocated / "GargantuanPlayer.exe", "--startup-smoke", "--headless", "--max-frames", "5"])
         print("[Packaging:WindowsReplacement] " + json.dumps(Events), flush=True)
         print("[Packaging:WindowsReceipts] " + json.dumps({

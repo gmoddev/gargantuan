@@ -325,6 +325,7 @@ int main(int ArgumentCount, char **Arguments) {
 			.RuntimeDistributionRoot = std::filesystem::path(GARGANTUAN_RUNTIME_DISTRIBUTION_ROOT),
 			.OutputDirectory = WorkspaceRoot.PackageRoot,
 			.Configuration = PackageConfiguration::Release,
+			.ReleaseMode = PackageReleaseMode::Source,
 		});
 		if (!Build.Ok || HasPackageError(Build.Diagnostics))
 			for (const auto &Diagnostic : Build.Diagnostics)

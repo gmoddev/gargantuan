@@ -53,8 +53,10 @@ def Build(Packager, Project, Distribution, Target, Directory, Configuration, Req
         WriteJson(Request, {"Version": 1, "Target": Target, "Preset": "Open",
                             "PublisherTrust": "DigestOnly", "ModLoading": "Disabled"})
     Staged = Directory / f"staging-{Target}"
+    # This qualification explicitly exercises Open projection, including readable code.
+    Mode = ["--release-mode", "Source"] if Configuration == "Release" else []
     Run([Packager, "build", "--project", Project, "--output", Staged,
-         "--runtime", Distribution, "--configuration", Configuration, "--distribution", Request], Directory)
+         "--runtime", Distribution, "--configuration", Configuration, "--distribution", Request, *Mode], Directory)
     Moved = Directory / Target
     Staged.rename(Moved)
     Run([Packager, "validate", Moved], Directory)

@@ -120,6 +120,7 @@ namespace gargantuan::runtime_distribution {
 			{"ContentKeyId", Value.ContentKeyId}, {"Compiler", Value.Compiler}, {"ScriptCatalog", CodeCatalogPath},
 			{"ClientCodeIdentity", Value.ClientCodeIdentity},
 		};
+		if (Value.LegacyWorldProjectSha256) Result["LegacyWorldProjectSha256"] = *Value.LegacyWorldProjectSha256;
 		if (Value.SpatialContent) {
 			Result["Version"] = 2u;
 			Result["SpatialContent"] = "BlockGrid1";
@@ -134,7 +135,8 @@ namespace gargantuan::runtime_distribution {
 		const bool Spatial = Value.is_object() && Value.value("Version", 0u) == 2;
 		const bool Terrain = Spatial && Value.contains("WorkspaceTerrain");
 		const bool Shared = Spatial && Value.contains("SharedGridAssets");
-		if (!Value.is_object() || Value.size() != (Spatial ? (11u + unsigned(Terrain) + unsigned(Shared)) : 10u) ||
+		const bool LegacyWorld = Value.contains("LegacyWorldProjectSha256");
+		if (!Value.is_object() || Value.size() != (Spatial ? (11u + unsigned(Terrain) + unsigned(Shared)) : 10u) + unsigned(LegacyWorld) ||
 			(!Spatial && Value.value("Version", 0u) != 1) || (Spatial && String(Value,"SpatialContent") != "BlockGrid1") ||
 			String(Value, "ScriptCatalog") != CodeCatalogPath)
 			Reject("InvalidPolicy", "Runtime distribution manifest metadata is unsupported.");
@@ -168,6 +170,14 @@ namespace gargantuan::runtime_distribution {
 		else if (Target != "OfflinePlayer") Reject("InvalidPolicy", "Runtime distribution target is unsupported.");
 		if (Spatial && Result.Target == RuntimeDistributionTarget::OfflinePlayer)
 			Reject("InvalidPolicy", "Spatial delivery requires a multiplayer target.");
+		if (LegacyWorld) {
+			const auto Text = String(Value, "LegacyWorldProjectSha256");
+			const auto Hash = AssetContentId::Parse(Text);
+			if (Result.Target == RuntimeDistributionTarget::DistributedPlayer ||
+				!Hash || !Hash->IsValid() || Hash->ToString() != Text)
+				Reject("InvalidPolicy", "A legacy world digest requires a trusted world and canonical SHA-256.");
+			Result.LegacyWorldProjectSha256 = Text;
+		}
 		const auto KeyAccess = String(Value, "KeyAccess");
 		if (KeyAccess == "LocalProvisioned") Result.KeyAccess = RuntimeDistributionKeyAccess::LocalProvisioned;
 		else if (KeyAccess == "HostProvisioned") Result.KeyAccess = RuntimeDistributionKeyAccess::HostProvisioned;
@@ -190,7 +200,7 @@ namespace gargantuan::runtime_distribution {
 		return Result;
 	}
 
-	std::string RemoveCompiledSource(std::string_view Snapshot, const RuntimeDistributionPlan &Plan, bool Distributed) {
+	std::string RemoveCompiledSource(std::string_view Snapshot, const RuntimeDistributionPlan &Plan, bool Distributed, bool RequireCompiled) {
 		const auto Parsed = JsonCodec::Parse(Snapshot, MaximumSnapshotBytes, "runtime script projection");
 		if (!Parsed) Reject("InvalidScriptCatalog", "Runtime script projection could not be read safely.");
 		auto Value = std::move(*Parsed);
@@ -222,6 +232,8 @@ namespace gargantuan::runtime_distribution {
 				if (auto Match = Paths.find(Key); Match != Paths.end()) {
 					Entry["Source"] = "";
 					Remaining.erase(Match->second);
+				} else if (RequireCompiled) {
+					Reject("ReadableSource", "The client code projection contains an uncompiled script.");
 				}
 			}
 		} else {
@@ -232,6 +244,8 @@ namespace gargantuan::runtime_distribution {
 						Properties["SourceId"]["String"].is_string() &&
 						Remaining.erase(Properties["SourceId"]["String"].get_ref<const std::string &>()) != 0)
 						Properties.erase("Source");
+					if (RequireCompiled && (Properties.contains("Source") || Properties.contains("ReplicatedSource")))
+						Reject("ReadableSource", "An unbound source field remains in the game snapshot. Save and review the script catalog.");
 				}
 				if (Node.contains("Children"))
 					for (auto &Child : Node["Children"]) Self(Self, Child);

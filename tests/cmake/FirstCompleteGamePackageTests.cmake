@@ -45,9 +45,11 @@ endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/VerifyRuntimeNotices.cmake")
 GargantuanVerifyRuntimeNotices("${GARGANTUAN_PACKAGE}")
+include("${CMAKE_CURRENT_LIST_DIR}/ReleaseReceipt.cmake")
+GargantuanReleasePin(ReleaseDigest "${GARGANTUAN_BUILD_OUTPUT}")
 
 execute_process(
-	COMMAND "${GARGANTUAN_PACKAGER}" validate "${GARGANTUAN_PACKAGE}"
+	COMMAND "${GARGANTUAN_PACKAGER}" validate "${GARGANTUAN_PACKAGE}" --expected-manifest-sha256 "${ReleaseDigest}"
 	RESULT_VARIABLE GARGANTUAN_VALIDATE_RESULT
 	OUTPUT_VARIABLE GARGANTUAN_VALIDATE_OUTPUT
 	ERROR_VARIABLE GARGANTUAN_VALIDATE_ERROR

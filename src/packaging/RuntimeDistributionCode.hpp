@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <map>
+#include <optional>
 
 namespace gargantuan {
 	class DataModel;
@@ -38,6 +39,7 @@ namespace gargantuan {
 			std::string ContentKeyId;
 			std::string Compiler;
 			std::string ClientCodeIdentity;
+			std::optional<std::string> LegacyWorldProjectSha256;
 			bool SpatialContent{};
 			blockgrid::SharedAssetPins SharedGridAssets;
 			std::string WorkspaceTerrainManifest;
@@ -51,7 +53,7 @@ namespace gargantuan {
 		[[nodiscard]] JsonCodec::Json EncodeMetadata(const Metadata &Value);
 		[[nodiscard]] Metadata DecodeMetadata(const JsonCodec::Json &Value);
 		[[nodiscard]] std::string RemoveCompiledSource(
-			std::string_view Snapshot, const RuntimeDistributionPlan &Plan, bool Distributed
+			std::string_view Snapshot, const RuntimeDistributionPlan &Plan, bool Distributed, bool RequireCompiled
 		);
 		[[nodiscard]] std::string BuildCatalog(
 			const RuntimeDistributionPlan &Plan, const Metadata &Value, std::string_view Project,

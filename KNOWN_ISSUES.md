@@ -1245,6 +1245,34 @@ qualification, measured gameplay overhead and the combined Foundation 10A
 public delivery gate remain open. Exact Studio pairing is also pending.
 [Native qualification record](devdocs/Validation/RuntimeDistributionFoundation1.md)
 
+### Standard Release requires matching tools and runtime templates
+
+**Migration required.** [Standard Release](devdocs/Validation/StandardRelease.md)
+now compiles eligible game scripts at O0 with minimal diagnostics even in
+older projects. Install the matching SDK and Studio. Projects that require
+readable PreRun, legacy snapshots or readable policy rules need an explicit
+Source export or a project update. Save and reopen legacy projects before
+exporting a network pair. Keep the entire installation together during updates
+and rollback. Unsigned Windows x64 templates are the current qualification
+target. Post-export executable signing and macOS Standard are pending.
+An internal SDK can build for local testing. Follow the [distribution requirements](devdocs/Validation/RuntimeReleaseLicensing.md)
+before sharing any package.
+
+**Existing saves.** An older managed package could base strict compatibility
+on a snapshot that omitted compiled gameplay code. New undeclared compiled
+worlds use the full gameplay digest captured before stripping. Recheck the
+original and updated package with the [world compatibility procedure](docs/adr/WorldSaveCompatibility.md).
+An old stripped fingerprint alone cannot prove a safe upgrade.
+
+### Packaging fixture on longer Windows temporary paths
+
+**Resolved locally in the test.** The prepared texture case in
+`gargantuan_packaging` could exceed the native 240-character staging limit
+before it reached the asset assertions. The same Windows Release binary
+failed under a 39-character temporary root and passed under a 26-character
+root. Compacting the test workspace name let the full test pass under the
+original root. Production path limits and collision checks remain intact.
+
 ## Foundation 11 persistence entries
 
 | Issue | Disposition |

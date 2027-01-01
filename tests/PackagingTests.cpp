@@ -21,6 +21,7 @@
 #include "gargantuan/services/Workspace.hpp"
 #include "PackageSourcePaths.hpp"
 #include "../src/packaging/ApplicationTemplate.hpp"
+#include "../src/packaging/PrivateServerSnapshot.hpp"
 #include "../src/assets/AssetImporter.hpp"
 #include "gargantuan/runtime/ApplicationPresentation.hpp"
 
@@ -31,6 +32,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <ranges>
@@ -84,7 +86,9 @@ namespace {
 		TestWorkspace() {
 			const auto Suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
 								std::to_string(std::hash<std::thread::id>{}(std::this_thread::get_id()));
-			Root = std::filesystem::temp_directory_path() / ("gpk-" + Suffix);
+			// Keep the nested prepared-asset candidate inside the production Windows staging limit.
+			const auto Name = "gpk-" + std::to_string(std::hash<std::string>{}(Suffix));
+			Root = std::filesystem::temp_directory_path() / Name;
 			if (!std::filesystem::create_directory(Root))
 				throw std::runtime_error("Packaging test workspace already exists");
 			ProjectRoot = Root / "FirstCompleteGame";
@@ -145,12 +149,12 @@ namespace {
 			}
 			Invalid.ProjectJson = InvalidScene.dump();
 			const auto Refused = PackageBuilder::Build({.Payload = std::move(Invalid), .RuntimeDistributionRoot = Runtime,
-				.OutputDirectory = Destination.parent_path() / "InvalidWorldContract"});
+				.OutputDirectory = Destination.parent_path() / "InvalidWorldContract", .ReleaseMode = PackageReleaseMode::Source});
 			Require(!Refused.Ok && !std::filesystem::exists(Refused.OutputDirectory),
 				"package admission published an invalid persistent-world compatibility declaration");
 		}
 		const auto Built = PackageBuilder::Build({.Payload = std::move(Payload), .RuntimeDistributionRoot = Runtime,
-			.OutputDirectory = Destination});
+			.OutputDirectory = Destination, .ReleaseMode = PackageReleaseMode::Source});
 		Require(Built.Ok, "standalone package build failed");
 		std::vector<PackageDiagnostic> Diagnostics;
 		auto Loaded = PackageBuilder::Load(Destination, Diagnostics);
@@ -309,6 +313,7 @@ namespace {
 			.RuntimeDistributionRoot = Runtime,
 			.OutputDirectory = Output,
 			.Configuration = Configuration,
+			.ReleaseMode = PackageReleaseMode::Source,
 			.Cancellation = std::move(Cancellation),
 			.FailurePoint = Failure,
 		});
@@ -721,6 +726,7 @@ namespace {
 			.Payload = Trusted,
 			.RuntimeDistributionRoot = Runtime,
 			.OutputDirectory = ConcurrentOutput,
+			.ReleaseMode = PackageReleaseMode::Source,
 			.Progress = [&](PackagePhase Phase) {
 				if (Phase == PackagePhase::Finalize)
 					PublishedDuringStaging = Build(Payload, Runtime, ConcurrentOutput).Ok;
@@ -809,7 +815,11 @@ namespace {
 		const auto BuildManaged = [&](const GamePayload &Payload, const std::filesystem::path &Destination,
 			std::optional<RuntimePackageProvisionedSecurity> Security = std::nullopt) {
 			return PackageBuilder::Build({.Payload = Payload, .RuntimeDistributionRoot = Runtime,
-				.OutputDirectory = Destination, .DistributionSecurity = std::move(Security)});
+				.OutputDirectory = Destination,
+				.ReleaseMode = !Payload.DistributionPlan->Request.CommercialChannel.empty() ?
+					PackageReleaseMode::StrictCommercial : Payload.DistributionPlan->Request.Preset == RuntimeDistributionPreset::Compiled ?
+					PackageReleaseMode::Advanced : PackageReleaseMode::Source,
+				.DistributionSecurity = std::move(Security)});
 		};
 		const auto CatalogPath = "content/runtime-scripts.json";
 		const auto ProjectPath = "content/game.instance.json";
@@ -819,6 +829,13 @@ namespace {
 		const auto ProtectedPath = "content/scripts/" + ProtectedId + ".gse";
 		std::vector<PackageDiagnostic> Diagnostics;
 
+		const auto NoOptIn = Paths.Root / "ImplicitOpen";
+		const auto Refused = PackageBuilder::Build({
+			.Payload = Capture({.Preset = RuntimeDistributionPreset::Open}), .RuntimeDistributionRoot = Runtime,
+			.OutputDirectory = NoOptIn,
+		});
+		Require(!Refused.Ok && HasDiagnostic(Refused.Diagnostics, "InvalidReleaseMode") && !std::filesystem::exists(NoOptIn),
+			"native Release must never fall back to an Open snapshot");
 		const auto OpenOutput = Paths.Root / "ManagedOpen";
 		const auto Open = BuildManaged(Capture({.Preset = RuntimeDistributionPreset::Open}), OpenOutput);
 		Require(Open.Ok && Json::parse(ReadText(OpenOutput / ManifestPath))["PackageFormatVersion"] == RuntimeDistributionPackageFormatVersion,
@@ -847,10 +864,89 @@ namespace {
 			ReadText(CompiledOutput / CompiledPath).contains("RDP_COMPILED_CONSTANT") &&
 			!ReadText(CompiledOutput / CompiledPath).contains("RDP_COMPILED_SOURCE_MARKER"),
 			"compiled representation has executable bytes without original source");
+		const auto CompiledManifest = ReadText(CompiledOutput / ManifestPath);
+		const auto GameplayHash = PackageTextHash(Capture({.Preset = RuntimeDistributionPreset::Compiled}).ProjectJson);
+		Require(CompiledLoaded->LegacyWorldProjectSha256 == GameplayHash &&
+			application_template::WorldBaseline(*CompiledLoaded).starts_with(GameplayHash + "/") &&
+			GameplayHash != PackageTextHash(CompiledLoaded->ProjectJson),
+			"legacy world baseline must cover gameplay before stripping compiled scripts");
+		const auto LoadEdited = [&](Json Edited) {
+			const auto Data = Edited.dump();
+			WriteText(CompiledOutput / ManifestPath, Data);
+			auto Loaded = PackageBuilder::Load(CompiledOutput, Diagnostics, {.ExpectedManifestSha256 = PackageTextHash(Data)});
+			WriteText(CompiledOutput / ManifestPath, CompiledManifest);
+			return Loaded;
+		};
+		auto Edited = Json::parse(CompiledManifest);
+		for (const auto &Invalid : {std::string(64, 'A'), std::string(63, 'b'), std::string(64, '0')}) {
+			Edited["RuntimeDistribution"]["LegacyWorldProjectSha256"] = Invalid;
+			Require(!LoadEdited(Edited) && HasDiagnostic(Diagnostics, "InvalidPolicy"), "invalid legacy gameplay hash admitted");
+		}
+		Edited["RuntimeDistribution"].erase("LegacyWorldProjectSha256");
+		const auto PriorFormat = LoadEdited(Edited);
+		Require(PriorFormat && application_template::WorldBaseline(*PriorFormat).starts_with(
+			PackageTextHash(CompiledLoaded->ProjectJson) + "/"), "previously installed managed packages retain their exact baseline");
 		const auto Rebuilt = BuildManaged(Capture({.Preset = RuntimeDistributionPreset::Compiled}), Paths.Root / "ManagedCompiledAgain");
 		Require(Rebuilt.Ok && Rebuilt.ManifestSha256 == Compiled.ManifestSha256, "unsigned compiled builds are deterministic");
+		Require(!Rebuilt.CommercialCandidate, "ordinary Release is not a commercial review");
+		const auto Commercial = ParseRuntimeDistributionRequest(R"({
+			"Version":1,"Target":"OfflinePlayer","Preset":"Compiled","Diagnostics":"Minimal",
+			"CommercialCandidate":{"Version":1,"Channel":"InternalTest"}
+		})");
+		bool Denied = false;
+		try {
+			(void)Capture(Commercial);
+		} catch (const RuntimeDistributionError &Error) {
+			Denied = Error.Code == "InvalidPolicy";
+		}
+		Require(Denied, "preset alone must not satisfy explicit commercial role selection");
+		Json ProjectPolicy{{"Version", 1}, {"Targets", {
+			{"OfflinePlayer", {{"Representation", "Compiled"}, {"Diagnostics", "Minimal"}}},
+		}}};
+		WriteText(PolicyFile, ProjectPolicy.dump());
+		const auto Destination = Paths.Root / "CommercialReview";
+		const auto Candidate = BuildManaged(Capture(Commercial), Destination);
+		Require(Candidate.Ok && Candidate.CommercialCandidate &&
+			Candidate.CommercialCandidate->Channel == "InternalTest" &&
+			Candidate.CommercialCandidate->IncludedScripts > 0 && Candidate.CommercialCandidate->PlanSha256.size() == 64 &&
+			Candidate.ManifestSha256 == Compiled.ManifestSha256,
+			"private commercial evidence must preserve the ordinary compiled O0 package");
+		for (const auto &Exception : {Json{{"Representation", "Source"}}, Json{{"Diagnostics", "LineInfo"}},
+				Json{{"Diagnostics", "PrivateSymbols"}}}) {
+			ProjectPolicy["Overrides"] = {{CompiledId, Exception}};
+			WriteText(PolicyFile, ProjectPolicy.dump());
+			const auto Refused = BuildManaged(Capture(Commercial), Destination);
+			Require(!Refused.Ok && !Refused.CommercialCandidate && HasDiagnostic(Refused.Diagnostics, "CommercialPolicy") &&
+				PackageTextHash(ReadText(Destination / ManifestPath)) == Candidate.ManifestSha256,
+				"commercial override must fail before replacing the previous candidate");
+		}
+
 
 		const auto SessionIdentity = ProjectId::New().ToString();
+		if (std::filesystem::exists(Runtime / "distributed-player-capability.json")) {
+			WriteText(PolicyFile, Json({{"Version", 1}, {"SessionIdentity", SessionIdentity}}).dump());
+			WriteText(Paths.ProjectRoot / ".gargantuan/package-audience.json", R"({"Version":1,"SharedAssets":[]})");
+			const auto Server = Paths.Root / "ManagedWorldServer";
+			const auto ServerBuild = PackageBuilder::Build({
+				.Payload = Capture({.Target = RuntimeDistributionTarget::DedicatedServer, .Preset = RuntimeDistributionPreset::Compiled}),
+				.RuntimeDistributionRoot = GARGANTUAN_SERVER_RUNTIME_DISTRIBUTION_ROOT,
+				.OutputDirectory = Server, .ReleaseMode = PackageReleaseMode::Advanced});
+			const auto Client = Paths.Root / "ManagedWorldClient";
+			const auto ClientBuild = BuildManaged(Capture({.Target = RuntimeDistributionTarget::DistributedPlayer,
+				.Preset = RuntimeDistributionPreset::Compiled}), Client);
+			Require(ServerBuild.Ok && ClientBuild.Ok, "compiled private-world pair");
+			const auto Host = PackageBuilder::Load(Server, Diagnostics, {.ExpectedManifestSha256 = ServerBuild.ManifestSha256});
+			const auto Guest = PackageBuilder::Load(Client, Diagnostics, {.ExpectedManifestSha256 = ClientBuild.ManifestSha256});
+			Require(Host && Guest && Host->LegacyWorldProjectSha256 == GameplayHash && !Guest->LegacyWorldProjectSha256 &&
+				PrivateServerSnapshot::ReadWorldBaseline(Server, ServerBuild.ManifestSha256, Guest->Inspection) ==
+					application_template::WorldBaseline(*Host), "private server and slot owner must agree without disclosing the gameplay hash");
+			auto Public = Json::parse(ReadText(Client / ManifestPath));
+			Public["RuntimeDistribution"]["LegacyWorldProjectSha256"] = GameplayHash;
+			const auto Changed = Public.dump();
+			WriteText(Client / ManifestPath, Changed);
+			Require(!PackageBuilder::Load(Client, Diagnostics, {.ExpectedManifestSha256 = PackageTextHash(Changed)}) &&
+				HasDiagnostic(Diagnostics, "InvalidPolicy"), "distributed package accepted a private world hash");
+		}
 		const auto WriteHybridPolicy = [&] {
 			WriteText(PolicyFile, Json({{"Version", 1}, {"SessionIdentity", SessionIdentity}, {"Overrides", {
 				{OpenId, {{"Representation", "Source"}}},
@@ -1334,6 +1430,7 @@ int main(int Count, char **Arguments) {
 				.RuntimeDistributionRoot = Runtime,
 				.OutputDirectory = ReleaseA,
 				.Configuration = PackageConfiguration::Release,
+				.ReleaseMode = PackageReleaseMode::Source,
 				.Cancellation = PhaseCancellation,
 				.Progress = [PhaseCancellation, CancellationPhase](PackagePhase Phase) {
 					if (Phase == CancellationPhase) PhaseCancellation.Cancel();
@@ -1408,11 +1505,15 @@ int main(int Count, char **Arguments) {
 		auto StaleCatalog = Json::parse(StalePayload.Assets.CatalogJson);
 		StaleCatalog["Assets"][0]["State"] = "Stale";
 		StalePayload.Assets.CatalogJson = StaleCatalog.dump();
-		auto Stale = Build(StalePayload, Runtime, Workspace.Root / "StalePackage");
+		auto Stale = Build(StalePayload, Runtime, Workspace.Root / "StalePackage", PackageConfiguration::Development);
 		Require(
 			Stale.Ok && HasDiagnostic(Stale.Diagnostics, "StaleAsset"),
-			"last-known-good stale asset was not packaged with an explicit warning"
+			"Development lost its last-known-good asset or its warning"
 		);
+		const auto StaleRelease = Build(StalePayload, Runtime, Workspace.Root / "StaleRelease");
+		Require(!StaleRelease.Ok && HasDiagnostic(StaleRelease.Diagnostics, "ReleaseAsset") &&
+			!std::filesystem::exists(Workspace.Root / "StaleRelease"),
+			"Release must not publish stale canonical assets, even with explicit source sharing");
 		auto FailedPayload = Payload;
 		auto FailedCatalog = Json::parse(FailedPayload.Assets.CatalogJson);
 		FailedCatalog["Assets"][0]["State"] = "Failed";
