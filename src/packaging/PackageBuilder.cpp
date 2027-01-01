@@ -26,6 +26,8 @@
 #include "assets/PreparedInstanceSerialization.hpp"
 #include "serialization/JsonCodec.hpp"
 #include "ApplicationTemplate.hpp"
+#include "ReleasePolicy.hpp"
+#include "NativeRelease.hpp"
 #include "PrivateServerSnapshot.hpp"
 #include "terrain/ScenePersistence.hpp"
 #include "terrain/TerrainProfile.hpp"
@@ -145,26 +147,30 @@ namespace gargantuan {
 			return Path == "GargantuanServer" || Path == "GargantuanServer.exe";
 		}
 
+		constexpr std::array RuntimeResources{
+			"runtime/ReactiveCollections.luau",
+			"runtime/DefaultActionMap.luau", "runtime/DefaultInteractionRuntime.luau",
+			"runtime/DefaultCamera.luau", "runtime/DefaultCharacterRuntime.luau",
+			"runtime/DefaultCharacterAssembly.luau", "runtime/DefaultCharacterAnimation.luau",
+			"runtime/DefaultLocomotion.luau", "runtime/DefaultNetworkLocomotion.luau",
+			"runtime/DefaultNetworkCharacterRuntime.luau", "runtime/DefaultPlayerRuntime.luau",
+			"runtime/DefaultNetworkClientRuntime.luau", "runtime/DefaultNetworkServerRuntime.luau",
+			"runtime/PopulationLocomotion.luau", "runtime/PopulationEmbodimentPolicy.luau",
+			"runtime/PopulationNavigation.luau",
+			"runtime/PopulationNavigationDemand.luau",
+			"runtime/GargantuanSans.ttf",
+		};
+		constexpr std::array MandatoryNotices{
+			"notices/Gargantuan.txt", "notices/argparse.txt", "notices/Box3D.txt", "notices/Manifold.txt",
+			"notices/Manifold-Authors.txt", "notices/GLM.txt", "notices/nlohmann-json.txt", "notices/Luau.txt",
+			"notices/magic-enum.txt", "notices/SDL3.txt", "notices/SDL3_image.txt", "notices/SDL3_ttf.txt",
+			"notices/Tracy.txt", "notices/MC33.txt",
+		};
+
 		bool IsDistributedEngineFile(std::string_view Path, std::string_view Category) {
-			constexpr std::array RuntimeResources{
-                "runtime/ReactiveCollections.luau",
-				"runtime/DefaultActionMap.luau", "runtime/DefaultInteractionRuntime.luau",
-				"runtime/DefaultCamera.luau", "runtime/DefaultCharacterRuntime.luau",
-				"runtime/DefaultCharacterAssembly.luau", "runtime/DefaultCharacterAnimation.luau",
-				"runtime/DefaultLocomotion.luau", "runtime/DefaultNetworkLocomotion.luau",
-				"runtime/DefaultNetworkCharacterRuntime.luau", "runtime/DefaultPlayerRuntime.luau",
-				"runtime/DefaultNetworkClientRuntime.luau", "runtime/DefaultNetworkServerRuntime.luau",
-				"runtime/PopulationLocomotion.luau", "runtime/PopulationEmbodimentPolicy.luau",
-				"runtime/PopulationNavigation.luau",
-				"runtime/PopulationNavigationDemand.luau",
-				"runtime/GargantuanSans.ttf",
-			};
-			constexpr std::array Notices{
-				"notices/Gargantuan.txt", "notices/argparse.txt", "notices/Box3D.txt", "notices/Manifold.txt",
-				"notices/Manifold-Authors.txt", "notices/GLM.txt", "notices/nlohmann-json.txt", "notices/Luau.txt",
-				"notices/magic-enum.txt", "notices/SDL3.txt", "notices/SDL3_image.txt", "notices/SDL3_ttf.txt",
-				"notices/Tracy.txt", "notices/GameNetworkingSockets.txt", "notices/ProtocolBuffers.txt",
-				"notices/MSVC-Runtime.txt", "notices/openssl.txt", "notices/MC33.txt", "notices/Steamworks.txt",
+			constexpr std::array AdditionalNotices{
+				"notices/GameNetworkingSockets.txt", "notices/ProtocolBuffers.txt",
+				"notices/MSVC-Runtime.txt", "notices/openssl.txt", "notices/Steamworks.txt",
 			};
 			constexpr std::array Libraries{
 				"steam_api64.dll", "libsteam_api.so",
@@ -176,7 +182,7 @@ namespace gargantuan {
 			};
 			auto Contains = [Path](const auto &Names) { return std::ranges::find(Names, Path) != Names.end(); };
 			if (Category == "Shader") return Contains(RequiredRendererShaders);
-			if (Category == "Notice") return Contains(Notices);
+			if (Category == "Notice") return Contains(MandatoryNotices) || Contains(AdditionalNotices);
 			if (Category != "Runtime") return false;
 			if (IsPlayerExecutable(Path) || Contains(RuntimeResources) || Contains(Libraries)) return true;
 			const auto Versioned = [Path](std::string_view Prefix, std::string_view Suffix) {
@@ -336,7 +342,10 @@ namespace gargantuan {
 			std::string Message,
 			std::string Item = {}
 		) {
-			if (Diagnostics.size() == MaximumDiagnostics) return;
+			if (Diagnostics.size() >= MaximumDiagnostics) {
+				if (Severity != PackageDiagnosticSeverity::Error || Diagnostics.back().Severity == PackageDiagnosticSeverity::Error) return;
+				Diagnostics.pop_back();
+			}
 			Diagnostics.push_back(
 				{Severity, std::move(Category), std::move(Code), std::move(Message), std::move(Item)}
 			);
@@ -407,6 +416,24 @@ namespace gargantuan {
 
 		std::string HashText(std::string_view Text) {
 			return HashBytes(std::span(reinterpret_cast<const std::uint8_t *>(Text.data()), Text.size()));
+		}
+
+		// Bind the whole canonical manifest except the two digests that depend on the field itself.
+		// Both omitted digests are still checked against the actual installed bytes by normal admission.
+		// The trust root is the running native image, just as it is for the preloaded native libraries.
+		std::string NativeReleaseBinding(Json Manifest) {
+			const auto &Host = Manifest.at("Player");
+			bool Found = false;
+			for (auto &Item : Manifest.at("Content")) {
+				if (Item.at("Path") != Host) continue;
+				if (Found || Item.at("Category") != "Runtime")
+					throw RuntimeDistributionError("ReleaseBinding", "The release host entry is ambiguous.");
+				Item.erase("Sha256");
+				Found = true;
+			}
+			if (!Found) throw RuntimeDistributionError("ReleaseBinding", "The release host entry is absent.");
+			Manifest.erase("ContentTableSha256");
+			return HashText(Json::array({"GargantuanStandardReleaseV1", std::move(Manifest)}).dump());
 		}
 
 		std::string HashFile(const std::filesystem::path &Path, std::uint64_t ExpectedSize) {
@@ -620,6 +647,79 @@ namespace gargantuan {
 			}
 		}
 
+		// Production SDK receipts are built from the closed runtime distribution. They catch a stale SDK,
+		// missing notices and accidental additions. The trusted installation remains the origin of the SDK.
+		std::string VerifyReleaseSdk(const std::filesystem::path &Sdk, const std::filesystem::path &Stage,
+			const std::string &Executable, const std::vector<ContentEntry> &Files, PackageBuildResult &Result) {
+			const auto Path = ResolvePackageFile(Sdk, "release-template.json", true);
+			if (!Path)
+				throw RuntimeDistributionError("MissingReleaseTemplate",
+					"Install a current Player or Server runtime SDK with release-template.json and matching notices.");
+			const auto Receipt = runtime_distribution::ParseStrictJson(
+				ReadBoundedText(*Path, MaximumDistributionManifestBytes), MaximumDistributionManifestBytes);
+			if (!Receipt.is_object() || Receipt.size() != 3 || !Receipt.contains("Version") ||
+				!Receipt["Version"].is_number_unsigned() || Receipt["Version"] != 1 ||
+				!Receipt.contains("Player") || Receipt["Player"] != Executable ||
+				!Receipt.contains("Files") || !Receipt["Files"].is_object() || Receipt["Files"].size() != Files.size())
+				throw RuntimeDistributionError("ReleaseInventory",
+					"Runtime SDK files or notices differ from the selected role. Restore the complete matching SDK.");
+			const auto &Expected = Receipt["Files"];
+			std::string ExecutableDigest;
+			bool Network = false, Crypto = false, Steam = false;
+			for (const auto &File : Files) {
+				const auto &Name = File.Path;
+				const auto Item = Expected.find(Name);
+				if (File.Size == 0 || Item == Expected.end() || *Item != Json::array({File.Category, File.Sha256}) ||
+					(Name == Executable ? File.Category != "Runtime" :
+					(IsPlayerExecutable(Name) || IsServerExecutable(Name) || !IsDistributedEngineFile(Name, File.Category))))
+					throw RuntimeDistributionError("ReleaseInventory",
+						"A runtime file or required notice is missing, changed or unexpected. Restore the role SDK.", Name);
+				if (Name == Executable) ExecutableDigest = File.Sha256;
+				Network |= Name.contains("protobuf");
+				Crypto |= Name.contains("libcrypto");
+				Steam |= Name.contains("steam_api");
+				if (Name.ends_with(".dll") && (Name.starts_with("vcruntime") || Name.starts_with("msvcp") ||
+					Name.starts_with("vccorlib") || Name.starts_with("concrt")))
+					throw RuntimeDistributionError("ReleaseInventory",
+						"Use an SDK with the system Visual C++ prerequisite and its installation notice.", Name);
+			}
+			const auto Require = [&](const char *Name) {
+				if (!Expected.contains(Name))
+					throw RuntimeDistributionError("MissingReleaseMaterial",
+						"Restore the complete runtime SDK, including Engine modules and third-party license notices.", Name);
+			};
+			if (ExecutableDigest.empty())
+				throw RuntimeDistributionError("ReleaseInventory", "The release SDK is missing its exact role executable.");
+			for (const auto Name : RuntimeResources) Require(Name);
+			for (const auto Name : MandatoryNotices) Require(Name);
+			if (Executable.ends_with(".exe")) {
+				Require("SDL3.dll");
+				Require("notices/MSVC-Runtime.txt");
+			}
+			if (Network || Result.Target == RuntimeDistributionTarget::DistributedPlayer) {
+				Require("notices/GameNetworkingSockets.txt");
+				Require("notices/ProtocolBuffers.txt");
+			}
+			if (Crypto || IsRuntimePackageCryptoAvailable()) Require("notices/openssl.txt");
+			if (Steam) Require("notices/Steamworks.txt");
+			std::ifstream Terms(Stage / "notices/Gargantuan.txt", std::ios::binary);
+			std::array<char, 4096> Header{};
+			Terms.read(Header.data(), Header.size());
+			const std::string_view Notice(Header.data(), static_cast<std::size_t>(Terms.gcount()));
+			if (Terms.bad() || !Notice.starts_with("Matching covered source"))
+				throw RuntimeDistributionError("MissingReleaseMaterial",
+					"Restore the Engine MPL notice and matching covered-source route from the runtime SDK.");
+			if (Notice.contains("Internal build only."))
+				AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Licensing", "InternalRuntime",
+					"Internal use only. Before distribution, use an external SDK with matching Engine source or recipient retrieval instructions.");
+			else
+				AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Licensing", "KeepNotices",
+					"Keep notices/ intact and ensure recipients can obtain the matching Engine source. Engine license materials are separate from game scripts.");
+			AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Licensing", "CheckRights",
+				"Check redistribution rights and required credits for game assets, fonts, audio and scripts before sharing.");
+			return ExecutableDigest;
+		}
+
 		std::string ReadDistributedPlayerDigest(const std::filesystem::path &Root) {
 			const auto Path = ResolvePackageFile(Root, "distributed-player-capability.json", true);
 			if (!Path) throw std::runtime_error("Distributed Player requires a current GNS-enabled Player distribution");
@@ -753,6 +853,13 @@ namespace gargantuan {
 						throw RuntimeDistributionError("AudienceViolation", "Runtime distribution target does not match its manifest and executable.");
 				}
 				if (VerifyContent) {
+					if (Admission.NativeReleaseBinding) {
+						if (!Managed || Result.Inspection.Configuration != PackageConfiguration::Release ||
+							Parsed->dump() != Raw || NativeReleaseBinding(*Parsed) != *Admission.NativeReleaseBinding)
+							throw RuntimeDistributionError("ReleaseBinding",
+								"The game files do not match this installed host. Restore the complete release together.");
+						Result.TrustedCompiler = true;
+					}
 					if (Admission.ExpectedManifestSha256) {
 						if (*Admission.ExpectedManifestSha256 != Result.Inspection.ManifestSha256)
 							throw RuntimeDistributionError("ManifestDigestMismatch", "The package does not match its provisioned manifest digest.");
@@ -1601,6 +1708,15 @@ namespace gargantuan {
 		}
 	}
 
+	bool release::IsServerDistribution(const std::filesystem::path &Root) {
+		std::vector<PackageDiagnostic> Diagnostics;
+		const auto Distribution = ParseRuntimeDistribution(Root, Diagnostics);
+		if (!Distribution)
+			throw RuntimeDistributionError("InvalidDistribution",
+				"Use a complete Player or Server runtime SDK with the required notices and renderer files.");
+		return IsServerExecutable(Distribution->Player);
+	}
+
 	std::string_view GetPackageConfigurationName(PackageConfiguration Configuration) {
 		switch (Configuration) {
 		case PackageConfiguration::Development:
@@ -1691,6 +1807,8 @@ namespace gargantuan {
 			for (auto &Script : client_package::CaptureEligibleScripts(*World))
 				PublicPaths.emplace(std::move(Script.SourceId), std::move(Script.Path));
 		RuntimeDistributionPlan Plan{.Request = Request};
+		if (Request.StandardRelease && Request.Target != RuntimeDistributionTarget::OfflinePlayer)
+			Plan.SessionIdentity = ProjectValue.Identity.ToString();
 		std::vector<std::shared_ptr<LuaSourceContainer>> Objects;
 		std::vector<std::string> Path;
 		std::size_t Nodes = 0;
@@ -1708,6 +1826,12 @@ namespace gargantuan {
 				const auto Public = PublicPaths.find(Id);
 				const bool Eligible = Authored && (InApplication ? Request.Target != RuntimeDistributionTarget::DedicatedServer :
 					!Distributed || Public != PublicPaths.end());
+				if (Eligible && !Script->WasSourceIdLoaded()) {
+					Plan.GeneratedSourceIds = true;
+					if (Request.StandardRelease && Request.Target != RuntimeDistributionTarget::OfflinePlayer)
+						throw RuntimeDistributionError("SaveScriptIds",
+							"Save and reopen this legacy project before exporting both network roles so their script IDs match.");
+				}
 				Plan.Scripts.push_back({.SourceId = std::move(Id), .Path = Public == PublicPaths.end() ? Path : Public->second,
 					.Class = std::string(Object->GetClassName()), .Eligible = Eligible});
 				Objects.push_back(std::move(Script));
@@ -1791,11 +1915,23 @@ namespace gargantuan {
 			MeshPreparation.MeshRoots=Assets->CaptureMeshPreparationRoots(*World);
 			(void)Assets->PrepareProjectMeshes(MeshPreparation);
 		}
+		const auto CaptureAssets = [&](bool Shared) {
+			try {
+				if (!Shared) return Assets->CaptureRuntimeAssets();
+				if (!World->Filesystem) throw std::runtime_error("Missing project filesystem");
+				const auto SharedIds = client_package::ReadSharedAssets(*World->Filesystem);
+				return Assets->CaptureRuntimeAssets(std::span<const AssetId>(SharedIds));
+			} catch (const std::runtime_error &) {
+				if (!RuntimeDistribution || !RuntimeDistribution->StandardRelease) throw;
+				throw RuntimeDistributionError("ReleaseAsset", Shared ?
+					"Check .gargantuan/package-audience.json. Explicitly share each approved client asset and its dependencies." :
+					"Reimport or remove unavailable project assets before exporting Release.");
+			}
+		};
 		std::optional<AssetRuntimeSnapshot> SharedSnapshot;
 		if (SpatialContent && World->Filesystem &&
 			World->Filesystem->Exists(World->Filesystem->Root / ".gargantuan/package-audience.json")) {
-			const auto SharedIds = client_package::ReadSharedAssets(*World->Filesystem);
-			SharedSnapshot = Assets->CaptureRuntimeAssets(std::span<const AssetId>(SharedIds));
+			SharedSnapshot = CaptureAssets(true);
 		}
 		GamePayload Result{
 			.Identity = ProjectValue.Identity,
@@ -1849,7 +1985,7 @@ namespace gargantuan {
 				std::ranges::any_of(Result.DistributionPlan->Scripts, [](const auto &Script) {
 					return Script.Eligible && Script.Representation != RuntimeDistributionRepresentation::Source;
 				})))
-				throw RuntimeDistributionError("UnsupportedRuntime", "Compiled and protected packages currently require native schema without PreRun.");
+				throw RuntimeDistributionError("UnsupportedRuntime", "Compiled packages cannot include readable PreRun. Move the schema to native definitions or explicitly choose Source.");
 		}
 		blockgrid::SegmentCapture Grids;
 		if (Audience == PackageAudience::Trusted || !ApplicationEntry.empty()) {
@@ -1869,10 +2005,7 @@ namespace gargantuan {
 					return GetSchemaDefinitionProvenance(*Definition) != SchemaProvenance::NativeEngine;
 				}))
 				throw std::runtime_error("Distributed Player packages currently require the native schema without PreRun");
-			if (!SharedSnapshot) {
-				const auto SharedAssets = client_package::ReadSharedAssets(*World->Filesystem);
-				SharedSnapshot = Assets->CaptureRuntimeAssets(std::span<const AssetId>(SharedAssets));
-			}
+			if (!SharedSnapshot) SharedSnapshot = CaptureAssets(true);
 			if (Result.ApplicationTemplate)
 				(void)application_template::SelectAssets(*Result.ApplicationTemplate, *SharedSnapshot);
 			Result.ProjectJson.clear();
@@ -1888,7 +2021,7 @@ namespace gargantuan {
 		Result.GridSegments=std::move(Grids.Parts);
 		if (Result.ProjectJson.size() > MaximumProjectSnapshotBytes)
 			throw std::length_error("Project snapshot exceeds the package byte limit");
-		Result.Assets = Assets->CaptureRuntimeAssets();
+		Result.Assets = CaptureAssets(false);
 		auto Meshes = SnapshotSpatialMeshes(Result.Assets);
 		PartitionPackageContent(Result, Meshes);
 		PackageContentManifest Manifest{{Result.Identity, Result.AuthoritativeRevision},
@@ -1913,6 +2046,8 @@ namespace gargantuan {
 			.Identity = Request.Payload.Identity,
 			.PackagedRevision = Request.Payload.AuthoritativeRevision,
 			.PackagedUnsavedChanges = Request.Payload.UnsavedChanges,
+			.ReleaseMode = Request.Configuration == PackageConfiguration::Release ?
+				std::optional(Request.ReleaseMode) : std::nullopt,
 		};
 		std::filesystem::path Candidate;
 #if defined(_WIN32)
@@ -1940,6 +2075,18 @@ namespace gargantuan {
 
 			RunPhase(PackagePhase::Snapshot, [&] {
 				InjectFailure(Request.FailurePoint, PackageFailurePoint::Snapshot);
+				if (Result.ReleaseMode) {
+					release::CheckPlan(Request.ReleaseMode, Plan);
+					if (Request.ReleaseMode == PackageReleaseMode::Source)
+						AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Release", "SourceDistribution",
+							"Source was selected explicitly. Recipients may read game scripts and PreRun. Check sharing rights.");
+					else if (Request.Payload.PreRunSource)
+						throw RuntimeDistributionError("ReadableSource",
+							"Readable PreRun requires an explicit Source export.");
+					if (Plan && Plan->GeneratedSourceIds)
+						AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Release", "GeneratedSourceIds",
+							"Some script IDs were generated on load. Save and reopen the project for repeatable package identities.");
+				}
 				if (Plan && !Plan->Request.CommercialChannel.empty())
 					CommercialCandidate = commercial::ReviewPlan(Request, *Plan);
 				if (Request.Payload.ApplicationTemplate) {
@@ -2060,6 +2207,20 @@ namespace gargantuan {
 				CheckDestination(Destination, false);
 				Distribution = ParseRuntimeDistribution(Request.RuntimeDistributionRoot, Result.Diagnostics);
 				if (!Distribution) throw std::runtime_error("Runtime distribution validation failed");
+				if (Result.ReleaseMode) {
+					const auto Role = IsServerExecutable(Distribution->Player) ? RuntimeDistributionTarget::DedicatedServer :
+						Distributed ? RuntimeDistributionTarget::DistributedPlayer : RuntimeDistributionTarget::OfflinePlayer;
+					if ((!IsPlayerExecutable(Distribution->Player) && !IsServerExecutable(Distribution->Player)) ||
+						(Request.ExpectedTarget && Role != *Request.ExpectedTarget))
+						throw RuntimeDistributionError("AudienceViolation", "The selected runtime SDK does not match the requested release role.");
+					Result.Target = Role;
+					if (Role == RuntimeDistributionTarget::OfflinePlayer)
+						AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Audience", "FullProject",
+							"Offline Player includes the full game, even unused assets. Use Distributed Player to keep server logic and private assets off clients.");
+					if (Role == RuntimeDistributionTarget::DedicatedServer)
+						AddDiagnostic(Result.Diagnostics, PackageDiagnosticSeverity::Warning, "Audience", "ServerOnly",
+							"Dedicated Server contains the authoritative game. Give this package only to trusted server operators.");
+				}
 				if (Plan) {
 					const auto &Policy = Plan->Request;
 					if (Distributed != (Policy.Target == RuntimeDistributionTarget::DistributedPlayer) ||
@@ -2103,6 +2264,10 @@ namespace gargantuan {
 					auto Target = ResolvePackageFile(Candidate, File.Path, false);
 					if (!Source || !Target) throw std::runtime_error("Runtime distribution path is unsafe");
 					Entries.push_back(CopyAndHash(*Source, *Target, File.Path, File.Category, Request.Cancellation));
+				}
+				if (Result.ReleaseMode) {
+					Result.PlayerExecutableSha256 = VerifyReleaseSdk(
+						Request.RuntimeDistributionRoot, Candidate, Distribution->Player, Entries, Result);
 				}
 				if (DistributedRuntimeDigest) {
 					const auto PlayerFile = std::ranges::find(Entries, Distribution->Player, &ContentEntry::Path);
@@ -2175,6 +2340,7 @@ namespace gargantuan {
 						});
 					AddText(std::string(runtime_distribution::CodeCatalogPath), "Project", Index);
 				}
+				const bool RequireCompiled = Result.ReleaseMode && Result.ReleaseMode != PackageReleaseMode::Source;
 				std::optional<RuntimeDistributionPlan> Gameplay;
 				const auto *WorldPlan = Plan ? &*Plan : nullptr;
 				if (Request.Payload.ApplicationTemplate && IsPlayerExecutable(Distribution->Player)) {
@@ -2197,7 +2363,7 @@ namespace gargantuan {
 							throw RuntimeDistributionError("AudienceViolation", "Application script policy is incomplete.");
 						auto Document = Json::parse(Template);
 						Document["Template"] = Json::parse(runtime_distribution::RemoveCompiledSource(
-							Document.at("Template").dump(), Application, false));
+							Document.at("Template").dump(), Application, false, RequireCompiled));
 						Template = Document.dump();
 						WorldPlan = &*Gameplay;
 					}
@@ -2205,10 +2371,10 @@ namespace gargantuan {
 				}
 				if (Distributed) {
 					AddText(std::string(client_package::CodePath), "Project",
-						WorldPlan ? runtime_distribution::RemoveCompiledSource(Client->Code, *WorldPlan, true) : Client->Code);
+						WorldPlan ? runtime_distribution::RemoveCompiledSource(Client->Code, *WorldPlan, true, RequireCompiled) : Client->Code);
 				} else {
 					AddText("content/game.instance.json", "Project", WorldPlan ?
-						runtime_distribution::RemoveCompiledSource(Request.Payload.ProjectJson, *WorldPlan, false) :
+						runtime_distribution::RemoveCompiledSource(Request.Payload.ProjectJson, *WorldPlan, false, RequireCompiled) :
 						Request.Payload.ProjectJson);
 					PackageContentManifest ContentManifest{
 						.Package = {Request.Payload.Identity, Request.Payload.AuthoritativeRevision},
@@ -2298,6 +2464,20 @@ namespace gargantuan {
 				};
 				if (Distributed) Manifest["Audience"] = GetPackageAudienceName(Audience);
 				if (DistributionMetadata) Manifest["RuntimeDistribution"] = runtime_distribution::EncodeMetadata(*DistributionMetadata);
+				std::optional<std::string> Binding;
+				if (Result.ReleaseMode == PackageReleaseMode::Standard) {
+					Binding = NativeReleaseBinding(Manifest);
+					const auto Host = ResolvePackageFile(Candidate, Distribution->Player, true);
+					if (!Host) throw RuntimeDistributionError("InvalidReleaseTemplate", "Missing staged release host.");
+					release::FillReleaseTemplate(*Host, *Binding);
+					auto &Table = Manifest.at("Content");
+					for (auto &Item : Table) {
+						if (Item.at("Path") != Distribution->Player) continue;
+						Result.PlayerExecutableSha256 = HashFile(*Host, Item.at("Size").get<std::uint64_t>());
+						Item["Sha256"] = Result.PlayerExecutableSha256;
+					}
+					Manifest["ContentTableSha256"] = HashText(Table.dump());
+				}
 				auto Encoded = JsonCodec::Encode(Manifest, "game package manifest");
 				if (!Encoded || Encoded->size() > MaximumManifestBytes)
 					throw std::runtime_error("Generated package manifest exceeds its bound");
@@ -2333,11 +2513,16 @@ namespace gargantuan {
 				auto CandidateDiagnostics = Validate(Candidate, Audience, {
 					.ExpectedManifestSha256 = Plan ? std::optional(Result.ManifestSha256) : std::nullopt,
 					.Security = Plan ? std::optional(DistributionSecurity) : std::nullopt,
+					.NativeReleaseBinding = Binding,
 				});
-				Result.Diagnostics.insert(
-					Result.Diagnostics.end(), CandidateDiagnostics.begin(), CandidateDiagnostics.end()
-				);
+				for (const auto &Diagnostic : CandidateDiagnostics)
+					AddDiagnostic(Result.Diagnostics, Diagnostic.Severity, Diagnostic.Category, Diagnostic.Code,
+						Diagnostic.Message, Diagnostic.Item);
 				if (HasErrors(CandidateDiagnostics)) throw std::runtime_error("Generated package failed validation");
+				if (Result.ReleaseMode && std::ranges::any_of(CandidateDiagnostics,
+					[](const auto &Diagnostic) { return Diagnostic.Code == "StaleAsset"; }))
+					throw RuntimeDistributionError("ReleaseAsset",
+						"Reimport or remove stale assets before exporting Release. Development can use last-known-good artifacts.");
 			});
 
 			RunPhase(PackagePhase::Finalize, [&] {
@@ -2466,7 +2651,8 @@ namespace gargantuan {
 				DistributionError && DistributionError->Code == "PublicationRecoveryRequired"
 					? "The package was not installed. The previous validated package is in the recovery directory."
 					: Result.Cancelled ? "The package build was cancelled before finalization."
-								 : "The package build failed; the previous valid destination was preserved.",
+								 : DistributionError ? DistributionError->what()
+								 : "The package build failed. The previous valid destination was preserved.",
 				std::move(FailureDetail)
 			);
 			if (!Candidate.empty()) {

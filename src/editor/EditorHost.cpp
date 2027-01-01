@@ -523,7 +523,7 @@ namespace gargantuan {
 					"AdvancedMaterialMetadata",
 					"AnimationRig", "AnimationPreview", "AnimationPreviewBlend", "CharacterComposition",
 					"PackageBuild", "PackageBuildProgress", "PackageBuildCancellation", "RuntimeDistributionPolicy",
-					"CommercialCandidateV1", "PackagePolicyPaging",
+					"StandardReleaseV1", "CommercialCandidateV1", "PackagePolicyPaging",
 					"ConfigureViewport", "ViewportEffectsQualityV1", "ViewportGraphicsQualityV1", "SetViewportCamera", "CaptureViewport", "PickViewport",
 					"ViewportLatestFrame", "ViewportPresentationDiagnostics", "GuiPreview", "GuiPreviewLayout"
 				};

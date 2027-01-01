@@ -180,7 +180,8 @@ def CheckProject(Root, NamesInPackage, Files, Client, Included):
     if Client:
         Expected.add("content/client-code.json")
         Document = Read(Root / "content/client-code.json", 16 << 20, Files["content/client-code.json"])
-        Require(all(Entry["Source"] == "" for Entry in Document["Code"]), "Client projection contains authored source")
+        Require(all(Entry["Source"] == "" and "ReplicatedSource" not in Entry for Entry in Document["Code"]),
+                "Client projection contains authored source")
     else:
         Expected.update(("content/game.instance.json", "content/content.manifest.json"))
         for Name in NamesInPackage:
@@ -193,8 +194,8 @@ def CheckProject(Root, NamesInPackage, Files, Client, Included):
                 Nodes = [Read(Root / Name, 16 << 20, Files[Name])]
                 while Nodes:
                     Node = Nodes.pop()
-                    if Node.get("ClassName") in ("Script", "ModuleScript"):
-                        Require("Source" not in Node["Properties"], "World projection contains authored source")
+                    Require(not {"Source", "ReplicatedSource"}.intersection(Node.get("Properties", {})),
+                            "World projection contains authored source")
                     Nodes.extend(Node.get("Children", []))
     Require(Expected == NamesInPackage, "Unexpected project files or script locations")
 

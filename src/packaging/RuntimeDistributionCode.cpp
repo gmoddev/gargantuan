@@ -190,7 +190,7 @@ namespace gargantuan::runtime_distribution {
 		return Result;
 	}
 
-	std::string RemoveCompiledSource(std::string_view Snapshot, const RuntimeDistributionPlan &Plan, bool Distributed) {
+	std::string RemoveCompiledSource(std::string_view Snapshot, const RuntimeDistributionPlan &Plan, bool Distributed, bool RequireCompiled) {
 		const auto Parsed = JsonCodec::Parse(Snapshot, MaximumSnapshotBytes, "runtime script projection");
 		if (!Parsed) Reject("InvalidScriptCatalog", "Runtime script projection could not be read safely.");
 		auto Value = std::move(*Parsed);
@@ -222,6 +222,8 @@ namespace gargantuan::runtime_distribution {
 				if (auto Match = Paths.find(Key); Match != Paths.end()) {
 					Entry["Source"] = "";
 					Remaining.erase(Match->second);
+				} else if (RequireCompiled) {
+					Reject("ReadableSource", "The client code projection contains an uncompiled script.");
 				}
 			}
 		} else {
@@ -232,6 +234,8 @@ namespace gargantuan::runtime_distribution {
 						Properties["SourceId"]["String"].is_string() &&
 						Remaining.erase(Properties["SourceId"]["String"].get_ref<const std::string &>()) != 0)
 						Properties.erase("Source");
+					if (RequireCompiled && (Properties.contains("Source") || Properties.contains("ReplicatedSource")))
+						Reject("ReadableSource", "An unbound source field remains in the game snapshot. Save and review the script catalog.");
 				}
 				if (Node.contains("Children"))
 					for (auto &Child : Node["Children"]) Self(Self, Child);

@@ -19,6 +19,10 @@ namespace gargantuan::commercial {
 			!Policy.ContentKeyId.empty() || !AssetContentId::Parse(Plan.PolicySha256))
 			throw RuntimeDistributionError("CommercialPolicy", "Commercial candidates require a saved Compiled Minimal Release.");
 
+		if (Plan.GeneratedSourceIds)
+			throw RuntimeDistributionError("CommercialPolicy",
+				"Save and reopen this project before requesting review so every script has a persistent SourceId.");
+
 		CommercialCandidateSummary Summary{
 			.Channel = Policy.CommercialChannel, .PolicySha256 = Plan.PolicySha256, .TotalScripts = Plan.Scripts.size(),
 		};

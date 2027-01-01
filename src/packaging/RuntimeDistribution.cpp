@@ -223,7 +223,8 @@ namespace gargantuan {
 		Plan.PolicySha256 = AssetContentId::Hash(std::span(
 			reinterpret_cast<const std::uint8_t *>(CanonicalPolicy.data()), CanonicalPolicy.size())).ToString();
 		if (Plan.Request.Target != RuntimeDistributionTarget::OfflinePlayer) {
-			Plan.SessionIdentity = ReadId(Policy, "SessionIdentity");
+			if (!Plan.Request.StandardRelease || Policy.contains("SessionIdentity"))
+				Plan.SessionIdentity = ReadId(Policy, "SessionIdentity");
 			if (!ProjectId::Parse(Plan.SessionIdentity))
 				Invalid("Network distribution requires a shared project SessionIdentity.");
 		}

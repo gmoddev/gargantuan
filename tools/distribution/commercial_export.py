@@ -69,7 +69,7 @@ def ExportCLI(Binary, Project, Work, Policy):
     Selected = Work / "Request.json"
     Write(Selected, Policy)
     Output = RunPackager(Binary, ["build", "--project", Project, "--configuration", "Release",
-                                  "--distribution", Selected, "--output", Work / "CLI"])
+                                  "--release-mode", "StrictCommercial", "--distribution", Selected, "--output", Work / "CLI"])
     Receipts = [Decode(Line) for Line in Output.splitlines() if Line.startswith(b"{")]
     Require(len(Receipts) == 1, "Expected one CLI receipt")
     return Receipt(Receipts[0], "CLI")
@@ -121,7 +121,9 @@ class Editor:
         Require(Same(Reply["Version"], 1) and Reply["RequestId"] == RequestId, "Unexpected EditorHost reply")
         if Reply["Ok"] is not True:
             Code = Reply["Error"]["Code"]
-            if Code in ("InvalidPolicy", "CommercialPolicy", "PolicyChanged"):
+            if Code in ("InvalidPolicy", "CommercialPolicy", "PolicyChanged", "InvalidReleaseMode", "SaveScriptIds",
+                        "AudienceViolation", "UnsupportedRuntime", "InvalidReleaseScript", "ReadableSource",
+                        "PackageCaptureFailed", "MalformedRequest", "InvalidConfiguration", "ReleaseAsset"):
                 raise ReviewError("EditorHost rejected " + Method + " with " + Code)
             raise ReviewError("EditorHost rejected " + Method)
         return Reply["Result"]
@@ -144,7 +146,8 @@ def Receipt(Result, Producer):
     if Producer == "EditorHost" and Result["Ok"] is False and any(
             Item["Severity"] == "Error" and Item["Code"] == "CommercialPolicy" for Item in Result["Diagnostics"]):
         raise ReviewError("EditorHost export failed with CommercialPolicy")
-    Require(Result["Ok"] is True and "PrivateDiagnosticsPath" not in Result, "Export failed or produced private symbols")
+    Require(Result["Ok"] is True and Result["ReleaseMode"] == "StrictCommercial" and
+            "PrivateDiagnosticsPath" not in Result, "Export failed, changed modes or produced private symbols")
     Envelope = Result["CommercialCandidate"]
     Fields(Envelope, "Version Status Producer Channel Target ProjectId Revision PolicySha256 TotalScripts "
                      "IncludedScripts PlanSha256 ManifestSha256 ExecutableSha256")
@@ -163,16 +166,18 @@ def Receipt(Result, Producer):
 def ExportEditor(Binary, Project, Work, Policy):
     with Editor(Binary) as Host:
         Capabilities = Host.Call("Handshake")["Capabilities"]
-        Require({"CommercialCandidateV1", "PackagePolicyPaging"} <= set(Capabilities), "Incompatible EditorHost")
+        Require({"CommercialCandidateV1", "PackagePolicyPaging", "StandardReleaseV1"} <= set(Capabilities), "Incompatible EditorHost")
         Host.Call("OpenProject", Root=Project.as_posix())
         Revision = Host.Call("GetProjectState")["AuthoritativeRevision"]
-        Params = {"ExpectedRevision": Revision, "Configuration": "Release", "RuntimeDistribution": Policy}
+        Params = {"ExpectedRevision": Revision, "Configuration": "Release",
+                  "ReleaseMode": "StrictCommercial", "RuntimeDistribution": Policy}
         Plan, Pin, Count = [], None, None
         while True:
             Page = Host.Call("InspectPackagePolicy", ScriptOffset=len(Plan), **Params)
             if Pin is None:
                 Pin, Count = Page["PolicySha256"], Page["TotalScripts"]
-            Require(IsDigest(Pin) and Page["PolicySha256"] == Pin and Count == Page["TotalScripts"] and
+            Require(Page["ReleaseMode"] == "StrictCommercial" and Page["Target"] == Policy["Target"] and
+                    IsDigest(Pin) and Page["PolicySha256"] == Pin and Count == Page["TotalScripts"] and
                     Page["CapturedRevision"] == Revision and Page["CapturedUnsavedChanges"] is False and
                     0 <= Count <= 4096 and len(Page["Rows"]) <= 128, "Unstable or unbounded policy preview")
             Plan.extend(Page["Rows"])

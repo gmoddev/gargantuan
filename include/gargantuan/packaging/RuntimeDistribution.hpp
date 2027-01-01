@@ -34,6 +34,8 @@ namespace gargantuan {
 		std::string PolicyTarget;
 		// Opt-in private review only. An empty channel preserves normal authoring and export.
 		std::string CommercialChannel;
+		// Native selection only. Allows policy-free Standard pairs to use the durable project identity.
+		bool StandardRelease = false;
 	};
 
 	struct RuntimeDistributionScript final {
@@ -53,6 +55,7 @@ namespace gargantuan {
 		std::string PolicySha256;
 		std::string ClientCodeIdentity;
 		std::string SessionIdentity;
+		bool GeneratedSourceIds{};
 		bool SpatialContent{};
 		blockgrid::SharedAssetPins SharedGridAssets;
 		std::string WorkspaceTerrainManifest;
