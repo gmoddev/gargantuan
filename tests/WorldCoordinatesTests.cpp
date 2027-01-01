@@ -156,6 +156,31 @@ namespace {
 		}
 	}
 
+	void LocalMotionRotation(std::optional<WorldOrigin> Origin) {
+		Scene Map(Origin);
+		auto Actor = Map.CharacterAt({0, 3, 0});
+		const glm::mat3 Facing{V(0, 0, -1), V(0, 1, 0), V(1, 0, 0)};
+		Actor->SetCFrame(CFrame(Actor->GetPosition(), Facing));
+		for (const float Yaw : {0.f, -0.f}) {
+			const auto Before = Actor->GetCFrame();
+			const auto Move = Actor->AdmitMotion(*Map.Space, {
+				.Translation = {.125f, 0, 0}, .YawRadians = Yaw,
+				.Source = CharacterMotionSource::Animation, .LocalSpace = true,
+			});
+			Require(Move.Succeeded() && Move.AppliedYawRadians == 0.f && Actor->GetCFrame().Rotation == Facing &&
+				Actor->GetPosition() == Before.Position + V(0, 0, -.125f), "zero yaw changed local motion");
+		}
+		const auto Turn = Actor->AdmitMotion(*Map.Space, {.YawRadians = .25f});
+		const auto After = Actor->GetCFrame();
+		Require(Turn.Succeeded() && Turn.AppliedYawRadians == .25f && After.Rotation != Facing,
+			"turn without translation was dropped");
+		const auto DeniedTurn = Actor->AdmitMotion(*Map.Space, {.YawRadians = std::numeric_limits<float>::quiet_NaN()});
+		Require(!DeniedTurn.Succeeded() && Actor->GetCFrame().Rotation == After.Rotation &&
+			Actor->GetPosition() == After.Position, "invalid yaw changed pose");
+		if (Origin)
+			Require(Actor->ReadWorldPosition() == Origin->ToWorld(D(0, 3, -.25)), "turn changed precise translation");
+	}
+
 	void Motion(WorldOrigin Origin) {
 		Scene Map(Origin);
 		auto Actor = Map.CharacterAt({1023.75f, 3, -128.25f});
@@ -723,8 +748,10 @@ int main() try {
 	Bounds();
 	FirstAdoption();
 	SparseOwners();
+	LocalMotionRotation(std::nullopt);
 	for (const int Base : {0, 10000, -10000, 100000, -100000, 1000000, -1000000, 10000000, -10000000}) {
 		const WorldOrigin Origin{Base, -Base, Base};
+		LocalMotionRotation(Origin);
 		Motion(Origin);
 		GridSeams(Origin);
 		// Match the signed axis, plane and diagonal routes in the mining study.

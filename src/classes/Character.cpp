@@ -356,12 +356,13 @@ namespace gargantuan {
 		Result.PlanesTruncated = PhysicsResult.PlanesTruncated;
 		if (!PhysicsResult.Succeeded()) return Result;
 
-		const auto Yaw = glm::mat3_cast(glm::angleAxis(Request.YawRadians, glm::vec3(0.0f, 1.0f, 0.0f)));
+		const auto Rotation = Request.YawRadians == 0.f ? Transform.Rotation :
+			glm::mat3_cast(glm::angleAxis(Request.YawRadians, glm::vec3(0.0f, 1.0f, 0.0f))) * Transform.Rotation;
 		if (Precise != PhysicsResult.PrecisePosition.has_value()) {
 			Result.Status = PhysicsOperationStatus::BackendFailure;
 			return Result;
 		}
-		CommitSimulationTransform(CFrame(PhysicsResult.Position, Yaw * Transform.Rotation), PhysicsResult.PrecisePosition,
+		CommitSimulationTransform(CFrame(PhysicsResult.Position, Rotation), PhysicsResult.PrecisePosition,
 			Precise ? *Realm->GetWorldOrigin() : WorldOrigin{});
 		Result.AppliedYawRadians = Request.YawRadians;
 		return Result;
