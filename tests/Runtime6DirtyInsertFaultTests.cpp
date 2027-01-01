@@ -6,6 +6,7 @@
 #include "gargantuan/classes/DataModel.hpp"
 #include "gargantuan/classes/MeshPart.hpp"
 #include "gargantuan/classes/Part.hpp"
+#include "gargantuan/classes/SpatialRegion.hpp"
 #include "gargantuan/classes/WorldRoot.hpp"
 #include "gargantuan/reflection/RuntimeSchemaLifecycle.hpp"
 #include "gargantuan/services/Workspace.hpp"
@@ -220,7 +221,26 @@ int main() {
 			throw std::runtime_error("conservative scan lost the committed authored Size");
 		const auto OldCallback = Connection->Callback;
 		PartValue->SetParent(nullptr);
+		OldCallback(std::monostate{});
+		SizeConnection->Callback(std::monostate{});
+		if (Connection->Connected || SizeConnection->Connected || !WorldRootTestAccess::Untracked(*World, Object))
+			throw std::runtime_error("removed Part kept an active physics listener");
+
+		const auto Region = std::make_shared<SpatialRegion>();
+		Region->SetParent(World);
+		PartValue->SetParent(Region);
+		const auto Regional = WorldRootTestAccess::PropertyConnection(*Region, Object, 0);
+		if (!Regional || !Regional->Connected || !WorldRootTestAccess::Untracked(*World, Object))
+			throw std::runtime_error("Part was not isolated to its new physics world");
+		Region->StepPhysics(0.0, std::nullopt);
+		PartValue->SetCFrame(CFrame(7.0f, 5.0f, 0.0f));
+		if (WorldRootTestAccess::DirtyCount(*Region) != 1 || WorldRootTestAccess::DirtyCount(*World))
+			throw std::runtime_error("authored edit did not reach only the live physics world");
+
 		PartValue->SetParent(World);
+		Regional->Callback(std::monostate{});
+		if (Regional->Connected || !WorldRootTestAccess::Untracked(*Region, Object))
+			throw std::runtime_error("previous physics world received a stale edit");
 		World->StepPhysics(0.0, std::nullopt);
 		OldCallback(std::monostate{});
 		SizeConnection->Callback(std::monostate{});

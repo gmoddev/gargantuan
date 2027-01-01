@@ -584,17 +584,20 @@ namespace gargantuan {
 			// CreatePartBody reads the current asset. Observe only edits made after this admission.
 			if (const auto Assets = CollisionAssets.lock()) MeshCursor = Assets->ReadChanges(0).NextSequence;
 		}
+		// The listener first locks its exact connection and checks Connected. Registration
+		// cannot dispatch, and removal and shutdown disconnect before dispatch resumes.
+		// A retained callback therefore cannot mark a later admission of the same ObjectId.
 		auto MarkDirty = [this, Id](std::monostate) {
-			if (!ShuttingDownPhysics && TrackedParts.contains(Id)) (void)MarkPartDirty(Id);
+			if (!ShuttingDownPhysics) (void)MarkPartDirty(Id);
 		};
 		auto MarkCFrameDirty = [this, Id](std::monostate) {
 			if (!ProfileCFrameDirtyCallback) {
-				if (!ShuttingDownPhysics && PublishingPhysicsPart != Id && TrackedParts.contains(Id)) (void)MarkPartDirty(Id);
+				if (!ShuttingDownPhysics && PublishingPhysicsPart != Id) (void)MarkPartDirty(Id);
 				return;
 			}
 			const auto Start = std::chrono::steady_clock::now();
 			++CFrameDirtyProfile.Calls;
-			if (!ShuttingDownPhysics && PublishingPhysicsPart != Id && TrackedParts.contains(Id)) {
+			if (!ShuttingDownPhysics && PublishingPhysicsPart != Id) {
 				if (MarkPartDirty(Id)) ++CFrameDirtyProfile.NewDirty;
 				else ++CFrameDirtyProfile.Coalesced;
 			} else ++CFrameDirtyProfile.Suppressed;

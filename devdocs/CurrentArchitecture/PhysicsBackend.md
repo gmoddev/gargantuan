@@ -172,6 +172,13 @@ uses the signal's existing type-erased slot directly and checks a weak handle
 to its own connection before touching the world. Removal and shutdown
 disconnect it, so a retained callback cannot affect a later registration.
 
+The live connection identifies this admission on the main thread. Registration
+cannot dispatch while the listener set is incomplete. Removal disconnects
+the set before any callback can see the Part untracked. Shutdown suppresses
+marks before disconnecting. These invariants allow callbacks to queue a
+dirty hint without another lookup in `TrackedParts`. Backend synchronization
+still verifies the tracked Part, its lifetime and its effective world.
+
 A disconnected listener normally stays in its signal until the next fire.
 A Part can move many times without firing Size or other physics properties.
 When registering again, the world retires the previous inactive physics
