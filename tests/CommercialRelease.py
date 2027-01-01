@@ -49,7 +49,7 @@ def InstalledEnvironment():
     # An inherited build or tool directory must not supply missing runtime DLLs.
     Environment = Fixture.Environment()
     if os.name == "nt":
-        Windows = Path(Environment["SystemRoot"])
+        Windows = Path(os.environ["SystemRoot"])
         Environment["PATH"] = os.pathsep.join(map(str, (Windows / "System32", Windows)))
     return Environment
 
