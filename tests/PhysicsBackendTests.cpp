@@ -2163,6 +2163,60 @@ namespace {
 		Game->Destroy();
 	}
 
+	void TestPartListenerRebindDuringDispatch(bool Mesh) {
+		auto Game = std::make_shared<DataModel>();
+		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
+		std::shared_ptr<BasePart> Value;
+		if (Mesh) {
+			auto Body = std::make_shared<MeshPart>();
+			Body->SetCollisionMode(Enums::MeshCollisionMode::Box);
+			Value = Body;
+		} else Value = std::make_shared<Part>();
+		Value->SetAnchored(true);
+		const auto Frame = Value->GetPropertyChangedSignal("CFrame");
+		const auto Size = Value->GetPropertyChangedSignal("Size");
+		int UserCalls = 0;
+		const auto User = Size->Connect([&](std::monostate) { ++UserCalls; });
+		const auto Inactive = Size->Connect([](std::monostate) {});
+		Inactive->Disconnect();
+		std::string Trace;
+		bool First = true;
+		const auto Early = Frame->Connect([&](std::monostate) {
+			Trace += 'A';
+			if (!First) return;
+			First = false;
+			Value->SetParent(nullptr);
+			Value->SetParent(World);
+			Frame->Fire(std::monostate{});
+		});
+		Value->SetParent(World);
+		Check(Size->Connections.size() == 3, "initial size listener follows both user entries");
+		std::weak_ptr<SignalConnection> Original = Size->Connections.back();
+		const auto Copy = Size->BaseSignal::Connect(Size->Connections.back()->Callback);
+		Copy->Disconnect();
+		const auto Late = Frame->Connect([&](std::monostate) {
+			Trace += WorldRootTestAccess::DirtyPartCount(*World) ? 'D' : 'B';
+		});
+		const auto Once = Frame->Once([&](std::monostate) { Trace += 'O'; });
+		Frame->Fire(std::monostate{});
+		Check(Trace == "AABOD" && !Once->Connected && Early->Connected && Late->Connected,
+			"nested dispatch sees the new registration while the outer snapshot skips the retired listener");
+		World->StepPhysics(0.0, std::nullopt);
+
+		// Size never fires during a move. Only its current physics subscription may survive rebind.
+		for (int Index = 0; Index < 32; ++Index) {
+			Value->SetParent(nullptr);
+			Value->SetParent(World);
+		}
+		Check(Original.expired() && Size->Connections.size() == 4 && Size->Connections[0] == User &&
+			Size->Connections[1] == Inactive && Size->Connections[2] == Copy && Size->Connections[3]->Connected,
+			"rebind retires only old physics handles, preserving foreign entries and their order");
+		Size->Fire(std::monostate{});
+		Check(UserCalls == 1 && Size->Connections.size() == 2 && WorldRootTestAccess::DirtyPartCount(*World) == 1,
+			"one user listener and one physics listener run after repeated moves");
+		Game->Destroy();
+	}
+
 	void TestPartListenerFeedback() {
 		auto Game = std::make_shared<DataModel>();
 		auto World = std::dynamic_pointer_cast<Workspace>(Game->GetService("Workspace"));
@@ -3737,6 +3791,8 @@ int main() {
 	TestPhysicsPublicationNestedMutation(true);
 	TestPhysicsPublicationThrowKeepsAuthoredHistory();
 	TestPartListenerOrderAndLifetime();
+	TestPartListenerRebindDuringDispatch(false);
+	TestPartListenerRebindDuringDispatch(true);
 	TestPartListenerFeedback();
 	TestPhysicsDirtyPartSafePointAndLifecycle();
 	TestDynamicReadbackLifecycle();

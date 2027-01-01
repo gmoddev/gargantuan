@@ -615,14 +615,27 @@ namespace gargantuan {
 		auto Observe = [&](const char *Name, auto Callback) {
 			auto &Source = Sources[Connections.size()];
 			Source = Part->GetPropertyChangedSignal(Name);
-			// Bind once through BaseSignal, retaining the typed argument check. A copied native callback
-			// must not touch this WorldRoot after its own registration has been disconnected.
-			auto &Listener = Connections.emplace_back(Source->Connect({}));
-			Listener->Callback = [Callback, Weak = std::weak_ptr{Listener}](const std::any &Argument) {
-				const auto Current = Weak.lock();
-				if (!Current || !Current->Connected) return;
-				if (const auto *Value = std::any_cast<std::monostate>(&Argument)) Callback(*Value);
+			// Keep the typed argument check and the lifetime of this exact registration without
+			// nesting another std::function inside the signal's type-erased callback.
+			struct PartListener {
+				decltype(Callback) Mark;
+				std::weak_ptr<SignalConnection> Handle;
+
+				void operator()(const std::any &Argument) const {
+					const auto Current = Handle.lock();
+					if (!Current || !Current->Connected) return;
+					if (const auto *Value = std::any_cast<std::monostate>(&Argument)) Mark(*Value);
+				}
 			};
+			// A reused Part may never fire this property between moves. Retire only our old
+			// disconnected entries. A foreign copy of the callable owns a different connection.
+			std::erase_if(Source->Connections, [](const SignalConnection::Pointer &Prior) {
+				if (!Prior || Prior->Connected) return false;
+				const auto *Old = Prior->Callback.target<PartListener>();
+				return Old && Old->Handle.lock() == Prior;
+			});
+			auto &Listener = Connections.emplace_back(Source->Connect({}));
+			Listener->Callback = PartListener{Callback, Listener};
 		};
 		try {
 			// A successful Connect must never be followed by a throwing vector growth.

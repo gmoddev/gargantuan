@@ -377,6 +377,17 @@ subscriber and retries on the same object. The guarantee covers listener
 registration. Parent changes and backend body creation have separate
 failure handling.
 
+## Physics / inactive listeners on reused Parts
+
+**Corrected locally, pending main.** Moving the same Part repeatedly
+appended native physics listeners to signals that might never fire.
+Earlier entries were disconnected, but each retained its callback until
+dispatch or destruction. Rebinding now removes those inactive physics
+entries before adding the next set. A detached Part can retain the last
+set until reattachment, dispatch or destruction. The
+[observer tests](tests/PhysicsBackendTests.cpp) cover Part and MeshPart
+moves, including a move during nested dispatch and unrelated subscribers.
+
 ## Runtime / receiver retirement during attribute delivery
 
 **Corrected locally in `a0d1b49e6`, included in `98287bd32`, pending main.**

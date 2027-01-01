@@ -172,6 +172,14 @@ uses the signal's existing type-erased slot directly and checks a weak handle
 to its own connection before touching the world. Removal and shutdown
 disconnect it, so a retained callback cannot affect a later registration.
 
+A disconnected listener normally stays in its signal until the next fire.
+A Part can move many times without firing Size or other physics properties.
+When registering again, the world retires the previous inactive physics
+entry from each live signal list before appending a new listener. Both the
+private callback type and its owning connection must match. User entries,
+including copies of the callable, and in-progress dispatch snapshots keep
+their original order. A detached Part can still hold its last inactive set.
+
 Registration reserves the connection vector before attaching any listeners.
 A failed attempt disconnects and removes its own entries, then propagates
 the error. The Part becomes tracked and the first MeshPart asset cursor
