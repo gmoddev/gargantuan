@@ -363,7 +363,7 @@ and ordinary Script eligibility checks still apply.
 
 ## Physics / incomplete rigid Part listener registration
 
-**Corrected locally, pending main.** At `a6681c368`, an allocation failure
+**Corrected in `54328f4f5`.** At `a6681c368`, an allocation failure
 during `WorldRoot::TrackPart` could leave a tracked Part with an incomplete
 listener set. A later admission could then skip registration. Growing the
 connection vector after connecting a listener could also lose its handle.
@@ -379,7 +379,7 @@ failure handling.
 
 ## Physics / inactive listeners on reused Parts
 
-**Corrected locally, pending main.** Moving the same Part repeatedly
+**Corrected in `71857e50f` and `b027ce469`.** Moving the same Part repeatedly
 appended native physics listeners to signals that might never fire.
 Earlier entries were disconnected, but each retained its callback until
 dispatch or destruction. Rebinding now removes those inactive physics
@@ -387,6 +387,14 @@ entries before adding the next set. A detached Part can retain the last
 set until reattachment, dispatch or destruction. The
 [observer tests](tests/PhysicsBackendTests.cpp) cover Part and MeshPart
 moves, including a move during nested dispatch and unrelated subscribers.
+
+Normal dispatch skips disconnected listeners. A native caller that copied
+the callback before disconnection could still invoke it directly after
+reattachment. On `02c6770f1`, the stale callback could mark the new
+registration dirty and temporarily prevent a valid physics pose read.
+Each callback now checks its own connection. The
+[lifetime test](tests/Runtime6DirtyInsertFaultTests.cpp) exercises retained
+callbacks across detach, a change of world, reattachment and shutdown.
 
 ## Runtime / receiver retirement during attribute delivery
 
