@@ -2,8 +2,8 @@ name: Contribution licensing
 
 on:
   pull_request_target:
-    branches: [main]
-    types: [opened, reopened, synchronize, edited, ready_for_review]
+    # Include moves away from main so that the old head result can be retired.
+    types: [opened, reopened, synchronize, edited, ready_for_review, closed]
   issue_comment:
     types: [created, edited, deleted]
   push:
@@ -20,6 +20,8 @@ permissions: {}
 jobs:
   targets:
     if: >-
+      (github.event_name != 'pull_request_target' || github.event.pull_request.base.ref == 'main' ||
+       github.event.changes.base.ref.from == 'main') &&
       (github.event_name != 'issue_comment' || github.event.issue.pull_request) &&
       (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
@@ -29,7 +31,7 @@ jobs:
     outputs:
       numbers: ${{ steps.select.outputs.numbers }}
     steps:
-      - name: Select the affected PR or refresh all test merges after a base update
+      - name: Select the affected PR or refresh open main PRs after a base update
         id: select
         shell: bash
         env:
@@ -67,10 +69,11 @@ jobs:
           ref: refs/heads/main
           persist-credentials: false
           sparse-checkout: .github/licensing
-      - name: Check acceptance on the current test merge
+      - name: Check acceptance on the PR head and its current test merge
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ matrix.number }}
+          PREVIOUS_HEAD: ${{ github.event.action == 'synchronize' && github.event.before || '' }}
         run: python3 -I .github/licensing/Verify.py "$NUMBER"
 
   tests:

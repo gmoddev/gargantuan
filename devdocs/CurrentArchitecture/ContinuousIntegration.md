@@ -18,21 +18,55 @@ related_adrs: []
 
 ## Contribution licensing
 
-The `main` ruleset requires a pull request and the GitHub Actions commit
-status `license/contributor-acceptance`. The workflow reads only trusted
-files from `main`. It checks the PR author and all commit authors and
-co-authors against unedited conversation comments on that PR by GitHub
-account ID. It reports on the current test merge so the same head commit
-cannot carry an approval into another PR. Missing identities, incomplete
-pages and missing statements block acceptance.
+Two active repository rulesets cover `refs/heads/main`. **Contribution
+licensing** (29883282) requires a pull request and the commit status
+`license/contributor-acceptance` from GitHub Actions (app 15368). Its
+administrator exception is limited to PRs. **Mandatory contributor
+acceptance** (31077779) independently requires the same status from the
+same app and has no bypass actors. The owner exemption in policy v1.0
+affects only whose statement the verifier requires.
 
-PR changes, comment creation, edits and deletions trigger verification.
-Pushing to `main` refreshes open PRs after the base changes. Run **Contribution
-licensing** on `main` to retry all open PRs after an API failure. The optional
-sample number also exercises the read path without writing a sample status.
-Keep the versioned statement in the guide, PR template and verifier in sync.
-Bump the version for new terms. Run `python -m unittest discover -s .github/licensing`
-from the repository root to test the verifier.
+The privileged workflow reads only trusted files from `main`. It verifies
+the submitter and all commit authors and co-authors by account ID against
+unedited comments on that PR. It never runs code from the submission.
+The read-only documentation job also exercises the candidate's verifier
+tests and checks the guide and template against the versioned statement.
+
+On PR [#66](https://github.com/gmoddev/gargantuan/pull/66), the verifier
+passed on the synthetic test merge alone. Ruleset evaluation 6241116773
+still reported the required status missing and recorded a bypass.
+The verifier now sets the head pending first. It checks the test merge's
+ordered base and head parents, complete contributor and comment pages,
+and the open PRs targeting `main`. Only one open PR may own a head SHA.
+It reports the result on the test merge, rechecks the PR snapshot, then
+reports success on the head. Both results identify the PR, test merge
+and workflow run. Errors attempt to invalidate both results.
+
+PR changes and comment creation, edits and deletions trigger verification.
+An unmerged close, retarget away from `main` or replacement head retires
+the previous head success if it still belongs to that PR. For a shared
+head, push a distinct commit or close the duplicate, then re-run
+**Contribution licensing** on `main`. A main push or manual run refreshes
+all open main PRs. The optional sample additionally reads the selected PR.
+Run `python -m unittest discover -s .github/licensing` from the repository
+root to test the verifier. Keep the policy, template and verifier in sync.
+
+### Protected merge checks
+
+Statuses are commit-scoped. GitHub event delivery, reads and writes are
+asynchronous. After a comment, base, head or PR change, wait for a fresh
+verification. A previous green result can persist until the event runs.
+
+1. Run `gh pr checks NUMBER --required`. Require a passing licensing
+   status. Check the PR number, current test merge SHA and run link on
+   both commits with `gh api repos/{owner}/{repo}/commits/SHA/status`.
+2. Require all applicable CI and review gates. Confirm
+   `gh pr view NUMBER --json headRefOid,mergeable,mergeStateStatus`
+   reports the reviewed head, `MERGEABLE` and `CLEAN`. Stop on missing,
+   inconsistent or stale results. Refresh verification after corrections.
+3. Use a normal merge pinned to that head. Inspect the main rule suite
+   for the resulting SHA. Require a passing PR rule and both licensing
+   evaluations. A successful merge response alone cannot prove enforcement.
 
 ## Supported CI configuration
 
