@@ -33,6 +33,7 @@
 #include "gargantuan/scripting/StackValue.hpp"
 
 #include <algorithm>
+#include <any>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -578,43 +579,86 @@ namespace gargantuan {
 		if (!Part || Part->GetDestroyed() || Part->IsDestroying()) return;
 		const auto Id = Part->GetObjectId();
 		const bool IsMeshPart = dynamic_cast<const MeshPart *>(Part.get()) != nullptr;
-		if (TrackedParts.insert_or_assign(Id, Part).second && IsMeshPart) {
-			++TrackedMeshPartCount;
-			if (TrackedMeshPartCount == 1) {
-				// CreatePartBody reads the current asset. Observe only edits made after this admission.
-				if (const auto Assets = CollisionAssets.lock())
-					CollisionAssetChangeSequence = Assets->ReadChanges(0).NextSequence;
-			}
+		auto MeshCursor = CollisionAssetChangeSequence;
+		if (IsMeshPart && TrackedMeshPartCount == 0) {
+			// CreatePartBody reads the current asset. Observe only edits made after this admission.
+			if (const auto Assets = CollisionAssets.lock()) MeshCursor = Assets->ReadChanges(0).NextSequence;
 		}
-		if (PhysicsConnections.contains(Id)) return;
+		// The listener first locks its exact connection and checks Connected. Registration
+		// cannot dispatch, and removal and shutdown disconnect before dispatch resumes.
+		// A retained callback therefore cannot mark a later admission of the same ObjectId.
 		auto MarkDirty = [this, Id](std::monostate) {
-			if (!ShuttingDownPhysics && TrackedParts.contains(Id)) (void)MarkPartDirty(Id);
+			if (!ShuttingDownPhysics) (void)MarkPartDirty(Id);
 		};
 		auto MarkCFrameDirty = [this, Id](std::monostate) {
 			if (!ProfileCFrameDirtyCallback) {
-				if (!ShuttingDownPhysics && PublishingPhysicsPart != Id && TrackedParts.contains(Id)) (void)MarkPartDirty(Id);
+				if (!ShuttingDownPhysics && PublishingPhysicsPart != Id) (void)MarkPartDirty(Id);
 				return;
 			}
 			const auto Start = std::chrono::steady_clock::now();
 			++CFrameDirtyProfile.Calls;
-			if (!ShuttingDownPhysics && PublishingPhysicsPart != Id && TrackedParts.contains(Id)) {
+			if (!ShuttingDownPhysics && PublishingPhysicsPart != Id) {
 				if (MarkPartDirty(Id)) ++CFrameDirtyProfile.NewDirty;
 				else ++CFrameDirtyProfile.Coalesced;
 			} else ++CFrameDirtyProfile.Suppressed;
 			CFrameDirtyProfile.Nanoseconds += static_cast<std::uint64_t>(
 				std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - Start).count());
 		};
-		auto &Connections = PhysicsConnections[Id];
-		Connections.push_back(Part->GetPropertyChangedSignal("CFrame")->Connect(MarkCFrameDirty));
-		for (const std::string_view Name : {"Size", "Anchored", "Kinematic", "CanCollide", "CanTouch",
+
+		static constexpr std::array Properties{"Size", "Anchored", "Kinematic", "CanCollide", "CanTouch",
 			"CollisionGroup", "CollisionMask", "LinearDamping", "AngularDamping", "GravityScale", "SleepEnabled",
-			"MovingBodyCCD", "Friction", "Restitution"})
-			Connections.push_back(Part->GetPropertyChangedSignal(std::string(Name))->Connect(MarkDirty));
-		if (Part->FindProperty("Shape"))
-			Connections.push_back(Part->GetPropertyChangedSignal("Shape")->Connect(MarkDirty));
-		if (IsMeshPart) {
-			for (const std::string_view Name : {"Mesh", "CollisionMode"})
-				Connections.push_back(Part->GetPropertyChangedSignal(std::string(Name))->Connect(MarkDirty));
+			"MovingBodyCCD", "Friction", "Restitution"};
+		static constexpr std::array MeshProperties{"Mesh", "CollisionMode"};
+		const bool HasShape = Part->FindProperty("Shape") != nullptr;
+		auto [Entry, Inserted] = PhysicsConnections.try_emplace(Id);
+		if (!Inserted) return;
+		auto &Connections = Entry->second;
+		// Keep the sources only during registration, so a failed attempt can remove its own listeners.
+		std::array<BaseSignal::Pointer, 2 + Properties.size() + MeshProperties.size()> Sources;
+		auto Observe = [&](const char *Name, auto Callback) {
+			auto &Source = Sources[Connections.size()];
+			Source = Part->GetPropertyChangedSignal(Name);
+			// Keep the typed argument check and the lifetime of this exact registration without
+			// nesting another std::function inside the signal's type-erased callback.
+			struct PartListener {
+				decltype(Callback) Mark;
+				std::weak_ptr<SignalConnection> Handle;
+
+				void operator()(const std::any &Argument) const {
+					const auto Current = Handle.lock();
+					if (!Current || !Current->Connected) return;
+					if (const auto *Value = std::any_cast<std::monostate>(&Argument)) Mark(*Value);
+				}
+			};
+			// A reused Part may never fire this property between moves. Retire only our old
+			// disconnected entries. A foreign copy of the callable owns a different connection.
+			std::erase_if(Source->Connections, [](const SignalConnection::Pointer &Prior) {
+				if (!Prior || Prior->Connected) return false;
+				const auto *Old = Prior->Callback.target<PartListener>();
+				return Old && Old->Handle.lock() == Prior;
+			});
+			auto &Listener = Connections.emplace_back(Source->Connect({}));
+			Listener->Callback = PartListener{Callback, Listener};
+		};
+		try {
+			// A successful Connect must never be followed by a throwing vector growth.
+			Connections.reserve(1 + Properties.size() + HasShape + (IsMeshPart ? MeshProperties.size() : 0));
+			Observe("CFrame", MarkCFrameDirty);
+			for (const auto *Name : Properties) Observe(Name, MarkDirty);
+			if (HasShape) Observe("Shape", MarkDirty);
+			if (IsMeshPart)
+				for (const auto *Name : MeshProperties) Observe(Name, MarkDirty);
+			if (TrackedParts.emplace(Id, Part).second && IsMeshPart) {
+				++TrackedMeshPartCount;
+				CollisionAssetChangeSequence = MeshCursor;
+			}
+		} catch (...) {
+			for (std::size_t Index = 0; Index < Connections.size(); ++Index) {
+				Connections[Index]->Disconnect();
+				std::erase(Sources[Index]->Connections, Connections[Index]);
+			}
+			PhysicsConnections.erase(Entry);
+			throw;
 		}
 	}
 
